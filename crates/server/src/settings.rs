@@ -1,0 +1,797 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use knightsaber_engine::{DocChecks, Role};
+use knightsaber_llm::{CallStep, GatewayConfig, GatewayKind};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use sqlx::postgres::PgTransaction;
+use sqlx::types::Json;
+use sqlx::{PgExecutor, PgPool};
+
+use crate::prompts::OwnPrompts;
+use crate::providers::Provider;
+use crate::steps::{self, Switching};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Reviews are stored and nothing appears on the pull request.
+    Silent,
+    Live,
+}
+
+/// Why a choice of models cannot be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvalidStep {
+    MissingModel,
+    /// This model may only be reached at the company that makes it.
+    WrongProvider(GatewayKind),
+    SameBackup,
+}
+
+impl fmt::Display for InvalidStep {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingModel => formatter.write_str("Choose a model."),
+            Self::WrongProvider(owner) => {
+                write!(
+                    formatter,
+                    "This model is only allowed with the provider {owner}."
+                )
+            }
+            Self::SameBackup => {
+                formatter.write_str("The backup must differ from the first choice.")
+            }
+        }
+    }
+}
+
+/// A model and the provider it is reached through.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "(GatewayKind, String)", into = "(GatewayKind, String)")]
+pub struct ModelChoice {
+    provider: GatewayKind,
+    model: String,
+}
+
+impl ModelChoice {
+    pub fn new(provider: GatewayKind, model: &str) -> Result<Self, InvalidStep> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(InvalidStep::MissingModel);
+        }
+        if let Some(owner) = GatewayKind::owner_of(model)
+            && owner != provider
+        {
+            return Err(InvalidStep::WrongProvider(owner));
+        }
+        Ok(Self {
+            provider,
+            model: model.to_owned(),
+        })
+    }
+
+    #[must_use]
+    pub fn provider(&self) -> GatewayKind {
+        self.provider
+    }
+
+    #[must_use]
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+}
+
+impl TryFrom<(GatewayKind, String)> for ModelChoice {
+    type Error = InvalidStep;
+
+    fn try_from((provider, model): (GatewayKind, String)) -> Result<Self, Self::Error> {
+        Self::new(provider, &model)
+    }
+}
+
+impl From<ModelChoice> for (GatewayKind, String) {
+    fn from(choice: ModelChoice) -> Self {
+        (choice.provider, choice.model)
+    }
+}
+
+/// The model that answers first and the one that steps in. They are never the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    try_from = "(ModelChoice, Option<ModelChoice>)",
+    into = "(ModelChoice, Option<ModelChoice>)"
+)]
+pub struct StepModels {
+    first: ModelChoice,
+    backup: Option<ModelChoice>,
+}
+
+impl StepModels {
+    #[must_use]
+    pub fn first(&self) -> &ModelChoice {
+        &self.first
+    }
+
+    #[must_use]
+    pub fn backup(&self) -> Option<&ModelChoice> {
+        self.backup.as_ref()
+    }
+
+    /// Both in the order they should be tried.
+    pub(crate) fn choices(&self) -> impl Iterator<Item = &ModelChoice> {
+        std::iter::once(&self.first).chain(&self.backup)
+    }
+
+    /// Lists those that can be used, or says why the first choice cannot.
+    fn gateways(&self, providers: &[Provider]) -> Result<Vec<GatewayConfig>, Unusable> {
+        let mut reason = None;
+        let mut usable = Vec::new();
+        for choice in self.choices() {
+            match choice.gateway(providers) {
+                Ok(gateway) => usable.push(gateway),
+                Err(unusable) => reason = reason.or(Some(unusable)),
+            }
+        }
+        match reason {
+            Some(reason) if usable.is_empty() => Err(reason),
+            _ => Ok(usable),
+        }
+    }
+
+    /// Like [`Self::gateways`], for work that is only left out when it has no model.
+    pub(crate) fn usable(&self, providers: &[Provider]) -> Vec<GatewayConfig> {
+        self.gateways(providers).unwrap_or_default()
+    }
+}
+
+impl TryFrom<(ModelChoice, Option<ModelChoice>)> for StepModels {
+    type Error = InvalidStep;
+
+    fn try_from((first, backup): (ModelChoice, Option<ModelChoice>)) -> Result<Self, Self::Error> {
+        if backup.as_ref() == Some(&first) {
+            return Err(InvalidStep::SameBackup);
+        }
+        Ok(Self { first, backup })
+    }
+}
+
+impl From<StepModels> for (ModelChoice, Option<ModelChoice>) {
+    fn from(models: StepModels) -> Self {
+        (models.first, models.backup)
+    }
+}
+
+/// Steps or custom prompts cannot run, because none of their models can be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingModel {
+    users: Vec<String>,
+    first: ModelChoice,
+    reason: Unusable,
+}
+
+/// Why a model cannot be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unusable {
+    NoProvider,
+    ProviderOff,
+    UnreadableKey,
+    ModelOff,
+}
+
+impl fmt::Display for MissingModel {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            users,
+            first: ModelChoice { provider, model },
+            reason,
+        } = self;
+        write!(formatter, "{} cannot run: ", names(users))?;
+        match reason {
+            Unusable::NoProvider => write!(formatter, "{provider} has no API key"),
+            Unusable::ProviderOff => write!(formatter, "{provider} is switched off"),
+            Unusable::UnreadableKey => {
+                write!(formatter, "the saved key for {provider} cannot be read")
+            }
+            Unusable::ModelOff => write!(formatter, "{model} is switched off at {provider}"),
+        }
+    }
+}
+
+impl std::error::Error for MissingModel {}
+
+/// More names than this would hide what a sentence is about.
+const MAX_NAMES: usize = 3;
+
+/// Joins names like a sentence does, and only counts those after the first few.
+pub(crate) fn names(names: &[impl AsRef<str>]) -> String {
+    let all: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+    match &all[..] {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [first @ .., last] if all.len() <= MAX_NAMES => {
+            format!("{} and {last}", first.join(", "))
+        }
+        [first @ .., _] => {
+            let shown = &first[..MAX_NAMES - 1];
+            format!("{} and {} more", shown.join(", "), all.len() - shown.len())
+        }
+    }
+}
+
+/// The most that may be spent, in US dollars.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "(f64, f64)", into = "(f64, f64)")]
+pub struct Limits {
+    pub(crate) daily_usd: f64,
+    pub(crate) review_usd: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidLimits;
+
+impl fmt::Display for InvalidLimits {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "Enter amounts between {} and {} dollars, and no more for one review or one reading than for a day.",
+            Limits::LOWEST_USD,
+            Limits::HIGHEST_USD
+        )
+    }
+}
+
+impl Limits {
+    /// One call can cost this much with the models a new server starts with.
+    pub(crate) const LOWEST_USD: f64 = 0.5;
+    pub(crate) const HIGHEST_USD: f64 = 10_000.0;
+
+    pub fn new(daily_usd: f64, review_usd: f64) -> Result<Self, InvalidLimits> {
+        let allowed = Self::LOWEST_USD..=Self::HIGHEST_USD;
+        if allowed.contains(&daily_usd) && (Self::LOWEST_USD..=daily_usd).contains(&review_usd) {
+            Ok(Self {
+                daily_usd,
+                review_usd,
+            })
+        } else {
+            Err(InvalidLimits)
+        }
+    }
+}
+
+impl TryFrom<(f64, f64)> for Limits {
+    type Error = InvalidLimits;
+
+    fn try_from((daily_usd, review_usd): (f64, f64)) -> Result<Self, Self::Error> {
+        Self::new(daily_usd, review_usd)
+    }
+}
+
+impl From<Limits> for (f64, f64) {
+    fn from(limits: Limits) -> Self {
+        (limits.daily_usd, limits.review_usd)
+    }
+}
+
+impl Default for Limits {
+    /// A usual review with the default models costs 5 to 15 cents and a large one about 60.
+    fn default() -> Self {
+        Self {
+            daily_usd: 10.0,
+            review_usd: 3.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    pub mode: Mode,
+    /// Settings from before there were limits have none.
+    #[serde(default)]
+    pub limits: Limits,
+    /// The most that one reading of the rules of a repository may cost, in US dollars.
+    #[serde(default = "default_reading_usd")]
+    pub reading_usd: f64,
+    /// Which texts of a pull request are compared with the code.
+    #[serde(default)]
+    pub docs: DocChecks,
+    /// What the steps of each role use that have no choice of their own.
+    pub finder: StepModels,
+    pub verifier: StepModels,
+    pub summarizer: StepModels,
+    /// The choice of a single step.
+    #[serde(default, deserialize_with = "known_models")]
+    pub models: BTreeMap<CallStep, StepModels>,
+    /// Steps that are left out. The checks in `docs` are switched there.
+    #[serde(default, deserialize_with = "known_steps")]
+    pub off: BTreeSet<CallStep>,
+    /// Stored next to the settings, but always read together with them.
+    #[serde(skip)]
+    pub(crate) prompts: OwnPrompts,
+}
+
+/// Skips what a newer version may have saved. One entry must not cost all the other settings.
+fn known_models<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<CallStep, StepModels>, D::Error> {
+    let stored = BTreeMap::<String, Value>::deserialize(deserializer)?;
+    let known = stored.into_iter().filter_map(|(step, models)| {
+        let models = serde_json::from_value(models).ok()?;
+        Some((step.parse().ok()?, models))
+    });
+    Ok(known.collect())
+}
+
+fn known_steps<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeSet<CallStep>, D::Error> {
+    let stored = Vec::<String>::deserialize(deserializer)?;
+    Ok(stored.iter().filter_map(|step| step.parse().ok()).collect())
+}
+
+const fn default_reading_usd() -> f64 {
+    1.0
+}
+
+impl Default for Settings {
+    /// The only place that names the models a new server starts with.
+    fn default() -> Self {
+        let only = |provider, model: &str| StepModels {
+            first: ModelChoice {
+                provider,
+                model: model.to_owned(),
+            },
+            backup: None,
+        };
+        Self {
+            mode: Mode::Silent,
+            limits: Limits::default(),
+            reading_usd: default_reading_usd(),
+            docs: DocChecks::default(),
+            finder: only(GatewayKind::OpenRouter, "openai/gpt-6.2-sol"),
+            verifier: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),
+            summarizer: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),
+            models: BTreeMap::new(),
+            off: BTreeSet::new(),
+            prompts: OwnPrompts::default(),
+        }
+    }
+}
+
+impl Settings {
+    #[must_use]
+    pub fn models(&self, step: CallStep) -> &StepModels {
+        self.models
+            .get(&step)
+            .unwrap_or_else(|| match Role::of(step) {
+                Role::Finder => &self.finder,
+                Role::Verifier => &self.verifier,
+                Role::Summarizer => &self.summarizer,
+            })
+    }
+
+    /// Uses the same models for all steps with the role of this one.
+    pub fn share_models(&mut self, step: CallStep, models: StepModels) {
+        let role = Role::of(step);
+        self.models.retain(|other, _| Role::of(*other) != role);
+        match role {
+            Role::Finder => self.finder = models,
+            Role::Verifier => self.verifier = models,
+            Role::Summarizer => self.summarizer = models,
+        }
+    }
+
+    #[must_use]
+    pub fn is_on(&self, step: CallStep) -> bool {
+        match step {
+            CallStep::WeighRules => self.docs.rules,
+            CallStep::CheckComments | CallStep::DoubtComments => self.docs.comments,
+            _ => !self.off.contains(&step),
+        }
+    }
+
+    /// Does nothing for a step that is always on.
+    pub(crate) fn switch(&mut self, step: CallStep, is_on: bool) {
+        match (step, steps::switching(step)) {
+            (_, Switching::Never(_)) => {}
+            (CallStep::WeighRules, _) => self.docs.rules = is_on,
+            (CallStep::CheckComments, _) => self.docs.comments = is_on,
+            _ if is_on => {
+                self.off.remove(&step);
+            }
+            _ => {
+                self.off.insert(step);
+            }
+        }
+    }
+
+    /// Everything that is on and needs a model, under its name for people.
+    fn users(&self) -> impl Iterator<Item = (&str, &StepModels)> {
+        let steps = steps::all().filter(|step| self.is_on(*step));
+        let steps = steps.map(|step| (steps::name(step), self.models(step)));
+        let custom = self.prompts.custom.iter().filter(|prompt| prompt.is_on);
+        steps.chain(custom.map(|prompt| (prompt.name.as_str(), &prompt.models)))
+    }
+
+    /// Names what uses a model of this provider, or this one of its models.
+    pub(crate) fn users_of(&self, provider: GatewayKind, model: Option<&str>) -> Vec<String> {
+        let uses = |choice: &ModelChoice| {
+            choice.provider == provider && model.is_none_or(|model| choice.model == model)
+        };
+        let users = self.users().filter(|(_, own)| own.choices().any(uses));
+        users.map(|(name, _)| name.to_owned()).collect()
+    }
+
+    pub(crate) fn used_models(&self, provider: GatewayKind) -> impl Iterator<Item = &str> {
+        let choices = self.users().flat_map(|(_, models)| models.choices());
+        choices
+            .filter(move |choice| choice.provider == provider)
+            .map(ModelChoice::model)
+    }
+
+    /// Lists the usable models of a step in the order they should be tried.
+    pub(crate) fn gateways(
+        &self,
+        step: CallStep,
+        providers: &[Provider],
+    ) -> Result<Vec<GatewayConfig>, MissingModel> {
+        let models = self.models(step);
+        models
+            .gateways(providers)
+            .map_err(|reason| MissingModel::of(steps::name(step), models, reason))
+    }
+
+    /// Lists what cannot run, with one entry for everything that has the same cause.
+    pub(crate) fn missing(&self, providers: &[Provider]) -> Vec<MissingModel> {
+        let mut missing: Vec<MissingModel> = Vec::new();
+        for (name, models) in self.users() {
+            let Err(reason) = models.gateways(providers) else {
+                continue;
+            };
+            let mut known = missing.iter_mut();
+            match known.find(|known| known.first == models.first && known.reason == reason) {
+                Some(known) => known.users.push(name.to_owned()),
+                None => missing.push(MissingModel::of(name, models, reason)),
+            }
+        }
+        missing
+    }
+}
+
+impl MissingModel {
+    fn of(user: &str, models: &StepModels, reason: Unusable) -> Self {
+        Self {
+            users: vec![user.to_owned()],
+            first: models.first.clone(),
+            reason,
+        }
+    }
+}
+
+impl ModelChoice {
+    fn gateway(&self, providers: &[Provider]) -> Result<GatewayConfig, Unusable> {
+        let mut providers = providers.iter();
+        let provider = providers
+            .find(|provider| provider.kind == self.provider)
+            .ok_or(Unusable::NoProvider)?;
+        let connection = provider.connection.clone().ok_or(Unusable::UnreadableKey)?;
+        if !provider.is_on {
+            return Err(Unusable::ProviderOff);
+        }
+        let model = provider.model(&self.model).ok_or(Unusable::ModelOff)?;
+        let most = model
+            .max_output
+            .map(|most| u32::try_from(most).unwrap_or(u32::MAX));
+        Ok(GatewayConfig {
+            connection,
+            model: self.model.clone(),
+            price: model.price().cloned(),
+            max_output_tokens: most.filter(|most| *most > 0),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SettingsStore {
+    pool: PgPool,
+}
+
+impl SettingsStore {
+    #[must_use]
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    pub async fn load(&self) -> sqlx::Result<Settings> {
+        load(&self.pool).await
+    }
+
+    pub async fn save(&self, settings: &Settings) -> sqlx::Result<()> {
+        store(&self.pool, settings).await
+    }
+
+    /// Changes a part of the settings, without losing what is changed elsewhere at the same time.
+    /// The prompts have methods of their own.
+    pub(crate) async fn change(&self, change: impl FnOnce(&mut Settings)) -> sqlx::Result<()> {
+        let (mut transaction, mut settings) = self.lock().await?;
+        change(&mut settings);
+        store(&mut *transaction, &settings).await?;
+        transaction.commit().await
+    }
+
+    /// Keeps all others from changing the settings or the prompts until the transaction ends.
+    pub(crate) async fn lock(&self) -> sqlx::Result<(PgTransaction<'static>, Settings)> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE")
+            .execute(&mut *transaction)
+            .await?;
+        let settings = load(&mut *transaction).await?;
+        Ok((transaction, settings))
+    }
+
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+}
+
+/// Reads everything in one statement, so that a review never sees half of a change.
+async fn load(database: impl PgExecutor<'_>) -> sqlx::Result<Settings> {
+    type Rows = Json<Vec<Value>>;
+    let (stored, steps, custom): (Option<Json<Value>>, Rows, Rows) = sqlx::query_as(
+        "SELECT (SELECT data FROM settings),
+                    COALESCE((SELECT jsonb_agg(to_jsonb(p)) FROM step_prompts AS p), '[]'),
+                    COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id)
+                              FROM custom_prompts AS p), '[]')",
+    )
+    .fetch_one(database)
+    .await?;
+    let settings = stored.map(|Json(data)| serde_json::from_value(data));
+    let settings = settings.unwrap_or_else(|| Ok(Settings::default()));
+    let mut settings = settings.unwrap_or_else(|error| {
+        tracing::error!(%error, "stored settings are unreadable, using the defaults");
+        Settings::default()
+    });
+    settings.prompts = OwnPrompts::read(steps.0, custom.0);
+    Ok(settings)
+}
+
+pub(crate) async fn store(database: impl PgExecutor<'_>, settings: &Settings) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO settings (data) VALUES ($1)
+         ON CONFLICT (id) DO UPDATE SET data = excluded.data, updated_at = now()",
+    )
+    .bind(Json(settings))
+    .execute(database)
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use knightsaber_llm::Connection;
+    use serde_json::json;
+
+    use super::*;
+    use crate::providers::{KeySource, Model, ProviderLimits};
+
+    fn choice(provider: GatewayKind, model: &str) -> ModelChoice {
+        ModelChoice::new(provider, model).unwrap()
+    }
+
+    fn provider(kind: GatewayKind, model: &str) -> Provider {
+        Provider {
+            kind,
+            source: KeySource::Env,
+            connection: Some(Connection {
+                kind,
+                base_url: String::new(),
+                api_key: Some("key".into()),
+            }),
+            key_end: String::new(),
+            is_on: true,
+            limits: ProviderLimits {
+                day_usd: 1.0,
+                month_usd: 1.0,
+                waits: false,
+            },
+            accepted_at: None,
+            problem: None,
+            listed_at: None,
+            model_count: 1,
+            models: vec![Model::named(model)],
+        }
+    }
+
+    #[test]
+    fn a_step_uses_its_backup_and_says_why_its_first_choice_cannot_be_used() {
+        let first = choice(GatewayKind::Anthropic, "claude-x");
+        let backup = choice(GatewayKind::OpenRouter, "vendor/model");
+        let settings = Settings {
+            finder: StepModels::try_from((first, Some(backup))).unwrap(),
+            ..Settings::default()
+        };
+        let mut both = [
+            provider(GatewayKind::Anthropic, "claude-x"),
+            provider(GatewayKind::OpenRouter, "vendor/model"),
+        ];
+        let kinds = |providers: &[Provider]| -> Vec<GatewayKind> {
+            let gateways = settings.gateways(CallStep::Find, providers).unwrap();
+            let kinds = gateways.iter().map(|gateway| gateway.connection.kind);
+            kinds.collect()
+        };
+        assert_eq!(
+            kinds(&both),
+            [GatewayKind::Anthropic, GatewayKind::OpenRouter]
+        );
+        assert_eq!(kinds(&both[1..]), [GatewayKind::OpenRouter]);
+        let why = |providers: &[Provider]| {
+            let missing = settings.gateways(CallStep::Find, providers).unwrap_err();
+            missing.to_string()
+        };
+        assert_eq!(why(&[]), "Find cannot run: Claude has no API key");
+        both[0].models.clear();
+        assert_eq!(kinds(&both), [GatewayKind::OpenRouter]);
+        let alone = &mut both[..1];
+        assert_eq!(
+            why(alone),
+            "Find cannot run: claude-x is switched off at Claude"
+        );
+        alone[0].is_on = false;
+        assert_eq!(why(alone), "Find cannot run: Claude is switched off");
+        alone[0].connection = None;
+        let unreadable = "Find cannot run: the saved key for Claude cannot be read";
+        assert_eq!(why(alone), unreadable);
+    }
+
+    #[test]
+    fn claude_and_gemini_models_are_only_reached_at_their_own_company() {
+        use GatewayKind::{Anthropic, Gemini, MeshApi, OpenRouter};
+
+        for (model, owner) in [
+            ("anthropic/claude-sonnet-5-6", Anthropic),
+            (" Claude-Haiku-5-5 ", Anthropic),
+            ("google/gemini-x:free", Gemini),
+        ] {
+            for provider in GatewayKind::ALL {
+                let expected = if provider == owner {
+                    Ok(())
+                } else {
+                    Err(InvalidStep::WrongProvider(owner))
+                };
+                assert_eq!(ModelChoice::new(provider, model).map(drop), expected);
+            }
+        }
+        for provider in [OpenRouter, MeshApi] {
+            assert!(ModelChoice::new(provider, "openai/gpt-x").is_ok());
+        }
+        // The same holds for settings that were changed directly in the database.
+        assert!(serde_json::from_str::<ModelChoice>(r#"["open_router","x/claude"]"#).is_err());
+    }
+
+    #[test]
+    fn a_model_cannot_back_itself_up() {
+        let model = || choice(GatewayKind::OpenRouter, "vendor/model");
+        let same = StepModels::try_from((model(), Some(model())));
+        assert_eq!(same, Err(InvalidStep::SameBackup));
+        let other = choice(GatewayKind::OpenRouter, "vendor/other");
+        assert!(StepModels::try_from((model(), Some(other))).is_ok());
+    }
+
+    #[test]
+    fn the_defaults_are_allowed_and_survive_being_stored() {
+        let mut settings = Settings::default();
+        settings.switch(CallStep::Summarize, false);
+        let own = StepModels::try_from((choice(GatewayKind::Mistral, "glm"), None)).unwrap();
+        settings.models.insert(CallStep::JudgeRules, own);
+        for settings in [Settings::default(), settings] {
+            let stored = serde_json::to_string(&settings).unwrap();
+            let read: Settings = serde_json::from_str(&stored).unwrap();
+            assert_eq!(read, settings);
+        }
+    }
+
+    /// What every version from before the page with the prompts has saved.
+    fn stored_before() -> Value {
+        json!({
+            "mode": "live", "limits": [20.0, 2.0], "reading_usd": 1.5,
+            "docs": {"rules": false, "comments": true},
+            "finder": [["anthropic", "claude-x"], ["open_router", "vendor/a"]],
+            "verifier": [["open_router", "vendor/b"], null],
+            "summarizer": [["gemini", "gemini-x"], null],
+        })
+    }
+
+    #[test]
+    fn older_settings_are_read_without_loss_and_every_step_keeps_its_models() {
+        let read: Settings = serde_json::from_value(stored_before()).unwrap();
+        assert_eq!((read.mode, read.reading_usd), (Mode::Live, 1.5));
+        let models = |step| -> Vec<&str> {
+            let models = read.models(step).choices();
+            models.map(ModelChoice::model).collect()
+        };
+        for step in [
+            CallStep::Find,
+            CallStep::Sort,
+            CallStep::PlanProof,
+            CallStep::RepairProof,
+        ] {
+            assert_eq!(models(step), ["claude-x", "vendor/a"]);
+        }
+        for step in [
+            CallStep::Verify,
+            CallStep::ExtractRules,
+            CallStep::SearchRules,
+            CallStep::JudgeRules,
+            CallStep::DoubtBreaks,
+            CallStep::WeighRules,
+            CallStep::CheckComments,
+            CallStep::DoubtComments,
+            CallStep::DoubtProof,
+        ] {
+            assert_eq!(models(step), ["vendor/b"]);
+        }
+        assert_eq!(models(CallStep::Summarize), ["gemini-x"]);
+        // The two checks of the settings page are the switches of their prompts.
+        let off: Vec<_> = steps::all().filter(|step| !read.is_on(*step)).collect();
+        assert_eq!(off, [CallStep::WeighRules]);
+    }
+
+    #[test]
+    fn a_step_of_a_newer_version_costs_no_other_setting() {
+        let mut stored = stored_before();
+        stored["models"] = json!({
+            "sort": [["open_router", "vendor/c"], null],
+            "find": "something new",
+            "dream": [["open_router", "vendor/c"], null],
+        });
+        stored["off"] = json!(["dream", "summarize"]);
+        let read: Settings = serde_json::from_value(stored).unwrap();
+        assert_eq!(read.mode, Mode::Live);
+        assert_eq!(read.models.len(), 1);
+        assert_eq!(read.models(CallStep::Sort).first().model(), "vendor/c");
+        assert_eq!(read.models(CallStep::Find).first().model(), "claude-x");
+        assert_eq!(read.off, BTreeSet::from([CallStep::Summarize]));
+    }
+
+    #[test]
+    fn sharing_the_models_of_a_step_reaches_the_steps_with_its_role_and_no_others() {
+        let mut settings = Settings::default();
+        let models =
+            |name| StepModels::try_from((choice(GatewayKind::Mistral, name), None)).unwrap();
+        settings.models.insert(CallStep::Sort, models("sorter"));
+        settings
+            .models
+            .insert(CallStep::JudgeRules, models("judge"));
+        settings.share_models(CallStep::Find, models("shared"));
+        let used = |step| settings.models(step).first().model();
+        assert_eq!(used(CallStep::Sort), "shared");
+        assert_eq!(used(CallStep::PlanProof), "shared");
+        assert_eq!(used(CallStep::JudgeRules), "judge");
+        assert_eq!(used(CallStep::Verify), "openai/gpt-6-luna");
+    }
+
+    #[test]
+    fn what_is_missing_is_told_once_for_all_that_need_it_and_not_for_what_is_off() {
+        let mut settings = Settings::default();
+        let missing = |settings: &Settings| -> Vec<String> {
+            let missing = settings.missing(&[]);
+            missing.iter().map(MissingModel::to_string).collect()
+        };
+        let reason = "cannot run: OpenRouter has no API key";
+        let expected = [
+            format!("Find, Sort and 2 more {reason}"),
+            format!("Verify, Summarize and 8 more {reason}"),
+        ];
+        assert_eq!(missing(&settings), expected);
+        for step in [CallStep::Summarize, CallStep::CheckComments, CallStep::Find] {
+            settings.switch(step, false);
+        }
+        assert!(settings.is_on(CallStep::Find));
+        assert!(!settings.is_on(CallStep::DoubtComments));
+        assert_eq!(
+            missing(&settings)[1],
+            format!("Verify, Check changed rules and 5 more {reason}")
+        );
+        let users = settings.users_of(GatewayKind::OpenRouter, Some("openai/gpt-6.2-sol"));
+        assert_eq!(names(&users[..3]), "Find, Sort and Plan the proof");
+    }
+}

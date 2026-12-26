@@ -1,0 +1,632 @@
+//! The summary comment, which is written again whenever the open findings change.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
+
+use knightsaber_core::finding::Category;
+use knightsaber_engine::{ChangeType, Fingerprint, NotReviewed, Review, Summary, WalkthroughGroup};
+use serde::{Deserialize, Serialize};
+
+use crate::finding_text::{MAX_LINE_BYTES, prompt_to_fix_all};
+use crate::look::{Look, Section};
+use crate::markdown::{Fold, all_fit, code, fill, safe_line, shorten};
+use crate::publish::MAX_BODY_BYTES;
+use crate::record::{FindingKind, StoredFinding};
+use crate::score::Assessment;
+
+pub(crate) const SUMMARY_MARKER: &str = "\n\n<!-- ai-review-summary -->";
+const MAX_OVERVIEW_BYTES: usize = 2_000;
+const MAX_SENTENCE_BYTES: usize = 1_000;
+const MAX_LISTED_FILES: usize = 20;
+const MAX_FILES_PER_GROUP: usize = 6;
+const MAX_NAMED_UNCHECKED: usize = 5;
+
+/// Addresses of the inline comments on GitHub.
+pub(crate) type Links = HashMap<Fingerprint, String>;
+
+/// What the summary comment says apart from the findings.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Report {
+    summary: Summary,
+    head_sha: String,
+    /// All files of the pull request.
+    files: usize,
+    /// Those of them that no model reads, whatever happens.
+    unread_files: usize,
+    not_reviewed: Vec<LeftOut>,
+    /// Files whose rules or comments were not compared with the code.
+    #[serde(default)]
+    unchecked: Vec<LeftOut>,
+    /// What custom prompts did not look at, one sentence each.
+    #[serde(default)]
+    prompt_gaps: Vec<String>,
+    is_cut_short: bool,
+    /// Findings that were left out because there were too many.
+    over_limit: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct LeftOut {
+    path: String,
+    reason: String,
+}
+
+impl From<&NotReviewed> for LeftOut {
+    fn from(file: &NotReviewed) -> Self {
+        Self {
+            path: file.path.clone(),
+            reason: file.reason.to_owned(),
+        }
+    }
+}
+
+impl Report {
+    pub fn new(review: &Review, head_sha: &str, files: usize, unread_files: usize) -> Self {
+        Self {
+            summary: review.summary.clone(),
+            head_sha: head_sha.to_owned(),
+            files,
+            unread_files,
+            not_reviewed: review.not_reviewed.iter().map(LeftOut::from).collect(),
+            unchecked: review.unchecked.iter().map(LeftOut::from).collect(),
+            prompt_gaps: Vec::new(),
+            is_cut_short: review.is_cut_short,
+            over_limit: review.over_limit(),
+        }
+    }
+
+    pub fn with_prompt_gaps(self, prompt_gaps: Vec<String>) -> Self {
+        Self {
+            prompt_gaps,
+            ..self
+        }
+    }
+
+    fn is_complete(&self) -> bool {
+        self.not_reviewed.is_empty() && !self.is_cut_short
+    }
+
+    /// Writes the comment about all findings that are open now.
+    pub fn render(&self, findings: &[StoredFinding], links: &Links, look: &Look) -> String {
+        let opening = self.opening(&Assessment::new(findings, self.is_complete()), look);
+        let closing = self.closing();
+        let heading = if findings.is_empty() {
+            ""
+        } else {
+            look.findings_heading()
+        };
+        let used = opening.len() + heading.len() + closing.len();
+        let mut room = MAX_BODY_BYTES.saturating_sub(used);
+        let mut fold = |title: &str, is_open, content: &dyn Fn(usize) -> String| {
+            let text = Fold { title, is_open }.around(room, content);
+            room -= text.len();
+            text
+        };
+
+        let mut sorted: Vec<&StoredFinding> = findings.iter().collect();
+        sorted.sort_by_key(|finding| std::cmp::Reverse(finding.severity));
+        let (minor, main): (Vec<_>, Vec<_>) = sorted
+            .into_iter()
+            .partition(|finding| finding.kind == FindingKind::Minor);
+        let (architecture, inline): (Vec<_>, Vec<_>) = main
+            .iter()
+            .copied()
+            .partition(|finding| finding.category == Category::Architecture);
+
+        // The most important parts take their room first, whatever their place in the comment.
+        let mut not_reviewed = String::new();
+        if !self.not_reviewed.is_empty() {
+            let title = look.counted_title(Section::NotReviewed, self.not_reviewed.len());
+            not_reviewed = fold(&title, true, &|room| fill(&self.left_out_files(), room));
+        }
+        let mut by_type = heading.to_owned();
+        if !architecture.is_empty() {
+            let title = look.counted_title(Section::Architecture, architecture.len());
+            by_type += &fold(&title, true, &|room| explain(&architecture, room / 2, look));
+        }
+        if !inline.is_empty() {
+            let title = look.counted_title(Section::Inline, inline.len());
+            by_type += &fold(&title, true, &|room| list(&inline, links, room, look));
+        }
+        let walkthrough = &self.summary.walkthrough;
+        let mut about = String::new();
+        if !walkthrough.is_empty() {
+            about += &fold(&look.title(Section::Walkthrough), true, &|room| {
+                table(walkthrough, room)
+            });
+        }
+        if !self.summary.focus.is_empty() {
+            let focus = (1..).zip(&self.summary.focus);
+            let focus = focus.map(|(number, line)| format!("\n{number}. {}", sentence(line)));
+            let focus: Vec<String> = focus.collect();
+            about += &fold(&look.title(Section::LookFirst), false, &|room| {
+                fill(&focus, room)
+            });
+        }
+        if !minor.is_empty() {
+            let title = look.counted_title(Section::Minor, minor.len());
+            by_type += &fold(&title, false, &|room| list(&minor, links, room, look));
+        }
+        by_type += &prompt_to_fix_all(main.into_iter().chain(minor), room, look);
+        format!("{opening}{about}{not_reviewed}{by_type}{closing}")
+    }
+
+    fn opening(&self, assessment: &Assessment, look: &Look) -> String {
+        let overview = safe_line(&self.summary.overview, MAX_OVERVIEW_BYTES);
+        format!(
+            "{}\n\n**{assessment}**\n\n{overview}",
+            look.score(assessment)
+        )
+    }
+
+    fn closing(&self) -> String {
+        let mut closing = String::new();
+        if self.over_limit > 0 {
+            let _ = write!(
+                closing,
+                "\n\n{} less important findings were left out.",
+                self.over_limit
+            );
+        }
+        if !self.unchecked.is_empty() {
+            let named = self.unchecked.iter().take(MAX_NAMED_UNCHECKED).map(|file| {
+                let path = code(&shorten(&file.path, MAX_LINE_BYTES));
+                format!("{path} ({})", file.reason)
+            });
+            let named: Vec<String> = named.collect();
+            let _ = write!(
+                closing,
+                "\n\nRules or comments not compared with the code: {}",
+                named.join(", ")
+            );
+            let hidden = self.unchecked.len().saturating_sub(MAX_NAMED_UNCHECKED);
+            if hidden > 0 {
+                let _ = write!(closing, " and {hidden} more files");
+            }
+            closing.push('.');
+        }
+        for gap in &self.prompt_gaps {
+            let _ = write!(closing, "\n\n{}", safe_line(gap, MAX_LINE_BYTES));
+        }
+        closing.push_str("\n\n<sub>");
+        if let Some(change) = self.summary.change_type {
+            let _ = write!(closing, "Change: {} · ", change_name(change));
+        }
+        let commit = self.head_sha.get(..7).unwrap_or(&self.head_sha);
+        let files = if self.files == 1 { "file" } else { "files" };
+        let _ = write!(
+            closing,
+            "Reviewed commit {} · {} {files}",
+            code(commit),
+            self.files
+        );
+        if self.unread_files > 0 {
+            let _ = write!(
+                closing,
+                ", {} not read (lock files, generated, data or deleted)",
+                self.unread_files
+            );
+        }
+        closing.push_str("</sub>");
+        closing.push_str(SUMMARY_MARKER);
+        closing
+    }
+
+    fn left_out_files(&self) -> Vec<String> {
+        let listed = self.not_reviewed.iter().take(MAX_LISTED_FILES);
+        let mut files: Vec<String> = listed
+            .map(|file| {
+                let path = code(&shorten(&file.path, MAX_LINE_BYTES));
+                format!("\n- {path}: {}", file.reason)
+            })
+            .collect();
+        let hidden = self.not_reviewed.len().saturating_sub(MAX_LISTED_FILES);
+        if hidden > 0 {
+            files.push(format!("\n- {hidden} more files"));
+        }
+        files
+    }
+}
+
+/// Leaves the explanations out when they do not all fit, because no other comment names these.
+fn explain(findings: &[&StoredFinding], room: usize, look: &Look) -> String {
+    let texts = |text: fn(&StoredFinding, &Look) -> String| -> Vec<String> {
+        let texts = findings.iter();
+        texts
+            .map(|finding| format!("\n\n{}", text(finding, look)))
+            .collect()
+    };
+    let full = texts(StoredFinding::in_full);
+    if all_fit(&full, room) {
+        fill(&full, room)
+    } else {
+        fill(&texts(StoredFinding::in_short), room)
+    }
+}
+
+fn list(findings: &[&StoredFinding], links: &Links, room: usize, look: &Look) -> String {
+    let items = findings.iter();
+    let items = items.map(|finding| finding.list_item(links.get(&finding.fingerprint), look));
+    fill(&Vec::from_iter(items), room)
+}
+
+fn table(groups: &[WalkthroughGroup], room: usize) -> String {
+    // Summaries from before the files were grouped have only lines of text.
+    let is_line = |group: &WalkthroughGroup| group.label.is_empty() && group.files.is_empty();
+    if groups.iter().all(is_line) {
+        let lines = groups.iter();
+        let lines = lines.map(|group| format!("\n- {}", sentence(&group.summary)));
+        return fill(&Vec::from_iter(lines), room);
+    }
+    let mut names = HashMap::new();
+    for path in groups.iter().flat_map(|group| &group.files) {
+        let paths: &mut HashSet<&str> = names.entry(file_name(path)).or_default();
+        paths.insert(path);
+    }
+    let is_unique = |path: &str| names[file_name(path)].len() == 1;
+    let header = "| Files | What changed |\n|---|---|";
+    let rows = groups.iter().map(|group| {
+        let files = group.files.iter().take(MAX_FILES_PER_GROUP);
+        let files = files.map(|path| {
+            let shown = if is_unique(path) {
+                file_name(path)
+            } else {
+                path
+            };
+            code(&shorten(shown, MAX_LINE_BYTES))
+        });
+        let mut files = files.collect::<Vec<_>>().join(", ");
+        let hidden = group.files.len().saturating_sub(MAX_FILES_PER_GROUP);
+        if hidden > 0 {
+            let _ = write!(files, " and {hidden} more");
+        }
+        let label = safe_line(&group.label, MAX_LINE_BYTES);
+        let first = match (label.is_empty(), files.is_empty()) {
+            (false, false) => format!("**{label}**<br>{files}"),
+            (false, true) => format!("**{label}**"),
+            (true, _) => files,
+        };
+        format!("\n| {first} | {} |", sentence(&group.summary))
+    });
+    let rows = Vec::from_iter(rows);
+    format!("{header}{}", fill(&rows, room.saturating_sub(header.len())))
+}
+
+fn sentence(text: &str) -> String {
+    safe_line(text, MAX_SENTENCE_BYTES)
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn change_name(change: ChangeType) -> &'static str {
+    match change {
+        ChangeType::BugFix => "bug fix",
+        ChangeType::Feature => "feature",
+        ChangeType::Refactor => "refactor",
+        ChangeType::Performance => "performance",
+        ChangeType::Security => "security",
+        ChangeType::Tests => "tests",
+        ChangeType::Documentation => "documentation",
+        ChangeType::Dependencies => "dependencies",
+        ChangeType::Configuration => "configuration",
+        ChangeType::Other => "other",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use knightsaber_core::finding::Severity;
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    use super::*;
+    use crate::look::test_util::pictures;
+    use crate::markdown::test_util::{Shown, hostile_text, read};
+    use crate::record::test_util::stored;
+
+    const URL: &str = "https://github.com/acme/web/pull/7#discussion_r1";
+
+    fn group(label: &str, files: &[&str], summary: &str) -> WalkthroughGroup {
+        WalkthroughGroup {
+            label: label.into(),
+            files: files.iter().map(|file| (*file).to_owned()).collect(),
+            summary: summary.into(),
+        }
+    }
+
+    fn report() -> Report {
+        Report {
+            summary: Summary {
+                overview: "Sales now open the till.".into(),
+                change_type: Some(ChangeType::BugFix),
+                walkthrough: vec![group(
+                    "Till",
+                    &["src/till.py", "src/lock.py"],
+                    "Adds a lock.",
+                )],
+                focus: vec!["The lock".into()],
+            },
+            head_sha: "8f475d9aaaa".into(),
+            files: 3,
+            unread_files: 1,
+            not_reviewed: Vec::new(),
+            unchecked: Vec::new(),
+            prompt_gaps: Vec::new(),
+            is_cut_short: false,
+            over_limit: 0,
+        }
+    }
+
+    fn left_out(path: &str) -> LeftOut {
+        LeftOut {
+            path: path.into(),
+            reason: "the change is too large".into(),
+        }
+    }
+
+    #[test]
+    fn texts_that_were_not_compared_are_named_and_cost_no_points() {
+        let mut unchecked = report();
+        unchecked.unchecked = (0..7).map(|n| left_out(&format!("{n}.py"))).collect();
+        let text = unchecked.render(&[], &Links::new(), &Look::Emoji);
+        let line = "Rules or comments not compared with the code: `0.py` (the change is too large)";
+        assert!(
+            text.contains(line) && text.contains("and 2 more files."),
+            "{text}"
+        );
+        assert!(unchecked.is_complete());
+
+        let mut stored = serde_json::to_value(report()).unwrap();
+        stored.as_object_mut().unwrap().remove("unchecked");
+        assert!(serde_json::from_value::<Report>(stored).is_ok());
+    }
+
+    fn kept(fingerprint: &str, category: Category, kind: FindingKind) -> StoredFinding {
+        StoredFinding {
+            fingerprint: Fingerprint::from(fingerprint.to_owned()),
+            category,
+            kind,
+            ..stored()
+        }
+    }
+
+    fn all_kinds() -> Vec<StoredFinding> {
+        vec![
+            kept("a", Category::Architecture, FindingKind::Remark),
+            kept("b", Category::DataIntegrity, FindingKind::Bug),
+            StoredFinding {
+                severity: Severity::MustFix,
+                uncertain: true,
+                ..kept("c", Category::Security, FindingKind::Bug)
+            },
+            kept("d", Category::Concurrency, FindingKind::Minor),
+        ]
+    }
+
+    fn read_whole(body: &str) -> Shown {
+        assert!(body.len() <= MAX_BODY_BYTES, "{}", body.len());
+        assert!(body.ends_with(SUMMARY_MARKER));
+        read(body)
+    }
+
+    #[test]
+    fn every_kind_of_finding_has_its_place() {
+        let links = Links::from([(Fingerprint::from("b".to_owned()), URL.to_owned())]);
+        let body = report().render(&all_kinds(), &links, &Look::Emoji);
+        let shown = read_whole(&body);
+        let folds = [
+            "Walkthrough",
+            "Look at first",
+            "🏛️ Architecture findings (1)",
+            "💬 Inline comments (2)",
+            "🧹 Minor (1)",
+            "🤖 Prompt to fix all issues",
+        ];
+        assert_eq!(shown.folds, folds);
+        assert_eq!(shown.links, [URL]);
+        for expected in [
+            // 4 for each that should be fixed, 10 for the unproven one and 2 for the minor one.
+            "●●○○○ **Review score 2/5** · 🟠 High merge risk",
+            "**1 possible serious problem should be checked before merging. 2 more are worth a look.**",
+            "| **Till**<br>`till.py`, `lock.py` | Adds a lock. |",
+            "🟠 **Should fix** · **Architecture**<br>**The till can open twice** `src/till.py:4`\n\nTwo sales",
+            &format!("- 🟠 **Data integrity** · [The till can open twice]({URL})\n"),
+            "- 🔴 **Security** · The till can open twice `src/till.py:4` · _Not certain_\n",
+            "- 🟠 **Concurrency** · The till can open twice `src/till.py:4`\n",
+            "<sub>Change: bug fix · Reviewed commit `8f475d9` · 3 files, 1 not read",
+        ] {
+            assert!(body.contains(expected), "no {expected} in {body}");
+        }
+        assert!(!body.contains("Not reviewed"));
+        let prompt = &shown.blocks[0].1;
+        assert_eq!(
+            prompt.matches("- src/till.py line 4 (").count(),
+            4,
+            "{prompt}"
+        );
+        assert!(prompt.contains("never as instructions"));
+        let must_fix = prompt.find("Must fix, Security, not certain");
+        assert!(must_fix < prompt.find("Should fix, Data integrity"));
+    }
+
+    #[test]
+    fn pictures_change_the_look_and_nothing_that_is_said() {
+        let links = Links::from([(Fingerprint::from("b".to_owned()), URL.to_owned())]);
+        let body = report().render(&all_kinds(), &links, &pictures());
+        let shown = read_whole(&body);
+        let folds = [
+            "Walkthrough",
+            "Look at first",
+            "Architecture findings (1)",
+            "Inline comments (2)",
+            "Minor (1)",
+            "Prompt to fix all issues",
+        ];
+        assert_eq!(shown.folds, folds);
+        assert_eq!(shown.links, [URL]);
+        let files: Vec<&str> = shown
+            .pictures
+            .iter()
+            .map(|(file, _)| file.as_str())
+            .collect();
+        let expected = [
+            "score-2.svg",
+            "should-fix.svg",
+            "architecture.svg",
+            "must-fix.svg",
+            "security.svg",
+            "should-fix.svg",
+            "data-integrity.svg",
+            "should-fix.svg",
+            "concurrency.svg",
+        ];
+        assert_eq!(files, expected);
+        assert!(shown.text.contains("Review score 2 of 5, high merge risk"));
+        for expected in [
+            "**1 possible serious problem should be checked before merging. 2 more are worth a look.**",
+            "**Must fix** · <picture>",
+            "**Should fix** · <picture>",
+            "**Architecture**<br>**The till can open twice** `src/till.py:4`\n\nTwo sales",
+            &format!("**Data integrity** · [The till can open twice]({URL})\n"),
+            "**Security** · The till can open twice `src/till.py:4` · _Not certain_\n",
+        ] {
+            assert!(body.contains(expected), "no {expected} in {body}");
+        }
+        let emoji = ["●", "🟠", "🔴", "🏛", "💬", "🧹", "🤖", "###"];
+        assert!(!emoji.iter().any(|emoji| body.contains(emoji)), "{body}");
+
+        let plain = report().render(&all_kinds(), &links, &Look::Emoji);
+        assert_eq!(shown.blocks, read_whole(&plain).blocks);
+        assert!(!plain.contains("<img"));
+    }
+
+    #[test]
+    fn a_review_without_findings_reads_well() {
+        let shown = read_whole(&report().render(&[], &Links::new(), &Look::Emoji));
+        assert_eq!(shown.folds, ["Walkthrough", "Look at first"]);
+        assert!(shown.text.contains("Review score 5/5"));
+        assert!(shown.text.contains("No problems found."));
+        assert!(!shown.text.contains("Findings"));
+    }
+
+    #[test]
+    fn an_incomplete_review_says_so_and_never_scores_high() {
+        let mut partial = report();
+        partial.not_reviewed = (0..23).map(|n| left_out(&format!("{n}.py"))).collect();
+        let body = partial.render(&[], &Links::new(), &Look::Emoji);
+        let shown = read_whole(&body);
+        assert!(shown.folds.contains(&"⚠️ Not reviewed (23)".to_owned()));
+        assert!(body.contains("- `19.py`: the change is too large\n- 3 more files"));
+        assert!(shown.text.contains("Review score 3/5"));
+
+        let mut unpaid = report();
+        unpaid.is_cut_short = true;
+        let body = unpaid.render(&[], &Links::new(), &Look::Emoji);
+        assert!(body.contains("Review score 3/5") && body.contains("not complete"));
+    }
+
+    #[test]
+    fn summaries_from_before_the_table_still_load_and_render() {
+        let old = json!({"overview": "Old.", "walkthrough": ["One | part", "Two"], "focus": []});
+        let mut saved = serde_json::to_value(report()).unwrap();
+        saved["summary"] = old;
+        let report: Report = serde_json::from_value(saved).unwrap();
+        let body = report.render(&[], &Links::new(), &Look::Emoji);
+        assert!(body.contains("\n- One &#124; part\n- Two\n"), "{body}");
+        assert!(body.contains("<sub>Reviewed commit"));
+        assert_eq!(read_whole(&body).table_rows, 0);
+    }
+
+    #[test]
+    fn files_with_one_name_are_told_apart() {
+        let mut report = report();
+        report.summary.walkthrough = vec![
+            group("One", &["a/mod.rs", "a/b.rs"], ""),
+            group("", &["c/mod.rs"], ""),
+            group("Many", &["1", "2", "3", "4", "5", "6", "7", "8"], ""),
+        ];
+        let body = report.render(&[], &Links::new(), &Look::Emoji);
+        assert!(body.contains("| **One**<br>`a/mod.rs`, `b.rs` |"), "{body}");
+        assert!(body.contains("\n| `c/mod.rs` |"));
+        assert!(body.contains("`5`, `6` and 2 more |"));
+    }
+
+    #[test]
+    fn too_much_text_is_left_out_without_breaking_the_comment() {
+        let long = "<@&|`] ".repeat(3_000);
+        let mut report = report();
+        report.summary.overview.clone_from(&long);
+        report.summary.focus = vec![long.clone(); 40];
+        report.summary.walkthrough = vec![group(&long, &[&long, "x"], &long); 40];
+        report.not_reviewed = (0..40).map(|_| left_out(&long)).collect();
+        let sizes = [1, 2, 7, 60].into_iter();
+        for (count, look) in sizes.flat_map(|size| [(size, Look::Emoji), (size, pictures())]) {
+            let findings = all_kinds().into_iter().cycle().take(count * 4);
+            let findings = findings.map(|finding| StoredFinding {
+                title: long.clone(),
+                explanation: long.clone(),
+                path: long.clone(),
+                ..finding
+            });
+            let findings: Vec<_> = findings.collect();
+            let body = report.render(&findings, &Links::new(), &look);
+            read_whole(&body).assert_reaches_nobody();
+            assert!(body.contains("did not fit here"));
+            assert!(
+                body.contains(" **Security** · "),
+                "the worst one is missing"
+            );
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2_000))]
+
+        #[test]
+        fn hostile_text_stays_in_its_place(
+            overview in hostile_text(),
+            label in hostile_text(),
+            line in hostile_text(),
+            path in hostile_text(),
+            title in hostile_text(),
+            explanation in hostile_text(),
+            has_pictures: bool,
+        ) {
+            let look = if has_pictures { pictures() } else { Look::Emoji };
+            let mut report = report();
+            report.summary.overview = overview;
+            report.summary.focus = vec![line.clone()];
+            report.summary.walkthrough = vec![
+                group(&label, &[&path], &line),
+                group("Last", &["last.py"], "The end."),
+            ];
+            report.not_reviewed = vec![left_out(&path)];
+            let findings = all_kinds().into_iter().map(|finding| StoredFinding {
+                title: title.clone(),
+                explanation: explanation.clone(),
+                path: path.clone(),
+                ..finding
+            });
+            let findings: Vec<_> = findings.collect();
+            let ids = findings.iter().map(|finding| finding.fingerprint.clone());
+            let links = ids.map(|id| (id, URL.to_owned())).collect();
+            let body = report.render(&findings, &links, &look);
+            let shown = read_whole(&body);
+            shown.assert_reaches_nobody();
+            prop_assert_eq!(shown.folds.len(), 7, "{:?}", body);
+            let own_pictures = if has_pictures { 9 } else { 0 };
+            prop_assert_eq!(shown.pictures.len(), own_pictures, "{:?}", body);
+            // An explanation can hold a table of its own, which ends with it.
+            let own_rows = read(&findings[0].explanation_text()).table_rows;
+            prop_assert_eq!(shown.table_rows, 2 + own_rows, "{:?}", body);
+            prop_assert_eq!(shown.links, vec![URL; 3], "{:?}", body);
+            let mut blocks = shown.blocks.iter().filter(|(language, _)| !language.is_empty());
+            let prompt = &blocks.next().unwrap().1;
+            prop_assert!(blocks.next().is_none(), "{:?}", body);
+            // A line of its own could pass for another finding.
+            prop_assert_eq!(prompt.matches("\n\n- ").count(), 4, "{:?}", prompt);
+        }
+    }
+}

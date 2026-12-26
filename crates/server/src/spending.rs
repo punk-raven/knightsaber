@@ -1,0 +1,448 @@
+//! Keeps all model calls within the spending limits.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use knightsaber_llm::{
+    Budget, CallStep, Cost, GatewayKind, LimitPeriod, LlmError, Pending, PlannedCall, ReservationId,
+};
+use sqlx::{PgConnection, PgPool};
+use tokio::sync::Notify;
+
+use crate::calls::Work;
+use crate::settings::Limits;
+
+/// Taken by every reservation, so that two never both take the last dollar.
+pub(crate) const LOCK: i64 = 0x7370_656e_6469_6e67;
+/// Notices calls that another server has settled.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+/// What the finder leaves of the limit of one review, so that its findings can still be checked.
+const SHARE_FOR_FINDING: f64 = 0.8;
+/// Custom prompts begin no more work after this, because the search for bugs comes first.
+const SHARE_FOR_CUSTOM: f64 = 0.5;
+
+#[derive(Debug, Clone)]
+pub(crate) struct Spending {
+    pool: PgPool,
+    settled: Arc<Notify>,
+}
+
+/// What one model has cost since midnight UTC.
+#[derive(Debug, sqlx::FromRow)]
+pub(crate) struct ModelSpending {
+    pub gateway: String,
+    pub model: String,
+    pub usd: f64,
+    pub estimated_usd: f64,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct Spent {
+    today: f64,
+    today_held: f64,
+    own: f64,
+    own_held: f64,
+}
+
+/// What one provider has cost since the day and the month began, in UTC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, sqlx::FromRow)]
+pub(crate) struct ProviderSpending {
+    pub today: f64,
+    pub month: f64,
+}
+
+/// The limits of the provider that is asked, and what it has cost.
+#[derive(Debug, sqlx::FromRow)]
+struct ProviderSpent {
+    day_usd: f64,
+    month_usd: f64,
+    waits_at_limit: bool,
+    #[sqlx(flatten)]
+    spent: ProviderSpending,
+    held: f64,
+}
+
+/// The limits for one review or reading, or for one step of it.
+#[derive(Debug)]
+struct Allowance {
+    spending: Spending,
+    work: Work,
+    daily_usd: f64,
+    /// What it may spend in all steps together.
+    own_usd: f64,
+    /// What it may have spent by the end of this step.
+    step_usd: f64,
+}
+
+enum Room {
+    Reserved(ReservationId),
+    /// Enough may be left once the running calls have turned out cheaper than they could be.
+    Later,
+}
+
+impl Spending {
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool,
+            settled: Arc::default(),
+        }
+    }
+
+    pub fn budget(&self, review_id: i64, limits: Limits, step: CallStep) -> Arc<dyn Budget> {
+        let share = match step {
+            CallStep::Find | CallStep::Sort => SHARE_FOR_FINDING,
+            CallStep::Custom => SHARE_FOR_CUSTOM,
+            _ => 1.0,
+        };
+        Arc::new(Allowance {
+            spending: self.clone(),
+            work: Work::Review(review_id),
+            daily_usd: limits.daily_usd,
+            own_usd: limits.review_usd,
+            step_usd: limits.review_usd * share,
+        })
+    }
+
+    pub fn reading_budget(&self, id: i64, limit_usd: f64, limits: Limits) -> Arc<dyn Budget> {
+        Arc::new(Allowance {
+            spending: self.clone(),
+            work: Work::Reading(id),
+            daily_usd: limits.daily_usd,
+            own_usd: limit_usd,
+            step_usd: limit_usd,
+        })
+    }
+
+    /// Lists what was spent today, highest first.
+    pub async fn today(&self) -> sqlx::Result<Vec<ModelSpending>> {
+        sqlx::query_as(
+            "SELECT gateway, model, usd, estimated_usd FROM spending
+             WHERE day = utc_today() ORDER BY usd DESC, gateway, model",
+        )
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Adds up what each provider has cost.
+    pub async fn by_provider(&self) -> sqlx::Result<BTreeMap<GatewayKind, ProviderSpending>> {
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            gateway: String,
+            #[sqlx(flatten)]
+            spent: ProviderSpending,
+        }
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT gateway, COALESCE(sum(usd) FILTER (WHERE day = utc_today()), 0) AS today,
+                    sum(usd) AS month
+             FROM spending WHERE day >= date_trunc('month', utc_today())::date GROUP BY gateway",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let known = |row: Row| Some((GatewayKind::from_id(&row.gateway)?, row.spent));
+        Ok(rows.into_iter().filter_map(known).collect())
+    }
+
+    /// Counts calls whose worker died at their full price. No call runs as long as this.
+    pub async fn expire_reservations(&self) -> sqlx::Result<u64> {
+        let expired: i64 = sqlx::query_scalar(
+            "WITH expired AS (
+                 DELETE FROM reservations WHERE made_at < now() - interval '10 minutes'
+                 RETURNING review_id, reading_id, gateway, model, usd
+             ), totals AS (
+                 INSERT INTO spending AS s (day, gateway, model, usd, estimated_usd)
+                 SELECT utc_today(), gateway, model, sum(usd), sum(usd)
+                 FROM expired GROUP BY gateway, model
+                 ON CONFLICT (day, gateway, model) DO UPDATE
+                 SET usd = s.usd + excluded.usd,
+                     estimated_usd = s.estimated_usd + excluded.estimated_usd
+             ), reviewed AS (
+                 UPDATE reviews SET spent_usd = spent_usd + own.usd
+                 FROM (SELECT review_id, sum(usd) AS usd FROM expired GROUP BY review_id) AS own
+                 WHERE reviews.id = own.review_id
+             ), read AS (
+                 UPDATE rule_readings SET spent_usd = spent_usd + own.usd
+                 FROM (SELECT reading_id, sum(usd) AS usd FROM expired GROUP BY reading_id) AS own
+                 WHERE rule_readings.id = own.reading_id
+             )
+             SELECT count(*) FROM expired",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if expired > 0 {
+            self.settled.notify_waiters();
+        }
+        Ok(expired.unsigned_abs())
+    }
+}
+
+impl ProviderSpent {
+    /// Returns false when there may be room once the running calls have ended.
+    fn has_room(&self, call: PlannedCall<'_>) -> Result<bool, LlmError> {
+        // The month first, because waiting for the next day would not help then.
+        let limits = [
+            (LimitPeriod::Month, self.month_usd, self.spent.month),
+            (LimitPeriod::Day, self.day_usd, self.spent.today),
+        ];
+        for (period, limit_usd, spent) in limits {
+            if spent + call.most_usd > limit_usd {
+                return Err(LlmError::ProviderLimit {
+                    gateway: call.gateway,
+                    limit_usd,
+                    period,
+                    may_use_backup: !self.waits_at_limit,
+                });
+            }
+        }
+        let has_room = |(_, limit_usd, spent)| spent + self.held + call.most_usd <= limit_usd;
+        Ok(limits.into_iter().all(has_room))
+    }
+}
+
+/// Asks whether the provider of a call may still cost that much. Returns false when there may be
+/// room once the running calls have ended. The caller holds the [`LOCK`].
+pub(crate) async fn provider_has_room(
+    connection: &mut PgConnection,
+    call: PlannedCall<'_>,
+) -> Result<bool, LlmError> {
+    // Read at every call, so that a change counts at once.
+    let provider: Option<ProviderSpent> = sqlx::query_as(
+        "SELECT day_usd, month_usd, waits_at_limit,
+             COALESCE((SELECT sum(usd) FROM spending
+                       WHERE gateway = $1 AND day = utc_today()), 0) AS today,
+             COALESCE((SELECT sum(usd) FROM spending
+                       WHERE gateway = $1 AND day >= date_trunc('month', utc_today())::date),
+                      0) AS month,
+             COALESCE((SELECT sum(usd) FROM reservations WHERE gateway = $1), 0) AS held
+         FROM providers WHERE id = $1",
+    )
+    .bind(call.gateway.id())
+    .fetch_optional(connection)
+    .await
+    .map_err(accounting)?;
+    provider.map_or(Ok(true), |provider| provider.has_room(call))
+}
+
+impl Allowance {
+    async fn try_to_reserve(&self, call: PlannedCall<'_>) -> Result<Room, LlmError> {
+        let mut transaction = self.spending.pool.begin().await.map_err(accounting)?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(LOCK)
+            .execute(&mut *transaction)
+            .await
+            .map_err(accounting)?;
+        let (review_id, reading_id) = self.work.ids();
+        let spent: Spent = sqlx::query_as(
+            "SELECT
+                 COALESCE((SELECT sum(usd) FROM spending WHERE day = utc_today()), 0) AS today,
+                 COALESCE((SELECT sum(usd) FROM reservations), 0) AS today_held,
+                 COALESCE((SELECT spent_usd FROM reviews WHERE id = $1),
+                          (SELECT spent_usd FROM rule_readings WHERE id = $2), 0) AS own,
+                 COALESCE((SELECT sum(usd) FROM reservations
+                           WHERE review_id = $1 OR reading_id = $2), 0) AS own_held",
+        )
+        .bind(review_id)
+        .bind(reading_id)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(accounting)?;
+        let daily_usd = self.daily_usd;
+        if spent.today + call.most_usd > daily_usd {
+            return Err(LlmError::DailyLimit {
+                limit_usd: daily_usd,
+            });
+        }
+        if spent.own + call.most_usd > self.step_usd {
+            return Err(LlmError::ReviewLimit {
+                limit_usd: self.own_usd,
+            });
+        }
+        if spent.today + spent.today_held + call.most_usd > daily_usd
+            || spent.own + spent.own_held + call.most_usd > self.step_usd
+        {
+            return Ok(Room::Later);
+        }
+        if !provider_has_room(&mut transaction, call).await? {
+            return Ok(Room::Later);
+        }
+        let id = sqlx::query_scalar(
+            "INSERT INTO reservations (review_id, reading_id, gateway, model, usd)
+             VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        )
+        .bind(review_id)
+        .bind(reading_id)
+        .bind(call.gateway.id())
+        .bind(call.model)
+        .bind(call.most_usd)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(accounting)?;
+        transaction.commit().await.map_err(accounting)?;
+        Ok(Room::Reserved(ReservationId(id)))
+    }
+
+    async fn record(&self, reservation: ReservationId, cost: Cost) -> sqlx::Result<()> {
+        sqlx::query(
+            "WITH settled AS (
+                 DELETE FROM reservations WHERE id = $1
+                 RETURNING review_id, reading_id, gateway, model
+             ), total AS (
+                 INSERT INTO spending AS s (day, gateway, model, usd, estimated_usd)
+                 SELECT utc_today(), gateway, model, $2, CASE WHEN $3 THEN $2 ELSE 0 END
+                 FROM settled
+                 ON CONFLICT (day, gateway, model) DO UPDATE
+                 SET usd = s.usd + excluded.usd,
+                     estimated_usd = s.estimated_usd + excluded.estimated_usd
+             ), read AS (
+                 UPDATE rule_readings SET spent_usd = spent_usd + $2 FROM settled
+                 WHERE rule_readings.id = settled.reading_id
+             )
+             UPDATE reviews SET spent_usd = spent_usd + $2 FROM settled
+             WHERE reviews.id = settled.review_id",
+        )
+        .bind(reservation.0)
+        .bind(cost.usd)
+        .bind(cost.is_estimate)
+        .execute(&self.spending.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+impl Budget for Allowance {
+    fn reserve<'a>(
+        &'a self,
+        call: PlannedCall<'a>,
+    ) -> Pending<'a, Result<ReservationId, LlmError>> {
+        Box::pin(async move {
+            loop {
+                // Before the look at the table, so that nothing settled in between is missed.
+                let settled = self.spending.settled.notified();
+                match self.try_to_reserve(call).await? {
+                    Room::Reserved(id) => return Ok(id),
+                    Room::Later => {
+                        let _ = tokio::time::timeout(LOOK_AGAIN, settled).await;
+                    }
+                }
+            }
+        })
+    }
+
+    /// Without a record, the call counts at its full price once its reservation expires.
+    fn settle(&self, reservation: ReservationId, cost: Cost) -> Pending<'_, ()> {
+        Box::pin(async move {
+            if let Err(error) = self.record(reservation, cost).await {
+                tracing::error!(%error, "could not record what a model call cost");
+            }
+            self.spending.settled.notify_waiters();
+        })
+    }
+}
+
+fn accounting(error: sqlx::Error) -> LlmError {
+    LlmError::Accounting(error.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::future::join_all;
+
+    use super::*;
+
+    const CALL: PlannedCall<'_> = PlannedCall {
+        gateway: GatewayKind::Groq,
+        model: "coder",
+        most_usd: 1.0,
+    };
+
+    async fn provider(pool: &PgPool, day_usd: f64, month_usd: f64, waits: bool) {
+        sqlx::query(
+            "INSERT INTO providers (id, day_usd, month_usd, waits_at_limit)
+             VALUES ('groq', $1, $2, $3)",
+        )
+        .bind(day_usd)
+        .bind(month_usd)
+        .bind(waits)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATIONS")]
+    async fn parallel_calls_never_pass_the_limit_of_their_provider(pool: PgPool) {
+        provider(&pool, 5.0, 50.0, false).await;
+        let limits = Limits::new(100.0, 100.0).unwrap();
+        // Two servers, so that only the database can keep them within the limit.
+        let servers = [Spending::new(pool.clone()), Spending::new(pool.clone())];
+        let calls = (0..20).map(|number| {
+            let budget = servers[number % 2].reading_budget(1, 100.0, limits);
+            async move {
+                let id = budget.reserve(CALL).await?;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                let is_estimate = false;
+                let usd = CALL.most_usd;
+                budget.settle(id, Cost { usd, is_estimate }).await;
+                Ok::<_, LlmError>(())
+            }
+        });
+        let answers = join_all(calls).await;
+        assert_eq!(answers.iter().filter(|answer| answer.is_ok()).count(), 5);
+        for refused in answers.into_iter().filter_map(Result::err) {
+            assert!(
+                matches!(
+                    refused,
+                    LlmError::ProviderLimit {
+                        gateway: GatewayKind::Groq,
+                        period: LimitPeriod::Day,
+                        may_use_backup: true,
+                        ..
+                    }
+                ),
+                "{refused}"
+            );
+        }
+        let spent = servers[0].by_provider().await.unwrap()[&GatewayKind::Groq];
+        assert!((spent.today - 5.0).abs() < 1e-9, "{spent:?}");
+        // Another provider is not held back.
+        let other = PlannedCall {
+            gateway: GatewayKind::Mistral,
+            ..CALL
+        };
+        let budget = servers[0].reading_budget(1, 100.0, limits);
+        assert!(budget.reserve(other).await.is_ok());
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATIONS")]
+    async fn a_month_counts_its_earlier_days_and_not_the_month_before(pool: PgPool) {
+        provider(&pool, 5.0, 10.0, true).await;
+        sqlx::query(
+            "INSERT INTO spending VALUES
+                 (date_trunc('month', utc_today())::date - 1, 'groq', 'coder', 40, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let limits = Limits::new(100.0, 100.0).unwrap();
+        let budget = Spending::new(pool.clone()).reading_budget(1, 100.0, limits);
+        assert!(budget.reserve(CALL).await.is_ok());
+        sqlx::query(
+            "INSERT INTO spending VALUES
+                 (date_trunc('month', utc_today())::date, 'groq', 'other', 9.5, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let refused = budget.reserve(CALL).await.unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                LlmError::ProviderLimit {
+                    period: LimitPeriod::Month,
+                    may_use_backup: false,
+                    ..
+                }
+            ),
+            "{refused}"
+        );
+    }
+}

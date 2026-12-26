@@ -1,0 +1,18 @@
+name: pr-agent-dev
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: reviewer
+      POSTGRES_PASSWORD: local-only
+      POSTGRES_DB: reviewer
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U reviewer"]
+      interval: 2s
+      retries: 20
+volumes:
+  postgres:

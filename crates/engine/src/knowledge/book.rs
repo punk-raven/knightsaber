@@ -1,0 +1,146 @@
+//! The confirmed rules that a review looks out for.
+
+use knightsaber_core::finding::RuleId;
+
+use super::scope::{Matcher, Scope};
+
+/// Rules that go with one request. Beyond this, the least consequential ones are left out.
+const MAX_CHARS: usize = 6_000;
+
+/// A rule that the owner of the repository confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmedRule {
+    pub id: RuleId,
+    pub text: String,
+    /// The file and line it comes from.
+    pub source: String,
+    pub scope: Scope,
+    /// Files that may break it.
+    pub allowed: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct Entry {
+    rule: ConfirmedRule,
+    matcher: Matcher,
+}
+
+/// Knows which rules apply to a file.
+#[derive(Debug, Clone, Default)]
+pub struct RuleBook(Vec<Entry>);
+
+impl RuleBook {
+    /// Takes the most consequential rules first. A rule whose files cannot be told is left out.
+    #[must_use]
+    pub fn new(rules: Vec<ConfirmedRule>) -> Self {
+        let entries = rules.into_iter().filter_map(|rule| {
+            let matcher = rule.scope.matcher().ok()?;
+            Some(Entry { rule, matcher })
+        });
+        Self(entries.collect())
+    }
+
+    #[must_use]
+    pub fn get(&self, id: RuleId) -> Option<&ConfirmedRule> {
+        let mut rules = self.0.iter().map(|entry| &entry.rule);
+        rules.find(|rule| rule.id == id)
+    }
+
+    /// The rules that apply to at least one of the files.
+    pub(crate) fn for_files<'a>(
+        &self,
+        paths: impl Iterator<Item = &'a str> + Clone,
+    ) -> RulesInUse<'_> {
+        let mut left = MAX_CHARS;
+        let applies = |entry: &&Entry| paths.clone().any(|path| entry.covers(path));
+        let fits = |entry: &&Entry| {
+            let fits = entry.rule.text.len() <= left;
+            left = left.saturating_sub(entry.rule.text.len());
+            fits
+        };
+        RulesInUse(self.0.iter().filter(applies).take_while(fits).collect())
+    }
+}
+
+impl Entry {
+    fn covers(&self, path: &str) -> bool {
+        self.matcher.matches(path) && !self.rule.allowed.iter().any(|allowed| allowed == path)
+    }
+}
+
+/// How a rule that a model named relates to the file of its finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Claimed {
+    Holds,
+    /// It is one of the rules, but not for this file.
+    ElsewhereOnly,
+    Unknown,
+}
+
+/// The rules that one request was given.
+#[derive(Debug, Default)]
+pub(crate) struct RulesInUse<'a>(Vec<&'a Entry>);
+
+impl RulesInUse<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn check(&self, id: RuleId, path: &str) -> Claimed {
+        match self.0.iter().find(|entry| entry.rule.id == id) {
+            Some(entry) if entry.covers(path) => Claimed::Holds,
+            Some(_) => Claimed::ElsewhereOnly,
+            None => Claimed::Unknown,
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &ConfirmedRule> {
+        self.0.iter().map(|entry| &entry.rule)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(id: i64, glob: &str, text: &str) -> ConfirmedRule {
+        ConfirmedRule {
+            id: RuleId(id),
+            text: text.into(),
+            source: "AGENTS.md:1".into(),
+            scope: Scope {
+                globs: vec![glob.into()],
+                ..Scope::default()
+            },
+            allowed: vec!["api/old.py".into()],
+        }
+    }
+
+    fn ids(book: &RuleBook, paths: &[&str]) -> Vec<i64> {
+        let rules = book.for_files(paths.iter().copied());
+        rules.iter().map(|rule| rule.id.0).collect()
+    }
+
+    #[test]
+    fn a_rule_goes_only_with_files_it_applies_to() {
+        let book = RuleBook::new(vec![
+            rule(1, "api/**", "a"),
+            rule(2, "web/**", "b"),
+            rule(3, "a[", "c"),
+        ]);
+        assert_eq!(ids(&book, &["api/a.py"]), [1]);
+        assert_eq!(ids(&book, &["api/a.py", "web/a.ts"]), [1, 2]);
+        assert_eq!(ids(&book, &["api/old.py"]), [0_i64; 0]);
+        let shown = book.for_files(["api/a.py", "api/old.py"].into_iter());
+        assert_eq!(shown.check(RuleId(1), "api/a.py"), Claimed::Holds);
+        assert_eq!(shown.check(RuleId(1), "api/old.py"), Claimed::ElsewhereOnly);
+        assert_eq!(shown.check(RuleId(2), "web/a.ts"), Claimed::Unknown);
+    }
+
+    #[test]
+    fn the_first_rules_win_when_there_are_too_many() {
+        let long = "x".repeat(MAX_CHARS / 2 + 1);
+        let book = RuleBook::new((1..4).map(|id| rule(id, "**", &long)).collect());
+        assert_eq!(ids(&book, &["a.py"]), [1]);
+    }
+}

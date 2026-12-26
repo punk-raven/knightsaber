@@ -1,0 +1,560 @@
+use std::collections::HashMap;
+use std::fmt;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use reqwest::header::HeaderMap;
+use reqwest::header::{ACCEPT, USER_AGENT};
+use reqwest::{Method, Request, RequestBuilder, Response, StatusCode};
+use secrecy::{ExposeSecret, SecretString};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use thiserror::Error;
+use tokio::sync::Mutex;
+
+use crate::workflow::WorkflowClient;
+
+pub(crate) const JSON: &str = "application/vnd.github+json";
+pub(crate) const API_VERSION: &str = "2026-03-10";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
+/// GitHub resets its limits every hour, so a longer wait can only be a mistake.
+const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(65 * 60);
+const MAX_TRIES: u32 = 3;
+const RETRY_DELAY: Duration = Duration::from_secs(1);
+/// A longer wait is left to the caller, so that it does not hold up other work.
+const MAX_WAIT_IN_PLACE: Duration = Duration::from_secs(60);
+/// GitHub installation tokens last an hour; renewing early keeps one valid for a whole review.
+const TOKEN_LIFETIME: Duration = Duration::from_secs(40 * 60);
+pub(crate) const PAGE_SIZE: usize = 100;
+const MAX_PAGES: usize = 30;
+/// Background work leaves one part in this many of the hourly quota to the reviews.
+const QUOTA_SHARE_FOR_REVIEWS: u64 = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct InstallationId(pub i64);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RepoName {
+    owner: String,
+    name: String,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("expected a repository name like owner/name")]
+pub struct InvalidRepoName;
+
+impl FromStr for RepoName {
+    type Err = InvalidRepoName;
+
+    fn from_str(full_name: &str) -> Result<Self, Self::Err> {
+        match full_name.split_once('/') {
+            Some((owner, name)) if is_name(owner) && is_name(name) => Ok(Self {
+                owner: owner.into(),
+                name: name.into(),
+            }),
+            _ => Err(InvalidRepoName),
+        }
+    }
+}
+
+/// Whether GitHub gives such names to accounts and repositories, so that one can stand in a URL.
+/// The names of bots like `dependabot[bot]` are not among them.
+pub(crate) fn is_name(text: &str) -> bool {
+    !text.is_empty()
+        && text != "."
+        && text != ".."
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+}
+
+impl RepoName {
+    /// The account that the repository belongs to, which is also the one that installed the App.
+    #[must_use]
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+}
+
+impl fmt::Display for RepoName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}/{}", self.owner, self.name)
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum GitHubError {
+    #[error("the GitHub App private key is not valid")]
+    PrivateKey(#[source] jsonwebtoken::errors::Error),
+    #[error("could not reach GitHub")]
+    Transport(#[from] reqwest::Error),
+    #[error("the address of GitHub is not valid")]
+    Address,
+    #[error("GitHub asked to wait {} seconds", wait.as_secs())]
+    RateLimited { wait: Duration },
+    #[error("GitHub answered {status} to {action}: {message}")]
+    Rejected {
+        action: &'static str,
+        status: StatusCode,
+        message: String,
+    },
+}
+
+impl GitHubError {
+    /// Whether the same request can succeed later without anyone changing anything.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Transport(_) | Self::RateLimited { .. } => true,
+            Self::Rejected { status, .. } => status.is_server_error(),
+            Self::PrivateKey(_) | Self::Address => false,
+        }
+    }
+
+    #[must_use]
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Self::Rejected { status, .. } if *status == StatusCode::NOT_FOUND)
+    }
+
+    /// Whether GitHub certainly did not carry out the request.
+    #[must_use]
+    pub fn is_refusal(&self) -> bool {
+        match self {
+            Self::RateLimited { .. } | Self::PrivateKey(_) | Self::Address => true,
+            Self::Rejected { status, .. } => status.is_client_error(),
+            Self::Transport(_) => false,
+        }
+    }
+}
+
+/// What a request may reach, which decides the token it is sent with.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Scope {
+    /// The App itself, which can only list where it is installed.
+    App,
+    /// Reads pull requests and their comments in every repository of an installation.
+    Installation(InstallationId),
+    Repo(InstallationId, RepoName),
+    /// Starts and stops workflow runs. Kept apart, because not every installation has granted it.
+    Workflows(InstallationId, RepoName),
+}
+
+struct CachedToken {
+    token: Arc<SecretString>,
+    renew_at: SystemTime,
+}
+
+pub struct GitHubApp {
+    http: reqwest::Client,
+    base_url: String,
+    client_id: String,
+    key: EncodingKey,
+    tokens: Mutex<HashMap<Scope, CachedToken>>,
+}
+
+#[derive(Serialize)]
+struct Claims<'a> {
+    iat: u64,
+    exp: u64,
+    iss: &'a str,
+}
+
+impl GitHubApp {
+    pub fn new(
+        base_url: impl Into<String>,
+        client_id: impl Into<String>,
+        private_key_pem: &SecretString,
+    ) -> Result<Arc<Self>, GitHubError> {
+        Ok(Arc::new(Self {
+            http: reqwest::Client::builder()
+                .timeout(REQUEST_TIMEOUT)
+                .build()?,
+            base_url: base_url.into(),
+            client_id: client_id.into(),
+            key: EncodingKey::from_rsa_pem(private_key_pem.expose_secret().as_bytes())
+                .map_err(GitHubError::PrivateKey)?,
+            tokens: Mutex::default(),
+        }))
+    }
+
+    #[must_use]
+    pub fn client_id(&self) -> &str {
+        &self.client_id
+    }
+
+    pub async fn repo(
+        self: &Arc<Self>,
+        installation: InstallationId,
+        repo: RepoName,
+    ) -> Result<RepoClient, GitHubError> {
+        let client = self.client(Scope::Repo(installation, repo.clone()));
+        // Without access, nothing else about the repository can work.
+        self.token(&client.scope).await?;
+        Ok(RepoClient { client, repo })
+    }
+
+    /// Fails when the installation has not granted the App write access to Actions.
+    pub async fn workflows(
+        self: &Arc<Self>,
+        installation: InstallationId,
+        repo: RepoName,
+    ) -> Result<WorkflowClient, GitHubError> {
+        let client = self.client(Scope::Workflows(installation, repo.clone()));
+        self.token(&client.scope).await?;
+        Ok(WorkflowClient(RepoClient { client, repo }))
+    }
+
+    pub(crate) fn client(self: &Arc<Self>, scope: Scope) -> Client {
+        Client {
+            app: Arc::clone(self),
+            scope,
+        }
+    }
+
+    async fn token(&self, scope: &Scope) -> Result<Arc<SecretString>, GitHubError> {
+        let (installation, access) = match scope {
+            Scope::App => return Ok(Arc::new(self.jwt()?.into())),
+            Scope::Installation(id) => (
+                id,
+                json!({"permissions": {
+                    "issues": "read", "metadata": "read", "pull_requests": "read",
+                }}),
+            ),
+            Scope::Repo(id, repo) => (
+                id,
+                json!({
+                    "repositories": [repo.name],
+                    "permissions": {
+                        "checks": "write",
+                        "contents": "read",
+                        "issues": "write",
+                        "metadata": "read",
+                        "pull_requests": "write",
+                    },
+                }),
+            ),
+            Scope::Workflows(id, repo) => (
+                id,
+                json!({
+                    "repositories": [repo.name],
+                    "permissions": {"actions": "write", "metadata": "read"},
+                }),
+            ),
+        };
+        if let Some(cached) = self.tokens.lock().await.get(scope)
+            && cached.renew_at > SystemTime::now()
+        {
+            return Ok(Arc::clone(&cached.token));
+        }
+
+        #[derive(Deserialize)]
+        struct Issued {
+            token: SecretString,
+        }
+        let response = self
+            .request(
+                Method::POST,
+                &format!("/app/installations/{}/access_tokens", installation.0),
+            )
+            .bearer_auth(self.jwt()?)
+            .json(&access)
+            .send()
+            .await?;
+        let issued: Issued = accept("creating an access token", response)
+            .await?
+            .json()
+            .await?;
+        let token = Arc::new(issued.token);
+        let mut tokens = self.tokens.lock().await;
+        tokens.retain(|_, cached| cached.renew_at > SystemTime::now());
+        tokens.insert(
+            scope.clone(),
+            CachedToken {
+                token: Arc::clone(&token),
+                renew_at: SystemTime::now() + TOKEN_LIFETIME,
+            },
+        );
+        Ok(token)
+    }
+
+    async fn forget(&self, token: &Arc<SecretString>) {
+        let mut tokens = self.tokens.lock().await;
+        tokens.retain(|_, cached| !Arc::ptr_eq(&cached.token, token));
+    }
+
+    fn jwt(&self) -> Result<String, GitHubError> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let claims = Claims {
+            iat: now.saturating_sub(60),
+            exp: now + 9 * 60,
+            iss: &self.client_id,
+        };
+        jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &self.key)
+            .map_err(GitHubError::PrivateKey)
+    }
+
+    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        self.http
+            .request(method, format!("{}{path}", self.base_url))
+            .header(USER_AGENT, "knightsaber")
+            .header(ACCEPT, JSON)
+            .header("X-GitHub-Api-Version", API_VERSION)
+    }
+}
+
+/// Sends requests with the access that `scope` gives.
+pub(crate) struct Client {
+    app: Arc<GitHubApp>,
+    scope: Scope,
+}
+
+/// Acts on one repository.
+pub struct RepoClient {
+    client: Client,
+    repo: RepoName,
+}
+
+impl RepoClient {
+    pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        self.client.request(method, &self.full_path(path))
+    }
+
+    pub(crate) async fn send(
+        &self,
+        action: &'static str,
+        request: RequestBuilder,
+    ) -> Result<Response, GitHubError> {
+        self.client.send(action, request).await
+    }
+
+    pub(crate) async fn list<T: DeserializeOwned>(
+        &self,
+        action: &'static str,
+        path: &str,
+    ) -> Result<Vec<T>, GitHubError> {
+        self.client.list(action, &self.full_path(path)).await
+    }
+
+    fn full_path(&self, path: &str) -> String {
+        format!("/repos/{}{path}", self.repo)
+    }
+}
+
+impl Client {
+    pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        self.app.request(method, path)
+    }
+
+    pub(crate) async fn list<T: DeserializeOwned>(
+        &self,
+        action: &'static str,
+        path: &str,
+    ) -> Result<Vec<T>, GitHubError> {
+        let mut items = Vec::new();
+        self.pages(action, path, &[], |mut page: Vec<T>| {
+            let is_full = page.len() == PAGE_SIZE;
+            items.append(&mut page);
+            is_full
+        })
+        .await?;
+        Ok(items)
+    }
+
+    /// Reads page after page for as long as `take` asks for another.
+    pub(crate) async fn pages<P: DeserializeOwned>(
+        &self,
+        action: &'static str,
+        path: &str,
+        query: &[(&str, &str)],
+        mut take: impl FnMut(P) -> bool,
+    ) -> Result<(), GitHubError> {
+        for page in 1..=MAX_PAGES {
+            let request = self
+                .request(Method::GET, path)
+                .query(query)
+                .query(&[("per_page", PAGE_SIZE), ("page", page)]);
+            let response = self.send(action, request).await?;
+            let quota_wait = background_wait(response.headers());
+            if !take(response.json().await?) {
+                break;
+            }
+            if let (Scope::Installation(_), Some(wait)) = (&self.scope, quota_wait) {
+                return Err(GitHubError::RateLimited { wait });
+            }
+        }
+        Ok(())
+    }
+
+    /// Repeats a request only when that cannot carry it out twice.
+    pub(crate) async fn send(
+        &self,
+        action: &'static str,
+        request: RequestBuilder,
+    ) -> Result<Response, GitHubError> {
+        let request = request.build()?;
+        let is_repeatable = request.method() != Method::POST;
+        let mut tries = 1;
+        loop {
+            let error = match self.send_once(action, &request).await {
+                Err(error) if tries < MAX_TRIES => error,
+                result => return result,
+            };
+            let wait = match &error {
+                GitHubError::RateLimited { wait } if *wait <= MAX_WAIT_IN_PLACE => *wait,
+                GitHubError::Transport(_) | GitHubError::Rejected { .. }
+                    if is_repeatable && error.is_transient() =>
+                {
+                    RETRY_DELAY * tries
+                }
+                _ => return Err(error),
+            };
+            tokio::time::sleep(wait).await;
+            tries += 1;
+        }
+    }
+
+    /// Replaces the access token when GitHub no longer accepts it.
+    async fn send_once(
+        &self,
+        action: &'static str,
+        request: &Request,
+    ) -> Result<Response, GitHubError> {
+        let token = self.app.token(&self.scope).await?;
+        let mut response = self.execute(request, &token).await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.app.forget(&token).await;
+            let token = self.app.token(&self.scope).await?;
+            response = self.execute(request, &token).await?;
+        }
+        accept(action, response).await
+    }
+
+    async fn execute(
+        &self,
+        request: &Request,
+        token: &SecretString,
+    ) -> Result<Response, reqwest::Error> {
+        let request = request
+            .try_clone()
+            .expect("request bodies are kept in memory, not streamed");
+        RequestBuilder::from_parts(self.app.http.clone(), request)
+            .bearer_auth(token.expose_secret())
+            .send()
+            .await
+    }
+}
+
+pub(crate) async fn accept(
+    action: &'static str,
+    response: Response,
+) -> Result<Response, GitHubError> {
+    #[derive(Deserialize)]
+    struct Problem {
+        message: String,
+    }
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let limit = rate_limit_wait(status, response.headers());
+    let message = response
+        .json::<Problem>()
+        .await
+        .map_or_else(|_| "no details given".to_owned(), |problem| problem.message);
+    // GitHub does not always send the headers with its secondary rate limit.
+    let is_limit = status == StatusCode::FORBIDDEN && message.contains("rate limit");
+    if let Some(wait) = limit.or(is_limit.then_some(DEFAULT_RATE_LIMIT_WAIT)) {
+        let wait = wait.min(MAX_RATE_LIMIT_WAIT);
+        return Err(GitHubError::RateLimited { wait });
+    }
+    Err(GitHubError::Rejected {
+        action,
+        status,
+        message,
+    })
+}
+
+/// Tells how long background work must pause, once only the share for reviews is left.
+fn background_wait(headers: &HeaderMap) -> Option<Duration> {
+    let limit = number(headers, "x-ratelimit-limit")?;
+    let is_low = number(headers, "x-ratelimit-remaining")? <= limit / QUOTA_SHARE_FOR_REVIEWS;
+    is_low.then(|| time_until_reset(headers).unwrap_or(DEFAULT_RATE_LIMIT_WAIT))
+}
+
+fn number(headers: &HeaderMap, name: &str) -> Option<u64> {
+    headers.get(name)?.to_str().ok()?.parse().ok()
+}
+
+fn time_until_reset(headers: &HeaderMap) -> Option<Duration> {
+    let reset = Duration::from_secs(number(headers, "x-ratelimit-reset")?);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    Some(reset.saturating_sub(now))
+}
+
+/// Reads the headers that tell a rate limit, sent as 403 or 429, from a real refusal.
+fn rate_limit_wait(status: StatusCode, headers: &HeaderMap) -> Option<Duration> {
+    if status != StatusCode::FORBIDDEN && status != StatusCode::TOO_MANY_REQUESTS {
+        return None;
+    }
+    if let Some(seconds) = number(headers, "retry-after") {
+        return Some(Duration::from_secs(seconds));
+    }
+    if number(headers, "x-ratelimit-remaining") == Some(0)
+        && let Some(wait) = time_until_reset(headers)
+    {
+        return Some(wait);
+    }
+    (status == StatusCode::TOO_MANY_REQUESTS).then_some(DEFAULT_RATE_LIMIT_WAIT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_limits_are_told_apart_from_refusals() {
+        let headers = |pairs: &[(&'static str, &'static str)]| -> HeaderMap {
+            pairs
+                .iter()
+                .map(|(name, value)| {
+                    let name = reqwest::header::HeaderName::from_static(name);
+                    (name, reqwest::header::HeaderValue::from_static(value))
+                })
+                .collect()
+        };
+        let forbidden = StatusCode::FORBIDDEN;
+        assert_eq!(rate_limit_wait(forbidden, &HeaderMap::new()), None);
+        assert_eq!(
+            rate_limit_wait(forbidden, &headers(&[("retry-after", "30")])),
+            Some(Duration::from_secs(30))
+        );
+        let spent = headers(&[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1")]);
+        assert_eq!(rate_limit_wait(forbidden, &spent), Some(Duration::ZERO));
+        let absurd = headers(&[
+            ("x-ratelimit-remaining", "0"),
+            ("x-ratelimit-reset", "18446744073709551615"),
+        ]);
+        assert!(rate_limit_wait(forbidden, &absurd).is_some());
+    }
+
+    #[test]
+    fn repo_names_cannot_escape_the_url_path() {
+        assert_eq!(
+            "acme/web.app"
+                .parse::<RepoName>()
+                .map(|repo| repo.to_string()),
+            Ok("acme/web.app".to_owned())
+        );
+        for bad in ["acme", "acme/", "acme/../x", "acme/..", "acme/a?b", "/x"] {
+            assert_eq!(bad.parse::<RepoName>(), Err(InvalidRepoName), "{bad}");
+        }
+    }
+}

@@ -1,0 +1,436 @@
+//! Decides what the evidence shows. This is the only place that can call a claim proven.
+
+use serde::{Deserialize, Serialize};
+
+use crate::clean::{clean_line, mentions, shows};
+use crate::evidence::Evidence;
+use crate::plan::Gap;
+use crate::script::{Check, Item, Kind, Role};
+use crate::wire::{Attempt, Moment, Problem, Side, SideReport, Stop};
+
+/// How often something has to go wrong in the new version before it is reported.
+const FAILURES: usize = 3;
+/// How often a claim has to be missing in the old version.
+const MISSES: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// A claim that holds in the new version and did not in the old one.
+    Proven,
+    /// A claim that does not hold.
+    Failed,
+    /// Worked before and does not any more.
+    Regression,
+    /// Works in both versions.
+    Same,
+    /// Did not work before either, so it does not count against the pull request.
+    AlreadyBroken,
+    NotChecked,
+}
+
+/// What became of one item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Judged {
+    pub item: Item,
+    pub verdict: Verdict,
+    /// One or two sentences for the reader.
+    pub reason: String,
+    /// What each version did, in a few words.
+    pub before: String,
+    pub after: String,
+    /// When the shown attempts did their steps and were checked, for the times next to a video.
+    pub old_times: Option<Times>,
+    pub new_times: Option<Times>,
+    /// Another script for the steps might reach what this one did not.
+    #[serde(default)]
+    pub can_be_repaired: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Times {
+    pub opened_ms: u32,
+    pub checked_ms: u32,
+    pub length_ms: u32,
+}
+
+/// The result of the whole proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// Every claim is proven, and nothing that was looked at got worse.
+    Matches,
+    Failed,
+    Regression,
+    NotChecked,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProofResult {
+    pub items: Vec<Judged>,
+    /// Claims that nobody could test.
+    pub gaps: Vec<Gap>,
+    pub old: Option<SideReport>,
+    pub new: Option<SideReport>,
+    pub out_of_time: bool,
+    /// The app could have changed its own results.
+    pub is_weak: bool,
+    /// Why there is no result at all.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub proven: usize,
+    pub failed: usize,
+    pub worse: usize,
+    pub not_checked: usize,
+}
+
+impl ProofResult {
+    #[must_use]
+    pub fn failed(problem: impl Into<String>) -> Self {
+        Self {
+            problem: Some(problem.into()),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn counts(&self) -> Counts {
+        let count = |verdict| {
+            let items = self.items.iter();
+            items.filter(|judged| judged.verdict == verdict).count()
+        };
+        Counts {
+            proven: count(Verdict::Proven),
+            failed: count(Verdict::Failed),
+            worse: count(Verdict::Regression),
+            not_checked: count(Verdict::NotChecked) + self.gaps.len(),
+        }
+    }
+
+    /// Worked out anew each time, so that it can never say more than the items do.
+    #[must_use]
+    pub fn outcome(&self) -> Outcome {
+        let Counts {
+            proven,
+            failed,
+            worse,
+            not_checked,
+        } = self.counts();
+        let has_working_flow = self.items.iter().any(|one| one.verdict == Verdict::Same);
+        if worse > 0 {
+            Outcome::Regression
+        } else if failed > 0 {
+            Outcome::Failed
+        } else if self.problem.is_none()
+            && !self.out_of_time
+            && not_checked == 0
+            && proven > 0
+            && has_working_flow
+        {
+            Outcome::Matches
+        } else {
+            Outcome::NotChecked
+        }
+    }
+}
+
+/// What one attempt shows, after the words of the runner were compared with the page it sent along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen<'a> {
+    Holds,
+    /// This check does not hold.
+    Fails(&'a Check),
+    /// An element that a step needs is not on the page.
+    Missing(usize),
+    /// The page reported an error, which only counts for things that should go on working.
+    Errors,
+    /// Nothing can be said.
+    Unclear,
+}
+
+pub fn judge(items: &[Item], evidence: &Evidence) -> Vec<Judged> {
+    let report = &evidence.report;
+    let old = report.old.clone().unwrap_or_default();
+    let is_old_fine = report.old.is_some() && old.problem.is_none();
+    let new_problem = report.new.as_ref().and_then(|side| side.problem);
+    let mut judged = Vec::new();
+    if let (true, Some(problem)) = (is_old_fine, new_problem) {
+        judged.extend(does_not_start(problem));
+    }
+    let blocked = match (&report.old, &report.new) {
+        (Some(side), _) if side.problem.is_some() => {
+            Some(blocked("old", side.problem.unwrap_or(Problem::Start)))
+        }
+        (Some(_), Some(side)) if side.problem.is_some() => {
+            Some(blocked("new", side.problem.unwrap_or(Problem::Start)))
+        }
+        (Some(_), Some(_)) => None,
+        _ => Some("It was not tried, because the time ran out.".to_owned()),
+    };
+    judged.extend(items.iter().map(|item| match &blocked {
+        Some(reason) => Judged {
+            reason: reason.clone(),
+            ..not_checked(item)
+        },
+        None => judge_item(item, evidence),
+    }));
+    judged
+}
+
+fn blocked(side: &str, problem: Problem) -> String {
+    let what = match problem {
+        Problem::Install => "could not be installed",
+        Problem::Start => "did not start",
+        Problem::SignIn => "did not let the test user sign in",
+        Problem::Busy => "could not be tried, because something else answered at its address",
+    };
+    format!("The {side} version {what}.")
+}
+
+/// An app that no longer starts is worse than any broken page.
+fn does_not_start(problem: Problem) -> Option<Judged> {
+    let (title, after) = match problem {
+        Problem::Install => ("The app can be installed", "Fails"),
+        Problem::Start => ("The app starts", "Does not start"),
+        Problem::SignIn => ("The test user can sign in", "Cannot sign in"),
+        Problem::Busy => return None,
+    };
+    let item = Item {
+        id: "start".into(),
+        kind: Kind::Flow,
+        title: title.into(),
+        steps: Vec::new(),
+        checks: Vec::new(),
+    };
+    Some(Judged {
+        verdict: Verdict::Regression,
+        reason: "This worked with the old version and failed twice with the new one. If the pull \
+                 request changes how the app is started, PROOF.md has to change as well."
+            .into(),
+        before: "Works".into(),
+        after: after.into(),
+        ..not_checked(&item)
+    })
+}
+
+fn not_checked(item: &Item) -> Judged {
+    Judged {
+        item: item.clone(),
+        verdict: Verdict::NotChecked,
+        reason: String::new(),
+        before: "-".into(),
+        after: "-".into(),
+        old_times: None,
+        new_times: None,
+        can_be_repaired: false,
+    }
+}
+
+fn judge_item(item: &Item, evidence: &Evidence) -> Judged {
+    let see = |side| -> Vec<Seen<'_>> {
+        let attempts = evidence.attempts(&item.id, side).iter();
+        attempts.map(|attempt| look_at(item, attempt)).collect()
+    };
+    let (old, new) = (see(Side::Old), see(Side::New));
+    let (verdict, reason) = match item.kind {
+        Kind::Claim => judge_claim(item, &old, &new),
+        Kind::Flow => judge_flow(item, &old, &new),
+    };
+    let has_pictures = [Side::Old, Side::New]
+        .into_iter()
+        .all(|side| evidence.has(&item.id, side, Some(Moment::End)));
+    let has_video = evidence.has(&item.id, Side::New, None);
+    let is_shown = has_pictures && has_video;
+    let (verdict, reason) = if verdict == Verdict::Proven && !is_shown {
+        let reason = "It held, but the recording is missing or damaged.";
+        (Verdict::NotChecked, reason.to_owned())
+    } else {
+        (verdict, reason)
+    };
+    let missed_a_step = match item.kind {
+        Kind::Claim => new.last(),
+        Kind::Flow => old.last(),
+    };
+    Judged {
+        can_be_repaired: verdict != Verdict::Failed
+            && matches!(missed_a_step, Some(Seen::Missing(_))),
+        verdict,
+        reason,
+        before: in_words(item, old.last()),
+        after: in_words(item, new.last()),
+        old_times: evidence.shown(&item.id, Side::Old).and_then(times),
+        new_times: evidence.shown(&item.id, Side::New).and_then(times),
+        item: item.clone(),
+    }
+}
+
+fn judge_claim(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, String) {
+    let is_miss = |seen: &Seen<'_>| matches!(seen, Seen::Fails(_) | Seen::Missing(_));
+    let holds = |seen: &Seen<'_>| *seen == Seen::Holds;
+    if new.is_empty() || old.is_empty() {
+        return open("It was not tried, because the time ran out.");
+    }
+    if new.iter().all(holds) {
+        return if old.iter().all(holds) {
+            open("The old version already did this, so the test does not show a change.")
+        } else if old.len() >= MISSES && old.iter().all(is_miss) && old.windows(2).all(is_same) {
+            let shown = item.checks.iter().map(ToString::to_string);
+            let shown = shown.collect::<Vec<_>>().join(". ");
+            (
+                Verdict::Proven,
+                format!("{shown}. The old version did not."),
+            )
+        } else {
+            open("It holds in the new version, but the old one did not give a clear answer.")
+        };
+    }
+    if new.len() >= FAILURES
+        && new.iter().all(|seen| matches!(seen, Seen::Fails(_)))
+        && let Some(Seen::Fails(check)) = new.last()
+    {
+        let missing = check.when_missing();
+        return (
+            Verdict::Failed,
+            format!("{missing}, in {FAILURES} of {FAILURES} tries."),
+        );
+    }
+    if let Some(Seen::Missing(step)) = new.last() {
+        return open(&cannot_reach(item, *step));
+    }
+    if new.iter().any(holds) {
+        return open("It held in some tries and not in others.");
+    }
+    open("The new version did not give a clear answer.")
+}
+
+fn judge_flow(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, String) {
+    let holds = |seen: &Seen<'_>| *seen == Seen::Holds;
+    let breaks = |seen: &Seen<'_>| matches!(seen, Seen::Fails(_) | Seen::Missing(_) | Seen::Errors);
+    if new.is_empty() || old.is_empty() {
+        return open("It was not tried, because the time ran out.");
+    }
+    let worked = old.iter().all(holds);
+    if worked && new.iter().all(holds) {
+        return (Verdict::Same, "It works in both versions.".into());
+    }
+    if worked && new.len() >= FAILURES && new.iter().all(breaks) {
+        let what = in_words(item, new.last());
+        let reason = format!("It worked before. Now: {what}, in {FAILURES} of {FAILURES} tries.");
+        return (Verdict::Regression, reason);
+    }
+    if old.len() >= MISSES && old.iter().all(breaks) && new.iter().all(breaks) {
+        // A test that never fits looks the same as a page that is broken.
+        return if let Some(Seen::Missing(step)) = old.last() {
+            open(&cannot_reach(item, *step))
+        } else {
+            let reason = "It fails in both versions, so it does not count against this change.";
+            (Verdict::AlreadyBroken, reason.into())
+        };
+    }
+    if new.iter().any(holds) && new.iter().any(breaks) {
+        return open("It worked in some tries and not in others.");
+    }
+    open("The two versions did not give a clear answer.")
+}
+
+fn open(reason: &str) -> (Verdict, String) {
+    (Verdict::NotChecked, reason.to_owned())
+}
+
+/// Two tries at the old version have to end at the same place.
+fn is_same(pair: &[Seen<'_>]) -> bool {
+    pair.first() == pair.last()
+}
+
+fn cannot_reach(item: &Item, step: usize) -> String {
+    let step = item.steps.get(step).map(ToString::to_string);
+    format!(
+        "The test got stuck at this step: {}.",
+        step.unwrap_or_default()
+    )
+}
+
+fn in_words(item: &Item, seen: Option<&Seen<'_>>) -> String {
+    let words = match seen {
+        None => "-".to_owned(),
+        Some(Seen::Holds) => match item.kind {
+            Kind::Claim => item
+                .checks
+                .first()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            Kind::Flow => "Works".to_owned(),
+        },
+        Some(Seen::Fails(check)) => check.when_missing(),
+        Some(Seen::Missing(step)) => {
+            let step = item.steps.get(*step).map(ToString::to_string);
+            format!("Cannot do this: {}", step.unwrap_or_default())
+        }
+        Some(Seen::Errors) => "The page reports an error".to_owned(),
+        Some(Seen::Unclear) => "No clear answer".to_owned(),
+    };
+    clean_line(&words, 160)
+}
+
+fn times(attempt: &Attempt) -> Option<Times> {
+    let checked_ms = attempt.checked_ms?;
+    Some(Times {
+        opened_ms: *attempt.steps_ms.first()?,
+        checked_ms,
+        length_ms: attempt.length_ms.max(checked_ms),
+    })
+}
+
+fn look_at<'a>(item: &'a Item, attempt: &Attempt) -> Seen<'a> {
+    if let Some(stopped) = attempt.stopped {
+        // An app whose first page does not open says nothing about a claim.
+        return if stopped.step > 0 && stopped.why == Stop::NotFound {
+            Seen::Missing(stopped.step)
+        } else {
+            Seen::Unclear
+        };
+    }
+    if attempt.checks.len() != item.checks.len() || attempt.address.is_empty() {
+        return Seen::Unclear;
+    }
+    let mut failed = None;
+    for (check, says_it_holds) in item.checks.iter().zip(&attempt.checks) {
+        if agrees(check, attempt) != *says_it_holds {
+            return Seen::Unclear;
+        }
+        if !says_it_holds {
+            failed.get_or_insert(check);
+        }
+    }
+    if let Some(check) = failed {
+        return Seen::Fails(check);
+    }
+    let has_errors = !attempt.page_errors.is_empty() || !attempt.server_errors.is_empty();
+    if item.kind == Kind::Flow && has_errors {
+        return Seen::Errors;
+    }
+    Seen::Holds
+}
+
+/// Whether the text and the outline of the page say the same as the check.
+fn agrees(check: &Check, attempt: &Attempt) -> bool {
+    let Attempt { text, outline, .. } = attempt;
+    let has_element = |role: Role, name: &str| {
+        outline.lines().any(|line| {
+            let line = line.trim_start_matches([' ', '-', '\'', '"']);
+            let rest = line.strip_prefix(role.name());
+            rest.is_some_and(|rest| rest.starts_with(' ') && shows(rest, name))
+        })
+    };
+    match check {
+        Check::Text { text: wanted } => shows(text, wanted) || shows(outline, wanted),
+        Check::NoText { text: wanted } => !mentions(text, wanted) && !mentions(outline, wanted),
+        Check::Element { role, name } => has_element(*role, name),
+        Check::NoElement { role, name } => !has_element(*role, name),
+        Check::Field { value, .. } => value.is_empty() || shows(outline, value),
+        Check::Address { path } => attempt.address == *path,
+    }
+}

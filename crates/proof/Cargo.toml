@@ -1,0 +1,28 @@
+[package]
+name = "knightsaber-proof"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ab_glyph.workspace = true
+color_quant.workspace = true
+gif.workspace = true
+png.workspace = true
+knightsaber-core.workspace = true
+knightsaber-engine.workspace = true
+knightsaber-llm.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

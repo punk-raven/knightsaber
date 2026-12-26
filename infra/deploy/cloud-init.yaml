@@ -1,0 +1,98 @@
+#cloud-config
+package_update: false
+package_upgrade: false
+
+write_files:
+  - path: /etc/docker/daemon.json
+    content: |
+      {
+        "dns": ["1.1.1.1", "8.8.8.8"],
+        "log-driver": "json-file",
+        "log-opts": { "max-size": "20m", "max-file": "5" }
+      }
+
+  - path: /etc/systemd/journald.conf.d/size.conf
+    content: |
+      [Journal]
+      SystemMaxUse=500M
+
+  # Kernel fixes need a restart. The containers come back by themselves.
+  - path: /etc/apt/apt.conf.d/52-automatic-updates
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      APT::Periodic::AutocleanInterval "7";
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "21:30";
+
+  # Oracle's own rules in /etc/iptables/rules.v4 stay as they are: they allow SSH to the host, refuse the
+  # rest and protect the boot disk. Traffic to published container ports never meets them, because Docker
+  # forwards it. These rules make the host agree with the cloud rules for that traffic too: only 80 and 443
+  # come in. They also keep containers away from the metadata service.
+  # The chain is filled before Docker starts, and Docker keeps what it finds there.
+  - path: /usr/local/sbin/container-firewall
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      set -euo pipefail
+      outside=$(ip -4 route show default | awk '{print $5; exit}')
+      [ -n "$outside" ] || { echo "container-firewall: no default route" >&2; exit 1; }
+      iptables-restore --noflush <<RULES
+      *filter
+      :DOCKER-USER - [0:0]
+      -A DOCKER-USER -d 169.254.0.0/16 -j DROP
+      -A DOCKER-USER -i $outside -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+      -A DOCKER-USER -i $outside -p tcp -m conntrack --ctorigdstport 80 -j RETURN
+      -A DOCKER-USER -i $outside -p tcp -m conntrack --ctorigdstport 443 -j RETURN
+      -A DOCKER-USER -i $outside -j DROP
+      COMMIT
+      RULES
+
+  - path: /etc/systemd/system/container-firewall.service
+    content: |
+      [Unit]
+      Description=Firewall rules for container traffic
+      Wants=network-online.target
+      After=network-online.target netfilter-persistent.service
+      Before=docker.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/container-firewall
+
+      [Install]
+      RequiredBy=docker.service
+
+  - path: /usr/local/sbin/server-setup
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      set -euo pipefail
+      export DEBIAN_FRONTEND=noninteractive
+      # The public address is attached shortly after the first boot. There is no internet before that.
+      for _ in {1..120}; do
+        curl -fsS --max-time 5 -o /dev/null https://download.docker.com/ && break
+        sleep 5
+      done
+      key=/etc/apt/keyrings/docker.asc
+      curl -fsSL --retry 5 --retry-all-errors https://download.docker.com/linux/ubuntu/gpg -o "$key"
+      echo "1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570  $key" | sha256sum --check --quiet
+      chmod 0644 "$key"
+      echo "deb [arch=arm64 signed-by=$key] https://download.docker.com/linux/ubuntu noble stable" \
+        > /etc/apt/sources.list.d/docker.list
+      systemctl daemon-reload
+      systemctl enable container-firewall.service
+      systemctl restart systemd-journald
+      apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=5 update
+      apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=5 install -y --no-install-recommends \
+        unattended-upgrades \
+        docker-ce=5:29.10.2-1~ubuntu.24.04~noble \
+        docker-ce-cli=5:29.10.2-1~ubuntu.24.04~noble \
+        containerd.io=2.4.3-1~ubuntu.24.04~noble \
+        docker-compose-plugin=5.8.1-1~ubuntu.24.04~noble
+      systemctl enable --now docker.service
+      touch /var/lib/server-ready
+
+runcmd:
+  - [/usr/local/sbin/server-setup]

@@ -1,0 +1,365 @@
+#![expect(clippy::unwrap_used, reason = "a failed unwrap fails the test")]
+
+use knightsaber_core::diff::PatchKind;
+use knightsaber_github::test_util::private_key;
+use knightsaber_github::{GitHubApp, GitHubError, InstallationId, RepoClient, ReviewComment};
+use serde_json::{Value, json};
+use wiremock::matchers::{body_partial_json, header, method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+async fn repo(server: &MockServer) -> RepoClient {
+    Mock::given(method("POST"))
+        .and(path("/app/installations/5/access_tokens"))
+        .and(body_partial_json(json!({
+            "repositories": ["web"],
+            "permissions": {"contents": "read"},
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"token": "scoped"})))
+        .expect(1)
+        .mount(server)
+        .await;
+    let app = GitHubApp::new(server.uri(), "client", &private_key().unwrap()).unwrap();
+    let name = "acme/web".parse().unwrap();
+    app.repo(InstallationId(5), name).await.unwrap();
+    app.repo(InstallationId(5), "acme/web".parse().unwrap())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn posts_one_review_with_valid_line_ranges_using_a_scoped_token() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/repos/acme/web/pulls/7/reviews"))
+        .and(header("authorization", "Bearer scoped"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 1})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let comment = |start_line, end_line| ReviewComment {
+        path: "a.py".into(),
+        start_line,
+        end_line,
+        body: "text".into(),
+    };
+
+    repo.post_review(7, "abc", "body", &[comment(4, 4), comment(6, 9)])
+        .await
+        .unwrap();
+
+    let requests = server.received_requests().await.unwrap();
+    let sent: Value = requests.last().unwrap().body_json().unwrap();
+    assert_eq!(sent["event"], "COMMENT");
+    assert_eq!(
+        sent["comments"],
+        json!([
+            {"path": "a.py", "line": 4, "side": "RIGHT", "body": "text"},
+            {"path": "a.py", "line": 9, "side": "RIGHT", "body": "text",
+             "start_line": 6, "start_side": "RIGHT"},
+        ])
+    );
+}
+
+async fn answers(server: &MockServer, url: &str, page: &str, body: Value) {
+    Mock::given(method("GET"))
+        .and(path(url))
+        .and(query_param("page", page))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn reads_every_page_of_files_and_flags_missing_patches() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    let url = "/repos/acme/web/pulls/7/files";
+    let small: Vec<Value> = (0..100)
+        .map(|index| {
+            json!({"filename": format!("{index}.py"), "status": "modified", "sha": "s",
+                   "changes": 2, "patch": "@@ -1 +1 @@\n-a\n+b"})
+        })
+        .collect();
+    answers(&server, url, "1", json!(small)).await;
+    answers(
+        &server,
+        url,
+        "2",
+        json!([
+            {"filename": "huge.py", "status": "modified", "sha": "s", "changes": 90000},
+            {"filename": "logo.png", "status": "added", "sha": "s", "changes": 0},
+        ]),
+    )
+    .await;
+
+    let files = repo.changed_files(7).await.unwrap();
+
+    assert_eq!(files.len(), 102);
+    assert_eq!(files[99].diff.changed_lines(), 2);
+    assert_eq!(files[100].diff.kind, PatchKind::TooLarge);
+    assert_eq!(files[101].diff.kind, PatchKind::Binary);
+}
+
+#[tokio::test]
+async fn notes_only_its_own_outdated_comments() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    let comment = |id: i64, kind: &str, line: Option<u32>, body: &str| json!({"id": id, "user": {"type": kind}, "line": line, "body": body});
+    answers(
+        &server,
+        "/repos/acme/web/pulls/7/comments",
+        "1",
+        json!([
+            comment(1, "Bot", None, "old<mark>"),
+            comment(2, "Bot", Some(4), "current<mark>"),
+            comment(3, "User", None, "copied<mark>"),
+            comment(4, "Bot", None, "another bot"),
+        ]),
+    )
+    .await;
+    Mock::given(method("PATCH"))
+        .and(path("/repos/acme/web/pulls/comments/1"))
+        .and(body_partial_json(json!({"body": "Changed.\n\nold"})))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let comments = repo.marked_line_comments(7, "<mark>").await.unwrap();
+    repo.note_outdated_comments(&comments, "<mark>", "Changed.")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_outdated_comment_is_noted_despite_odd_neighbors() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    answers(
+        &server,
+        "/repos/acme/web/pulls/7/comments",
+        "1",
+        json!([
+            {"id": 1, "user": null, "line": null, "body": "by a deleted account<mark>"},
+            {"id": 2, "user": {"type": "Bot"}, "line": null, "body": "by another bot<mark>"},
+            {"id": 3, "user": {"type": "Bot"}, "line": null, "body": "ours<mark>"},
+        ]),
+    )
+    .await;
+    let edit = |id: i64, status: u16, times: u64| {
+        Mock::given(method("PATCH"))
+            .and(path(format!("/repos/acme/web/pulls/comments/{id}")))
+            .respond_with(ResponseTemplate::new(status))
+            .expect(times)
+    };
+    edit(2, 403, 1).mount(&server).await;
+    edit(3, 200, 1).mount(&server).await;
+
+    let comments = repo.marked_line_comments(7, "<mark>").await.unwrap();
+    repo.note_outdated_comments(&comments, "<mark>", "Changed.")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn file_content_is_asked_for_in_one_format() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/web/git/blobs/abc"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("text"))
+        .mount(&server)
+        .await;
+
+    let content = repo.file_content("abc").await.unwrap();
+
+    assert_eq!(content.as_deref(), Some("text"));
+    let requests = server.received_requests().await.unwrap();
+    let formats: Vec<_> = requests
+        .last()
+        .unwrap()
+        .headers
+        .get_all("accept")
+        .iter()
+        .collect();
+    assert_eq!(formats, ["application/vnd.github.raw+json"]);
+}
+
+#[tokio::test]
+async fn a_rate_limit_without_headers_is_recognized() {
+    let server = MockServer::start().await;
+    let message = "You have exceeded a secondary rate limit. Please wait a few minutes.";
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({"message": message})))
+        .mount(&server)
+        .await;
+    let app = GitHubApp::new(server.uri(), "client", &private_key().unwrap()).unwrap();
+
+    let result = app
+        .repo(InstallationId(5), "acme/web".parse().unwrap())
+        .await;
+
+    assert!(matches!(result, Err(GitHubError::RateLimited { .. })));
+}
+
+#[tokio::test]
+async fn only_people_who_can_push_count_as_writers() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    let collaborators = "/repos/acme/web/collaborators";
+    for (login, permission) in [
+        ("boss", "admin"),
+        ("dev", "write"),
+        ("reader", "read"),
+        ("stranger", "none"),
+    ] {
+        let url = format!("{collaborators}/{login}/permission");
+        Mock::given(path(url))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"permission": permission})),
+            )
+            .mount(&server)
+            .await;
+    }
+    for (login, may_write) in [
+        ("boss", true),
+        ("dev", true),
+        ("reader", false),
+        ("stranger", false),
+        ("nobody", false),
+    ] {
+        assert_eq!(repo.can_write(login).await.unwrap(), may_write, "{login}");
+    }
+    let before = server.received_requests().await.unwrap().len();
+    for odd in ["", "..", "a/b", "dependabot[bot]", "x?y"] {
+        assert!(!repo.can_write(odd).await.unwrap(), "{odd}");
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
+
+    // Being unable to ask must not pass for an answer.
+    Mock::given(path(format!("{collaborators}/hidden/permission")))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({"message": "no"})))
+        .mount(&server)
+        .await;
+    assert!(repo.can_write("hidden").await.is_err());
+}
+
+#[tokio::test]
+async fn the_default_branch_is_read_without_knowing_its_name() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    let get = |url: &str| Mock::given(method("GET")).and(path(url.to_owned()));
+    get("/repos/acme/web/commits")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"sha": "c1"}])))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    assert_eq!(repo.default_commit().await.unwrap().as_deref(), Some("c1"));
+    get("/repos/acme/web/commits")
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({"message": "Empty."})))
+        .mount(&server)
+        .await;
+    assert_eq!(repo.default_commit().await.unwrap(), None);
+
+    get("/repos/acme/web/contents/docs/a%20b%23")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"path": "docs/a b#/AGENTS.md", "sha": "s1", "type": "file"},
+        ])))
+        .mount(&server)
+        .await;
+    let entries = repo.folder("docs/a b#").await.unwrap();
+    assert_eq!(entries[0].path, "docs/a b#/AGENTS.md");
+    assert_eq!(entries[0].sha, "s1");
+    get("/repos/acme/web/contents/gone")
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({"message": "Not Found"})))
+        .mount(&server)
+        .await;
+    assert!(repo.folder("gone").await.unwrap().is_empty());
+}
+
+fn pull(head: &str, base: &str, files: usize) -> Value {
+    json!({"head": {"sha": head}, "base": {"sha": "base1", "ref": base}, "changed_files": files})
+}
+
+async fn answer(server: &MockServer, url: &str, body: Value) {
+    Mock::given(method("GET"))
+        .and(path(url))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(server)
+        .await;
+}
+
+fn changed(names: impl IntoIterator<Item = String>) -> Value {
+    let files = names.into_iter().map(|name| {
+        json!({"filename": name, "status": "modified", "sha": "s", "changes": 2,
+               "patch": "@@ -1 +1 @@\n-a\n+b"})
+    });
+    files.collect()
+}
+
+#[tokio::test]
+async fn the_newest_commit_has_the_files_of_the_pull_request() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    answer(&server, "/repos/acme/web/pulls/7", pull("new", "main", 5)).await;
+    let files = "/repos/acme/web/pulls/7/files";
+    answers(&server, files, "1", changed(["a.py".into()])).await;
+
+    let changes = repo.changes_at(7, "new", "main").await.unwrap();
+
+    assert_eq!(changes.files[0].diff.path, "a.py");
+    assert!(
+        changes.is_cut_off,
+        "GitHub counted more files than it listed"
+    );
+}
+
+#[tokio::test]
+async fn an_older_commit_or_another_base_is_compared() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    answer(&server, "/repos/acme/web/pulls/7", pull("new", "main", 1)).await;
+    let base = "/repos/acme/web/compare/base1...old";
+    let few = json!({"files": changed(["old.py".into()])});
+    answer(&server, base, few).await;
+    let other = "/repos/acme/web/compare/release%231...new";
+    let many = json!({"files": changed((0..300).map(|index| format!("{index}.py")))});
+    answer(&server, other, many).await;
+
+    let old = repo.changes_at(7, "old", "main").await.unwrap();
+    assert_eq!(old.files[0].diff.path, "old.py");
+    assert!(!old.is_cut_off);
+    let moved = repo.changes_at(7, "new", "release#1").await.unwrap();
+    assert!(moved.is_cut_off, "a comparison ends at 300 files");
+    let gone = repo.changes_at(7, "gone", "main").await.unwrap_err();
+    assert!(gone.is_not_found());
+}
+
+#[tokio::test]
+async fn lists_the_folders_of_the_default_branch_at_every_depth() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/web/commits"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"sha": "c0ffee"}])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/web/git/trees/c0ffee"))
+        .and(query_param("recursive", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "sha": "c0ffee",
+            "tree": [
+                {"path": "README.md", "type": "blob"},
+                {"path": "src", "type": "tree"},
+                {"path": "src/api", "type": "tree"},
+                {"path": "src/api/pay.py", "type": "blob"},
+                {"path": "vendored", "type": "commit"},
+            ],
+            "truncated": false,
+        })))
+        .mount(&server)
+        .await;
+    assert_eq!(repo.all_folders().await.unwrap(), ["src", "src/api"]);
+}

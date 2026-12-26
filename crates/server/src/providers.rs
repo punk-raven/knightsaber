@@ -1,0 +1,130 @@
+//! The providers that this server can ask, with their keys, limits and models.
+
+mod env;
+mod refresh;
+mod store;
+mod suggest;
+
+pub use env::EnvKeys;
+pub(crate) use refresh::Refresher;
+pub(crate) use store::{Providers, Switched};
+pub(crate) use suggest::{Suggestion, suggest};
+
+use knightsaber_llm::{CallProblem, Connection, GatewayKind, Price};
+use sqlx::types::{Json, Text};
+use time::OffsetDateTime;
+
+/// Where the key of a provider comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeySource {
+    Saved,
+    Env,
+    /// An own server that asks for no key.
+    NotNeeded,
+    /// It was saved with another `KNIGHTSABER_SECRET_KEY`, or that is missing now.
+    Unreadable,
+}
+
+/// One provider that someone has connected, here or in the environment.
+#[derive(Debug, Clone)]
+pub(crate) struct Provider {
+    pub kind: GatewayKind,
+    pub source: KeySource,
+    /// Missing while the key cannot be read.
+    pub connection: Option<Connection>,
+    /// The last characters of the key.
+    pub key_end: String,
+    pub is_on: bool,
+    pub limits: ProviderLimits,
+    pub accepted_at: Option<OffsetDateTime>,
+    pub problem: Option<CallProblem>,
+    pub listed_at: Option<OffsetDateTime>,
+    pub model_count: i64,
+    /// Only those that are switched on.
+    pub models: Vec<Model>,
+}
+
+/// What one provider may cost, in US dollars.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ProviderLimits {
+    pub day_usd: f64,
+    pub month_usd: f64,
+    /// Whether calls wait for the next day or month instead of going to the backup.
+    pub waits: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub(crate) struct Model {
+    pub id: String,
+    pub name: String,
+    pub context: Option<i64>,
+    pub max_output: Option<i64>,
+    pub can_think: bool,
+    listed_price: Option<Json<Price>>,
+    own_price: Option<Json<Price>>,
+    pub is_on: bool,
+    pub is_listed: bool,
+    /// The provider said that this key may not use it.
+    pub is_refused: bool,
+}
+
+impl Model {
+    #[cfg(test)]
+    pub fn named(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            context: None,
+            max_output: None,
+            can_think: false,
+            listed_price: None,
+            own_price: None,
+            is_on: true,
+            is_listed: true,
+            is_refused: false,
+        }
+    }
+
+    /// What someone entered counts more than what the provider or the catalog says.
+    pub fn price(&self) -> Option<&Price> {
+        let price = self.own_price.as_ref().or(self.listed_price.as_ref());
+        price.map(|price| &price.0)
+    }
+
+    pub fn has_listed_price(&self) -> bool {
+        self.listed_price.is_some()
+    }
+
+    pub fn has_own_price(&self) -> bool {
+        self.own_price.is_some()
+    }
+}
+
+impl Provider {
+    /// Whether calls can be made, as far as is known. A key that was refused is still tried, because
+    /// the provider may take it again.
+    pub fn is_usable(&self) -> bool {
+        self.is_on && self.connection.is_some()
+    }
+
+    pub fn model(&self, id: &str) -> Option<&Model> {
+        self.models.iter().find(|model| model.id == id)
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct ProviderRow {
+    id: String,
+    address: Option<String>,
+    api_key: Option<Vec<u8>>,
+    key_end: Option<String>,
+    is_saved: bool,
+    is_on: bool,
+    day_usd: f64,
+    month_usd: f64,
+    waits_at_limit: bool,
+    accepted_at: Option<OffsetDateTime>,
+    problem: Option<Text<CallProblem>>,
+    listed_at: Option<OffsetDateTime>,
+    model_count: i64,
+}

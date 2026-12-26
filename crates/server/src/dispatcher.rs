@@ -1,0 +1,352 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use knightsaber_github::GitHubApp;
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use crate::catch_up::{CatchUp, SearchLimits};
+use crate::knowledge::Reader;
+use crate::missing::MissingRepos;
+use crate::proofs::{ProofStore, Prover};
+use crate::providers::Refresher;
+use crate::requests::Requests;
+use crate::reviewer::{LEASE, Reviewer};
+
+/// Finds reviews queued by other processes, due retries and dead workers.
+const SWEEP_EVERY: Duration = Duration::from_secs(5);
+const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
+/// Costs one request per repository, so it stays far below the hourly quota.
+const CATCH_UP_EVERY: Duration = Duration::from_secs(60 * 60);
+/// A new App is usually installed within minutes, and the event about it can get lost. As long as
+/// it is nowhere, a look costs a single request.
+const LOOK_FOR_INSTALL_EVERY: Duration = Duration::from_secs(60);
+/// How many steps of proofs are worked on at once. Most of the time a proof only waits for GitHub.
+const PARALLEL_PROOFS: usize = 4;
+const PROOF_SWEEP_EVERY: Duration = Duration::from_secs(2);
+/// Together these stay below the 10 seconds that Docker waits before it kills a container.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(6);
+const RELEASE_GRACE: Duration = Duration::from_secs(2);
+/// Longer than one round takes when every database call in it times out.
+const STALLED_AFTER: Duration = Duration::from_secs(60);
+
+/// Runs queued reviews side by side, up to a fixed limit.
+pub struct Dispatcher {
+    reviewer: Arc<Reviewer>,
+    reader: Arc<Reader>,
+    requests: Requests,
+    prover: Arc<Prover>,
+    search: SearchLimits,
+    limit: usize,
+    last_round: watch::Sender<Instant>,
+    refresher: Refresher,
+}
+
+/// Tells whether the dispatcher still takes reviews from the queue.
+#[derive(Clone)]
+pub(crate) struct Pulse(watch::Receiver<Instant>);
+
+impl Pulse {
+    pub fn is_beating(&self) -> bool {
+        let is_running = self.0.has_changed().is_ok();
+        is_running && self.0.borrow().elapsed() < STALLED_AFTER
+    }
+}
+
+impl Dispatcher {
+    pub(crate) fn new(
+        reviewer: Reviewer,
+        requests: Requests,
+        proofs: ProofStore,
+        search: SearchLimits,
+        limit: usize,
+        refresher: Refresher,
+    ) -> Self {
+        let reviewer = Arc::new(reviewer);
+        Self {
+            prover: Arc::new(Prover::new(proofs, Arc::clone(&reviewer))),
+            reader: Arc::new(Reader {
+                store: reviewer.knowledge.clone(),
+                reviewer: Arc::clone(&reviewer),
+            }),
+            reviewer,
+            requests,
+            search,
+            limit,
+            last_round: watch::Sender::new(Instant::now()),
+            refresher,
+        }
+    }
+
+    pub(crate) fn pulse(&self) -> Pulse {
+        Pulse(self.last_round.subscribe())
+    }
+
+    /// Runs until cancelled. Reviews that outlive the grace period go back to the queue.
+    pub async fn run(self, stop: CancellationToken) {
+        tokio::join!(
+            self.review_queued(&stop),
+            self.read_rules(&stop),
+            self.prove(&stop),
+            stop.run_until_cancelled(self.stop_leftover_runs()),
+            stop.run_until_cancelled(self.settle_ended()),
+            stop.run_until_cancelled(self.forget_idle()),
+            stop.run_until_cancelled(self.catch_up()),
+            stop.run_until_cancelled(self.answer_requests()),
+            stop.run_until_cancelled(self.refresher.run()),
+            stop.run_until_cancelled(self.reviewer.github.follow()),
+        );
+    }
+
+    async fn review_queued(&self, stop: &CancellationToken) {
+        let mut running = JoinSet::new();
+        let mut sweep = tokio::time::interval(SWEEP_EVERY);
+        while !stop.is_cancelled() {
+            self.last_round.send_replace(Instant::now());
+            self.fill(&mut running).await;
+            tokio::select! {
+                () = stop.cancelled() => {}
+                Some(finished) = running.join_next() => log_panic(finished),
+                () = self.reviewer.queue.wait_for_push() => {}
+                _ = sweep.tick() => self.recover().await,
+            }
+        }
+        if !drain(&mut running, SHUTDOWN_GRACE).await {
+            self.reviewer.interrupt.cancel();
+            if !drain(&mut running, RELEASE_GRACE).await {
+                tracing::warn!("stopped before every review finished");
+            }
+        }
+    }
+
+    /// Reads the rules of one repository at a time, beside the reviews.
+    async fn read_rules(&self, stop: &CancellationToken) {
+        let mut sweep = tokio::time::interval(SWEEP_EVERY);
+        while !stop.is_cancelled() {
+            let reader = Arc::clone(&self.reader);
+            let interrupt = stop.clone();
+            let is_ready = self.reviewer.github.is_ready();
+            // In a task of its own, so that a crash ends only this reading.
+            let work = tokio::spawn(async move {
+                Ok::<_, anyhow::Error>(is_ready && reader.work_on_next(&interrupt).await?)
+            });
+            match work.await {
+                Ok(Ok(true)) => continue,
+                Ok(Ok(false)) => {}
+                Ok(Err(error)) => {
+                    let error = format!("{error:#}");
+                    tracing::error!(error, "could not work on the queued readings");
+                }
+                Err(error) => tracing::error!(%error, "a reading crashed"),
+            }
+            tokio::select! {
+                () = stop.cancelled() => {}
+                () = self.reader.store.wait_for_request() => {}
+                _ = sweep.tick() => match self.reader.store.recover_abandoned().await {
+                    Ok(0) => {}
+                    Ok(count) => tracing::warn!(count, "recovered abandoned readings"),
+                    Err(error) => tracing::error!(%error, "could not recover abandoned readings"),
+                }
+            }
+        }
+    }
+
+    /// Works on proofs beside the reviews. Every step can be repeated, so nothing is waited for when
+    /// the server stops.
+    async fn prove(&self, stop: &CancellationToken) {
+        let mut running = JoinSet::new();
+        let mut sweep = tokio::time::interval(PROOF_SWEEP_EVERY);
+        while !stop.is_cancelled() {
+            while running.len() < PARALLEL_PROOFS && self.reviewer.github.is_ready() {
+                match self.prover.store.claim(LEASE).await {
+                    Ok(Some(proof)) => {
+                        let (prover, stop) = (Arc::clone(&self.prover), stop.clone());
+                        running.spawn(async move { prover.work(proof, &stop).await });
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        tracing::error!(%error, "could not look for proofs");
+                        break;
+                    }
+                }
+            }
+            tokio::select! {
+                () = stop.cancelled() => {}
+                Some(finished) = running.join_next() => log_panic(finished),
+                () = self.prover.store.wait_for_one() => {}
+                _ = sweep.tick() => {}
+            }
+        }
+    }
+
+    async fn stop_leftover_runs(&self) {
+        let mut sweep = tokio::time::interval(SWEEP_EVERY);
+        loop {
+            sweep.tick().await;
+            if !self.reviewer.github.is_ready() {
+                continue;
+            }
+            if let Err(error) = self.prover.stop_leftovers().await {
+                tracing::error!(%error, "could not look for leftover workflow runs");
+            }
+        }
+    }
+
+    async fn fill(&self, running: &mut JoinSet<()>) {
+        while running.len() < self.limit && self.reviewer.github.is_ready() {
+            match self.reviewer.queue.claim(LEASE).await {
+                Ok(Some(job)) => {
+                    let reviewer = Arc::clone(&self.reviewer);
+                    running.spawn(async move { reviewer.work(&job).await });
+                }
+                Ok(None) => return,
+                Err(error) => {
+                    tracing::error!(%error, "could not read the review queue");
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn recover(&self) {
+        match self.reviewer.queue.recover_abandoned().await {
+            Ok(0) => {}
+            Ok(count) => tracing::warn!(count, "recovered abandoned reviews"),
+            Err(error) => tracing::error!(%error, "could not recover abandoned reviews"),
+        }
+        match self.reviewer.spending.expire_reservations().await {
+            Ok(0) => {}
+            Ok(count) => tracing::warn!(count, "counted unfinished model calls at full price"),
+            Err(error) => tracing::error!(%error, "could not count unfinished model calls"),
+        }
+    }
+
+    async fn answer_requests(&self) {
+        let mut sweep = tokio::time::interval(SWEEP_EVERY);
+        loop {
+            tokio::select! {
+                () = self.requests.wait_for_one() => {}
+                _ = sweep.tick() => {}
+            }
+            let Reviewer { github, queue, .. } = &*self.reviewer;
+            let Ok(client) = github.client() else {
+                continue;
+            };
+            if !github.is_ready() {
+                continue;
+            }
+            if let Err(error) = self.requests.answer(&client, queue).await {
+                tracing::error!(%error, "could not look for requests for a review");
+            }
+        }
+    }
+
+    async fn settle_ended(&self) {
+        let mut sweep = tokio::time::interval(SWEEP_EVERY);
+        loop {
+            sweep.tick().await;
+            if !self.reviewer.github.is_ready() {
+                continue;
+            }
+            match self.reviewer.queue.unsettled().await {
+                Ok(reviews) => {
+                    for review in reviews {
+                        self.reviewer.settle(&review).await;
+                    }
+                }
+                Err(error) => tracing::error!(%error, "could not look for unsettled reviews"),
+            }
+        }
+    }
+
+    async fn catch_up(&self) {
+        let missing = MissingRepos::new(self.reviewer.pool.clone());
+        let link = &self.reviewer.github;
+        let mut checked: Option<Arc<GitHubApp>> = None;
+        loop {
+            // Without an App there is nothing to do until one is connected.
+            let app = link.app();
+            if let Some(app) = &app {
+                let catch_up = CatchUp {
+                    github: &app.client,
+                    waits_for_install: app.waits_for_install,
+                    queue: &self.reviewer.queue,
+                    missing: &missing,
+                    accounts: &self.reviewer.accounts,
+                    requests: &self.requests,
+                    proofs: &self.prover.store,
+                    limits: self.search,
+                };
+                let is_known = checked
+                    .as_ref()
+                    .is_some_and(|checked| Arc::ptr_eq(checked, &app.client));
+                if !is_known {
+                    catch_up.check_events().await;
+                    checked = Some(Arc::clone(&app.client));
+                }
+                let has_found = catch_up.run().await;
+                if has_found
+                    && app.waits_for_install
+                    && let Err(error) = link.found_install(app).await
+                {
+                    let error = format!("{error:#}");
+                    tracing::error!(error, "could not note that the App is installed");
+                }
+            }
+            let is_waiting = app.is_some_and(|app| app.waits_for_install) && !link.is_ready();
+            let pause = if is_waiting {
+                LOOK_FOR_INSTALL_EVERY
+            } else {
+                CATCH_UP_EVERY
+            };
+            tokio::select! {
+                () = tokio::time::sleep(pause) => {}
+                () = link.wait_for_change() => {}
+            }
+        }
+    }
+
+    async fn forget_idle(&self) {
+        let mut sweep = tokio::time::interval(FORGET_EVERY);
+        loop {
+            sweep.tick().await;
+            let days = self.search.retention_days;
+            match self.reviewer.queue.forget_idle(days).await {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "deleted reviews of idle pull requests"),
+                Err(error) => tracing::error!(%error, "could not delete old reviews"),
+            }
+            match self.reviewer.knowledge.forget_old(days).await {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "deleted old readings"),
+                Err(error) => tracing::error!(%error, "could not delete old readings"),
+            }
+            match self.prover.store.forget_old().await {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "deleted old proofs"),
+                Err(error) => tracing::error!(%error, "could not delete old proofs"),
+            }
+            if let Err(error) = self.requests.forget_old().await {
+                tracing::error!(%error, "could not delete old requests for a review");
+            }
+        }
+    }
+}
+
+/// Returns false when work is left after `limit`.
+async fn drain(running: &mut JoinSet<()>, limit: Duration) -> bool {
+    let finish = async {
+        while let Some(finished) = running.join_next().await {
+            log_panic(finished);
+        }
+    };
+    tokio::time::timeout(limit, finish).await.is_ok()
+}
+
+fn log_panic(finished: Result<(), tokio::task::JoinError>) {
+    if let Err(error) = finished {
+        tracing::error!(%error, "a review task crashed");
+    }
+}

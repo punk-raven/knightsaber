@@ -1,0 +1,817 @@
+//! Finds the files in which a repository writes down its rules, and tells when a rule in them has
+//! changed.
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
+use std::sync::{Arc, LazyLock};
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::scope::{Scope, is_valid};
+use crate::redact::{Syntax, show_lines};
+use crate::related::SourceFile;
+
+const MAX_FILES: usize = 60;
+const MAX_FILE_BYTES: usize = 64 * 1024;
+const MAX_TOTAL_BYTES: usize = 400 * 1024;
+const MAX_FILE_GLOBS: usize = 50;
+/// Folders with code from elsewhere, whose rules are not those of this repository.
+const FOREIGN: [&str; 4] = ["node_modules", "vendor", "dist", "build"];
+const DOCUMENTS: [&str; 3] = [".md", ".mdc", ".txt"];
+
+/// A file on an own line or in a sentence, as in `See @docs/style.md`.
+static IMPORT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|\s)@([\w./~-]+\.(?:md|mdc|txt))\b").expect("the import pattern is valid")
+});
+static LIST_ITEM: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:[-*+]|\d{1,3}[.)])\s").expect("the list pattern is valid")
+});
+
+/// Something that was not read, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    pub path: String,
+    pub reason: Cow<'static, str>,
+}
+
+/// The rule files of one version of a repository.
+#[derive(Debug, Clone, Default)]
+pub struct RuleFiles {
+    pub files: Vec<RuleFile>,
+    pub left_out: Vec<LeftOut>,
+}
+
+/// Names the paragraphs, list items or headings that a rule was taken from, in their order. It
+/// changes with their words, with the headings above them and with the files they apply to.
+pub type Source = Vec<String>;
+
+/// A file with written rules, with its secrets hidden.
+#[derive(Debug, Clone)]
+pub struct RuleFile {
+    pub path: String,
+    folder: String,
+    file_globs: Vec<String>,
+    lines: Vec<String>,
+    blocks: Vec<Block>,
+}
+
+/// A paragraph, list item, table row, heading or code example.
+#[derive(Debug, Clone)]
+struct Block {
+    lines: Range<usize>,
+    id: String,
+    /// Like `id`, but the same after a change of numbering, marks or upper and lower case.
+    gist: String,
+}
+
+/// Whether a file with this path holds rules by its name alone.
+#[must_use]
+pub fn is_rule_file(path: &str) -> bool {
+    folder_of(path).is_some()
+}
+
+/// Whether the text can be imported by a rule file.
+#[must_use]
+pub fn is_document(path: &str) -> bool {
+    DOCUMENTS.iter().any(|ending| path.ends_with(ending)) && !is_foreign(path)
+}
+
+fn is_foreign(path: &str) -> bool {
+    path.split('/').any(|part| FOREIGN.contains(&part))
+}
+
+/// The folder that a rule file applies to, or `None` for any other file.
+pub(super) fn folder_of(path: &str) -> Option<&str> {
+    if is_foreign(path) {
+        return None;
+    }
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    match name {
+        "AGENTS.md" | "CLAUDE.md" | "GEMINI.md" | ".cursorrules" => {
+            return Some(match folder.strip_suffix(".claude") {
+                Some(parent) => parent.trim_end_matches('/'),
+                None => folder,
+            });
+        }
+        "CONTRIBUTING.md" => {
+            let is_for_all = matches!(folder, ".github" | "docs");
+            return Some(if is_for_all { "" } else { folder });
+        }
+        _ => {}
+    }
+    if path == ".github/copilot-instructions.md"
+        || (path.starts_with(".github/instructions/") && path.ends_with(".md"))
+    {
+        return Some("");
+    }
+    [
+        (".claude/rules/", &[".md"][..]),
+        (".cursor/rules/", &[".md", ".mdc"][..]),
+    ]
+    .iter()
+    .find_map(|(rules, endings)| {
+        if !endings.iter().any(|ending| path.ends_with(ending)) {
+            return None;
+        }
+        let at = path.find(rules)?;
+        let folder = &path[..at];
+        (folder.is_empty() || folder.ends_with('/')).then(|| folder.trim_end_matches('/'))
+    })
+}
+
+impl RuleFiles {
+    /// Reads the rule files among `files`, and the documents in the repository that they import.
+    #[must_use]
+    pub fn find(files: &[Arc<SourceFile>]) -> Self {
+        let texts: HashMap<&str, &str> = files
+            .iter()
+            .map(|file| (file.path.as_str(), file.content.as_str()))
+            .collect();
+        let mut named: Vec<(&str, &str)> = files
+            .iter()
+            .filter_map(|file| Some((file.path.as_str(), folder_of(&file.path)?)))
+            .collect();
+        // What was written for coding agents and for the whole repository matters most.
+        named.sort_by_key(|(path, _)| {
+            let is_guide = path.ends_with("CONTRIBUTING.md");
+            (is_guide, path.matches('/').count(), *path)
+        });
+        let mut waiting: VecDeque<(String, String)> = named
+            .into_iter()
+            .map(|(path, folder)| (path.to_owned(), folder.to_owned()))
+            .collect();
+        let mut seen: HashSet<String> = waiting.iter().map(|(path, _)| path.clone()).collect();
+        let mut digests = HashSet::new();
+        let mut total = 0;
+        let mut found = Self::default();
+        while let Some((path, folder)) = waiting.pop_front() {
+            let Some(content) = texts.get(path.as_str()) else {
+                found.leave_out(
+                    path,
+                    "it is imported, but not a text file of this repository",
+                );
+                continue;
+            };
+            if content.trim().is_empty() {
+                continue;
+            }
+            if content.len() > MAX_FILE_BYTES {
+                found.leave_out(path, "it is over 64 KB");
+                continue;
+            }
+            if found.files.len() == MAX_FILES || total + content.len() > MAX_TOTAL_BYTES {
+                found.leave_out(path, "there are too many rule files");
+                continue;
+            }
+            let file = match RuleFile::read(&path, &folder, content) {
+                Ok(file) => file,
+                Err(UnreadableScope) => {
+                    found.leave_out(path, "the paths in its first lines could not be read");
+                    continue;
+                }
+            };
+            for import in file.imports() {
+                match import {
+                    Ok(path) if seen.insert(path.clone()) => {
+                        waiting.push_back((path, folder.clone()));
+                    }
+                    Ok(_) => {}
+                    Err(outside) => {
+                        found.leave_out(outside, "it is imported from outside the repository");
+                    }
+                }
+            }
+            if digests.insert(file.digest()) {
+                total += content.len();
+                found.files.push(file);
+            } else {
+                found.leave_out(path, "it says the same as another rule file");
+            }
+        }
+        found
+    }
+
+    /// Names all paragraphs of the files.
+    pub fn blocks(&self) -> impl Iterator<Item = &str> {
+        let blocks = self.files.iter().flat_map(|file| &file.blocks);
+        blocks.map(|block| block.id.as_str())
+    }
+
+    /// The file and lines where the source of a rule stands now, first in the file it came from.
+    #[must_use]
+    pub fn locate(&self, path: &str, source: &[String]) -> Option<(&RuleFile, (u32, u32))> {
+        let (own, others): (Vec<_>, Vec<_>) = self.files.iter().partition(|file| file.path == path);
+        let mut files = own.into_iter().chain(others);
+        files.find_map(|file| Some((file, file.find(source)?)))
+    }
+
+    fn leave_out(&mut self, path: String, reason: &'static str) {
+        let left_out = LeftOut {
+            path,
+            reason: reason.into(),
+        };
+        if !self.left_out.contains(&left_out) {
+            self.left_out.push(left_out);
+        }
+    }
+}
+
+/// The front matter limits where a file applies, in a way that cannot be understood.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadableScope;
+
+impl RuleFile {
+    /// `folder` is where the file applies, which [`RuleFile::folder`] tells of an earlier version.
+    pub fn read(path: &str, folder: &str, content: &str) -> Result<Self, UnreadableScope> {
+        let raw: Vec<&str> = content.lines().collect();
+        let (file_globs, start) = front_matter(&raw)?;
+        let lines = show_lines(raw, Syntax::Text);
+        let mut file = Self {
+            path: path.to_owned(),
+            folder: folder.to_owned(),
+            file_globs,
+            blocks: Vec::new(),
+            lines,
+        };
+        file.blocks = file.split(start);
+        Ok(file)
+    }
+
+    #[must_use]
+    pub fn folder(&self) -> &str {
+        &self.folder
+    }
+
+    /// Changes when anything in the file changes that a rule could depend on.
+    #[must_use]
+    pub fn digest(&self) -> String {
+        let mut hash = Sha256::new();
+        for block in &self.blocks {
+            hash.update(&block.id);
+        }
+        hex::encode(hash.finalize())
+    }
+
+    /// The first and last line, counted from 1, where the source of a rule stands now.
+    #[must_use]
+    pub fn find(&self, source: &[String]) -> Option<(u32, u32)> {
+        if source.is_empty() {
+            return None;
+        }
+        let place = self.blocks.windows(source.len()).find(|blocks| {
+            let ids = blocks.iter().map(|block| &block.id);
+            ids.eq(source)
+        })?;
+        Some(line_numbers(
+            &(place[0].lines.start..place[place.len() - 1].lines.end),
+        ))
+    }
+
+    pub(super) fn scope(&self, globs: Vec<String>) -> Scope {
+        Scope {
+            folder: self.folder.clone(),
+            file_globs: self.file_globs.clone(),
+            globs,
+        }
+    }
+
+    pub(super) fn lines(&self) -> &[String] {
+        &self.lines
+    }
+
+    pub(super) fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// The lines from the first to the last of these blocks.
+    pub(super) fn lines_of(&self, blocks: &Range<usize>) -> Range<usize> {
+        match self.blocks.get(blocks.clone()) {
+            Some([first, .., last]) => first.lines.start..last.lines.end,
+            Some([only]) => only.lines.clone(),
+            _ => 0..0,
+        }
+    }
+
+    /// Names the blocks that say something else than every block of the `earlier` files.
+    pub(super) fn changed_since(&self, earlier: &[Self]) -> impl Iterator<Item = &str> {
+        let before = earlier.iter().flat_map(|file| &file.blocks);
+        let before: HashSet<&str> = before.map(|block| block.gist.as_str()).collect();
+        let changed = self.blocks.iter();
+        let changed = changed.filter(move |block| !before.contains(block.gist.as_str()));
+        changed.map(|block| block.id.as_str())
+    }
+
+    pub(super) fn source_of(&self, blocks: &Range<usize>) -> Source {
+        let blocks = &self.blocks[blocks.clone()];
+        blocks.iter().map(|block| block.id.clone()).collect()
+    }
+
+    /// The blocks within `blocks` that contain a line of `lines`.
+    pub(super) fn blocks_at(
+        &self,
+        lines: &Range<usize>,
+        blocks: &Range<usize>,
+    ) -> Option<Range<usize>> {
+        let touched = |index: &usize| {
+            let own = &self.blocks[*index].lines;
+            own.start < lines.end && lines.start < own.end
+        };
+        let first = blocks.clone().find(touched)?;
+        let last = blocks.clone().rev().find(touched)?;
+        Some(first..last + 1)
+    }
+
+    /// Paths of imported documents. Those outside the repository come back as they are written.
+    fn imports(&self) -> Vec<Result<String, String>> {
+        let own_folder = self.path.rsplit_once('/').map_or("", |(folder, _)| folder);
+        let texts = self
+            .blocks
+            .iter()
+            .map(|block| &self.lines[block.lines.clone()]);
+        let texts = texts.filter(|lines| !is_fence(&lines[0]));
+        texts
+            .flatten()
+            .flat_map(|line| IMPORT.captures_iter(line))
+            .map(|found| resolve(own_folder, &found[1]).ok_or_else(|| found[1].to_owned()))
+            .collect()
+    }
+
+    /// Splits the text after the front matter. A block is known by its own words and by those that
+    /// give it its meaning: the headings above it, and the lines that lead into its list.
+    fn split(&self, start: usize) -> Vec<Block> {
+        let mut splitter = Splitter::default();
+        let mut index = start;
+        while index < self.lines.len() {
+            let line = &self.lines[index];
+            if is_fence(line) {
+                let rest = &self.lines[index + 1..];
+                let end = rest.iter().position(|line| is_fence(line));
+                let end = end.map_or(self.lines.len(), |end| index + end + 2);
+                splitter.close(index, &self.lines);
+                splitter.open(Kind::Text, indent_of(line), index);
+                splitter.close(end, &self.lines);
+                index = end;
+                continue;
+            }
+            let trimmed = line.trim_start();
+            let hashes = trimmed.bytes().take_while(|byte| *byte == b'#').count();
+            if trimmed.is_empty() {
+                splitter.close(index, &self.lines);
+            } else if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
+                splitter.close(index, &self.lines);
+                splitter.open(Kind::Heading(hashes), 0, index);
+                splitter.close(index + 1, &self.lines);
+            } else if LIST_ITEM.is_match(line) {
+                splitter.close(index, &self.lines);
+                splitter.open(Kind::Item, indent_of(line), index);
+            } else if trimmed.starts_with('|') {
+                splitter.close(index, &self.lines);
+                splitter.open(Kind::Text, indent_of(line), index);
+            } else if splitter.current.is_none() {
+                splitter.open(Kind::Text, indent_of(line), index);
+            }
+            index += 1;
+        }
+        splitter.close(self.lines.len(), &self.lines);
+        let identify = |(lines, above): (Range<usize>, Vec<Range<usize>>)| {
+            let mut id = Digests::default();
+            let mut gist = Digests::default();
+            for text in [&self.folder].into_iter().chain(&self.file_globs) {
+                id.add(text);
+                gist.add(text);
+            }
+            for part in above.iter().chain([&lines]) {
+                id.add("");
+                gist.add("");
+                for line in &self.lines[part.clone()] {
+                    line.split_whitespace().for_each(|word| id.add(word));
+                    let marker = LIST_ITEM.find(line).map_or(0, |marker| marker.end());
+                    let words = line[marker..].split_whitespace().map(plain);
+                    let words = words.filter(|word| !word.is_empty());
+                    words.for_each(|word| gist.add(&word));
+                }
+            }
+            Block {
+                id: id.finish(),
+                gist: gist.finish(),
+                lines,
+            }
+        };
+        splitter.done.into_iter().map(identify).collect()
+    }
+}
+
+#[derive(Default)]
+struct Digests(Sha256);
+
+impl Digests {
+    fn add(&mut self, text: &str) {
+        self.0.update(text);
+        self.0.update([0]);
+    }
+
+    fn finish(self) -> String {
+        hex::encode(&self.0.finalize()[..12])
+    }
+}
+
+/// A word without the marks around it that do not change what a sentence means.
+fn plain(word: &str) -> String {
+    let is_mark = |c: char| {
+        matches!(
+            c,
+            '*' | '_' | '`' | '"' | '\'' | '.' | ',' | ':' | ';' | '#'
+        )
+    };
+    word.trim_matches(is_mark).to_lowercase()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Heading(usize),
+    Item,
+    Text,
+}
+
+#[derive(Debug, Clone)]
+struct Part {
+    kind: Kind,
+    indent: usize,
+    lines: Range<usize>,
+}
+
+/// Keeps track of what stands above the current line.
+#[derive(Default)]
+struct Splitter {
+    /// The headings, list items and introductions that the next block belongs to.
+    above: Vec<Part>,
+    current: Option<Part>,
+    done: Vec<(Range<usize>, Vec<Range<usize>>)>,
+}
+
+impl Splitter {
+    fn open(&mut self, kind: Kind, indent: usize, line: usize) {
+        self.above.retain(|part| match (part.kind, kind) {
+            (Kind::Heading(above), Kind::Heading(own)) => above < own,
+            (Kind::Heading(_), _) => true,
+            (_, Kind::Heading(_)) => false,
+            // A list can stand as far left as the line that leads into it.
+            (Kind::Text, Kind::Item) => part.indent <= indent,
+            _ => part.indent < indent,
+        });
+        self.current = Some(Part {
+            kind,
+            indent,
+            lines: line..line + 1,
+        });
+    }
+
+    fn close(&mut self, end: usize, lines: &[String]) {
+        let Some(mut part) = self.current.take() else {
+            return;
+        };
+        part.lines.end = end;
+        let above = self.above.iter().map(|part| part.lines.clone()).collect();
+        self.done.push((part.lines.clone(), above));
+        let leads_on = lines[end - 1].trim_end().ends_with(':');
+        if part.kind != Kind::Text || leads_on {
+            self.above.push(part);
+        }
+    }
+}
+
+fn is_fence(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("```") || line.starts_with("~~~")
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// Line numbers start at 1, and both ends are included.
+pub(super) fn line_numbers(lines: &Range<usize>) -> (u32, u32) {
+    let number = |index: usize| u32::try_from(index).unwrap_or(u32::MAX);
+    (number(lines.start + 1), number(lines.end))
+}
+
+/// Returns `None` for a path that leaves the repository.
+fn resolve(folder: &str, import: &str) -> Option<String> {
+    if import.starts_with(['/', '~']) {
+        return None;
+    }
+    let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
+    for part in import.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Reads where a file applies from the lines between two `---`, and returns the first line after
+/// them. This understands the few forms in which coding tools write a list of paths, not all of
+/// YAML.
+fn front_matter(lines: &[&str]) -> Result<(Vec<String>, usize), UnreadableScope> {
+    if lines.first().map(|line| line.trim_end()) != Some("---") {
+        return Ok((Vec::new(), 0));
+    }
+    let end = lines[1..]
+        .iter()
+        .position(|line| matches!(line.trim_end(), "---" | "..."));
+    let Some(end) = end.map(|end| end + 1) else {
+        return Ok((Vec::new(), 0));
+    };
+    let mut globs = Vec::new();
+    let mut applies_always = false;
+    let mut in_list = false;
+    for line in &lines[1..end] {
+        let text = line.trim();
+        if in_list && let Some(entry) = text.strip_prefix("- ") {
+            globs.extend(split_list(entry));
+            continue;
+        }
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        in_list = false;
+        // A nested key belongs to something else.
+        let Some((key, value)) = text.split_once(':').filter(|_| indent_of(line) == 0) else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "alwaysapply" => applies_always = value.eq_ignore_ascii_case("true"),
+            "paths" | "globs" | "applyto" => {
+                in_list = value.is_empty();
+                let inner = value
+                    .strip_prefix('[')
+                    .and_then(|value| value.strip_suffix(']'));
+                globs.extend(split_list(inner.unwrap_or(value)));
+            }
+            _ => {}
+        }
+    }
+    if applies_always {
+        globs.clear();
+    }
+    if globs.len() > MAX_FILE_GLOBS || !globs.iter().all(|glob| is_valid(glob)) {
+        return Err(UnreadableScope);
+    }
+    Ok((globs, end + 1))
+}
+
+/// Splits at commas, except for those between braces.
+fn split_list(text: &str) -> Vec<String> {
+    let mut depth = 0_i32;
+    text.split(|character| {
+        match character {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        character == ',' && depth == 0
+    })
+    .map(|entry| entry.trim().trim_matches(['"', '\'']).trim().to_owned())
+    .filter(|entry| !entry.is_empty())
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn file(path: &str, content: &str) -> Arc<SourceFile> {
+        Arc::new(SourceFile {
+            path: path.into(),
+            content: content.into(),
+        })
+    }
+
+    fn read(content: &str) -> RuleFile {
+        RuleFile::read("AGENTS.md", "", content).unwrap()
+    }
+
+    /// The source of the block that contains `words`.
+    fn source(file: &RuleFile, words: &str) -> Source {
+        let line = file.lines.iter().position(|line| line.contains(words));
+        let line = line.unwrap();
+        let all = 0..file.block_count();
+        file.source_of(&file.blocks_at(&(line..line + 1), &all).unwrap())
+    }
+
+    #[test]
+    fn rule_files_are_known_by_their_place_and_apply_to_their_folder() {
+        for (path, folder) in [
+            ("AGENTS.md", Some("")),
+            ("apps/web/CLAUDE.md", Some("apps/web")),
+            (".claude/CLAUDE.md", Some("")),
+            ("web/.claude/CLAUDE.md", Some("web")),
+            ("GEMINI.md", Some("")),
+            (".cursorrules", Some("")),
+            (".claude/rules/deep/api.md", Some("")),
+            ("web/.claude/rules/api.md", Some("web")),
+            (".cursor/rules/a.mdc", Some("")),
+            (".cursor/rules/a.json", None),
+            ("my.claude/rules/a.md", None),
+            (".github/copilot-instructions.md", Some("")),
+            (".github/instructions/deep/a.instructions.md", Some("")),
+            (".github/CONTRIBUTING.md", Some("")),
+            ("libs/a/CONTRIBUTING.md", Some("libs/a")),
+            ("README.md", None),
+            ("vendor/tool/AGENTS.md", None),
+            ("node_modules/x/CLAUDE.md", None),
+        ] {
+            assert_eq!(folder_of(path), folder, "{path}");
+        }
+    }
+
+    #[test]
+    fn front_matter_in_every_usual_form_is_read() {
+        for (matter, globs) in [
+            (
+                "paths:\n  - \"src/**\"\n  - 'b/*.ts'\n",
+                &["src/**", "b/*.ts"][..],
+            ),
+            ("paths:\n- src/**\ntitle: x\n", &["src/**"]),
+            (
+                "globs: src/**/*.{ts,tsx}, b/**\n",
+                &["src/**/*.{ts,tsx}", "b/**"],
+            ),
+            ("applyTo: \"**/*.ts,**/*.py\"\n", &["**/*.ts", "**/*.py"]),
+            ("paths: [\"a/**\", b]\n", &["a/**", "b"]),
+            ("description: x\nglobs:\nalwaysApply: false\n", &[]),
+            ("globs: a/**\nalwaysApply: true\n", &[]),
+            ("meta:\n  paths: a/**\n", &[]),
+        ] {
+            let text = format!("---\n{matter}---\nBody\n");
+            let lines: Vec<&str> = text.lines().collect();
+            let (found, start) = front_matter(&lines).unwrap();
+            assert_eq!(found, globs, "{matter}");
+            assert_eq!(lines[start], "Body");
+        }
+        assert_eq!(front_matter(&["---", "paths: a"]), Ok((Vec::new(), 0)));
+        assert_eq!(
+            front_matter(&["---", "paths: 'a['", "---"]),
+            Err(UnreadableScope)
+        );
+    }
+
+    #[test]
+    fn what_is_too_much_missing_or_said_twice_is_left_out_and_named() {
+        let big = "x".repeat(MAX_FILE_BYTES + 1);
+        let found = RuleFiles::find(&[
+            file("CLAUDE.md", "Be kind.\n"),
+            file("AGENTS.md", "Be kind.\n"),
+            file("GEMINI.md", " \n"),
+            file("a/AGENTS.md", &big),
+            file("b/AGENTS.md", "---\npaths: '{'\n---\nX\n"),
+            file("README.md", "Not a rule.\n"),
+        ]);
+        let paths = |left: &[LeftOut]| -> Vec<String> {
+            left.iter().map(|left| left.path.clone()).collect()
+        };
+        assert_eq!(found.files.len(), 1);
+        assert_eq!(found.files[0].path, "AGENTS.md");
+        assert_eq!(
+            paths(&found.left_out),
+            ["CLAUDE.md", "a/AGENTS.md", "b/AGENTS.md"]
+        );
+        let many: Vec<_> = (0..MAX_FILES + 5)
+            .map(|number| file(&format!("d{number}/AGENTS.md"), &format!("Rule {number}")))
+            .collect();
+        let found = RuleFiles::find(&many);
+        assert_eq!((found.files.len(), found.left_out.len()), (MAX_FILES, 5));
+        assert!(RuleFiles::find(&[]).files.is_empty());
+    }
+
+    #[test]
+    fn imports_are_followed_only_inside_the_repository() {
+        let found = RuleFiles::find(&[
+            file(
+                "web/CLAUDE.md",
+                "@../docs/style.md\nSee @more.md and @~/own.md, @../../../etc/x.md, @gone.md\n\
+                 ```\n@example.md\n```\nWrite to @someone and `@code.md`.\n",
+            ),
+            file("docs/style.md", "Style.\n@../web/CLAUDE.md\n"),
+            file("web/more.md", "More.\n"),
+            file("web/example.md", "No.\n"),
+            file("web/code.md", "No.\n"),
+        ]);
+        let read: Vec<_> = found.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(read, ["web/CLAUDE.md", "docs/style.md", "web/more.md"]);
+        assert!(found.files.iter().all(|file| file.folder == "web"));
+        let left: Vec<_> = found
+            .left_out
+            .iter()
+            .map(|left| left.path.as_str())
+            .collect();
+        assert_eq!(left, ["~/own.md", "../../../etc/x.md", "web/gone.md"]);
+    }
+
+    const TEXT: &str = "# Code\n\nNever:\n\n- use eval\n  in any file\n- log tokens\n\n\
+                        ## Style\n\nWrite short names.\n";
+
+    #[test]
+    fn a_rule_is_found_again_when_it_moves_and_not_when_its_meaning_changes() {
+        let before = read(TEXT);
+        let eval = source(&before, "use eval");
+        assert_eq!(before.find(&eval), Some((5, 6)));
+        // Moved, wrapped differently, and with new neighbors.
+        let moved = TEXT
+            .replace("# Code\n", "Intro.\n\n# Code\n")
+            .replace("eval\n  in any", "eval in\n  any")
+            .replace("- log tokens", "- log tokens or keys\n- new");
+        assert_eq!(read(&moved).find(&eval), Some((7, 8)));
+        for changed in [
+            TEXT.replace("use eval", "use exec"),
+            TEXT.replace("any file", "any file, except tests"),
+            TEXT.replace("Never:", "Always:"),
+            TEXT.replace("# Code", "# Old code"),
+            TEXT.replace("- use eval\n  in any file\n", ""),
+            format!("---\npaths: web/**\n---\n{TEXT}"),
+        ] {
+            assert_eq!(read(&changed).find(&eval), None, "{changed}");
+        }
+        assert_ne!(
+            before.digest(),
+            read(&TEXT.replace("short", "long")).digest()
+        );
+        assert_eq!(before.find(&[]), None);
+    }
+
+    #[test]
+    fn only_blocks_that_say_something_else_have_changed() {
+        let before = [read("# Code\n\nAlways:\n\n1. Use `==`.\n2. Log errors.\n")];
+        let changed = |text: &str| -> Vec<String> {
+            let file = read(text);
+            let ids: Vec<&str> = file.changed_since(&before).collect();
+            let blocks = file.blocks.iter();
+            let changed = blocks.filter(|block| ids.contains(&block.id.as_str()));
+            changed
+                .map(|block| file.lines[block.lines.start].clone())
+                .collect()
+        };
+        for same in [
+            "# Code\n\n**Always**:\n\n1. Log errors\n2. use ==\n",
+            "# Code\n\nAlways:\n\n- Use\n  `==`.\n",
+        ] {
+            assert_eq!(changed(same), [""; 0], "{same}");
+        }
+        assert_eq!(
+            changed("# Code\n\nAlways:\n\n1. Use `===`.\n2. Log errors.\n3. Test.\n"),
+            ["1. Use `===`.", "3. Test."]
+        );
+        let all = changed("# Code\n\nNever:\n\n1. Use `==`.\n2. Log errors.\n");
+        assert_eq!(all, ["Never:", "1. Use `==`.", "2. Log errors."]);
+    }
+
+    #[test]
+    fn nested_items_depend_on_the_item_above_them() {
+        let text = "- In tests:\n  - sleep\n- Elsewhere\n  - wait\n";
+        let file = read(text);
+        let wait = source(&file, "wait");
+        assert!(file.find(&wait).is_some());
+        assert_eq!(read(&text.replace("Elsewhere", "Never")).find(&wait), None);
+        assert!(
+            read(&text.replace("In tests", "In code"))
+                .find(&wait)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn secrets_are_hidden_before_anything_else_sees_them() {
+        let secret = format!("ghp_{}", "a1".repeat(20));
+        let file = read(&format!("Use {secret} to deploy.\n"));
+        assert!(!file.lines[0].contains(&secret));
+    }
+
+    proptest! {
+        /// Whatever the text is, its blocks cover every line with words exactly once, in order.
+        #[test]
+        fn blocks_cover_the_text(lines in prop::collection::vec("[ ]{0,4}(#|##|-|1\\.|\\||```|a:|b|)( x)?", 0..40)) {
+            let file = read(&lines.join("\n"));
+            let mut covered = HashSet::new();
+            let mut last = 0;
+            for block in &file.blocks {
+                prop_assert!(block.lines.start >= last && !block.lines.is_empty());
+                last = block.lines.end;
+                covered.extend(block.lines.clone());
+                prop_assert!(file.find(std::slice::from_ref(&block.id)).is_some());
+            }
+            for (index, line) in file.lines.iter().enumerate() {
+                prop_assert!(line.trim().is_empty() || covered.contains(&index));
+            }
+        }
+    }
+}

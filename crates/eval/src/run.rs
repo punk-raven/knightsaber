@@ -1,0 +1,313 @@
+use std::fmt;
+use std::num::NonZeroUsize;
+use std::path::Path;
+use std::time::Instant;
+
+use anyhow::Result;
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
+use knightsaber_core::placement::Placement;
+use knightsaber_engine::{
+    Candidates, Crew, FinderMemory, PlacedFinding, PullRequest, Review, ReviewError, ReviewOptions,
+    recheck, review,
+};
+
+use crate::manifest::{Case, Manifest};
+use crate::prices::StepPrices;
+use crate::results::{CaseResult, Outcome, RunDir, SavedDropped, SavedFinding, SavedReview};
+
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub parallel: NonZeroUsize,
+    /// Cases to start in this call, not counting those already reviewed.
+    pub max_cases: usize,
+    /// Covers the whole run folder, including earlier calls.
+    pub max_usd: f64,
+    /// Set aside for each model call before a case starts, and charged when the real price is unknown.
+    pub call_usd: f64,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Progress {
+    pub reviewed: usize,
+    pub failed: usize,
+    pub already_reviewed: usize,
+    pub not_started: usize,
+    pub charged_usd: f64,
+}
+
+impl fmt::Display for Progress {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "reviewed={} failed={} already_reviewed={} not_started={} charged_usd={:.4}",
+            self.reviewed, self.failed, self.already_reviewed, self.not_started, self.charged_usd
+        )
+    }
+}
+
+/// A case that is loaded and priced but not started.
+struct Job<'a> {
+    case: &'a Case,
+    pull_request: PullRequest,
+    earlier_usd: f64,
+    reserved_usd: f64,
+}
+
+/// The part of the review under test.
+#[derive(Clone, Copy)]
+pub enum Steps<'a> {
+    All(&'a Crew),
+    /// Checks and sorts what the finders of earlier runs reported, taken together.
+    Recheck {
+        crew: &'a Crew,
+        found_in: &'a [RunDir],
+    },
+}
+
+impl Steps<'_> {
+    async fn review(
+        &self,
+        case: &Case,
+        options: &ReviewOptions,
+        pull_request: &PullRequest,
+    ) -> Result<Result<Review, ReviewError>> {
+        match self {
+            Self::All(crew) => {
+                Ok(review(crew, options, pull_request, &FinderMemory::default()).await)
+            }
+            Self::Recheck { crew, found_in } => {
+                let mut candidates = Candidates::default();
+                for run in *found_in {
+                    candidates.extend(run.candidates(case)?);
+                }
+                Ok(recheck(crew, &candidates, options, pull_request).await)
+            }
+        }
+    }
+}
+
+/// The setup under test and what it costs.
+pub struct Setup<'a> {
+    pub steps: Steps<'a>,
+    pub prices: StepPrices,
+}
+
+pub async fn run(
+    repo: &Path,
+    manifest: &Manifest,
+    setup: Setup<'_>,
+    options: &ReviewOptions,
+    limits: Limits,
+    results: &RunDir,
+) -> Result<Progress> {
+    let mut progress = Progress::default();
+    let mut waiting = Vec::new();
+    for case in &manifest.cases {
+        let earlier = results.result(case)?;
+        let earlier_usd = earlier.as_ref().map_or(0.0, |result| result.charged_usd);
+        progress.charged_usd += earlier_usd;
+        if earlier.is_some_and(|result| matches!(result.outcome, Outcome::Reviewed(_))) {
+            progress.already_reviewed += 1;
+        } else {
+            waiting.push((case, earlier_usd));
+        }
+    }
+    progress.not_started = waiting.len();
+
+    let mut waiting = waiting.into_iter().take(limits.max_cases);
+    let mut next = None;
+    let mut reserved_usd = 0.0;
+    let mut running = FuturesUnordered::new();
+    loop {
+        while running.len() < limits.parallel.get() {
+            if next.is_none()
+                && let Some((case, earlier_usd)) = waiting.next()
+            {
+                let pull_request = case.load(repo).await?;
+                next = Some(Job {
+                    reserved_usd: Preview::of(case, &pull_request, options).reserve(limits),
+                    case,
+                    pull_request,
+                    earlier_usd,
+                });
+            }
+            let committed_usd = progress.charged_usd + reserved_usd;
+            let Some(job) = next.take_if(|job| committed_usd + job.reserved_usd <= limits.max_usd)
+            else {
+                break;
+            };
+            reserved_usd += job.reserved_usd;
+            progress.not_started -= 1;
+            running.push(review_case(job, &setup, options, limits));
+        }
+        let Some((job, result)) = running.next().await else {
+            break;
+        };
+        reserved_usd -= job.reserved_usd;
+        progress.charged_usd += result.charged_usd - job.earlier_usd;
+        match &result.outcome {
+            Outcome::Reviewed(review) => {
+                progress.reviewed += 1;
+                tracing::info!(
+                    case = result.case,
+                    findings = review.findings.len(),
+                    "reviewed"
+                );
+            }
+            Outcome::Failed(error) => {
+                progress.failed += 1;
+                tracing::warn!(case = result.case, error, "review failed");
+            }
+        }
+        results.save(&result)?;
+    }
+    if let Some(job) = next {
+        tracing::warn!(
+            case = job.case.id,
+            needs_usd = job.reserved_usd,
+            "stopped at the spending limit"
+        );
+    }
+    Ok(progress)
+}
+
+async fn review_case<'a>(
+    job: Job<'a>,
+    setup: &Setup<'_>,
+    options: &ReviewOptions,
+    limits: Limits,
+) -> (Job<'a>, CaseResult) {
+    let started = Instant::now();
+    let reviewed = setup.steps.review(job.case, options, &job.pull_request);
+    let (new_usd, outcome) = match reviewed.await.and_then(|review| Ok(review?)) {
+        Ok(review) => {
+            let review = saved_review(review, &setup.prices, started.elapsed().as_secs_f64());
+            let unknown_usd = f64::from(review.unpriced_calls + review.cut_off) * limits.call_usd;
+            (review.cost_usd + unknown_usd, Outcome::Reviewed(review))
+        }
+        // A failed review does not report what its calls cost.
+        Err(error) => (job.reserved_usd, Outcome::Failed(error.to_string())),
+    };
+    let result = CaseResult {
+        case: job.case.id.clone(),
+        base: job.case.base.clone(),
+        head: job.case.head.clone(),
+        charged_usd: job.earlier_usd + new_usd,
+        outcome,
+    };
+    (job, result)
+}
+
+fn saved_finding(placed: PlacedFinding) -> SavedFinding {
+    SavedFinding {
+        inline: matches!(placed.placement, Placement::Inline { .. }),
+        finding: placed.finding,
+        uncertain: placed.uncertain,
+    }
+}
+
+fn saved_review(review: Review, prices: &StepPrices, seconds: f64) -> SavedReview {
+    let usage = prices.fill_in(review.usage_by_step);
+    let over_limit = review.over_limit();
+    SavedReview {
+        findings: review.findings.into_iter().map(saved_finding).collect(),
+        minor: review.minor.into_iter().map(saved_finding).collect(),
+        candidates: review.candidates,
+        dropped: review
+            .dropped
+            .into_iter()
+            .map(|dropped| SavedDropped {
+                finding: dropped.finding,
+                cause: Some(dropped.cause),
+                reason: dropped.reason,
+                ruling: Some(dropped.ruling),
+                impact: Some(dropped.impact),
+            })
+            .collect(),
+        files_left_out: review.not_reviewed.into_iter().map(|f| f.path).collect(),
+        ungrounded: review.ungrounded,
+        over_limit,
+        cut_off: review.cut_off,
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cost_usd: usage.cost_usd,
+        unpriced_calls: usage.unpriced_calls,
+        seconds,
+    }
+}
+
+/// What a review of one case would send.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Preview {
+    pub case: String,
+    pub files: usize,
+    pub calls: u32,
+    /// Most code that can be sent, without the instructions, title and description.
+    pub code_chars: usize,
+    pub files_left_out: usize,
+    /// Bugs the reviewer cannot find because their file does not fit.
+    pub bugs_left_out: usize,
+}
+
+impl Preview {
+    fn of(case: &Case, pull_request: &PullRequest, options: &ReviewOptions) -> Self {
+        let plan = knightsaber_engine::plan(
+            &pull_request.files,
+            options.batch_chars,
+            options.max_batches,
+        );
+        let batches = plan.batches.iter().map(|batch| batch.text.len());
+        let summary = knightsaber_engine::plan(&pull_request.files, options.summary_chars, 1)
+            .batches
+            .first()
+            .map_or(0, |batch| batch.text.len());
+        // Every batch goes to the finder, and to the verifier when the finder reports anything. The
+        // other two calls sort all findings and write the summary.
+        Self {
+            case: case.id.clone(),
+            files: pull_request.files.len(),
+            calls: batches.clone().map(|_| 2).sum::<u32>() + 2,
+            code_chars: 2 * batches.sum::<usize>() + summary,
+            files_left_out: plan.not_reviewed.len(),
+            bugs_left_out: case
+                .bugs
+                .iter()
+                .filter(|bug| plan.not_reviewed.iter().any(|file| file.path == bug.path))
+                .count(),
+        }
+    }
+
+    fn reserve(&self, limits: Limits) -> f64 {
+        f64::from(self.calls) * limits.call_usd
+    }
+}
+
+impl fmt::Display for Preview {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} files={} calls={} code_chars={} files_left_out={} bugs_left_out={}",
+            self.case,
+            self.files,
+            self.calls,
+            self.code_chars,
+            self.files_left_out,
+            self.bugs_left_out
+        )
+    }
+}
+
+/// Plans every case without calling a model.
+pub async fn preview(
+    repo: &Path,
+    manifest: &Manifest,
+    options: &ReviewOptions,
+    max_cases: usize,
+) -> Result<Vec<Preview>> {
+    let mut previews = Vec::new();
+    for case in manifest.cases.iter().take(max_cases) {
+        previews.push(Preview::of(case, &case.load(repo).await?, options));
+    }
+    Ok(previews)
+}

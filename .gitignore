@@ -1,0 +1,8 @@
+/target
+.env
+.env.*
+!.env.example
+*.pem
+/eval/data/
+/eval/results/
+.DS_Store

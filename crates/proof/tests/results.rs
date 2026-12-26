@@ -1,0 +1,434 @@
+//! What a runner sends back, from honest results to hostile ones.
+#![allow(clippy::unwrap_used, reason = "a test may stop at once")]
+
+use std::io::{Cursor, Write};
+use std::sync::LazyLock;
+
+use knightsaber_proof::{
+    Check, Clip, Evidence, Expected, Item, Kind, Moment, Outcome, ProofResult, Refused, Role, Side,
+    Step, Tone, Verdict, file_name, judge, preview,
+};
+use serde_json::{Value, json};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+type Files = Vec<(String, Vec<u8>)>;
+
+static PICTURE: LazyLock<Vec<u8>> = LazyLock::new(|| png(1280, 720));
+
+fn items() -> Vec<Item> {
+    let open = Step::Open { path: "/".into() };
+    let click = Step::Click {
+        role: Role::Button,
+        name: "Search".into(),
+    };
+    let item = |id: &str, kind, steps, text: &str| Item {
+        id: id.into(),
+        kind,
+        title: format!("Shows {text}"),
+        steps,
+        checks: vec![Check::Text { text: text.into() }],
+    };
+    vec![
+        item("c1", Kind::Claim, vec![open.clone()], "Total: $450.00"),
+        item("f1", Kind::Flow, vec![open, click], "Northwind"),
+    ]
+}
+
+fn expected(items: &[Item]) -> Expected<'_> {
+    Expected {
+        proof: "one-time",
+        run: 7,
+        base: "base",
+        head: "head",
+        items,
+    }
+}
+
+fn seen(held: bool, text: &str, steps: usize) -> Value {
+    json!({
+        "stopped": null, "steps_ms": vec![10; steps], "checks": [held], "checked_ms": 900,
+        "address": "/", "text": text, "outline": "", "page_errors": [], "server_errors": [],
+        "target": [640, 200], "length_ms": 2400,
+    })
+}
+
+fn stuck(step: usize, why: &str) -> Value {
+    let mut attempt = seen(true, "", step);
+    attempt["checks"] = json!([]);
+    attempt["stopped"] = json!({"step": step, "why": why});
+    attempt
+}
+
+fn report(c1: (Vec<Value>, Vec<Value>), f1: (Vec<Value>, Vec<Value>)) -> Value {
+    let side = json!({"problem": null, "seconds": 3, "log": ""});
+    json!({
+        "format": 1, "proof": "one-time", "run": "7", "attempt": "1", "base": "base",
+        "head": "head", "out_of_time": false, "old": side, "new": side,
+        "items": {"c1": {"old": c1.0, "new": c1.1}, "f1": {"old": f1.0, "new": f1.1}},
+    })
+}
+
+fn works() -> (Vec<Value>, Vec<Value>) {
+    (
+        vec![seen(true, "Northwind", 2)],
+        vec![seen(true, "Northwind", 2)],
+    )
+}
+
+fn appears() -> (Vec<Value>, Vec<Value>) {
+    let old = seen(false, "Invoices", 1);
+    (
+        vec![old.clone(), old],
+        vec![seen(true, "Total: $450.00", 1)],
+    )
+}
+
+fn good() -> Value {
+    report(appears(), works())
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder
+        .add_text_chunk("Comment".into(), "<script>alert(1)</script>".into())
+        .unwrap();
+    let mut writer = encoder.write_header().unwrap();
+    let row = |y: u32| (0..width).flat_map(move |x| [(x / 8) as u8, (y / 4) as u8, 200]);
+    let pixels: Vec<u8> = (0..height).flat_map(row).collect();
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    file
+}
+
+fn webm() -> Vec<u8> {
+    let mut file = vec![0x1a, 0x45, 0xdf, 0xa3, 0x87, 0x42, 0x82, 0x84];
+    file.extend(b"webm\x18\x53\x80\x67 and the rest");
+    file
+}
+
+fn only_report(report: &Value) -> Files {
+    vec![("result.json".to_owned(), report.to_string().into_bytes())]
+}
+
+fn files(report: &Value) -> Files {
+    let mut files = only_report(report);
+    for id in ["c1", "f1"] {
+        for side in [Side::Old, Side::New] {
+            for moment in [Moment::Start, Moment::End] {
+                files.push((file_name(id, side, Some(moment)), PICTURE.clone()));
+            }
+            files.push((file_name(id, side, None), webm()));
+        }
+    }
+    files
+}
+
+fn pack(files: &Files) -> Vec<u8> {
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for (name, bytes) in files {
+        archive.start_file(name.as_str(), options).unwrap();
+        archive.write_all(bytes).unwrap();
+    }
+    archive.finish().unwrap().into_inner()
+}
+
+fn read(files: &Files) -> Result<Evidence, Refused> {
+    Evidence::read(pack(files), expected(&items()))
+}
+
+fn result(report: &Value) -> ProofResult {
+    let items = items();
+    let mut files = files(report);
+    // Decoding pictures takes long in a test, and these are the ones that count.
+    files.retain(|(name, _)| !name.contains("start") && !name.starts_with("f1"));
+    let evidence = read(&files).unwrap();
+    ProofResult {
+        items: judge(&items, &evidence),
+        ..ProofResult::default()
+    }
+}
+
+fn verdicts(report: &Value) -> (Verdict, Verdict, Outcome) {
+    let result = result(report);
+    let [claim, flow] = result.items.as_slice() else {
+        panic!("{result:?}");
+    };
+    (claim.verdict, flow.verdict, result.outcome())
+}
+
+#[test]
+fn a_change_that_does_what_it_says_is_proven() {
+    assert_eq!(
+        verdicts(&good()),
+        (Verdict::Proven, Verdict::Same, Outcome::Matches)
+    );
+}
+
+#[test]
+fn a_broken_change_is_never_proven() {
+    let old = vec![seen(false, "Invoices", 1); 2];
+    let wrong = vec![seen(false, "Total: $650.00", 1); 3];
+    let broken = report((old.clone(), wrong), works());
+    assert_eq!(
+        verdicts(&broken),
+        (Verdict::Failed, Verdict::Same, Outcome::Failed)
+    );
+
+    // The runner says that it held, and the page it sent along says something else.
+    let lie = report(
+        (old.clone(), vec![seen(true, "Total: $650.00", 1)]),
+        works(),
+    );
+    assert_eq!(verdicts(&lie).0, Verdict::NotChecked);
+    let inside = report(
+        (old.clone(), vec![seen(true, "Total: $450.001", 1)]),
+        works(),
+    );
+    assert_eq!(verdicts(&inside).0, Verdict::NotChecked);
+
+    let held = seen(true, "Total: $450.00", 1);
+    for new in [
+        vec![],
+        vec![stuck(0, "failed"); 3],
+        vec![stuck(0, "not_found"); 3],
+        // Unsteady: it counts neither for nor against the change.
+        vec![held.clone(), seen(false, "Total: $650.00", 1), held.clone()],
+        vec![seen(false, "Total: $650.00", 1); 2],
+    ] {
+        let (claim, _, outcome) = verdicts(&report((old.clone(), new), works()));
+        assert_eq!((claim, outcome), (Verdict::NotChecked, Outcome::NotChecked));
+    }
+}
+
+#[test]
+fn a_claim_needs_an_old_version_without_it() {
+    let held = seen(true, "Total: $450.00", 1);
+    let missing = seen(false, "Invoices", 1);
+    for old in [
+        vec![],
+        vec![held.clone()],
+        vec![missing.clone()],
+        vec![missing.clone(), held.clone()],
+        vec![stuck(0, "failed"); 2],
+        // The old page shows it, although the runner denies that.
+        vec![seen(false, "Total: $450.00", 1); 2],
+    ] {
+        let shown = format!("{old:?}");
+        let (claim, ..) = verdicts(&report((old, vec![held.clone()]), works()));
+        assert_eq!(claim, Verdict::NotChecked, "{shown}");
+    }
+}
+
+#[test]
+fn what_worked_before_has_to_go_on_working() {
+    let works = seen(true, "Northwind", 2);
+    let empty = seen(false, "Nothing found", 2);
+    let flow = |old: Vec<Value>, new: Vec<Value>| verdicts(&report(appears(), (old, new)));
+    let before = vec![works.clone()];
+    for new in [vec![empty.clone(); 3], vec![stuck(1, "not_found"); 3]] {
+        let found = flow(before.clone(), new);
+        // A proven claim does not hide it.
+        assert_eq!(
+            found,
+            (Verdict::Proven, Verdict::Regression, Outcome::Regression)
+        );
+    }
+    let mut crash = works.clone();
+    crash["page_errors"] = json!(["x is undefined"]);
+    let found = flow(before.clone(), vec![crash; 3]);
+    assert_eq!(found.1, Verdict::Regression);
+
+    let unsteady = vec![empty.clone(), works.clone(), works.clone()];
+    assert_eq!(flow(before, unsteady).1, Verdict::NotChecked);
+    let found = flow(vec![empty.clone(); 2], vec![empty.clone()]);
+    assert_eq!(found.1, Verdict::AlreadyBroken);
+    assert_eq!(found.2, Outcome::NotChecked);
+    let found = flow(vec![empty; 2], vec![works]);
+    assert_eq!(found.1, Verdict::NotChecked);
+}
+
+#[test]
+fn an_app_that_no_longer_starts_got_worse() {
+    let mut broken = report((vec![], vec![]), (vec![], vec![]));
+    broken["new"]["problem"] = json!("start");
+    let result = result(&broken);
+    assert_eq!(result.outcome(), Outcome::Regression);
+    assert_eq!(result.items[0].item.title, "The app starts");
+    assert_eq!(result.counts().not_checked, 2);
+
+    let mut both = broken.clone();
+    both["old"]["problem"] = json!("install");
+    let both = self::result(&both);
+    assert_eq!(both.outcome(), Outcome::NotChecked);
+    assert_eq!(both.items.len(), 2);
+}
+
+#[test]
+fn a_result_belongs_to_exactly_one_run() {
+    for (field, value) in [
+        ("proof", "another"),
+        ("run", "8"),
+        ("attempt", "2"),
+        ("base", "head"),
+        ("head", "base"),
+    ] {
+        let mut other = good();
+        other[field] = json!(value);
+        let refused = read(&only_report(&other)).unwrap_err();
+        assert!(matches!(refused, Refused::OtherRun), "{field}");
+    }
+    let mut newer = good();
+    newer["format"] = json!(2);
+    assert!(matches!(
+        read(&only_report(&newer)),
+        Err(Refused::OtherFormat)
+    ));
+}
+
+#[test]
+fn a_result_that_does_not_fit_the_plan_is_refused() {
+    let mut unknown = good();
+    unknown["items"]["c9"] = unknown["items"]["c1"].clone();
+    let mut many = good();
+    many["items"]["c1"]["new"] = json!(vec![seen(true, "", 1); 4]);
+    let mut more_checks = good();
+    more_checks["items"]["c1"]["new"][0]["checks"] = json!([true, true]);
+    let mut beyond = good();
+    beyond["items"]["c1"]["new"] = json!([stuck(5, "not_found")]);
+    for bad in [unknown, many, more_checks, beyond, json!([]), json!("x")] {
+        assert!(
+            matches!(read(&only_report(&bad)), Err(Refused::BadReport)),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn an_archive_with_anything_else_is_refused_as_a_whole() {
+    for name in [
+        "../result.json",
+        "/etc/passwd",
+        "c1-new-end.svg",
+        "c1-new-end.html",
+        "c1-new-end.png/",
+        "folder/c1-new-end.png",
+        "c1-new-end.png\0.html",
+        "C1-NEW-END.PNG",
+        "c2-new-end.png",
+    ] {
+        let mut files = only_report(&good());
+        files.push((name.to_owned(), b"<svg onload=alert(1)>".to_vec()));
+        assert!(
+            matches!(read(&files), Err(Refused::UnexpectedFile)),
+            "{name}"
+        );
+    }
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default();
+    archive
+        .add_symlink("result.json", "/etc/passwd", options)
+        .unwrap();
+    let archive = archive.finish().unwrap().into_inner();
+    let read = Evidence::read(archive, expected(&items()));
+    assert!(matches!(read, Err(Refused::UnexpectedFile)));
+
+    let garbage = Evidence::read(b"not an archive".to_vec(), expected(&items()));
+    assert!(matches!(garbage, Err(Refused::Unreadable)));
+    let without = vec![("c1-new.webm".to_owned(), webm())];
+    assert!(matches!(self::read(&without), Err(Refused::NoReport)));
+}
+
+#[test]
+fn a_small_archive_cannot_fill_the_memory() {
+    let mut files = only_report(&good());
+    files[0].1 = vec![b' '; 100 << 20];
+    let archive = pack(&files);
+    assert!(archive.len() < 1 << 20);
+    let read = Evidence::read(archive, expected(&items()));
+    assert!(matches!(read, Err(Refused::TooLarge)));
+    let huge = Evidence::read(vec![0; (48 << 20) + 1], expected(&items()));
+    assert!(matches!(huge, Err(Refused::TooLarge)));
+}
+
+#[test]
+fn only_real_pictures_and_videos_are_kept() {
+    let mut files = files(&good());
+    let mut replace = |name: &str, bytes: &[u8]| {
+        let file = files.iter_mut().find(|(known, _)| known == name).unwrap();
+        file.1 = bytes.to_vec();
+    };
+    replace(
+        "c1-old-start.png",
+        b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+    );
+    replace("c1-old-end.png", &png(1280, 721));
+    replace("c1-new-start.png", &PICTURE[..900]);
+    replace("c1-new.webm", b"<html><script>alert(1)</script>");
+    replace("f1-new.webm", b"\x1a\x45\xdf\xa3\x88\x42\x82\x88matroska");
+    let evidence = read(&files).unwrap();
+    let kept: Vec<&str> = evidence.files.keys().map(String::as_str).collect();
+    assert_eq!(
+        kept,
+        [
+            "c1-new-end.png",
+            "c1-old.webm",
+            "f1-new-end.png",
+            "f1-new-start.png",
+            "f1-old-end.png",
+            "f1-old-start.png",
+            "f1-old.webm"
+        ]
+    );
+    // Nothing but the pixels is left of a picture.
+    let picture = &evidence.files["c1-new-end.png"];
+    assert!(!picture.windows(8).any(|part| part == b"<script>"));
+    // Without its recording a claim is not proven, whatever the report says.
+    let judged = judge(&items(), &evidence);
+    assert_eq!(judged[0].verdict, Verdict::NotChecked);
+}
+
+#[test]
+fn text_from_a_page_is_cleaned() {
+    let mut noisy = good();
+    noisy["items"]["f1"]["new"][0]["server_errors"] = json!(vec!["a\u{202e}\n\u{1b}[2Jb"; 50]);
+    noisy["items"]["f1"]["new"][0]["target"] = json!([-5, 99999]);
+    noisy["items"]["f1"]["new"][0]["text"] = json!("x".repeat(90_000));
+    noisy["new"]["log"] = json!("line\r\n\u{7}next");
+    let evidence = read(&only_report(&noisy)).unwrap();
+    let shown = evidence.shown("f1", Side::New).unwrap();
+    assert_eq!(shown.server_errors, ["a [2Jb"; 5]);
+    assert_eq!(shown.target, None);
+    assert_eq!(shown.text.len(), 20_000);
+    assert_eq!(evidence.report.new.unwrap().log, "line\nnext");
+}
+
+#[test]
+fn the_preview_is_a_small_moving_picture() {
+    let judged = result(&good()).items;
+    let mut clip = Clip {
+        start: &PICTURE,
+        end: &PICTURE,
+        start_caption: "Open the list",
+        end_caption: "Total: $450.00 \u{1f600}",
+        target: Some((1279, 0)),
+        times: judged[0].new_times.unwrap(),
+        tone: Tone::Good,
+    };
+    let gif = preview(&clip).unwrap();
+    assert!(gif.starts_with(b"GIF89a"));
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let mut frames = options.read_info(Cursor::new(&gif)).unwrap();
+    assert_eq!((frames.width(), frames.height()), (1000, 612));
+    let mut length = 0;
+    while let Some(frame) = frames.read_next_frame().unwrap() {
+        length += frame.delay;
+    }
+    assert_eq!(length, 700);
+    clip.end = b"<svg/>";
+    assert!(preview(&clip).is_none());
+}

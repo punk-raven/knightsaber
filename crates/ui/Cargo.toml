@@ -1,0 +1,18 @@
+[package]
+name = "knightsaber-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+const_format.workspace = true
+heapless.workspace = true
+hex.workspace = true
+proa.workspace = true
+pulldown-cmark = { workspace = true, features = ["html"] }
+sha2.workspace = true
+
+[lints]
+workspace = true

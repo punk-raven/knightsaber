@@ -1,0 +1,150 @@
+//! The part of Settings about the GitHub App, and which accounts may use this server.
+
+use std::time::Duration;
+
+use axum::extract::{Form, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use time::OffsetDateTime;
+
+use super::notice::{Done, Refusal};
+use super::pages::github::{AccountRow, AccountState, AddAccountPage, AppRow, GitHubSection};
+use super::pages::{Nav, Page};
+use super::settings::done;
+use super::{Admin, PageError};
+use crate::accounts::is_account_name;
+use crate::settings::Mode;
+
+const PAGE: &str = "/settings";
+/// How old an answer of GitHub may be before it is asked again.
+const RECENT: Duration = Duration::from_secs(60);
+
+#[derive(Deserialize)]
+pub(super) struct AccountForm {
+    account: String,
+}
+
+pub(super) async fn show_add(State(admin): State<Admin>) -> Result<Response, PageError> {
+    admin.add_account(String::new(), None).await
+}
+
+pub(super) async fn allow(
+    State(admin): State<Admin>,
+    Form(AccountForm { account }): Form<AccountForm>,
+) -> Result<Response, PageError> {
+    let name = account.trim();
+    if !is_account_name(name) {
+        let page = admin.add_account(account, Some(Refusal::Account)).await?;
+        return Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response());
+    }
+    admin.github.allow(name).await?;
+    tracing::info!(account = name, "account allowed");
+    Ok(done(PAGE, Done::AccountAllowed))
+}
+
+pub(super) async fn stop_allowing(
+    State(admin): State<Admin>,
+    Form(AccountForm { account }): Form<AccountForm>,
+) -> Result<Response, PageError> {
+    admin.github.stop_allowing(account.trim()).await?;
+    tracing::info!(account, "account no longer allowed");
+    Ok(done(PAGE, Done::AccountStopped))
+}
+
+impl Admin {
+    async fn add_account(
+        &self,
+        account: String,
+        refusal: Option<Refusal>,
+    ) -> Result<Response, PageError> {
+        let github = &self.github;
+        let overview = github.last_overview(RECENT).await;
+        let app = github.app();
+        let identity = match (&overview, &app) {
+            (Some(overview), _) => Some(&overview.identity),
+            (None, Some(app)) => app.identity.as_ref(),
+            (None, None) => None,
+        };
+        let settings = self.settings.load().await?;
+        Page {
+            nav: Nav::Settings,
+            is_live: settings.mode == Mode::Live,
+            refresh_seconds: None,
+            content: AddAccountPage {
+                app: identity.map(|app| (app.name.clone(), github.settings_url(app))),
+                install_url: identity.map(|app| github.install_url(app)),
+                owner: identity.and_then(|app| app.owner.clone()),
+                account,
+                problem: refusal.map(|refusal| refusal.to_string()),
+            },
+        }
+        .respond()
+    }
+
+    pub(super) async fn github_section(&self) -> GitHubSection {
+        let github = &self.github;
+        let allowed = github.accounts();
+        let Some(app) = github.app() else {
+            return GitHubSection {
+                app: None,
+                unreadable: github.unreadable().map(|app| app.name),
+                accounts: Vec::new(),
+            };
+        };
+        let overview = github.last_overview(RECENT).await;
+        let identity = overview.as_ref().map(|overview| &overview.identity);
+        let identity = identity.or(app.identity.as_ref());
+        let mut accounts = Vec::new();
+        for account in overview.iter().flat_map(|overview| &overview.accounts) {
+            let is_allowed = allowed.is_allowed(&account.name);
+            accounts.push(AccountRow {
+                name: account.name.clone(),
+                state: match &account.repos {
+                    _ if !is_allowed => AccountState::NotAllowed,
+                    _ if account.is_suspended => AccountState::Suspended,
+                    Some(repos) => AccountState::Repos(repos.len()),
+                    None => AccountState::Unknown,
+                },
+                manage_url: account.manage_url.clone(),
+                can_stop: is_allowed && !allowed.is_in_env(&account.name),
+            });
+        }
+        let is_listed = |accounts: &[AccountRow], name: &str| {
+            accounts
+                .iter()
+                .any(|row| row.name.eq_ignore_ascii_case(name))
+        };
+        for name in allowed.names() {
+            if is_listed(&accounts, &name) {
+                continue;
+            }
+            let has_asked = overview.iter().any(|overview| {
+                let mut requests = overview.requests.iter();
+                requests.any(|request| request.eq_ignore_ascii_case(&name))
+            });
+            accounts.push(AccountRow {
+                state: match (&overview, has_asked) {
+                    (None, _) => AccountState::Unknown,
+                    (_, true) => AccountState::Asked,
+                    (_, false) => AccountState::NotInstalled,
+                },
+                manage_url: identity.map(|app| github.install_url(app)),
+                can_stop: !allowed.is_in_env(&name),
+                name,
+            });
+        }
+        let last_event = github.last_event();
+        GitHubSection {
+            app: Some(AppRow {
+                name: identity.map(|app| app.name.clone()),
+                url: identity.map(|app| github.settings_url(app)),
+                is_from_env: app.is_from_env(),
+                last_event: last_event.map(|at| OffsetDateTime::now_utc() - at),
+                has_answer: overview.is_some(),
+            }),
+            unreadable: None,
+            accounts,
+        }
+    }
+}

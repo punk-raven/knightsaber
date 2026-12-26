@@ -1,0 +1,16 @@
+# Only what the build needs. Secrets often lie in the repository root, so nothing else gets in.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!LICENSE
+!about.toml
+!about.hbs
+!crates/*/Cargo.toml
+!crates/*/src
+!crates/*/assets
+!crates/server/migrations
+# Also when one of them lies in a folder from above.
+**/.env*
+**/*.pem
+**/.DS_Store

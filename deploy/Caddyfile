@@ -1,0 +1,4 @@
+# Used by the profile "https" in compose.yaml. Caddy gets and renews the certificate itself.
+{$DOMAIN} {
+	reverse_proxy server:8080
+}

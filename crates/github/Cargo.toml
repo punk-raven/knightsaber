@@ -1,0 +1,36 @@
+[package]
+name = "knightsaber-github"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+test-util = ["dep:aws-lc-rs", "dep:base64"]
+
+[dependencies]
+aws-lc-rs = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+flate2.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+jsonwebtoken.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
+knightsaber-core.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+time = { workspace = true, features = ["serde-well-known"] }
+tokio.workspace = true
+tokio-util = { workspace = true, features = ["io", "io-util"] }
+
+[dev-dependencies]
+knightsaber-github = { path = ".", features = ["test-util"] }
+wiremock.workspace = true
+
+[lints]
+workspace = true

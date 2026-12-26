@@ -1,0 +1,162 @@
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::{Args, Parser, Subcommand};
+use knightsaber::models::{ModelArgs, VerifierArgs};
+use knightsaber::{git, rules};
+use knightsaber_core::filter::ReviewFilter;
+use knightsaber_core::placement::Placement;
+use knightsaber_engine::{FinderMemory, NotReviewed, Review, ReviewOptions, plan, review};
+use tracing_subscriber::EnvFilter;
+
+#[derive(Parser)]
+#[command(version, about = "Reviews pull requests")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Review a change in a local repository and print the result.
+    Review(ReviewArgs),
+    /// Read the written rules of a local repository and print how its code compares with them.
+    Rules(RulesArgs),
+}
+
+#[derive(Args)]
+struct RulesArgs {
+    /// What is committed there is read.
+    #[arg(long, default_value = ".")]
+    repo: PathBuf,
+    #[command(flatten)]
+    model: VerifierArgs,
+    /// The most that all calls together may cost. Leaves a part when it is reached.
+    #[arg(long, default_value_t = 1.0, value_parser = dollars)]
+    max_usd: f64,
+}
+
+fn dollars(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(amount) if amount.is_finite() && amount > 0.0 => Ok(amount),
+        _ => Err("expected an amount above zero".to_owned()),
+    }
+}
+
+#[derive(Args)]
+struct ReviewArgs {
+    #[arg(long, default_value = ".")]
+    repo: PathBuf,
+    #[arg(long)]
+    base: String,
+    #[arg(long, default_value = "HEAD")]
+    head: String,
+    #[command(flatten)]
+    models: ModelArgs,
+    #[arg(long, default_value_t = ReviewOptions::default().batch_chars)]
+    batch_chars: usize,
+    #[arg(long, default_value_t = ReviewOptions::default().max_batches)]
+    max_batches: usize,
+    #[arg(long, default_value_t = ReviewOptions::default().max_findings)]
+    max_findings: usize,
+    /// File with review instructions, such as what to look at hardest.
+    #[arg(long)]
+    instructions: Option<PathBuf>,
+    /// Show what would be sent, without calling a model.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::from_default_env())
+        .with_writer(std::io::stderr)
+        .init();
+    match Cli::parse().command {
+        Command::Review(args) => run_review(args).await,
+        Command::Rules(args) => {
+            let model = args.model.connect()?;
+            print!("{}", rules::read(&args.repo, model, args.max_usd).await?);
+            Ok(())
+        }
+    }
+}
+
+async fn run_review(args: ReviewArgs) -> Result<()> {
+    let filter = ReviewFilter::new(&[])?;
+    let pull_request = git::load(&args.repo, &args.base, &args.head, &filter).await?;
+    if args.dry_run {
+        let plan = plan(&pull_request.files, args.batch_chars, args.max_batches);
+        println!(
+            "files={} batches={} chars={} not_reviewed={}",
+            pull_request.files.len(),
+            plan.batches.len(),
+            plan.batches
+                .iter()
+                .map(|batch| batch.text.len())
+                .sum::<usize>(),
+            plan.not_reviewed.len()
+        );
+        return Ok(());
+    }
+    let options = ReviewOptions {
+        instructions: knightsaber::read_instructions(args.instructions.as_deref())?,
+        batch_chars: args.batch_chars,
+        max_batches: args.max_batches,
+        max_findings: args.max_findings,
+        ..ReviewOptions::default()
+    };
+    let crew = args.models.connect()?;
+    let result = review(&crew, &options, &pull_request, &FinderMemory::default()).await?;
+    print_review(&result);
+    Ok(())
+}
+
+fn print_review(review: &Review) {
+    println!("{}\n", review.summary.overview);
+    for group in &review.summary.walkthrough {
+        println!("- {}: {}", group.label, group.summary);
+    }
+    let comments = review.findings.iter().map(|placed| (placed, ""));
+    let minor = review.minor.iter().map(|placed| (placed, "minor, "));
+    for (placed, note) in comments.chain(minor) {
+        let finding = &placed.finding;
+        let place = match placed.placement {
+            Placement::Inline { .. } => "inline",
+            Placement::Summary => "summary",
+        };
+        println!(
+            "\n[{}, {}{}] {}:{}-{} ({note}{place})\n{}\n{}\n{}",
+            finding.severity,
+            finding.category,
+            if placed.uncertain {
+                ", not certain"
+            } else {
+                ""
+            },
+            finding.path,
+            finding.start_line,
+            finding.end_line,
+            finding.title,
+            finding.explanation,
+            finding.example
+        );
+    }
+    for skipped in &review.not_reviewed {
+        println!("\nNot reviewed: {} ({})", skipped.path, skipped.reason);
+    }
+    for NotReviewed { path, reason } in &review.unchecked {
+        println!("\nNot compared with the code: {path} ({reason})");
+    }
+    println!(
+        "\nfindings={} minor={} dropped={} ungrounded={} over_limit={} cost_usd={:.4} unpriced_calls={}",
+        review.findings.len(),
+        review.minor.len(),
+        review.dropped.len(),
+        review.ungrounded,
+        review.over_limit(),
+        review.usage.cost_usd,
+        review.usage.unpriced_calls
+    );
+}

@@ -1,0 +1,6 @@
+[registry]
+global-min-publish-age = "7 days"
+
+# Tests create their own databases on the server from compose.yaml.
+[env]
+DATABASE_URL = "postgres://reviewer:local-only@127.0.0.1:55432/reviewer"

@@ -1,0 +1,3015 @@
+/**
+ * Proa UI - Component Styles
+ *
+ * Include this file in your project alongside Tailwind CSS.
+ * These styles provide animations and state-based styling for interactive components.
+ *
+ * Usage with Tailwind v4:
+ *   @layer theme, base, proa-compat, components, utilities;
+ *   @import "tailwindcss";
+ *   @import "proa.css";
+ *
+ * The `@layer` statement must come BEFORE the Tailwind import, otherwise
+ * Tailwind's own layer declaration wins and `proa-compat` is appended last.
+ * `proa-compat` holds this file's hand-written colour-utility fallbacks; the
+ * declaration above lets your real generated utilities beat them. Everything
+ * else here is unlayered and intentionally outranks utilities.
+ *
+ * Usage without a Tailwind build:
+ *   @import "proa.css";
+ * `proa-compat` then sorts last among the layers and the fallbacks still apply
+ * — but note that layered rules always lose to UNLAYERED ones, including the
+ * unlayered rules further down this file and any unlayered CSS of your own.
+ * Every rule that competes with a `proa-compat` fallback today is an unlayered
+ * attribute selector that already outranked it on specificity, so behaviour is
+ * unchanged; if you need to override a fallback, do it from unlayered CSS.
+ */
+
+/* ============================================================
+   SHADCN COLOR SYSTEM (oklch)
+   ============================================================ */
+:root {
+  --radius: 0.625rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.94 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+  --chart-3: oklch(0.398 0.07 227.392);
+  --chart-4: oklch(0.828 0.189 84.429);
+  --chart-5: oklch(0.769 0.188 70.08);
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+}
+
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.488 0.243 264.376);
+  --chart-2: oklch(0.696 0.17 162.48);
+  --chart-3: oklch(0.769 0.188 70.08);
+  --chart-4: oklch(0.627 0.265 303.9);
+  --chart-5: oklch(0.645 0.246 16.439);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+}
+
+/* ============================================================
+   BUTTON COMPONENT UTILITIES
+   ============================================================ */
+
+/* Wrapped in `@layer proa-compat` so a host with a Tailwind build can order it
+   ahead of `utilities` (proa.css's consumers declare
+   `@layer theme, base, proa-compat, components, utilities;` before importing
+   Tailwind) and have the real generated utilities win. A host with NO such
+   declaration gets `proa-compat` appended last, i.e. these shims still apply —
+   so standalone, build-less usage is unchanged. */
+@layer proa-compat {
+  /* Solid button backgrounds */
+  .bg-primary {
+    background-color: var(--primary);
+  }
+  .bg-secondary {
+    background-color: var(--secondary);
+  }
+  .bg-destructive {
+    background-color: var(--destructive);
+  }
+  .bg-accent {
+    background-color: var(--accent);
+  }
+  .bg-muted {
+    background-color: var(--muted);
+  }
+  .bg-background {
+    background-color: var(--background);
+  }
+  .bg-background\/80 {
+    background-color: color-mix(in oklch, var(--background) 80%, transparent);
+  }
+  .bg-foreground {
+    background-color: var(--foreground);
+  }
+  .bg-card {
+    background-color: var(--card);
+  }
+  .bg-card\/95 {
+    background-color: color-mix(in oklch, var(--card) 95%, transparent);
+  }
+  .bg-border {
+    background-color: var(--border);
+  }
+  .bg-popover {
+    background-color: var(--popover);
+  }
+  .bg-muted\/10 {
+    background-color: color-mix(in oklch, var(--muted) 10%, transparent);
+  }
+  .bg-muted\/20 {
+    background-color: color-mix(in oklch, var(--muted) 20%, transparent);
+  }
+  .bg-muted\/30 {
+    background-color: color-mix(in oklch, var(--muted) 30%, transparent);
+  }
+  .bg-muted\/35 {
+    background-color: color-mix(in oklch, var(--muted) 35%, transparent);
+  }
+  .bg-muted\/40 {
+    background-color: color-mix(in oklch, var(--muted) 40%, transparent);
+  }
+  .bg-muted\/50 {
+    background-color: color-mix(in oklch, var(--muted) 50%, transparent);
+  }
+  .bg-primary\/\[0\.04\] {
+    background-color: color-mix(in oklch, var(--primary) 4%, transparent);
+  }
+  .bg-primary\/10 {
+    background-color: color-mix(in oklch, var(--primary) 10%, transparent);
+  }
+  .bg-primary\/20 {
+    background-color: color-mix(in oklch, var(--primary) 20%, transparent);
+  }
+  .bg-primary\/40 {
+    background-color: color-mix(in oklch, var(--primary) 40%, transparent);
+  }
+  .bg-primary\/70 {
+    background-color: color-mix(in oklch, var(--primary) 70%, transparent);
+  }
+
+  /* Text colors */
+  .text-primary-foreground {
+    color: var(--primary-foreground);
+  }
+  .text-secondary-foreground {
+    color: var(--secondary-foreground);
+  }
+  .text-destructive-foreground {
+    color: var(--destructive-foreground);
+  }
+  .text-accent-foreground {
+    color: var(--accent-foreground);
+  }
+  .text-muted-foreground {
+    color: var(--muted-foreground);
+  }
+  .text-foreground {
+    color: var(--foreground);
+  }
+  .text-background {
+    color: var(--background);
+  }
+  .text-card-foreground {
+    color: var(--card-foreground);
+  }
+  .text-popover-foreground {
+    color: var(--popover-foreground);
+  }
+  .text-border {
+    color: var(--border);
+  }
+  .text-muted-foreground\/60 {
+    color: color-mix(in oklch, var(--muted-foreground) 60%, transparent);
+  }
+  .text-muted-foreground\/80 {
+    color: color-mix(in oklch, var(--muted-foreground) 80%, transparent);
+  }
+
+  /* Border colors */
+  .border-border {
+    border-color: var(--border);
+  }
+  .border-border\/60 {
+    border-color: color-mix(in oklch, var(--border) 60%, transparent);
+  }
+  .border-border\/70 {
+    border-color: color-mix(in oklch, var(--border) 70%, transparent);
+  }
+  .border-border\/80 {
+    border-color: color-mix(in oklch, var(--border) 80%, transparent);
+  }
+  .border-card {
+    border-color: var(--card);
+  }
+  .border-input {
+    border-color: var(--input);
+  }
+  .border-ring {
+    border-color: var(--ring);
+  }
+  .border-primary {
+    border-color: var(--primary);
+  }
+  .border-destructive {
+    border-color: var(--destructive);
+  }
+  .border-destructive\/30 {
+    border-color: color-mix(in oklch, var(--destructive) 30%, transparent);
+  }
+  .border-primary\/40 {
+    border-color: color-mix(in oklch, var(--primary) 40%, transparent);
+  }
+
+  /* `.divide-border` is deliberately NOT shimmed. Tailwind v3 emitted
+     `> :not([hidden]) ~ :not([hidden])` while v4 emits
+     `:where(& > :not(:last-child))` — a different child set. Shipping the v3
+     shape alongside a v4 build colours every child, including the last. */
+
+  /* Gradient stops are NOT shimmed here. Tailwind v4 registers
+     `@property --tw-gradient-from { syntax: "<color>" }`, so a
+     "<color> <position>" pair is an invalid value the browser discards in
+     favour of the `#0000` initial value — a hand-written shim would make the
+     gradient fully transparent instead of merely absent. */
+
+  /* Text colors for outline/ghost variants */
+  .text-primary {
+    color: var(--primary);
+  }
+  .text-destructive {
+    color: var(--destructive);
+  }
+  .text-sidebar-primary {
+    color: var(--sidebar-primary);
+  }
+
+  /* Ring colors */
+  .ring-ring {
+    --tw-ring-color: var(--ring);
+  }
+  .ring-destructive {
+    --tw-ring-color: var(--destructive);
+  }
+  .ring-background {
+    --tw-ring-color: var(--background);
+  }
+  .ring-primary {
+    --tw-ring-color: var(--primary);
+  }
+  .ring-primary\/10 {
+    --tw-ring-color: color-mix(in oklch, var(--primary) 10%, transparent);
+  }
+  .ring-offset-background {
+    --tw-ring-offset-color: var(--background);
+  }
+
+  /* Hover states with opacity - using color-mix for browser support */
+  .hover\:bg-primary\/90:hover {
+    background-color: color-mix(in oklch, var(--primary) 90%, transparent);
+  }
+  .hover\:bg-secondary\/80:hover {
+    background-color: color-mix(in oklch, var(--secondary) 80%, transparent);
+  }
+  .hover\:bg-destructive\/80:hover {
+    background-color: color-mix(in oklch, var(--destructive) 80%, transparent);
+  }
+  .hover\:bg-destructive\/90:hover {
+    background-color: color-mix(in oklch, var(--destructive) 90%, transparent);
+  }
+  .hover\:bg-accent:hover {
+    background-color: var(--accent);
+  }
+  .hover\:bg-accent\/50:hover {
+    background-color: color-mix(in oklch, var(--accent) 50%, transparent);
+  }
+  .hover\:bg-muted\/50:hover {
+    background-color: color-mix(in oklch, var(--muted) 50%, transparent);
+  }
+  .hover\:border-primary\/30:hover {
+    border-color: color-mix(in oklch, var(--primary) 30%, transparent);
+  }
+
+  /* Outline/Ghost variant hover states - light colored backgrounds */
+  .hover\:bg-primary\/10:hover {
+    background-color: color-mix(in oklch, var(--primary) 10%, transparent);
+  }
+  .hover\:bg-destructive\/10:hover {
+    background-color: color-mix(in oklch, var(--destructive) 10%, transparent);
+  }
+
+  /* Dark mode outline/ghost hover states - slightly more opacity */
+  .dark .dark\:hover\:bg-primary\/20:hover {
+    background-color: color-mix(in oklch, var(--primary) 20%, transparent);
+  }
+  .dark .dark\:hover\:bg-destructive\/20:hover {
+    background-color: color-mix(in oklch, var(--destructive) 20%, transparent);
+  }
+
+  /* Hover text colors */
+  .hover\:text-accent-foreground:hover {
+    color: var(--accent-foreground);
+  }
+  .hover\:text-primary:hover {
+    color: var(--primary);
+  }
+  .hover\:text-destructive:hover {
+    color: var(--destructive);
+  }
+
+  /* Focus-visible states */
+  .focus-visible\:border-ring:focus-visible {
+    border-color: var(--ring);
+  }
+  .focus-visible\:ring-ring\/50:focus-visible {
+    --tw-ring-color: color-mix(in oklch, var(--ring) 50%, transparent);
+  }
+  .focus-visible\:ring-destructive\/20:focus-visible {
+    --tw-ring-color: color-mix(in oklch, var(--destructive) 20%, transparent);
+  }
+
+  /* Dark mode focus states */
+  .dark .dark\:focus-visible\:ring-destructive\/40:focus-visible {
+    --tw-ring-color: color-mix(in oklch, var(--destructive) 40%, transparent);
+  }
+
+  /* Aria-invalid states */
+  .aria-invalid\:ring-destructive\/20[aria-invalid="true"] {
+    --tw-ring-color: color-mix(in oklch, var(--destructive) 20%, transparent);
+  }
+  .dark .dark\:aria-invalid\:ring-destructive\/40[aria-invalid="true"] {
+    --tw-ring-color: color-mix(in oklch, var(--destructive) 40%, transparent);
+  }
+  .aria-invalid\:border-destructive[aria-invalid="true"] {
+    border-color: var(--destructive);
+  }
+
+  /* Dark mode overrides for outline/ghost buttons */
+  .dark .dark\:bg-input\/30 {
+    background-color: color-mix(in oklch, var(--input) 30%, transparent);
+  }
+  .dark .dark\:border-input {
+    border-color: var(--input);
+  }
+  .dark .dark\:hover\:bg-input\/50:hover {
+    background-color: color-mix(in oklch, var(--input) 50%, transparent);
+  }
+  .dark .dark\:hover\:bg-accent\/50:hover {
+    background-color: color-mix(in oklch, var(--accent) 50%, transparent);
+  }
+}
+
+/* ============================================================
+   SHARED ANIMATION EASINGS
+   ============================================================ */
+:root {
+  --proa-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --proa-duration-fast: 150ms;
+  --proa-duration-normal: 200ms;
+}
+
+/* ============================================================
+   DIALOG COMPONENT
+   ============================================================ */
+
+/*
+ * The root is the sole owner of initial open state. Content parts deliberately
+ * do not duplicate `default_open`; these selectors therefore make SSR truthful
+ * before the delegated runtime has copied the root state onto animated parts.
+ * Inline display written by the runtime wins while a close animation runs.
+ */
+[data-dialog-portal] {
+  display: none;
+}
+
+[data-dialog-root][data-state='open'] > [data-dialog-portal] {
+  display: block;
+}
+
+/* Overlay animations */
+@keyframes proa-overlay-show {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes proa-overlay-hide {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+/* The centering utilities set translate in Tailwind v4 and transform in v3.
+   Reset the individual property while the animation owns the transform.
+   The CSS-wide initial keyword survives minification. Tailwind folds
+   translate: none into transform and leaves the utility offset in effect. */
+@keyframes proa-dialog-show {
+  from {
+    opacity: 0;
+    translate: initial;
+    transform: translate(-50%, -50%) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    translate: initial;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes proa-dialog-hide {
+  from {
+    opacity: 1;
+    translate: initial;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  to {
+    opacity: 0;
+    translate: initial;
+    transform: translate(-50%, -50%) scale(0.96);
+  }
+}
+
+/* Dialog overlay states */
+[data-dialog-overlay][data-state='open'] {
+  animation: proa-overlay-show var(--proa-duration-fast) var(--proa-ease-out);
+}
+
+[data-dialog-overlay][data-state='closed'] {
+  animation: proa-overlay-hide var(--proa-duration-fast) var(--proa-ease-out) forwards;
+}
+
+/* Dialog content states */
+[data-dialog-content][data-state='open'] {
+  animation: proa-dialog-show var(--proa-duration-fast) var(--proa-ease-out);
+}
+
+[data-dialog-content][data-state='closed'] {
+  animation: proa-dialog-hide var(--proa-duration-fast) var(--proa-ease-out);
+}
+
+/* ============================================================
+   POPOVER COMPONENT
+   ============================================================ */
+
+/* Popover show/hide animations with directional slide */
+@keyframes proa-popover-show-bottom {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes proa-popover-hide-bottom {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+}
+
+@keyframes proa-popover-show-top {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes proa-popover-hide-top {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+}
+
+@keyframes proa-popover-show-left {
+  from {
+    opacity: 0;
+    transform: translateX(4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes proa-popover-hide-left {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(4px) scale(0.96);
+  }
+}
+
+@keyframes proa-popover-show-right {
+  from {
+    opacity: 0;
+    transform: translateX(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes proa-popover-hide-right {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-4px) scale(0.96);
+  }
+}
+
+/* Popover content states - directional animations */
+[data-popover-content][data-state='open'][data-side='bottom'] {
+  animation: proa-popover-show-bottom var(--proa-duration-fast) var(--proa-ease-out);
+}
+[data-popover-content][data-state='closed'][data-side='bottom'] {
+  animation: proa-popover-hide-bottom var(--proa-duration-fast) var(--proa-ease-out);
+}
+
+[data-popover-content][data-state='open'][data-side='top'] {
+  animation: proa-popover-show-top var(--proa-duration-fast) var(--proa-ease-out);
+}
+[data-popover-content][data-state='closed'][data-side='top'] {
+  animation: proa-popover-hide-top var(--proa-duration-fast) var(--proa-ease-out);
+}
+
+[data-popover-content][data-state='open'][data-side='left'] {
+  animation: proa-popover-show-left var(--proa-duration-fast) var(--proa-ease-out);
+}
+[data-popover-content][data-state='closed'][data-side='left'] {
+  animation: proa-popover-hide-left var(--proa-duration-fast) var(--proa-ease-out);
+}
+
+[data-popover-content][data-state='open'][data-side='right'] {
+  animation: proa-popover-show-right var(--proa-duration-fast) var(--proa-ease-out);
+}
+[data-popover-content][data-state='closed'][data-side='right'] {
+  animation: proa-popover-hide-right var(--proa-duration-fast) var(--proa-ease-out);
+}
+
+/* Fallback for when side isn't set */
+[data-popover-content][data-state='open']:not([data-side]) {
+  animation: proa-popover-show-bottom var(--proa-duration-fast) var(--proa-ease-out);
+}
+[data-popover-content][data-state='closed']:not([data-side]) {
+  animation: proa-popover-hide-bottom var(--proa-duration-fast) var(--proa-ease-out);
+}
+
+@supports (anchor-name: --proa-popover-anchor) and (anchor-scope: --proa-popover-anchor) and (position-area: bottom) {
+  [data-popover-root] {
+    anchor-name: --proa-popover-anchor;
+    anchor-scope: --proa-popover-anchor;
+  }
+
+  [data-popover-content] {
+    position-anchor: --proa-popover-anchor;
+    position-try:
+      bottom,
+      bottom right,
+      right,
+      top right,
+      top,
+      top left,
+      left,
+      bottom left;
+    position-try-fallbacks:
+      bottom,
+      bottom right,
+      right,
+      top right,
+      top,
+      top left,
+      left,
+      bottom left;
+  }
+
+  [data-popover-content][data-state='open'] {
+    position: fixed !important;
+    inset: auto !important;
+    margin: 8px;
+  }
+
+  [data-popover-root][data-side='bottom'] > [data-popover-content] {
+    position-area: bottom;
+  }
+
+  [data-popover-root][data-side='bottom'][data-align='start'] > [data-popover-content] {
+    position-area: bottom left;
+  }
+
+  [data-popover-root][data-side='bottom'][data-align='end'] > [data-popover-content] {
+    position-area: bottom right;
+  }
+
+  [data-popover-root][data-side='top'] > [data-popover-content] {
+    position-area: top;
+  }
+
+  [data-popover-root][data-side='top'][data-align='start'] > [data-popover-content] {
+    position-area: top left;
+  }
+
+  [data-popover-root][data-side='top'][data-align='end'] > [data-popover-content] {
+    position-area: top right;
+  }
+
+  [data-popover-root][data-side='left'] > [data-popover-content] {
+    position-area: left;
+  }
+
+  [data-popover-root][data-side='left'][data-align='start'] > [data-popover-content] {
+    position-area: top left;
+  }
+
+  [data-popover-root][data-side='left'][data-align='end'] > [data-popover-content] {
+    position-area: bottom left;
+  }
+
+  [data-popover-root][data-side='right'] > [data-popover-content] {
+    position-area: right;
+  }
+
+  [data-popover-root][data-side='right'][data-align='start'] > [data-popover-content] {
+    position-area: top right;
+  }
+
+  [data-popover-root][data-side='right'][data-align='end'] > [data-popover-content] {
+    position-area: bottom right;
+  }
+}
+
+/* Native popovers never use the delegated runtime's state attributes. Without
+   the Popover API the panel stays in normal flow and inert controls are hidden. */
+@supports not selector(:popover-open) {
+  [data-no-js-popover-trigger],
+  [data-no-js-popover-close] {
+    display: none;
+  }
+}
+
+@supports selector(:popover-open) {
+  [data-no-js-popover-content] {
+    position: fixed;
+    inset: 1rem;
+    margin: auto;
+    height: fit-content;
+    max-width: calc(100vw - 2rem);
+    max-height: calc(100dvh - 2rem);
+    overflow: auto;
+    --proa-popover-offset-x: 0px;
+    --proa-popover-offset-y: -4px;
+  }
+
+  [data-no-js-popover-content][data-side='top'] {
+    --proa-popover-offset-y: 4px;
+  }
+  [data-no-js-popover-content][data-side='left'] {
+    --proa-popover-offset-x: 4px;
+    --proa-popover-offset-y: 0px;
+  }
+  [data-no-js-popover-content][data-side='right'] {
+    --proa-popover-offset-x: -4px;
+    --proa-popover-offset-y: 0px;
+  }
+
+  @keyframes proa-no-js-popover-show {
+    from {
+      opacity: 0;
+      transform: translate(var(--proa-popover-offset-x), var(--proa-popover-offset-y)) scale(0.96);
+    }
+    to {
+      opacity: 1;
+      transform: translate(0, 0) scale(1);
+    }
+  }
+
+  /* Keyframes restart on every open in engines without overlay transitions. */
+  [data-no-js-popover-content]:popover-open {
+    animation: proa-no-js-popover-show var(--proa-duration-fast) var(--proa-ease-out);
+  }
+
+  @supports (overlay: auto) {
+    [data-no-js-popover-content] {
+      opacity: 0;
+      transform: translate(var(--proa-popover-offset-x), var(--proa-popover-offset-y)) scale(0.96);
+      /* Keep the closing panel and its anchor in the top layer until exit ends. */
+      transition:
+        opacity var(--proa-duration-fast) var(--proa-ease-out),
+        transform var(--proa-duration-fast) var(--proa-ease-out),
+        display var(--proa-duration-fast) allow-discrete,
+        overlay var(--proa-duration-fast) allow-discrete;
+    }
+
+    [data-no-js-popover-content]:popover-open {
+      animation: none;
+      opacity: 1;
+      transform: translate(0, 0) scale(1);
+    }
+
+    @starting-style {
+      [data-no-js-popover-content]:popover-open {
+        opacity: 0;
+        transform: translate(var(--proa-popover-offset-x), var(--proa-popover-offset-y)) scale(0.96);
+      }
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    [data-no-js-popover-content],
+    [data-no-js-popover-content]:popover-open {
+      animation: none;
+      transition: none;
+    }
+  }
+}
+
+/* Use anchor() insets rather than position-area for consistent RTL geometry
+   across engines. Each fallback fully resets its inset/alignment projection. */
+@position-try --proa-no-js-bottom-start {
+  inset: auto;
+  top: anchor(bottom);
+  left: anchor(left);
+  justify-self: normal;
+  align-self: normal;
+  margin: 8px 0 0;
+}
+@position-try --proa-no-js-bottom-end {
+  inset: auto;
+  top: anchor(bottom);
+  right: anchor(right);
+  justify-self: normal;
+  align-self: normal;
+  margin: 8px 0 0;
+}
+@position-try --proa-no-js-centered {
+  inset: 1rem;
+  margin: auto;
+  justify-self: normal;
+  align-self: normal;
+}
+
+@supports (top: anchor(bottom)) and (position-try-fallbacks: flip-block) {
+  [data-no-js-popover-content] {
+    position-anchor: auto;
+    inset: auto;
+    top: anchor(bottom);
+    left: 0;
+    right: 0;
+    justify-self: anchor-center;
+    margin: 8px 0 0;
+    /* Keep the list short: engines can cap placement attempts. */
+    position-try-fallbacks: flip-block, flip-inline,
+      --proa-no-js-bottom-start, --proa-no-js-bottom-end, --proa-no-js-centered;
+  }
+
+  [data-no-js-popover-content][data-side='top'] {
+    top: auto;
+    bottom: anchor(top);
+    margin: 0 0 8px;
+  }
+  [data-no-js-popover-content][data-side='left'] {
+    inset: auto;
+    right: anchor(left);
+    top: 0;
+    bottom: 0;
+    align-self: anchor-center;
+    justify-self: normal;
+    margin: 0 8px 0 0;
+  }
+  [data-no-js-popover-content][data-side='right'] {
+    inset: auto;
+    left: anchor(right);
+    top: 0;
+    bottom: 0;
+    align-self: anchor-center;
+    justify-self: normal;
+    margin: 0 0 0 8px;
+  }
+
+  :is([data-side='top'], [data-side='bottom'])[data-no-js-popover-content][data-align='start'] {
+    left: anchor(left);
+    right: auto;
+    justify-self: normal;
+  }
+  :is([data-side='top'], [data-side='bottom'])[data-no-js-popover-content][data-align='end'] {
+    left: auto;
+    right: anchor(right);
+    justify-self: normal;
+  }
+  :is([data-side='top'], [data-side='bottom'])[data-no-js-popover-content]:dir(rtl)[data-align='start'] {
+    left: auto;
+    right: anchor(right);
+  }
+  :is([data-side='top'], [data-side='bottom'])[data-no-js-popover-content]:dir(rtl)[data-align='end'] {
+    left: anchor(left);
+    right: auto;
+  }
+  :is([data-side='left'], [data-side='right'])[data-no-js-popover-content][data-align='start'] {
+    top: anchor(top);
+    bottom: auto;
+    align-self: normal;
+  }
+  :is([data-side='left'], [data-side='right'])[data-no-js-popover-content][data-align='end'] {
+    top: auto;
+    bottom: anchor(bottom);
+    align-self: normal;
+  }
+}
+
+/* ============================================================
+   DROPDOWN COMPONENT
+   ============================================================ */
+
+/* The trigger is a neutral wrapper (see DropdownMenuTrigger) so it can wrap a
+   real <button> without producing invalid nested-button markup. It still needs
+   a layout box for CSS anchors and the JS positioning fallback. Avoid
+   `display: contents` here - it would make getBoundingClientRect() collapse to
+   0x0 again. */
+[data-dropdown-trigger] {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Triggers that the runtime made focusable (no focusable child) behave like a
+   button. */
+[data-dropdown-trigger][role='button'] {
+  cursor: pointer;
+}
+
+/*
+ * DropdownMenuContent has no independent open prop. Keep standalone/closed
+ * content hidden, then derive first-paint visibility and fallback positioning
+ * from its owning root. Enhanced CSS anchors replace these first-paint rules;
+ * the JS fallback writes inline coordinates and older browsers portal to body.
+ */
+[data-dropdown-content] {
+  display: none;
+}
+
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'] > [data-dropdown-content] {
+  display: block;
+  position: absolute;
+  z-index: 50;
+}
+
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='bottom'] > [data-dropdown-content] {
+  top: calc(100% + 4px);
+}
+
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='top'] > [data-dropdown-content] {
+  bottom: calc(100% + 4px);
+}
+
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='left'] > [data-dropdown-content] {
+  right: calc(100% + 4px);
+}
+
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='right'] > [data-dropdown-content] {
+  left: calc(100% + 4px);
+}
+
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='bottom'][data-align='start'] > [data-dropdown-content],
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='top'][data-align='start'] > [data-dropdown-content] {
+  left: 0;
+}
+
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='bottom'][data-align='center'] > [data-dropdown-content],
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='top'][data-align='center'] > [data-dropdown-content] {
+  left: 50%;
+  translate: -50% 0;
+}
+
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='bottom'][data-align='end'] > [data-dropdown-content],
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='top'][data-align='end'] > [data-dropdown-content] {
+  right: 0;
+}
+
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='left'][data-align='start'] > [data-dropdown-content],
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='right'][data-align='start'] > [data-dropdown-content] {
+  top: 0;
+}
+
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='left'][data-align='center'] > [data-dropdown-content],
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='right'][data-align='center'] > [data-dropdown-content] {
+  top: 50%;
+  translate: 0 -50%;
+}
+
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='left'][data-align='end'] > [data-dropdown-content],
+[data-dropdown-root]:not([data-positioning='css-anchor'])[data-state='open'][data-side='right'][data-align='end'] > [data-dropdown-content] {
+  bottom: 0;
+}
+
+/* Keep selection SVGs in the DOM so both initially checked and unchecked
+   items can update after hydration, without changing their label layout. */
+:is([data-dropdown-checkbox-item], [data-dropdown-radio-item])[data-checked='false'] > [data-slot='dropdown-menu-item-indicator'] {
+  visibility: hidden;
+}
+
+[data-dropdown-sub-content] {
+  display: none;
+}
+
+[data-dropdown-sub][data-state='open'] > [data-dropdown-sub-content] {
+  display: block;
+}
+
+@keyframes proa-dropdown-show {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes proa-dropdown-hide {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+
+[data-dropdown-content][data-state='open'] {
+  animation: proa-dropdown-show var(--proa-duration-fast) var(--proa-ease-out);
+}
+
+[data-dropdown-content][data-state='closed'] {
+  animation: proa-dropdown-hide var(--proa-duration-fast) var(--proa-ease-out);
+}
+
+@supports (anchor-name: --proa-dropdown-trigger) and (anchor-scope: --proa-dropdown-trigger) and (top: anchor(bottom)) and (position-try-fallbacks: flip-block) {
+  [data-dropdown-root] {
+    anchor-scope: --proa-dropdown-trigger;
+  }
+  [data-dropdown-sub] { anchor-scope: --proa-dropdown-sub-trigger; }
+  [data-dropdown-sub-trigger] { anchor-name: --proa-dropdown-sub-trigger; }
+  [data-dropdown-trigger] {
+    anchor-name: --proa-dropdown-trigger;
+  }
+  :is([data-dropdown-root], [data-dropdown-sub])[data-positioning='css-anchor'] {
+    /* Keep physical anchor-center calculations consistent in RTL engines. */
+    direction: ltr;
+  }
+  :is([data-dropdown-root], [data-dropdown-sub])[data-positioning='css-anchor'] > :dir(rtl) {
+    direction: rtl;
+  }
+  :is([data-dropdown-content], [data-dropdown-sub-content])[data-positioning='css-anchor'] {
+    position: fixed;
+    position-anchor: --proa-dropdown-trigger;
+    inset: auto;
+    bottom: anchor(top);
+    left: 0;
+    right: 0;
+    justify-self: anchor-center;
+    margin: 0 0 4px;
+    max-width: calc(100vw - 8px);
+    max-height: calc(100dvh - 8px);
+    overflow: auto;
+    position-visibility: anchors-visible;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline, --proa-dropdown-bottom-start, --proa-dropdown-centered;
+  }
+  :is([data-dropdown-content], [data-dropdown-sub-content])[data-positioning='css-anchor'][data-side='bottom'] {
+    top: anchor(bottom);
+    bottom: auto;
+    margin: 4px 0 0;
+  }
+  :is([data-dropdown-content], [data-dropdown-sub-content])[data-positioning='css-anchor'][data-side='left'] {
+    inset: auto;
+    right: anchor(left);
+    top: 0;
+    bottom: 0;
+    align-self: anchor-center;
+    justify-self: normal;
+    margin: 0 4px 0 0;
+  }
+  :is([data-dropdown-content], [data-dropdown-sub-content])[data-positioning='css-anchor'][data-side='right'] {
+    inset: auto;
+    left: anchor(right);
+    top: 0;
+    bottom: 0;
+    align-self: anchor-center;
+    justify-self: normal;
+    margin: 0 0 0 4px;
+  }
+  :is([data-side='top'], [data-side='bottom']):is([data-dropdown-content], [data-dropdown-sub-content])[data-positioning='css-anchor'][data-align='start'],
+  :is([data-side='top'], [data-side='bottom']):is([data-dropdown-content], [data-dropdown-sub-content])[data-positioning='css-anchor'][data-align='end']:dir(rtl) {
+    left: anchor(left);
+    right: auto;
+    justify-self: normal;
+  }
+  :is([data-side='top'], [data-side='bottom']):is([data-dropdown-content], [data-dropdown-sub-content])[data-positioning='css-anchor'][data-align='end'],
+  :is([data-side='top'], [data-side='bottom']):is([data-dropdown-content], [data-dropdown-sub-content])[data-positioning='css-anchor'][data-align='start']:dir(rtl) {
+    left: auto;
+    right: anchor(right);
+    justify-self: normal;
+  }
+  :is([data-side='left'], [data-side='right']):is([data-dropdown-content], [data-dropdown-sub-content])[data-positioning='css-anchor'][data-align='start'] {
+    top: anchor(top);
+    bottom: auto;
+    align-self: normal;
+  }
+  :is([data-side='left'], [data-side='right']):is([data-dropdown-content], [data-dropdown-sub-content])[data-positioning='css-anchor'][data-align='end'] {
+    top: auto;
+    bottom: anchor(bottom);
+    align-self: normal;
+  }
+
+  [data-dropdown-sub-content][data-positioning='css-anchor'] { position-anchor: --proa-dropdown-sub-trigger; }
+  [data-dropdown-sub-content][data-positioning='css-anchor'][data-side='right']:dir(rtl) {
+    left: auto; right: anchor(left); margin: 0 4px 0 0;
+  }
+  [data-dropdown-sub-content][data-positioning='css-anchor'][data-side='left']:dir(rtl) {
+    right: auto; left: anchor(right); margin: 0 0 0 4px;
+  }
+
+  @position-try --proa-dropdown-bottom-start {
+    inset: auto;
+    top: anchor(bottom);
+    left: anchor(left);
+    margin: 4px 0 0;
+    align-self: normal;
+    justify-self: normal;
+  }
+  @position-try --proa-dropdown-centered {
+    inset: 4px;
+    margin: auto;
+    align-self: normal;
+    justify-self: normal;
+  }
+}
+
+
+[data-dropdown-sub-content][data-state='open'] {
+  animation: proa-dropdown-show var(--proa-duration-fast) var(--proa-ease-out);
+}
+[data-dropdown-sub-content][data-state='closed'] {
+  animation: proa-dropdown-hide var(--proa-duration-fast) var(--proa-ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-dropdown-content], [data-dropdown-sub-content] { animation: none !important; }
+}
+
+/* ============================================================
+   MENUBAR COMPONENT
+   ============================================================ */
+
+/* Each compound owner scopes its anchor name, including deeply nested menus.
+   Manual top-layer panels retain DOM ancestry for focus/hover/dismissal while
+   escaping scroll containers, transformed ancestors and parent menu clipping. */
+@supports (anchor-name: --proa-menubar-trigger) and (anchor-scope: --proa-menubar-trigger) and (top: anchor(bottom)) and (position-try-fallbacks: flip-inline) {
+  [data-menubar-menu][data-positioning='css-anchor'] {
+    anchor-scope: --proa-menubar-trigger;
+  }
+  [data-menubar-trigger] {
+    anchor-name: --proa-menubar-trigger;
+  }
+
+  /* Keep the positioned containing block LTR for centered panels. Firefox
+     otherwise mirrors the computed physical insets. Child labels keep RTL. */
+  [data-menubar-menu][data-positioning='css-anchor']:has([data-menubar-content][data-align='center']) {
+    direction: ltr;
+  }
+  [data-menubar-menu][data-positioning='css-anchor'] [data-menubar-trigger]:dir(rtl) {
+    direction: rtl;
+  }
+  [data-menubar-sub][data-positioning='css-anchor'] {
+    anchor-scope: --proa-menubar-sub-trigger;
+  }
+  [data-menubar-sub-trigger] {
+    anchor-name: --proa-menubar-sub-trigger;
+  }
+
+  [data-menubar-content][data-positioning='css-anchor'],
+  [data-menubar-sub-content][data-positioning='css-anchor'] {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    width: max-content;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+    overflow: auto;
+    position-try-fallbacks: flip-inline, flip-block, flip-inline flip-block, --proa-menubar-centered;
+  }
+
+  [data-menubar-content][data-positioning='css-anchor'] {
+    position-anchor: --proa-menubar-trigger;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline, --proa-menubar-centered;
+    top: anchor(bottom);
+    left: anchor(left);
+    margin-top: 4px;
+  }
+  [data-menubar-content][data-positioning='css-anchor'][data-align='center'] {
+    /* Build a viewport-bounded span centered on the trigger. anchor(center)
+       measures from the corresponding inset edge, so both formulas match.
+       This avoids RTL anchor-center differences and transformed descendants. */
+    left: max(0px, calc(2 * anchor(center) - 100%));
+    right: max(0px, calc(2 * anchor(center) - 100%));
+    justify-self: center;
+    direction: ltr;
+  }
+  [data-menubar-content][data-positioning='css-anchor'][data-align='center']:dir(rtl) > * {
+    direction: rtl;
+  }
+  [data-menubar-content][data-positioning='css-anchor'][data-align='end'] {
+    left: auto;
+    right: anchor(right);
+  }
+  [data-menubar-content][data-positioning='css-anchor']:dir(rtl)[data-align='start'] {
+    left: auto;
+    right: anchor(right);
+  }
+  [data-menubar-content][data-positioning='css-anchor']:dir(rtl)[data-align='end'] {
+    left: anchor(left);
+    right: auto;
+  }
+
+  [data-menubar-sub-content][data-positioning='css-anchor'] {
+    position-anchor: --proa-menubar-sub-trigger;
+    top: anchor(top);
+    left: anchor(right);
+    margin-left: 4px;
+  }
+  [data-menubar-sub-content][data-positioning='css-anchor'][data-side='left'],
+  [data-menubar-sub-content][data-positioning='css-anchor'][data-side='right']:dir(rtl) {
+    left: auto;
+    right: anchor(left);
+    margin-left: 0;
+    margin-right: 4px;
+  }
+
+  @position-try --proa-menubar-centered {
+    inset: 8px;
+    margin: auto;
+    align-self: normal;
+    justify-self: normal;
+  }
+}
+
+/* ============================================================
+   ACCORDION COMPONENT (placeholder)
+   ============================================================ */
+
+@keyframes proa-accordion-open {
+  from { height: 0; opacity: 0; }
+  to { height: var(--proa-accordion-height, auto); opacity: 1; }
+}
+
+@keyframes proa-accordion-close {
+  from { height: var(--proa-accordion-height, auto); opacity: 1; }
+  to { height: 0; opacity: 0; }
+}
+
+[data-accordion-content][data-state='open'] {
+  animation: proa-accordion-open var(--proa-duration-normal) var(--proa-ease-out);
+  overflow: hidden;
+}
+
+[data-accordion-content][data-state='closed'] {
+  animation: proa-accordion-close var(--proa-duration-normal) var(--proa-ease-out);
+  overflow: hidden;
+}
+
+/* ============================================================
+   TOAST/NOTIFICATION COMPONENT (placeholder)
+   ============================================================ */
+
+@keyframes proa-toast-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes proa-toast-slide-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+
+[data-toast][data-state='open'] {
+  animation: proa-toast-slide-in var(--proa-duration-normal) var(--proa-ease-out);
+}
+
+[data-toast][data-state='closed'] {
+  animation: proa-toast-slide-out var(--proa-duration-normal) var(--proa-ease-out);
+}
+
+/* ============================================================
+   TOOLTIP COMPONENT
+   ============================================================ */
+
+/* Tooltip show animations - directional slide */
+@keyframes proa-tooltip-show-top {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes proa-tooltip-hide-top {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+}
+
+@keyframes proa-tooltip-show-bottom {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes proa-tooltip-hide-bottom {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+}
+
+@keyframes proa-tooltip-show-left {
+  from {
+    opacity: 0;
+    transform: translateX(4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes proa-tooltip-hide-left {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(4px) scale(0.96);
+  }
+}
+
+@keyframes proa-tooltip-show-right {
+  from {
+    opacity: 0;
+    transform: translateX(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes proa-tooltip-hide-right {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-4px) scale(0.96);
+  }
+}
+
+/* Tooltip content states - directional animations */
+[data-tooltip-content][data-state='open'][data-side='top'] {
+  animation: proa-tooltip-show-top var(--proa-duration-fast) var(--proa-ease-out);
+}
+[data-tooltip-content][data-state='closed'][data-side='top'] {
+  animation: proa-tooltip-hide-top var(--proa-duration-fast) var(--proa-ease-out);
+}
+
+[data-tooltip-content][data-state='open'][data-side='bottom'] {
+  animation: proa-tooltip-show-bottom var(--proa-duration-fast) var(--proa-ease-out);
+}
+[data-tooltip-content][data-state='closed'][data-side='bottom'] {
+  animation: proa-tooltip-hide-bottom var(--proa-duration-fast) var(--proa-ease-out);
+}
+
+[data-tooltip-content][data-state='open'][data-side='left'] {
+  animation: proa-tooltip-show-left var(--proa-duration-fast) var(--proa-ease-out);
+}
+[data-tooltip-content][data-state='closed'][data-side='left'] {
+  animation: proa-tooltip-hide-left var(--proa-duration-fast) var(--proa-ease-out);
+}
+
+[data-tooltip-content][data-state='open'][data-side='right'] {
+  animation: proa-tooltip-show-right var(--proa-duration-fast) var(--proa-ease-out);
+}
+[data-tooltip-content][data-state='closed'][data-side='right'] {
+  animation: proa-tooltip-hide-right var(--proa-duration-fast) var(--proa-ease-out);
+}
+
+/* Fallback for when side isn't set (default to top) */
+[data-tooltip-content][data-state='open']:not([data-side]) {
+  animation: proa-tooltip-show-top var(--proa-duration-fast) var(--proa-ease-out);
+}
+[data-tooltip-content][data-state='closed']:not([data-side]) {
+  animation: proa-tooltip-hide-top var(--proa-duration-fast) var(--proa-ease-out);
+}
+
+/* Scoped anchors and the top layer handle geometry; the Tooltip controller
+   still owns hover/focus timing, Escape and animation lifetime. */
+@supports (anchor-name: --proa-tooltip-trigger) and (anchor-scope: --proa-tooltip-trigger) and (top: anchor(bottom)) and (position-try-fallbacks: flip-block) {
+  [data-tooltip-root] {
+    anchor-scope: --proa-tooltip-trigger;
+  }
+  [data-tooltip-trigger] {
+    anchor-name: --proa-tooltip-trigger;
+  }
+  [data-tooltip-root][data-positioning='css-anchor'] {
+    /* Keep physical anchor-center calculations consistent in RTL engines. */
+    direction: ltr;
+  }
+  [data-tooltip-root][data-positioning='css-anchor'] > :dir(rtl) {
+    direction: rtl;
+  }
+  [data-tooltip-content][data-positioning='css-anchor'] {
+    position: fixed;
+    position-anchor: --proa-tooltip-trigger;
+    inset: auto;
+    bottom: anchor(top);
+    left: 0;
+    right: 0;
+    justify-self: anchor-center;
+    margin: 0 0 6px;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+    overflow: auto;
+    position-try-fallbacks: flip-block, flip-inline, --proa-tooltip-bottom-start, --proa-tooltip-bottom-end, --proa-tooltip-centered;
+  }
+  [data-tooltip-content][data-positioning='css-anchor'][data-side='bottom'] {
+    top: anchor(bottom);
+    bottom: auto;
+    margin: 6px 0 0;
+  }
+  [data-tooltip-content][data-positioning='css-anchor'][data-side='left'] {
+    inset: auto;
+    right: anchor(left);
+    top: 0;
+    bottom: 0;
+    align-self: anchor-center;
+    justify-self: normal;
+    margin: 0 6px 0 0;
+  }
+  [data-tooltip-content][data-positioning='css-anchor'][data-side='right'] {
+    inset: auto;
+    left: anchor(right);
+    top: 0;
+    bottom: 0;
+    align-self: anchor-center;
+    justify-self: normal;
+    margin: 0 0 0 6px;
+  }
+  :is([data-side='top'], [data-side='bottom'])[data-tooltip-content][data-positioning='css-anchor'][data-align='start'],
+  :is([data-side='top'], [data-side='bottom'])[data-tooltip-content][data-positioning='css-anchor'][data-align='end']:dir(rtl) {
+    left: anchor(left);
+    right: auto;
+    justify-self: normal;
+  }
+  :is([data-side='top'], [data-side='bottom'])[data-tooltip-content][data-positioning='css-anchor'][data-align='end'],
+  :is([data-side='top'], [data-side='bottom'])[data-tooltip-content][data-positioning='css-anchor'][data-align='start']:dir(rtl) {
+    left: auto;
+    right: anchor(right);
+    justify-self: normal;
+  }
+  :is([data-side='left'], [data-side='right'])[data-tooltip-content][data-positioning='css-anchor'][data-align='start'] {
+    top: anchor(top);
+    bottom: auto;
+    align-self: normal;
+  }
+  :is([data-side='left'], [data-side='right'])[data-tooltip-content][data-positioning='css-anchor'][data-align='end'] {
+    top: auto;
+    bottom: anchor(bottom);
+    align-self: normal;
+  }
+
+  @position-try --proa-tooltip-bottom-start {
+    inset: auto;
+    top: anchor(bottom);
+    left: anchor(left);
+    margin: 6px 0 0;
+    align-self: normal;
+    justify-self: normal;
+  }
+  @position-try --proa-tooltip-bottom-end {
+    inset: auto;
+    top: anchor(bottom);
+    right: anchor(right);
+    margin: 6px 0 0;
+    align-self: normal;
+    justify-self: normal;
+  }
+  @position-try --proa-tooltip-centered {
+    inset: 8px;
+    margin: auto;
+    align-self: normal;
+    justify-self: normal;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-tooltip-content] {
+    animation: none !important;
+  }
+}
+
+/* ============================================================
+   CHECKBOX COMPONENT
+   ============================================================ */
+
+/* Native checkbox with custom checkmark */
+input[type="checkbox"][data-slot="checkbox"] {
+  /* Ensure consistent sizing */
+  box-sizing: border-box;
+}
+
+/* Checkbox icon - uses ::before pseudo-element with mask-image for theme-aware icon color.
+   The icon shape is defined by --checkbox-icon CSS variable (set via inline style).
+   The icon color is controlled by --checkbox-icon-color which defaults to --primary-foreground. */
+input[type="checkbox"][data-slot="checkbox"] {
+  position: relative;
+}
+
+input[type="checkbox"][data-slot="checkbox"]:checked::before,
+input[type="checkbox"][data-slot="checkbox"][data-indeterminate]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-color: var(--checkbox-icon-color, var(--primary-foreground));
+  -webkit-mask-image: var(--checkbox-icon, url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E"));
+  mask-image: var(--checkbox-icon, url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E"));
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  pointer-events: none;
+}
+
+/* Minus icon for indeterminate state */
+input[type="checkbox"][data-slot="checkbox"][data-indeterminate] {
+  background-color: var(--primary);
+  border-color: var(--primary);
+}
+
+input[type="checkbox"][data-slot="checkbox"][data-indeterminate]::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h14'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h14'/%3E%3C/svg%3E");
+}
+
+/* Wrapped in `@layer proa-compat` so a host with a Tailwind build can order it
+   ahead of `utilities` (proa.css's consumers declare
+   `@layer theme, base, proa-compat, components, utilities;` before importing
+   Tailwind) and have the real generated utilities win. A host with NO such
+   declaration gets `proa-compat` appended last, i.e. these shims still apply —
+   so standalone, build-less usage is unchanged. */
+@layer proa-compat {
+  /* Checked state utilities - use css variables for theming */
+  .checked\:bg-primary:checked {
+    background-color: var(--primary);
+  }
+
+  .checked\:border-primary:checked {
+    border-color: var(--primary);
+  }
+}
+
+/* ============================================================
+   RADIO GROUP COMPONENT
+   ============================================================ */
+
+/* Native radio with custom inner dot indicator */
+input[type="radio"][data-slot="radio-group-item"] {
+  box-sizing: border-box;
+  position: relative;
+}
+
+/* Checked state - border and background color */
+input[type="radio"][data-slot="radio-group-item"]:checked {
+  border-color: var(--primary);
+  background-color: var(--primary);
+}
+
+/* Inner dot indicator when checked - uses ::before pseudo-element */
+input[type="radio"][data-slot="radio-group-item"]:checked::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 50%;
+  height: 50%;
+  border-radius: 50%;
+  background-color: var(--primary-foreground);
+}
+
+/* ============================================================
+   TOGGLE COMPONENT
+   ============================================================
+   The toggle recipe emits Tailwind arbitrary-variant classes
+   (data-[state=on]:bg-accent, ...) but the site's Tailwind build has no
+   `accent`/`muted` colors configured, so those utilities are never generated
+   and the pressed state had no styling at all. Drive the visual state from the
+   data attributes instead - it works for library consumers regardless of their
+   Tailwind config, in both light and dark mode. */
+
+button[data-toggle] {
+  background-color: transparent;
+  color: inherit;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+button[data-toggle][data-variant='outline'] {
+  border-color: var(--input);
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+}
+
+/* Off + hover */
+button[data-toggle]:not([data-state='on']):hover:not([disabled]) {
+  background-color: var(--muted);
+  color: var(--muted-foreground);
+}
+
+/* On (pressed) - clearly darker than the surface in both themes */
+button[data-toggle][data-state='on'] {
+  background-color: var(--accent);
+  color: var(--accent-foreground);
+}
+
+button[data-toggle][data-state='on']:hover:not([disabled]) {
+  background-color: color-mix(in oklch, var(--accent) 88%, var(--foreground));
+}
+
+button[data-toggle]:focus-visible {
+  /* Own the focus ring outright. The recipe also carries
+     `focus-visible:ring-2 focus-visible:ring-ring`, which paints a box-shadow
+     ring; without this the toggle shows two concentric rings. */
+  box-shadow: none;
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+button[data-toggle][disabled],
+button[data-toggle][data-disabled='true'] {
+  pointer-events: none;
+  opacity: 0.5;
+}
+
+/* ============================================================
+   DRAWER COMPONENT
+   ============================================================ */
+
+:root {
+  --proa-drawer-duration: 500ms;
+  --proa-drawer-ease: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* Like Dialog, Drawer root state controls truthful SSR visibility. */
+[data-drawer-portal] {
+  display: none;
+}
+
+[data-drawer-root][data-state='open'] > [data-drawer-portal] {
+  display: block;
+}
+
+/* Drawer overlay */
+[data-drawer-overlay] {
+  transition: opacity var(--proa-drawer-duration) var(--proa-drawer-ease);
+}
+
+[data-drawer-overlay][data-state='open'] {
+  opacity: 1;
+}
+
+[data-drawer-overlay][data-state='closed'] {
+  opacity: 0;
+}
+
+/* Drawer content base styles */
+[data-drawer-content] {
+  touch-action: none;
+  will-change: transform;
+  transition: transform var(--proa-drawer-duration) var(--proa-drawer-ease);
+}
+
+/* Drawer from bottom */
+@keyframes proa-drawer-slide-in-bottom {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+@keyframes proa-drawer-slide-out-bottom {
+  from { transform: translateY(0); }
+  to { transform: translateY(100%); }
+}
+
+[data-drawer-content][data-direction='bottom'][data-state='open'] {
+  animation: proa-drawer-slide-in-bottom var(--proa-drawer-duration) var(--proa-drawer-ease) forwards;
+}
+
+[data-drawer-content][data-direction='bottom'][data-state='closed'] {
+  animation: proa-drawer-slide-out-bottom var(--proa-drawer-duration) var(--proa-drawer-ease) forwards;
+}
+
+/* Drawer from top */
+@keyframes proa-drawer-slide-in-top {
+  from { transform: translateY(-100%); }
+  to { transform: translateY(0); }
+}
+
+@keyframes proa-drawer-slide-out-top {
+  from { transform: translateY(0); }
+  to { transform: translateY(-100%); }
+}
+
+[data-drawer-content][data-direction='top'][data-state='open'] {
+  animation: proa-drawer-slide-in-top var(--proa-drawer-duration) var(--proa-drawer-ease) forwards;
+}
+
+[data-drawer-content][data-direction='top'][data-state='closed'] {
+  animation: proa-drawer-slide-out-top var(--proa-drawer-duration) var(--proa-drawer-ease) forwards;
+}
+
+/* Drawer from right */
+@keyframes proa-drawer-slide-in-right {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes proa-drawer-slide-out-right {
+  from { transform: translateX(0); }
+  to { transform: translateX(100%); }
+}
+
+[data-drawer-content][data-direction='right'][data-state='open'] {
+  animation: proa-drawer-slide-in-right var(--proa-drawer-duration) var(--proa-drawer-ease) forwards;
+}
+
+[data-drawer-content][data-direction='right'][data-state='closed'] {
+  animation: proa-drawer-slide-out-right var(--proa-drawer-duration) var(--proa-drawer-ease) forwards;
+}
+
+/* Drawer from left */
+@keyframes proa-drawer-slide-in-left {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes proa-drawer-slide-out-left {
+  from { transform: translateX(0); }
+  to { transform: translateX(-100%); }
+}
+
+[data-drawer-content][data-direction='left'][data-state='open'] {
+  animation: proa-drawer-slide-in-left var(--proa-drawer-duration) var(--proa-drawer-ease) forwards;
+}
+
+[data-drawer-content][data-direction='left'][data-state='closed'] {
+  animation: proa-drawer-slide-out-left var(--proa-drawer-duration) var(--proa-drawer-ease) forwards;
+}
+
+/* Drawer handle styling */
+[data-drawer-handle] {
+  cursor: grab;
+}
+
+[data-drawer-handle]:active {
+  cursor: grabbing;
+}
+
+/* Extend background to prevent gap during drag */
+[data-drawer-content][data-direction='bottom']::after {
+  content: '';
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  right: 0;
+  height: env(safe-area-inset-top, 50vh);
+  background: inherit;
+}
+
+[data-drawer-content][data-direction='top']::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  height: env(safe-area-inset-bottom, 50vh);
+  background: inherit;
+}
+
+[data-drawer-content][data-direction='right']::after {
+  content: '';
+  position: absolute;
+  left: 100%;
+  top: 0;
+  bottom: 0;
+  width: 50vw;
+  background: inherit;
+}
+
+[data-drawer-content][data-direction='left']::after {
+  content: '';
+  position: absolute;
+  right: 100%;
+  top: 0;
+  bottom: 0;
+  width: 50vw;
+  background: inherit;
+}
+
+/* ============================================================
+   SHEET/DRAWER COMPONENT (placeholder)
+   ============================================================ */
+
+/* Sheet from right */
+@keyframes proa-sheet-slide-in-right {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes proa-sheet-slide-out-right {
+  from { transform: translateX(0); }
+  to { transform: translateX(100%); }
+}
+
+[data-sheet-content][data-side='right'][data-state='open'] {
+  animation: proa-sheet-slide-in-right var(--proa-duration-normal) var(--proa-ease-out);
+}
+
+[data-sheet-content][data-side='right'][data-state='closed'] {
+  animation: proa-sheet-slide-out-right var(--proa-duration-normal) var(--proa-ease-out) forwards;
+}
+
+/* Sheet from left */
+@keyframes proa-sheet-slide-in-left {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes proa-sheet-slide-out-left {
+  from { transform: translateX(0); }
+  to { transform: translateX(-100%); }
+}
+
+[data-sheet-content][data-side='left'][data-state='open'] {
+  animation: proa-sheet-slide-in-left var(--proa-duration-normal) var(--proa-ease-out);
+}
+
+[data-sheet-content][data-side='left'][data-state='closed'] {
+  animation: proa-sheet-slide-out-left var(--proa-duration-normal) var(--proa-ease-out) forwards;
+}
+
+/* Sheet from top */
+@keyframes proa-sheet-slide-in-top {
+  from { transform: translateY(-100%); }
+  to { transform: translateY(0); }
+}
+
+@keyframes proa-sheet-slide-out-top {
+  from { transform: translateY(0); }
+  to { transform: translateY(-100%); }
+}
+
+[data-sheet-content][data-side='top'][data-state='open'] {
+  animation: proa-sheet-slide-in-top var(--proa-duration-normal) var(--proa-ease-out);
+}
+
+[data-sheet-content][data-side='top'][data-state='closed'] {
+  animation: proa-sheet-slide-out-top var(--proa-duration-normal) var(--proa-ease-out) forwards;
+}
+
+/* Sheet from bottom */
+@keyframes proa-sheet-slide-in-bottom {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+@keyframes proa-sheet-slide-out-bottom {
+  from { transform: translateY(0); }
+  to { transform: translateY(100%); }
+}
+
+[data-sheet-content][data-side='bottom'][data-state='open'] {
+  animation: proa-sheet-slide-in-bottom var(--proa-duration-normal) var(--proa-ease-out);
+}
+
+[data-sheet-content][data-side='bottom'][data-state='closed'] {
+  animation: proa-sheet-slide-out-bottom var(--proa-duration-normal) var(--proa-ease-out) forwards;
+}
+
+/* ============================================================
+   RESIZABLE PANELS
+
+   Note: these rules intentionally do not rely on `bg-border` /
+   `data-[orientation=...]` Tailwind utilities, which are not always
+   generated by a consumer's Tailwind build. Orientation is read from
+   the parent panel group, which is where the attribute actually lives.
+   ============================================================ */
+[data-slot="resizable-handle"] {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  align-self: stretch;
+  align-items: center;
+  justify-content: center;
+  width: 1px;
+  min-width: 1px;
+  background-color: var(--border);
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+  transition: background-color 120ms ease;
+}
+
+.dark [data-slot="resizable-handle"] {
+  background-color: oklch(1 0 0 / 22%);
+}
+
+/* Widened, invisible hit area so the 1px divider is actually grabbable */
+[data-slot="resizable-handle"]::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  right: auto;
+  width: 11px;
+  height: auto;
+  /* The handle carries `after:-translate-x-1/2`, which Tailwind v4 compiles to
+     the individual `translate` property. That composes with `transform` rather
+     than losing to it, so the grab strip would end up shifted -100%. This rule
+     is unlayered, so it wins over the utility; the vertical override below
+     declares no `translate` of its own and therefore inherits this reset. */
+  translate: none;
+  transform: translateX(-50%);
+  z-index: 1;
+}
+
+/* Vertical groups: the divider becomes a horizontal rule */
+[data-slot="resizable-panel-group"][data-orientation="vertical"] > [data-slot="resizable-handle"] {
+  width: auto;
+  min-width: 0;
+  height: 1px;
+  min-height: 1px;
+  cursor: row-resize;
+}
+
+[data-slot="resizable-panel-group"][data-orientation="vertical"] > [data-slot="resizable-handle"]::after {
+  top: 50%;
+  bottom: auto;
+  left: 0;
+  right: 0;
+  width: auto;
+  height: 11px;
+  transform: translateY(-50%);
+}
+
+[data-slot="resizable-panel-group"][data-orientation="vertical"] > [data-slot="resizable-handle"] > div {
+  transform: rotate(90deg);
+}
+
+/* Hover / drag / focus affordances (declared after the .dark base so they win) */
+[data-slot="resizable-handle"]:hover,
+[data-slot="resizable-handle"][data-dragging] {
+  background-color: var(--ring);
+}
+
+[data-slot="resizable-handle"][data-dragging] {
+  z-index: 10;
+}
+
+[data-slot="resizable-handle"]:focus-visible {
+  z-index: 10;
+  /* Neutralise Tailwind's `focus-visible:ring-*` fallback (its default ring
+     colour is blue and its ring-offset colour is white). */
+  box-shadow: none;
+  background-color: var(--ring);
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+/* Grip indicator (rendered when `with_handle` is set) */
+[data-slot="resizable-handle"] > div {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 0.75rem;
+  height: 1rem;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background-color: var(--border);
+  color: var(--foreground);
+}
+
+.dark [data-slot="resizable-handle"] > div {
+  border-color: oklch(1 0 0 / 32%);
+  background-color: oklch(1 0 0 / 26%);
+}
+
+/* ============================================================
+   SEPARATOR
+   `bg-border` / `h-px` / `w-px` are not guaranteed to exist in a
+   consumer's Tailwind build, so the divider is styled here directly.
+   ============================================================ */
+[data-separator] {
+  flex-shrink: 0;
+  border: 0;
+  background-color: var(--border);
+}
+
+[data-separator][data-orientation="horizontal"] {
+  width: 100%;
+  height: 1px;
+  min-height: 1px;
+}
+
+[data-separator][data-orientation="vertical"] {
+  width: 1px;
+  min-width: 1px;
+  /* A vertical rule needs an explicit height; stretch inside flex rows and
+     fall back to a sensible minimum everywhere else. */
+  align-self: stretch;
+  min-height: 1rem;
+}
+
+.dark [data-separator] {
+  background-color: oklch(1 0 0 / 22%);
+}
+
+/* ============================================================
+   SWITCH
+   ============================================================ */
+[data-switch] {
+  border-color: transparent;
+  box-shadow: 0 0 0 1px oklch(0 0 0 / 10%);
+  transition:
+    background-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+[data-switch][data-state="unchecked"] {
+  background-color: var(--input);
+}
+
+[data-switch][data-state="checked"] {
+  background-color: var(--primary);
+}
+
+/* Own the focus ring outright: Tailwind's `focus-visible:ring-*` fallback
+   paints a blue ring with a white offset, which is unreadable in dark mode. */
+[data-switch]:focus-visible {
+  box-shadow: 0 0 0 1px oklch(0 0 0 / 10%);
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+[data-switch]:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+[data-switch-thumb] {
+  background-color: var(--background);
+  box-shadow:
+    0 1px 2px 0 oklch(0 0 0 / 20%),
+    0 1px 3px 0 oklch(0 0 0 / 12%);
+  /* The thumb slides via `data-[state=checked]:translate-x-*`, which Tailwind
+     v3 compiles to `transform` and v4 to the individual `translate` property.
+     Both are listed so the slide animates under either version (this shorthand
+     is unlayered and overrides the recipe's `transition-transform`). */
+  transition:
+    transform 150ms ease,
+    translate 150ms ease;
+}
+
+.dark [data-switch],
+.dark [data-switch]:focus-visible {
+  box-shadow: 0 0 0 1px oklch(1 0 0 / 16%);
+}
+
+.dark [data-switch][data-state="unchecked"] {
+  background-color: oklch(1 0 0 / 24%);
+}
+
+.dark [data-switch][data-state="unchecked"] [data-switch-thumb] {
+  background-color: var(--foreground);
+}
+
+.dark [data-switch][data-state="checked"] [data-switch-thumb] {
+  background-color: var(--primary-foreground);
+}
+
+/* ============================================================
+   COLLAPSIBLE - disabled state
+   ============================================================ */
+[data-collapsible-root][data-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+[data-collapsible-root][data-disabled="true"] [data-collapsible-trigger] {
+  pointer-events: none;
+  cursor: not-allowed;
+  color: var(--muted-foreground);
+}
+
+/* ============================================================
+   INPUT OTP - Caret blink
+   ============================================================ */
+@keyframes proa-caret-blink {
+  0%, 70% { opacity: 1; }
+  71%, 100% { opacity: 0; }
+}
+
+[data-otp-caret] {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+[data-otp-caret]::after {
+  content: '';
+  width: 1px;
+  height: 1.25em;
+  background: var(--foreground);
+  animation: proa-caret-blink 1s step-end infinite;
+}
+
+/* ============================================================
+   SCROLL AREA - Custom scrollbar styling
+   ============================================================ */
+[data-scroll-area-viewport] {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+[data-scroll-area-viewport]::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+[data-scroll-area-viewport]::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+[data-scroll-area-viewport]::-webkit-scrollbar-thumb {
+  background-color: var(--border);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+[data-scroll-area-viewport]::-webkit-scrollbar-thumb:hover {
+  background-color: var(--muted-foreground);
+}
+
+/* ============================================================
+   SONNER (TOAST) COMPONENT
+   Faithful CSS port of emilkowalski/sonner
+   ============================================================ */
+
+:where([data-sonner-toaster]) {
+  position: fixed;
+  width: var(--width, 356px);
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  outline: none;
+  z-index: 999999999;
+  transition: none;
+}
+
+/* Y-position */
+:where([data-sonner-toaster][data-y-position='top']) {
+  top: var(--offset, 16px);
+}
+:where([data-sonner-toaster][data-y-position='bottom']) {
+  bottom: var(--offset, 16px);
+}
+
+/* X-position */
+:where([data-sonner-toaster][data-x-position='left']) {
+  left: var(--offset, 16px);
+}
+:where([data-sonner-toaster][data-x-position='right']) {
+  right: var(--offset, 16px);
+}
+:where([data-sonner-toaster][data-x-position='center']) {
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+/* Individual toast */
+:where([data-sonner-toast]) {
+  --y: translateY(100%);
+  --lift-amount: calc(var(--lift) * var(--gap));
+  position: absolute;
+  opacity: 0;
+  transform: var(--y);
+  touch-action: none;
+  transition: transform 400ms, opacity 400ms, height 400ms, box-shadow 200ms;
+  box-sizing: border-box;
+  outline: none;
+  overflow-wrap: anywhere;
+  will-change: transform, opacity, height;
+}
+
+/* Styled toast (default look) */
+:where([data-sonner-toast][data-styled='true']) {
+  padding: 16px;
+  background: var(--card, hsl(0 0% 100%));
+  border: 1px solid var(--border, hsl(0 0% 89.8%));
+  color: var(--card-foreground, hsl(0 0% 3.9%));
+  border-radius: 8px;
+  box-shadow: 0px 4px 12px rgba(0, 0, 0, 0.1);
+  width: var(--width, 356px);
+  font-size: 13px;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+/* Mounted state: slide in */
+:where([data-sonner-toast][data-mounted='true']) {
+  --y: translateY(0);
+  opacity: 1;
+}
+
+/* Top position: reverse slide direction */
+:where([data-sonner-toast][data-y-position='top']) {
+  top: 0;
+  --y: translateY(-100%);
+}
+:where([data-sonner-toast][data-y-position='top'][data-mounted='true']) {
+  --y: translateY(0);
+}
+:where([data-sonner-toast][data-y-position='bottom']) {
+  bottom: 0;
+}
+
+/* Stack offset via CSS variable */
+:where([data-sonner-toast][data-y-position='top']) {
+  top: var(--offset, 0px);
+}
+:where([data-sonner-toast][data-y-position='bottom']) {
+  bottom: var(--offset, 0px);
+}
+
+/* Z-index stacking */
+:where([data-sonner-toast]) {
+  z-index: var(--z-index);
+}
+
+/* Hidden toasts beyond visible count */
+:where([data-sonner-toast][data-visible='false']) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Removed / exit animation */
+:where([data-sonner-toast][data-removed='true'][data-y-position='bottom']) {
+  opacity: 0;
+  transform: translateY(calc(100% + 20px));
+  transition: transform 200ms, opacity 200ms;
+}
+:where([data-sonner-toast][data-removed='true'][data-y-position='top']) {
+  opacity: 0;
+  transform: translateY(calc(-100% - 20px));
+  transition: transform 200ms, opacity 200ms;
+}
+
+/* Toast icon */
+:where([data-sonner-toast]) [data-icon] {
+  display: flex;
+  height: 16px;
+  width: 16px;
+  position: relative;
+  justify-content: flex-start;
+  align-items: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+:where([data-sonner-toast]) [data-icon] svg {
+  width: 100%;
+  height: 100%;
+}
+
+/* Toast content */
+:where([data-sonner-toast]) [data-content] {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+:where([data-sonner-toast]) [data-title] {
+  font-weight: 500;
+  line-height: 1.4;
+  word-break: break-word;
+}
+:where([data-sonner-toast]) [data-description] {
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--muted-foreground, inherit);
+  opacity: 0.7;
+}
+
+/* Action / cancel buttons */
+:where([data-sonner-toast]) [data-button] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  font-weight: 500;
+  font-size: 12px;
+  padding: 0 8px;
+  height: 24px;
+  cursor: pointer;
+  border: 1px solid var(--border, hsl(0 0% 89.8%));
+  background: transparent;
+  color: inherit;
+  outline: none;
+  transition: opacity 0.4s, background 0.2s;
+  margin-left: auto;
+  flex-shrink: 0;
+  align-self: center;
+}
+:where([data-sonner-toast]) [data-button]:hover {
+  background: var(--secondary, hsl(0 0% 96.1%));
+}
+:where([data-sonner-toast]) [data-button]:focus-visible {
+  box-shadow: 0 0 0 2px var(--ring, hsl(0 0% 63.9%));
+}
+
+/* Close button */
+:where([data-sonner-toast]) [data-close-button] {
+  position: absolute;
+  left: var(--toast-close-button-start, unset);
+  right: var(--toast-close-button-end, 0);
+  top: 0;
+  transform: translate(35%, -35%);
+  height: 20px;
+  width: 20px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 0;
+  color: var(--muted-foreground);
+  border: 1px solid var(--border, hsl(0 0% 89.8%));
+  background: var(--card, hsl(0 0% 100%));
+  border-radius: 50%;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.2s, background 0.2s;
+  outline: none;
+}
+:where([data-sonner-toast]:hover) [data-close-button],
+:where([data-sonner-toast]:focus-within) [data-close-button] {
+  opacity: 1;
+}
+:where([data-sonner-toast]) [data-close-button]:hover {
+  background: var(--secondary, hsl(0 0% 96.1%));
+}
+
+/* ---- Rich Colors ---- */
+
+/* Success */
+:where([data-sonner-toast][data-type='success']) [data-icon] {
+  color: hsl(143, 85%, 36%);
+}
+:where([data-sonner-toast][data-type='success'][data-rich-colors='true']) {
+  background: hsl(143, 85%, 96%);
+  border-color: hsl(143, 72%, 84%);
+  color: hsl(143, 80%, 22%);
+}
+
+/* Error */
+:where([data-sonner-toast][data-type='error']) [data-icon] {
+  color: hsl(0, 84%, 50%);
+}
+:where([data-sonner-toast][data-type='error'][data-rich-colors='true']) {
+  background: hsl(0, 93%, 97%);
+  border-color: hsl(0, 80%, 88%);
+  color: hsl(0, 70%, 30%);
+}
+
+/* Warning */
+:where([data-sonner-toast][data-type='warning']) [data-icon] {
+  color: hsl(38, 92%, 50%);
+}
+:where([data-sonner-toast][data-type='warning'][data-rich-colors='true']) {
+  background: hsl(49, 100%, 97%);
+  border-color: hsl(49, 91%, 84%);
+  color: hsl(31, 80%, 26%);
+}
+
+/* Info */
+:where([data-sonner-toast][data-type='info']) [data-icon] {
+  color: hsl(208, 79%, 51%);
+}
+:where([data-sonner-toast][data-type='info'][data-rich-colors='true']) {
+  background: hsl(208, 100%, 97%);
+  border-color: hsl(208, 85%, 85%);
+  color: hsl(208, 80%, 28%);
+}
+
+/* ---- Reduced motion ---- */
+@media (prefers-reduced-motion) {
+  [data-sonner-toast],
+  [data-sonner-toast]::before,
+  [data-sonner-toast]::after {
+    transition-duration: 10ms !important;
+    animation: none !important;
+  }
+
+  [data-sonner-toast] [data-close-button] {
+    opacity: 1;
+  }
+}
+
+/* ---- Mobile ---- */
+@media (max-width: 600px) {
+  :where([data-sonner-toaster]) {
+    position: fixed;
+    --width: 100vw;
+    right: 0;
+    left: 0;
+    width: 100%;
+  }
+  :where([data-sonner-toaster][data-x-position='center']) {
+    transform: none;
+  }
+  :where([data-sonner-toast][data-styled='true']) {
+    border-radius: 0;
+    width: 100%;
+  }
+}
+
+/* ============================================================
+   DATA TABLE - Sort direction indicators
+   ============================================================ */
+
+/* The header ships all three icons (chevrons-up-down / arrow-up / arrow-down);
+   exactly one is shown, picked from data-sort-direction. */
+[data-data-table-sort] > svg[data-sort-icon] {
+  display: none;
+  flex: none;
+}
+[data-data-table-sort]:not([data-sort-direction]) > svg[data-sort-icon="none"],
+[data-data-table-sort][data-sort-direction="asc"] > svg[data-sort-icon="asc"],
+[data-data-table-sort][data-sort-direction="desc"] > svg[data-sort-icon="desc"] {
+  display: inline-block;
+}
+
+/* Active sort header gets foreground color */
+[data-data-table-sort][data-sort-direction] {
+  color: var(--foreground);
+}
+[data-data-table-sort][data-sort-direction] svg {
+  color: var(--foreground);
+}
+
+/* Non-sortable headers must not pretend to be clickable */
+[data-data-table-sort][data-sortable="false"] {
+  cursor: default;
+}
+
+[data-data-table-sort]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 0.25rem;
+}
+
+/* ============================================================
+   SIDEBAR COMPONENT
+   ============================================================ */
+
+/*
+ * The sidebar is styled here in plain CSS rather than leaning on the Tailwind
+ * utilities in the Rust recipe. The recipe mirrors shadcn, which is Tailwind
+ * v4: `w-(--sidebar-width)`, `outline-hidden`, `in-data-[side=left]:*` and
+ * `size-8!` are all v4-only syntax, and the `sidebar-*` colour tokens only
+ * exist if the host's Tailwind theme declares them. On a Tailwind v3 build
+ * none of those emit any CSS, which leaves the sidebar with no width, no
+ * background, no edge border and an invisible rail.
+ *
+ * Everything below keys off the `data-slot` / `data-side` / `data-state` /
+ * `data-collapsible` attributes the SSR markup always renders, so the
+ * component looks right regardless of the host's Tailwind version. proa.css
+ * is loaded after the Tailwind bundle, so these win ties on source order.
+ */
+
+/* ---- Sizing tokens ------------------------------------------------- */
+[data-sidebar-provider] {
+  /* SidebarProvider also sets these inline; kept here as the fallback for
+     hand-written markup and as the source of the drag-resize clamp. */
+  --sidebar-width: 16rem;
+  --sidebar-width-icon: 3rem;
+  --sidebar-width-rail: 1rem;
+  --sidebar-width-min: 11rem;
+  --sidebar-width-max: 30rem;
+  --sidebar-ease: 200ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Dragging the rail must feel direct, so kill the width transition while a
+   resize is in flight (SidebarHandler sets the attribute). */
+[data-sidebar-provider][data-sidebar-resizing] [data-slot="sidebar"],
+[data-sidebar-provider][data-sidebar-resizing] [data-slot="sidebar-gap"],
+[data-sidebar-provider][data-sidebar-resizing] [data-slot="sidebar-rail"] {
+  transition: none;
+}
+[data-sidebar-provider][data-sidebar-resizing] {
+  cursor: col-resize;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* ---- Layout: the in-flow spacer gap and the fixed panel -------------- */
+[data-slot="sidebar-gap"] {
+  position: relative;
+  flex: 0 0 auto;
+  width: var(--sidebar-width);
+  background: transparent;
+  transition: width var(--sidebar-ease);
+}
+[data-slot="sidebar-gap"][data-state="collapsed"][data-collapsible-mode="offcanvas"] {
+  width: 0;
+}
+[data-slot="sidebar-gap"][data-state="collapsed"][data-collapsible-mode="icon"] {
+  width: var(--sidebar-width-icon);
+}
+[data-slot="sidebar-gap"][data-state="collapsed"][data-collapsible-mode="icon"][data-variant="floating"],
+[data-slot="sidebar-gap"][data-state="collapsed"][data-collapsible-mode="icon"][data-variant="inset"] {
+  width: calc(var(--sidebar-width-icon) + 1rem);
+}
+
+[data-slot="sidebar"]:not([data-collapsible="none"]) {
+  width: var(--sidebar-width);
+  color: var(--sidebar-foreground);
+  transition:
+    left var(--sidebar-ease),
+    right var(--sidebar-ease),
+    width var(--sidebar-ease);
+}
+[data-slot="sidebar"][data-variant="floating"],
+[data-slot="sidebar"][data-variant="inset"] {
+  padding: 0.5rem;
+}
+
+/* The edge divider the rail sits on top of. Only the plain `sidebar` variant
+   gets it; floating/inset draw a full border on the inner panel instead. */
+[data-slot="sidebar"][data-variant="sidebar"][data-side="left"] {
+  border-right: 1px solid var(--sidebar-border);
+}
+[data-slot="sidebar"][data-variant="sidebar"][data-side="right"] {
+  border-left: 1px solid var(--sidebar-border);
+}
+
+/* Icon mode: shrink to icon width when collapsed */
+[data-slot="sidebar"][data-state="collapsed"][data-collapsible="icon"] {
+  width: var(--sidebar-width-icon);
+}
+[data-slot="sidebar"][data-state="collapsed"][data-collapsible="icon"][data-variant="floating"],
+[data-slot="sidebar"][data-state="collapsed"][data-collapsible="icon"][data-variant="inset"] {
+  width: calc(var(--sidebar-width-icon) + 1rem);
+}
+
+/* Offcanvas: slide the whole panel out, leaving only the rail sliver */
+[data-slot="sidebar"][data-state="collapsed"][data-collapsible="offcanvas"][data-side="left"] {
+  left: calc(var(--sidebar-width) * -1);
+  right: auto;
+}
+[data-slot="sidebar"][data-state="collapsed"][data-collapsible="offcanvas"][data-side="right"] {
+  right: calc(var(--sidebar-width) * -1);
+  left: auto;
+}
+
+/* ---- Inner panel ---------------------------------------------------- */
+[data-sidebar="sidebar"] {
+  display: flex;
+  height: 100%;
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  background-color: var(--sidebar);
+  color: var(--sidebar-foreground);
+}
+[data-slot="sidebar"][data-variant="floating"] > [data-sidebar="sidebar"],
+[data-slot="sidebar"][data-variant="inset"] > [data-sidebar="sidebar"] {
+  border-radius: var(--radius);
+  border: 1px solid var(--sidebar-border);
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+}
+
+/* ---- SidebarRail: the draggable / clickable edge strip --------------- */
+[data-slot="sidebar-rail"] {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 20;
+  display: none;
+  width: var(--sidebar-width-rail, 1rem);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  /* The rail carries `-translate-x-1/2` (and `…offcanvas:translate-x-0`), which
+     Tailwind v4 compiles to the individual `translate` property. It composes
+     with `transform` instead of losing to it, so the rail would be displaced by
+     a full `--sidebar-width-rail`. Unlayered, so it beats both utilities; the
+     offcanvas rule below sets only `transform` and inherits this reset. */
+  translate: none;
+  transform: translateX(-50%);
+  transition: background-color 150ms ease;
+  outline: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+@media (min-width: 640px) {
+  [data-slot="sidebar-rail"] {
+    display: block;
+  }
+}
+[data-slot="sidebar-rail"]::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+  background-color: transparent;
+  transition:
+    background-color 150ms ease,
+    width 150ms ease;
+}
+
+/* Rail placement: centred on the sidebar's own edge, so hovering it lights up
+   exactly the border the user is about to drag. */
+[data-slot="sidebar"][data-side="left"] [data-slot="sidebar-rail"] {
+  right: calc(var(--sidebar-width-rail, 1rem) * -1);
+  left: auto;
+}
+[data-slot="sidebar"][data-side="right"] [data-slot="sidebar-rail"] {
+  left: 0;
+  right: auto;
+}
+
+/* Resize cursor affordance (shadcn's `in-data-[side=*]:cursor-*-resize`) */
+[data-slot="sidebar"][data-side="left"] [data-slot="sidebar-rail"] {
+  cursor: w-resize;
+}
+[data-slot="sidebar"][data-side="right"] [data-slot="sidebar-rail"] {
+  cursor: e-resize;
+}
+[data-slot="sidebar"][data-side="left"][data-state="collapsed"] [data-slot="sidebar-rail"] {
+  cursor: e-resize;
+}
+[data-slot="sidebar"][data-side="right"][data-state="collapsed"] [data-slot="sidebar-rail"] {
+  cursor: w-resize;
+}
+/* A rail with resizing switched off is a pure toggle target. */
+[data-slot="sidebar-rail"][data-sidebar-resizable="false"] {
+  cursor: pointer;
+}
+
+/* Hover / focus / active drag: show the highlighted line */
+[data-slot="sidebar-rail"]:hover::after,
+[data-slot="sidebar-rail"]:focus-visible::after {
+  background-color: var(--sidebar-ring);
+}
+[data-sidebar-provider][data-sidebar-resizing] [data-slot="sidebar-rail"]::after {
+  background-color: var(--sidebar-ring);
+  width: 3px;
+  margin-left: -1.5px;
+}
+
+/* Offcanvas rail: sits just outside the collapsed edge and gets a faint
+   background so the sliver is discoverable. */
+[data-slot="sidebar"][data-collapsible="offcanvas"] [data-slot="sidebar-rail"] {
+  transform: translateX(0);
+}
+[data-slot="sidebar"][data-collapsible="offcanvas"] [data-slot="sidebar-rail"]::after {
+  left: 100%;
+}
+[data-slot="sidebar"][data-collapsible="offcanvas"] [data-slot="sidebar-rail"]:hover {
+  background-color: var(--sidebar);
+}
+[data-slot="sidebar"][data-side="left"][data-collapsible="offcanvas"] [data-slot="sidebar-rail"] {
+  right: -0.5rem;
+}
+[data-slot="sidebar"][data-side="right"][data-collapsible="offcanvas"] [data-slot="sidebar-rail"] {
+  left: -0.5rem;
+}
+
+/* ---- Sections ------------------------------------------------------- */
+[data-slot="sidebar-separator"] {
+  height: 1px;
+  width: auto;
+  margin-inline: 0.5rem;
+  background-color: var(--sidebar-border);
+}
+[data-slot="sidebar-group-label"] {
+  color: color-mix(in oklab, var(--sidebar-foreground) 70%, transparent);
+}
+[data-slot="sidebar-menu-sub"] {
+  border-left: 1px solid var(--sidebar-border);
+}
+
+/* ---- Menu buttons --------------------------------------------------- */
+[data-slot="sidebar-menu-button"],
+[data-slot="sidebar-menu-sub-button"],
+[data-slot="sidebar-menu-action"],
+[data-slot="sidebar-group-action"] {
+  background-color: transparent;
+  color: inherit;
+  outline: none;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    width 200ms ease,
+    height 200ms ease,
+    padding 200ms ease;
+}
+[data-slot="sidebar-menu-button"]:hover,
+[data-slot="sidebar-menu-sub-button"]:hover,
+[data-slot="sidebar-menu-action"]:hover,
+[data-slot="sidebar-group-action"]:hover,
+[data-slot="sidebar-menu-button"]:active,
+[data-slot="sidebar-menu-sub-button"]:active {
+  background-color: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
+}
+[data-slot="sidebar-menu-button"][data-active="true"],
+[data-slot="sidebar-menu-sub-button"][data-active="true"],
+[data-slot="sidebar-menu-button"][data-state="open"]:hover {
+  background-color: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
+  font-weight: 500;
+}
+[data-slot="sidebar-menu-button"]:focus-visible,
+[data-slot="sidebar-menu-sub-button"]:focus-visible,
+[data-slot="sidebar-menu-action"]:focus-visible,
+[data-slot="sidebar-group-action"]:focus-visible {
+  box-shadow: 0 0 0 2px var(--sidebar-ring);
+}
+/* The outline variant keeps a surface + hairline ring instead of going
+   transparent, so it has to re-assert what the base rule cleared. */
+[data-slot="sidebar-menu-button"][data-variant="outline"] {
+  background-color: var(--background);
+  box-shadow: 0 0 0 1px var(--sidebar-border);
+}
+[data-slot="sidebar-menu-button"][data-variant="outline"]:hover {
+  background-color: var(--sidebar-accent);
+  box-shadow: 0 0 0 1px var(--sidebar-accent);
+}
+/* SidebarTrigger is a bare <button>; without this it renders with the UA's
+   grey buttonface in both themes. */
+[data-slot="sidebar-trigger"] {
+  background-color: transparent;
+  color: inherit;
+  border: 0;
+  cursor: pointer;
+  outline: none;
+}
+[data-slot="sidebar-trigger"]:hover {
+  background-color: var(--accent);
+  color: var(--accent-foreground);
+}
+[data-slot="sidebar-trigger"]:focus-visible {
+  box-shadow: 0 0 0 2px var(--ring);
+}
+[data-slot="sidebar-menu-button"][data-size="sm"] {
+  height: 1.75rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+}
+[data-slot="sidebar-menu-button"][data-size="lg"] {
+  height: 3rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+[data-slot="sidebar-menu-button"][disabled],
+[data-slot="sidebar-menu-button"][aria-disabled="true"] {
+  pointer-events: none;
+  opacity: 0.5;
+}
+[data-slot="sidebar-menu-badge"] {
+  color: var(--sidebar-foreground);
+}
+
+/* ---- Icon-collapsed state ------------------------------------------- */
+[data-collapsible="icon"][data-state="collapsed"] [data-slot="sidebar-header"],
+[data-collapsible="icon"][data-state="collapsed"] [data-slot="sidebar-content"],
+[data-collapsible="icon"][data-state="collapsed"] [data-slot="sidebar-footer"] {
+  /* Clip the labels, but never the rail (which is a sibling of these). */
+  overflow: hidden;
+}
+[data-collapsible="icon"][data-state="collapsed"] [data-slot="sidebar-group-label"] {
+  margin-top: -2rem;
+  opacity: 0;
+  pointer-events: none;
+}
+[data-collapsible="icon"][data-state="collapsed"] [data-slot="sidebar-menu-button"] {
+  width: 2rem;
+  height: 2rem;
+  padding: 0.5rem;
+}
+[data-collapsible="icon"][data-state="collapsed"] [data-slot="sidebar-menu-button"][data-size="lg"] {
+  padding: 0;
+}
+[data-collapsible="icon"][data-state="collapsed"] [data-slot="sidebar-menu-button"] > span:last-child,
+[data-collapsible="icon"][data-state="collapsed"] [data-slot="sidebar-menu-button"] > div:not(:first-child),
+[data-collapsible="icon"][data-state="collapsed"] [data-slot="sidebar-menu-button"] > svg.ml-auto {
+  display: none;
+}
+[data-collapsible="icon"][data-state="collapsed"] [data-slot="sidebar-menu-badge"],
+[data-collapsible="icon"][data-state="collapsed"] [data-slot="sidebar-menu-sub"],
+[data-collapsible="icon"][data-state="collapsed"] [data-slot="sidebar-menu-action"],
+[data-collapsible="icon"][data-state="collapsed"] [data-slot="sidebar-group-action"],
+[data-collapsible="icon"][data-state="collapsed"] [data-collapsible-content] {
+  display: none;
+}
+
+/* Wrapped in `@layer proa-compat` so a host with a Tailwind build can order it
+   ahead of `utilities` (proa.css's consumers declare
+   `@layer theme, base, proa-compat, components, utilities;` before importing
+   Tailwind) and have the real generated utilities win. A host with NO such
+   declaration gets `proa-compat` appended last, i.e. these shims still apply —
+   so standalone, build-less usage is unchanged. */
+@layer proa-compat {
+  /* ---- Sidebar colour utilities ---------------------------------------
+     The `sidebar-*` palette is not part of stock Tailwind, so these classes
+     never emit unless the host adds the tokens to its theme. Providing them
+     here keeps markup that uses them (headers, avatars, badges) correct
+     out of the box, in both light and dark mode. */
+  .bg-sidebar {
+    background-color: var(--sidebar);
+  }
+  .bg-sidebar-primary {
+    background-color: var(--sidebar-primary);
+  }
+  .bg-sidebar-accent {
+    background-color: var(--sidebar-accent);
+  }
+  .text-sidebar-foreground {
+    color: var(--sidebar-foreground);
+  }
+  .text-sidebar-primary-foreground {
+    color: var(--sidebar-primary-foreground);
+  }
+  .text-sidebar-accent-foreground {
+    color: var(--sidebar-accent-foreground);
+  }
+  .text-sidebar-foreground\/70 {
+    color: color-mix(in oklab, var(--sidebar-foreground) 70%, transparent);
+  }
+  .border-sidebar-border {
+    border-color: var(--sidebar-border);
+  }
+  .hover\:bg-sidebar-accent:hover {
+    background-color: var(--sidebar-accent);
+  }
+  .hover\:text-sidebar-accent-foreground:hover {
+    color: var(--sidebar-accent-foreground);
+  }
+  .data-\[state\=open\]\:bg-sidebar-accent[data-state="open"] {
+    background-color: var(--sidebar-accent);
+  }
+  .data-\[state\=open\]\:text-sidebar-accent-foreground[data-state="open"] {
+    color: var(--sidebar-accent-foreground);
+  }
+}
+
+/* ============================================================
+   CALENDAR COMPONENT
+   ============================================================ */
+
+/*
+ * Range band colour. Derived from the existing theme tokens so it flips with
+ * light/dark, but mixed deliberately harder than `--accent` (which is also the
+ * day-cell hover colour) so an in-range day never reads as "just hovered".
+ *
+ * Scoped to `[data-calendar]` rather than `:root` so the mix resolves against
+ * whatever `--primary` / `--background` are in scope for that subtree.
+ */
+[data-calendar],
+[data-slot="calendar"] {
+  --calendar-range: color-mix(in oklch, var(--primary) 18%, var(--background));
+  --calendar-range-hover: color-mix(in oklch, var(--primary) 32%, var(--background));
+  --calendar-day-radius: 0.375rem;
+}
+
+.dark [data-calendar],
+.dark [data-slot="calendar"] {
+  --calendar-range: color-mix(in oklch, var(--primary) 26%, var(--background));
+  --calendar-range-hover: color-mix(in oklch, var(--primary) 40%, var(--background));
+}
+
+/* Build-less fallbacks. Keeping these in `proa-compat` lets generated recipe
+   utilities and host-authored overrides win in the normal Tailwind layer
+   order, while standalone proa.css usage remains fully styled. */
+@layer proa-compat {
+  :where([data-calendar], [data-slot="calendar"]) {
+    --calendar-day-size: 2.25rem;
+    --calendar-navigation-size: 1.75rem;
+  }
+
+  :where([data-calendar][data-size="sm"], [data-slot="calendar"][data-size="sm"]) {
+    --calendar-day-size: 2rem;
+    --calendar-navigation-size: 1.5rem;
+  }
+
+  :where([data-calendar][data-size="lg"], [data-slot="calendar"][data-size="lg"]) {
+    --calendar-day-size: 2.75rem;
+    --calendar-navigation-size: 2.25rem;
+  }
+
+  :where([data-slot="calendar-day"]) {
+    width: var(--calendar-day-size);
+    height: var(--calendar-day-size);
+  }
+
+  :where([data-slot="calendar-navigation"]) {
+    width: var(--calendar-navigation-size);
+    height: var(--calendar-navigation-size);
+  }
+
+  [data-calendar-day][data-state="selected"],
+  [data-calendar-day][data-selected]:not([data-selected="false"]) {
+    background-color: var(--primary);
+    color: var(--primary-foreground);
+  }
+
+  /* Today is deliberately the lowest-priority active state. Excluding every
+     selected/range form makes the precedence independent of source order. */
+  [data-calendar-day][data-today]:not([data-today="false"]):not([data-state="selected"]):not([data-state="range-start"]):not([data-state="range-end"]):not([data-state="in-range"]):not([data-selected="true"]):not([data-range-start="true"]):not([data-range-end="true"]):not([data-in-range="true"]) {
+    background-color: var(--accent);
+    color: var(--accent-foreground);
+    font-weight: 600;
+  }
+
+  [data-calendar-day][data-outside]:not([data-outside="false"]),
+  [data-calendar-day]:disabled {
+    color: var(--muted-foreground);
+    opacity: 0.5;
+  }
+
+  [data-calendar-day]:disabled {
+    cursor: not-allowed;
+  }
+
+  [data-calendar-day]:disabled:hover {
+    background-color: transparent;
+  }
+
+  [data-calendar-day]:focus-visible {
+    /* Own the focus ring outright — see the toggle rule above. The calendar
+       recipe carries `focus-visible:ring-2 focus-visible:ring-ring` too. */
+    box-shadow: none;
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    position: relative;
+    z-index: 1;
+  }
+
+  [data-calendar-day]:not([disabled]):hover {
+    transition: background-color 150ms ease;
+  }
+
+  /* Range endpoints keep the pill radius only on their outer edge. */
+  [data-calendar-day][data-state="range-start"],
+  [data-calendar-day][data-range-start]:not([data-range-start="false"]) {
+    background-color: var(--primary);
+    color: var(--primary-foreground);
+    border-radius: var(--calendar-day-radius) 0 0 var(--calendar-day-radius);
+  }
+
+  [data-calendar-day][data-state="range-end"],
+  [data-calendar-day][data-range-end]:not([data-range-end="false"]) {
+    background-color: var(--primary);
+    color: var(--primary-foreground);
+    border-radius: 0 var(--calendar-day-radius) var(--calendar-day-radius) 0;
+  }
+
+  [data-calendar-day][data-state="in-range"],
+  [data-calendar-day][data-in-range]:not([data-in-range="false"]) {
+    background-color: var(--calendar-range);
+    color: var(--foreground);
+    border-radius: 0;
+  }
+
+  /* Hover must not wash the range states out (day cells carry hover:bg-accent). */
+  [data-calendar-day][data-in-range]:not([data-in-range="false"]):hover {
+    background-color: var(--calendar-range-hover);
+    color: var(--foreground);
+  }
+
+  [data-calendar-day][data-state="selected"]:hover,
+  [data-calendar-day][data-state="range-start"]:hover,
+  [data-calendar-day][data-state="range-end"]:hover,
+  [data-calendar-day][data-selected]:not([data-selected="false"]):hover,
+  [data-calendar-day][data-range-start]:not([data-range-start="false"]):hover,
+  [data-calendar-day][data-range-end]:not([data-range-end="false"]):hover {
+    background-color: color-mix(in oklch, var(--primary) 90%, var(--background));
+    color: var(--primary-foreground);
+  }
+}

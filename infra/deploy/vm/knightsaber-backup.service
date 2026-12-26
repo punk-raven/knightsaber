@@ -1,0 +1,8 @@
+[Unit]
+Description=Back up Knightsaber's database
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/knightsaber/current/reviewer backup

@@ -1,0 +1,338 @@
+//! The signed-in panel for choosing models and the review mode, and for reading reviews.
+
+mod github;
+mod guard;
+mod home;
+mod knowledge;
+mod logs;
+mod notice;
+mod pages;
+mod prompts;
+mod proofs;
+mod providers;
+mod reviews;
+mod session;
+mod settings;
+mod setup;
+
+use std::net::SocketAddr;
+
+use axum::Router;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Form, Query, State};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, REFERRER_POLICY, RETRY_AFTER,
+    X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{from_fn, from_fn_with_state, map_response};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use secrecy::{ExposeSecret, SecretString};
+use serde::Deserialize;
+use sqlx::PgPool;
+
+use crate::diffs::Diffs;
+use crate::folders::Folders;
+use crate::github_app::GitHubLink;
+use crate::knowledge::KnowledgeStore;
+use crate::proofs::ProofStore;
+use crate::providers::Providers;
+use crate::queue::Queue;
+use crate::runs::Runs;
+use crate::settings::SettingsStore;
+use crate::spending::Spending;
+pub use guard::TrustedProxies;
+use knightsaber_ui::assets;
+use proofs::ProofLink;
+use session::{Sessions, SignIn, redirect_with_cookie, require_same_origin, require_session};
+
+pub(crate) const LASTING: &str = "public, max-age=31536000, immutable";
+/// The forms are small, and one of them can be sent without signing in.
+const MAX_FORM_BYTES: usize = 16 * 1024;
+/// The names of many models can be ticked at once.
+const MAX_LIST_BYTES: usize = 128 * 1024;
+/// The text of a prompt, of which every character can take up twelve bytes in a form.
+const MAX_PROMPT_BYTES: usize = 160 * 1024;
+const PAGE_POLICY: &str = "default-src 'none'; style-src 'self'; script-src 'self'; \
+    connect-src 'self'; font-src 'self'; img-src 'self' data:; media-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+#[derive(Clone)]
+struct Admin {
+    github: GitHubLink,
+    diffs: Diffs,
+    folders: Folders,
+    queue: Queue,
+    settings: SettingsStore,
+    spending: Spending,
+    knowledge: KnowledgeStore,
+    proofs: ProofStore,
+    providers: Providers,
+    runs: Runs,
+    sessions: Sessions,
+    proxies: TrustedProxies,
+}
+
+/// What the panel shows and changes.
+pub(crate) struct Stores {
+    /// Loads what the reviewed commits changed.
+    pub github: GitHubLink,
+    pub queue: Queue,
+    pub settings: SettingsStore,
+    pub spending: Spending,
+    pub knowledge: KnowledgeStore,
+    pub proofs: ProofStore,
+    pub providers: Providers,
+}
+
+pub(crate) fn router(
+    pool: PgPool,
+    stores: Stores,
+    password: &SecretString,
+    proxies: TrustedProxies,
+) -> Router {
+    let sessions = Sessions::new(pool.clone(), password);
+    let Stores {
+        github,
+        queue,
+        settings,
+        spending,
+        knowledge,
+        proofs,
+        providers,
+    } = stores;
+    let previews = proofs::previews(proofs.clone(), settings.clone());
+    let admin = Admin {
+        diffs: Diffs::new(github.clone()),
+        folders: Folders::new(github.clone()),
+        github,
+        queue,
+        settings,
+        spending,
+        knowledge,
+        proofs,
+        providers,
+        runs: Runs::new(pool),
+        sessions: sessions.clone(),
+        proxies,
+    };
+    let setup = Router::new()
+        .route("/setup", get(setup::show))
+        .route(setup::APP, get(setup::show_app).post(setup::create_app))
+        .route("/setup/github/address", post(setup::check_address))
+        .route(setup::CREATED, get(setup::finish_app))
+        .route(
+            setup::OWN,
+            get(setup::show_own)
+                .post(setup::save_own)
+                .layer(DefaultBodyLimit::max(setup::MAX_OWN_BYTES)),
+        )
+        .route(setup::REPOS, get(setup::show_repos))
+        .route(
+            setup::PROVIDER,
+            get(setup::show_provider).post(setup::save_provider),
+        )
+        .route(setup::START, get(setup::show_start).post(setup::finish))
+        .layer(from_fn_with_state(
+            admin.clone(),
+            setup::only_without_env_app,
+        ));
+    let routes = Router::new()
+        .merge(setup)
+        .route("/", get(home::show))
+        .route("/settings", get(settings::show))
+        .route("/settings/mode", post(settings::save_mode))
+        .route("/settings/limits", post(settings::save_limits))
+        .route("/settings/checks", post(settings::switch_check))
+        .route("/settings/github/add", get(github::show_add))
+        .route("/settings/github/allow", post(github::allow))
+        .route("/settings/github/stop", post(github::stop_allowing))
+        .route("/settings/add", get(providers::choose))
+        .route(
+            "/settings/add/{provider}",
+            get(providers::show_connect).post(providers::connect),
+        )
+        .route(
+            "/settings/add/{provider}/models",
+            get(providers::show_models)
+                .post(providers::choose_models)
+                .layer(DefaultBodyLimit::max(MAX_LIST_BYTES)),
+        )
+        .route(
+            "/settings/add/{provider}/limits",
+            get(providers::show_limits).post(providers::finish),
+        )
+        .route("/settings/{provider}", get(providers::show))
+        .route("/settings/{provider}/key", post(providers::save_key))
+        .route("/settings/{provider}/test", post(providers::test_key))
+        .route("/settings/{provider}/refresh", post(providers::refresh))
+        .route("/settings/{provider}/limits", post(providers::save_limits))
+        .route("/settings/{provider}/switch", post(providers::switch))
+        .route("/settings/{provider}/model", post(providers::switch_model))
+        .route("/settings/{provider}/price", post(providers::save_price))
+        .route(
+            "/settings/{provider}/remove",
+            get(providers::ask_remove).post(providers::remove),
+        )
+        .merge(prompts::routes())
+        .route("/reviews", get(reviews::show_list))
+        .route("/reviews/open", get(reviews::open))
+        .route("/reviews/{id}", get(reviews::show_overview))
+        .route("/reviews/{id}/findings", get(reviews::show_findings))
+        .route("/reviews/{id}/files", get(reviews::show_files))
+        .route("/reviews/{id}/log", get(reviews::show_log))
+        .route("/reviews/{id}/marks", get(reviews::show_marks))
+        .route("/reviews/{id}/again", post(reviews::again))
+        .route("/reviews/{id}/diff/{file}/lines", get(reviews::show_lines))
+        .route("/reviews/{id}/diff/{file}/{part}", get(reviews::show_part))
+        .route("/marks", post(reviews::save_mark))
+        .route("/logs", get(logs::show_list))
+        .route("/logs/{kind}/{id}", get(logs::show_run))
+        .route("/proofs", get(proofs::list).post(proofs::save_settings))
+        .route("/proofs/{id}", get(proofs::show))
+        .route("/proofs/{id}/files/{name}", get(proofs::file))
+        .route("/knowledge", get(knowledge::show))
+        .route("/knowledge/read", post(knowledge::read))
+        .route("/knowledge/cancel", post(knowledge::cancel))
+        .route("/knowledge/answer", post(knowledge::answer))
+        .route("/knowledge/confirm", post(knowledge::confirm))
+        .layer(from_fn_with_state(sessions, require_session))
+        .route("/sign-in", get(show_sign_in).post(sign_in))
+        .route("/sign-out", post(sign_out))
+        .layer(DefaultBodyLimit::max(MAX_FORM_BYTES))
+        .layer(from_fn(require_same_origin))
+        .layer(map_response(protect_page))
+        .with_state(admin)
+        .merge(previews);
+    let own = [
+        &pages::SCRIPT,
+        &pages::list::RUNS_CSS,
+        &pages::list::RUNS_JS,
+        &pages::setup::SETUP_CSS,
+        &pages::setup::SETUP_JS,
+    ];
+    let assets = assets::ALL
+        .into_iter()
+        .chain(own)
+        .chain(pages::file_icon::assets());
+    assets.fold(routes, |router, asset| {
+        let headers = [
+            (CONTENT_TYPE, asset.content_type()),
+            (CACHE_CONTROL, LASTING),
+            (X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ];
+        let answer = get(move || async move { (headers, asset.bytes()) });
+        router.route(asset.path(), answer)
+    })
+}
+
+/// Where the form of a page may go besides this server.
+#[derive(Clone)]
+struct FormTarget(HeaderValue);
+
+impl FormTarget {
+    /// `origin` is one that was parsed, so it cannot add anything to the policy.
+    fn new(origin: &str) -> Option<Self> {
+        let policy = PAGE_POLICY.replace(
+            "form-action 'self'",
+            &format!("form-action 'self' {origin}"),
+        );
+        HeaderValue::try_from(policy).ok().map(Self)
+    }
+}
+
+async fn protect_page(mut response: Response) -> Response {
+    let target = response.extensions_mut().remove::<FormTarget>();
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (CONTENT_SECURITY_POLICY, PAGE_POLICY),
+        (CACHE_CONTROL, "no-store"),
+        (REFERRER_POLICY, "same-origin"),
+        (X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (X_FRAME_OPTIONS, "DENY"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    if let Some(FormTarget(policy)) = target {
+        headers.insert(CONTENT_SECURITY_POLICY, policy);
+    }
+    response
+}
+
+struct PageError(anyhow::Error);
+
+impl<E: Into<anyhow::Error>> From<E> for PageError {
+    fn from(error: E) -> Self {
+        Self(error.into())
+    }
+}
+
+impl IntoResponse for PageError {
+    fn into_response(self) -> Response {
+        tracing::error!(
+            error = format!("{:#}", self.0),
+            "could not serve the admin panel"
+        );
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Something went wrong. Try again in a moment.",
+        )
+            .into_response()
+    }
+}
+
+#[derive(Deserialize)]
+struct SignInQuery {
+    /// The page about a proof that someone wanted to see.
+    next: Option<String>,
+}
+
+async fn show_sign_in(Query(query): Query<SignInQuery>) -> Result<Response, PageError> {
+    let next = query.next.as_deref().and_then(ProofLink::read);
+    Ok(Html(pages::sign_in::html(None, next.as_ref())?).into_response())
+}
+
+#[derive(Deserialize)]
+struct SignInForm {
+    password: SecretString,
+    next: Option<String>,
+}
+
+async fn sign_in(
+    State(admin): State<Admin>,
+    ConnectInfo(socket): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Form(form): Form<SignInForm>,
+) -> Result<Response, PageError> {
+    let client = admin.proxies.client(socket, &headers);
+    let password = form.password.expose_secret();
+    let next = form.next.as_deref().and_then(ProofLink::read);
+    let page = |problem: &str| pages::sign_in::html(Some(problem), next.as_ref()).map(Html);
+    match admin.sessions.sign_in(client, password).await? {
+        SignIn::Done(cookie) => {
+            let page = next.as_ref().map(ToString::to_string);
+            Ok(redirect_with_cookie(page.as_deref().unwrap_or("/"), cookie))
+        }
+        SignIn::WrongPassword => {
+            let page = page("That password is not correct.")?;
+            Ok((StatusCode::UNAUTHORIZED, page).into_response())
+        }
+        SignIn::TooEarly(wait) => {
+            let seconds = wait.as_secs() + 1;
+            let page = page(&format!(
+                "Too many wrong passwords. Try again in {}.",
+                if seconds > 90 {
+                    format!("{} minutes", seconds.div_ceil(60))
+                } else {
+                    format!("{seconds} seconds")
+                }
+            ))?;
+            let headers = [(RETRY_AFTER, seconds.to_string())];
+            Ok((StatusCode::TOO_MANY_REQUESTS, headers, page).into_response())
+        }
+    }
+}
+
+async fn sign_out(State(admin): State<Admin>, headers: HeaderMap) -> Result<Response, PageError> {
+    let cookie = admin.sessions.sign_out(&headers).await?;
+    Ok(redirect_with_cookie("/sign-in", cookie))
+}

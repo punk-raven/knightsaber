@@ -1,0 +1,195 @@
+//! The steps that ask a model, as people see them on the pages.
+
+use knightsaber_engine::DefaultPrompt;
+use knightsaber_llm::CallStep;
+
+/// What a step belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StepGroup {
+    Reviews,
+    Knowledge,
+    Proofs,
+}
+
+/// Whether a step can be left out, and what that means in one short line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Switching {
+    /// Why it is always on.
+    Never(&'static str),
+    /// What is missing while it is off.
+    Allowed(&'static str),
+}
+
+impl StepGroup {
+    pub const ALL: [Self; 3] = [Self::Reviews, Self::Knowledge, Self::Proofs];
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Reviews => "Reviews",
+            Self::Knowledge => "Knowledge base",
+            Self::Proofs => "Proofs",
+        }
+    }
+
+    /// Its steps in the order in which they are usually asked.
+    pub const fn steps(self) -> &'static [CallStep] {
+        match self {
+            Self::Reviews => &[
+                CallStep::Find,
+                CallStep::Verify,
+                CallStep::Sort,
+                CallStep::Summarize,
+                CallStep::WeighRules,
+                CallStep::CheckComments,
+                CallStep::DoubtComments,
+            ],
+            Self::Knowledge => &[
+                CallStep::ExtractRules,
+                CallStep::SearchRules,
+                CallStep::JudgeRules,
+                CallStep::DoubtBreaks,
+            ],
+            Self::Proofs => &[
+                CallStep::PlanProof,
+                CallStep::RepairProof,
+                CallStep::DoubtProof,
+            ],
+        }
+    }
+}
+
+/// Every step that has a prompt of its own, in the order of the page.
+pub(crate) fn all() -> impl Iterator<Item = CallStep> {
+    let groups = StepGroup::ALL.into_iter();
+    groups.flat_map(|group| group.steps().iter().copied())
+}
+
+pub(crate) fn name(step: CallStep) -> &'static str {
+    match step {
+        CallStep::Find => "Find",
+        CallStep::Verify => "Verify",
+        CallStep::Sort => "Sort",
+        CallStep::Summarize => "Summarize",
+        CallStep::ExtractRules => "Read rules",
+        CallStep::SearchRules => "Search the code",
+        CallStep::JudgeRules => "Check rules",
+        CallStep::DoubtBreaks => "Check broken rules again",
+        CallStep::WeighRules => "Check changed rules",
+        CallStep::CheckComments => "Check comments",
+        CallStep::DoubtComments => "Check comments again",
+        CallStep::PlanProof => "Plan the proof",
+        CallStep::RepairProof => "Fix the steps of a test",
+        CallStep::DoubtProof => "Check the proof again",
+        CallStep::Custom => "Custom prompt",
+    }
+}
+
+pub(crate) fn does(step: CallStep) -> &'static str {
+    match step {
+        CallStep::Find => "Lists every possible bug",
+        CallStep::Verify => "Tries to disprove each finding",
+        CallStep::Sort => "Picks what deserves a comment",
+        CallStep::Summarize => "Says what changed and what to look at first",
+        CallStep::ExtractRules => "Turns your rule files into single rules",
+        CallStep::SearchRules => "Finds the code that each rule is about",
+        CallStep::JudgeRules => "Compares each rule with the code",
+        CallStep::DoubtBreaks => "Looks again at code that seems to break a rule",
+        CallStep::WeighRules => "Checks that changed rules match the code",
+        CallStep::CheckComments => "Checks that comments and texts match the code",
+        CallStep::DoubtComments => "Tries to disprove each wrong comment",
+        CallStep::PlanProof => "Decides what to try in the browser",
+        CallStep::RepairProof => "Mends steps that did not work and tries again",
+        CallStep::DoubtProof => "Looks at the pictures and doubts each result",
+        CallStep::Custom => "Looks for what you ask",
+    }
+}
+
+pub(crate) fn switching(step: CallStep) -> Switching {
+    match step {
+        CallStep::Find => Switching::Never("Always on. Without it there is nothing to report."),
+        CallStep::Verify => {
+            Switching::Never("Always on. Without it wrong findings would be reported.")
+        }
+        CallStep::Sort => Switching::Never("Always on. It decides which findings are reported."),
+        CallStep::Summarize => Switching::Allowed("Off. The comment does not say what changed."),
+        CallStep::WeighRules => {
+            Switching::Allowed("Off. Changed rules are not compared with the code.")
+        }
+        CallStep::CheckComments => {
+            Switching::Allowed("Off. Comments and texts are not compared with the code.")
+        }
+        CallStep::DoubtComments => Switching::Never("Goes on and off with Check comments."),
+        CallStep::ExtractRules => Switching::Never("Always on. It is what finds your rules."),
+        CallStep::SearchRules | CallStep::JudgeRules => {
+            Switching::Never("Always on. Without it no rule can be checked.")
+        }
+        CallStep::DoubtBreaks => {
+            Switching::Never("Always on. Without it good code would count as broken.")
+        }
+        CallStep::PlanProof => Switching::Never("Always on. Without it there is nothing to try."),
+        CallStep::RepairProof => {
+            Switching::Allowed("Off. A test that got stuck is not tried again.")
+        }
+        CallStep::DoubtProof => {
+            Switching::Never("Always on. Without it a proof could be wrong unnoticed.")
+        }
+        CallStep::Custom => Switching::Never(""),
+    }
+}
+
+/// The text that the step comes with. Custom prompts have none.
+pub(crate) fn default_prompt(step: CallStep) -> Option<&'static DefaultPrompt> {
+    let prompts = knightsaber_engine::default_prompts().into_iter();
+    let mut prompts = prompts.chain(knightsaber_proof::default_prompts());
+    prompts.find(|prompt| prompt.step == step)
+}
+
+/// What the model gets to read besides its instructions, to follow "The model also gets".
+pub(crate) fn input(step: CallStep) -> &'static str {
+    match step {
+        CallStep::Find => {
+            "the title and description, the changed code, code it calls, your confirmed rules"
+        }
+        CallStep::Verify => "the findings and the code around them",
+        CallStep::Sort => "the checked findings and the changed files",
+        CallStep::Summarize => "the title and description and the changed code",
+        CallStep::WeighRules => "the changed rules that seem wrong and their code",
+        CallStep::CheckComments => "the changed comments and texts with their code",
+        CallStep::DoubtComments => "the comments that seem wrong and their code",
+        CallStep::ExtractRules => "your rule files",
+        CallStep::SearchRules => "the rules and the names in the code",
+        CallStep::JudgeRules => "the rules and the code that was found for them",
+        CallStep::DoubtBreaks => "the rules that seem broken and their code",
+        CallStep::PlanProof => "your PROOF.md, the title and description, the changed code",
+        CallStep::RepairProof => "the steps that got stuck and what the page showed",
+        CallStep::DoubtProof => "what was claimed and what the browser showed",
+        CallStep::Custom => {
+            "the title and description, the names of all changed files, the changed code in these files"
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn every_step_with_a_prompt_is_on_the_page_once() {
+        let prompts = knightsaber_engine::default_prompts().into_iter();
+        let prompts = prompts.chain(knightsaber_proof::default_prompts());
+        let known: BTreeSet<_> = prompts.map(|prompt| prompt.step).collect();
+        let shown: Vec<_> = all().collect();
+        assert_eq!(shown.len(), known.len());
+        assert_eq!(BTreeSet::from_iter(shown), known);
+        assert!(all().all(|step| default_prompt(step).is_some()));
+    }
+
+    #[test]
+    fn a_review_that_means_something_cannot_be_switched_off() {
+        for step in [CallStep::Find, CallStep::Verify, CallStep::Sort] {
+            assert!(matches!(switching(step), Switching::Never(_)));
+        }
+    }
+}

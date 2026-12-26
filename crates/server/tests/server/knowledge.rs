@@ -1,0 +1,741 @@
+//! Learning the written rules of a repository, from the button in the panel to a review that uses
+//! them.
+
+use std::sync::MutexGuard;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::header::{COOKIE, LOCATION};
+use axum::http::{Method, Request, StatusCode};
+use knightsaber_server::{Mode, SettingsStore};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tower::ServiceExt;
+
+use crate::admin::{form, sign_in, text};
+use crate::calls::StoredCall;
+use crate::fake::{Fake, Trouble, World, file, findings};
+use crate::faults::{Site, wait_until};
+use crate::support::serve;
+
+const RULES: &str =
+    "# Rules\n\n- Handlers call a service.\n- Never print tokens.\n- Commit often.\n";
+const SERVICE: &str = "Rule: Handlers call a service.";
+const TOKENS: &str = "Rule: Never print tokens.";
+
+/// What the model takes from a rule file with `quote` in it.
+fn rule(quote: &str) -> Value {
+    json!({
+        "file": 1, "quote": quote, "rule": format!("Rule: {quote}"),
+        "question": format!("Is it so: {quote}?"), "topic": "architecture",
+        "applies_to": ["src/**"], "kind": "review", "enforced_by": null,
+    })
+}
+
+fn look_for(rule: usize, patterns: &[&str], is_ban: bool) -> Value {
+    json!({"rule": rule, "patterns": patterns, "is_ban": is_ban})
+}
+
+fn judged(rule: usize, verdicts: &[&str]) -> Value {
+    let places = (1..).zip(verdicts).map(
+        |(place, verdict)| json!({"place": place, "reason": "", "line": 0, "verdict": verdict}),
+    );
+    json!({
+        "rule": rule, "places": places.collect::<Value>(), "outdated": false, "summary": "",
+    })
+}
+
+/// A repository with one rule that its code breaks, one that it keeps, and one about people.
+fn prepare(world: &mut World) {
+    world.installed_at = Some("2026-06-01T00:00:00Z".into());
+    let files = [
+        ("AGENTS.md", RULES),
+        ("src/a.py", "service.get()\n"),
+        ("src/a2.py", "service.put()\n"),
+        ("src/b.py", "db.get()\n"),
+    ];
+    write(world, "main", &files);
+    let mut commit = rule("Commit often.");
+    commit["kind"] = "workflow".into();
+    world.rules = json!([
+        rule("Handlers call a service."),
+        rule("Never print tokens."),
+        commit,
+    ]);
+    world.searches = json!([
+        look_for(1, &[r"service\.", r"^db\."], false),
+        look_for(2, &[r"print\(token"], true),
+    ]);
+    world.judgement = json!([judged(1, &["follows", "follows", "breaks"])]);
+}
+
+fn write(world: &mut World, branch: &str, files: &[(&str, &str)]) {
+    for (path, content) in files {
+        let place = (branch.to_owned(), (*path).to_owned());
+        world.tree.insert(place, (*content).to_owned());
+    }
+}
+
+struct Panel {
+    site: Site,
+    cookie: String,
+}
+
+impl Panel {
+    async fn start(pool: PgPool) -> Self {
+        Self::start_with(pool, |_| {}).await
+    }
+
+    async fn start_with(pool: PgPool, change: impl FnOnce(&mut World)) -> Self {
+        let fake = Fake::start().await;
+        prepare(&mut fake.world());
+        change(&mut fake.world());
+        let count = fake.world().repos.len() as i64;
+        let site = Site::start_around(fake, pool, Mode::Live, |_| {}).await;
+        site.until("the repositories are listed", async || {
+            number(
+                &site.pool,
+                "SELECT count(*) FROM sweeps WHERE repo IS NOT NULL",
+            )
+            .await
+                == count
+        })
+        .await;
+        let cookie = sign_in(&site.router).await;
+        Self { site, cookie }
+    }
+
+    fn world(&self) -> MutexGuard<'_, World> {
+        self.site.fake.world()
+    }
+
+    async fn page(&self) -> String {
+        let (status, html) = self.get("/knowledge?repo=9").await;
+        assert_eq!(status, StatusCode::OK);
+        html
+    }
+
+    async fn get(&self, url: &str) -> (StatusCode, String) {
+        let request = Request::get(url).header(COOKIE, &self.cookie);
+        let request = request.body(Body::empty()).unwrap();
+        let response = self.site.router.clone().oneshot(request).await.unwrap();
+        (response.status(), text(response).await)
+    }
+
+    /// Sends a form and returns where the browser is sent next.
+    async fn post(&self, action: &str, body: &str) -> String {
+        let url = format!("/knowledge/{action}");
+        let request = form(&url, &self.cookie, "same-origin", body);
+        let response = self.site.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{action} {body}");
+        response.headers()[LOCATION].to_str().unwrap().to_owned()
+    }
+
+    /// Presses the button and returns how the reading ended.
+    async fn read(&self) -> String {
+        self.post("read", "repo=9").await;
+        self.reading_ends(9).await
+    }
+
+    async fn reading_ends(&self, repo: i64) -> String {
+        for _ in 0..1200 {
+            let ended: Option<String> = sqlx::query_scalar(
+                "SELECT status::text FROM rule_readings
+                 WHERE repo_id = $1 AND finished_at IS NOT NULL AND NOT EXISTS (
+                     SELECT FROM rule_readings WHERE repo_id = $1 AND finished_at IS NULL
+                 ) ORDER BY id DESC LIMIT 1",
+            )
+            .bind(repo)
+            .fetch_optional(&self.site.pool)
+            .await
+            .unwrap();
+            if let Some(status) = ended {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the reading of {repo} did not end");
+    }
+
+    async fn rule_id(&self, text: &str) -> i64 {
+        sqlx::query_scalar("SELECT id FROM rules WHERE claim ->> 'text' = $1 ORDER BY id DESC")
+            .bind(text)
+            .fetch_one(&self.site.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn answer(&self, text: &str, answer: &str) -> String {
+        let id = self.rule_id(text).await;
+        let body = format!("repo=9&rule={id}&answer={answer}");
+        self.post("answer", &body).await
+    }
+
+    /// The decision about a rule, with the reason for it or for a pause.
+    async fn state(&self, text: &str) -> String {
+        sqlx::query_scalar(
+            "SELECT concat_ws(' ', decision::text, reason, paused) FROM rules
+             WHERE claim ->> 'text' = $1 ORDER BY id DESC",
+        )
+        .bind(text)
+        .fetch_one(&self.site.pool)
+        .await
+        .unwrap()
+    }
+
+    /// Reviews a change to `src/c.py` and returns what the finder was sent.
+    async fn review(&self, head: &str) -> String {
+        let line = format!("db.put({head})");
+        self.world().open(7, head, vec![file("src/c.py", &line)]);
+        self.site.push(head).await;
+        assert_eq!(self.site.outcome(head).await, "posted");
+        self.world().prompts.last().unwrap().clone()
+    }
+
+    /// How often a model was sent this text of a rule file.
+    fn times_read(&self, text: &str) -> usize {
+        let world = self.world();
+        let prompts = world.rule_prompts.iter();
+        prompts.filter(|prompt| prompt.contains(text)).count()
+    }
+
+    async fn write_rules(&self, content: &str) {
+        write(&mut self.world(), "main", &[("AGENTS.md", content)]);
+    }
+}
+
+async fn number(pool: &PgPool, query: &'static str) -> i64 {
+    sqlx::query_scalar(query).fetch_one(pool).await.unwrap()
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_rule_is_read_asked_about_confirmed_and_used(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    let html = panel.page().await;
+    assert!(html.contains("have not been read") && html.contains("Read the rules</button>"));
+    assert!(html.contains("$100.00"), "the cost limit is named");
+    assert_eq!(panel.read().await, "done");
+
+    let html = panel.page().await;
+    let shown = [
+        "Docs and code disagree",
+        "Is it so: Handlers call a service.?",
+        "2 of 3 places follow it. This one breaks it:",
+        "https://github.com/acme/web/blob/main/src/b.py#L1",
+        "https://github.com/acme/web/blob/main/AGENTS.md#L3",
+        "Yes, but allow this file",
+        "Confirm the ticked rules",
+        "Nothing that breaks it was found in 3 files.",
+        "About how people or coding agents work",
+        "Read just now from 1 file. 2 rules to decide, 0 in use.",
+    ];
+    for part in shown {
+        assert!(html.contains(part), "{part} is missing in {html}");
+    }
+    let unconfirmed = panel.review("before").await;
+    assert!(!unconfirmed.contains("Rule: "), "{unconfirmed}");
+
+    panel.answer(SERVICE, "except").await;
+    let tokens = panel.rule_id(TOKENS).await;
+    panel
+        .post("confirm", &format!("repo=9&rule-{tokens}=on"))
+        .await;
+    let html = panel.page().await;
+    assert!(html.contains("Nothing left to clear up."));
+    assert!(html.contains("Except in") && html.contains("just now, from 10.0.0.1"));
+
+    let service = panel.rule_id(SERVICE).await;
+    let line = "db.put(after)";
+    let id = service;
+    {
+        let mut world = panel.world();
+        world.findings = findings(&[("src/c.py", line)]);
+        world.rule_breaks = json!([{"finding": 1, "rule": id}]);
+    }
+    let prompt = panel.review("after").await;
+    assert!(
+        prompt.contains(SERVICE) && prompt.contains(TOKENS),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Commit often"), "{prompt}");
+    {
+        let world = panel.world();
+        let comment = world.inline.last().unwrap()["body"].as_str().unwrap();
+        for text in [comment, &world.summaries.last().unwrap().1] {
+            assert!(
+                text.contains(SERVICE) && text.contains("AGENTS.md:3"),
+                "{text}"
+            );
+        }
+    }
+    let review = number(&panel.site.pool, "SELECT max(id) FROM reviews").await;
+    let (_, html) = panel.get(&format!("/reviews/{review}/findings")).await;
+    assert!(html.contains(SERVICE) && html.contains("AGENTS.md:3"));
+
+    // A rule that the model invents is not shown, and the finding stands on its own.
+    let id = 987_654;
+    {
+        let mut world = panel.world();
+        world.findings = findings(&[("src/c.py", "db.put(later)")]);
+        world.rule_breaks = json!([{"finding": 1, "rule": id}]);
+    }
+    panel.review("later").await;
+    let world = panel.world();
+    let comment = world.inline.last().unwrap()["body"].as_str().unwrap();
+    assert!(!comment.contains("Breaks a rule"), "{comment}");
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn only_an_admin_on_the_page_itself_can_change_anything(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    assert_eq!(panel.read().await, "done");
+    let id = panel.rule_id(SERVICE).await;
+    let router = &panel.site.router;
+    let visit = Request::get("/knowledge").body(Body::empty()).unwrap();
+    let visit = router.clone().oneshot(visit).await.unwrap();
+    assert_eq!(visit.headers()[LOCATION], "/sign-in");
+    for (action, body) in [
+        ("read", "repo=9".to_owned()),
+        ("cancel", "repo=9".to_owned()),
+        ("answer", format!("repo=9&rule={id}&answer=use")),
+        ("confirm", format!("repo=9&rule-{id}=on")),
+    ] {
+        let url = format!("/knowledge/{action}");
+        let forged = form(&url, &panel.cookie, "cross-site", &body);
+        let forged = router.clone().oneshot(forged).await.unwrap();
+        assert_eq!(forged.status(), StatusCode::FORBIDDEN, "{action}");
+        let anonymous = form(&url, "", "same-origin", &body);
+        let anonymous = router.clone().oneshot(anonymous).await.unwrap();
+        assert_eq!(anonymous.headers()[LOCATION], "/sign-in", "{action}");
+    }
+    assert_eq!(panel.state(SERVICE).await, "open");
+    // The groups are only for rules that the code does not break.
+    for choice in ["", "&unconfirmed=use", "&unconfirmed=drop"] {
+        let body = format!("repo=9&rule-{id}=on{choice}");
+        panel.post("confirm", &body).await;
+    }
+    assert_eq!(panel.state(SERVICE).await, "open");
+    assert_eq!(
+        panel.get("/knowledge?repo=123").await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_second_answer_in_another_window_changes_nothing(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    panel.read().await;
+    assert!(!panel.answer(SERVICE, "outdated").await.contains("conflict"));
+    let late = panel.answer(SERVICE, "use").await;
+    assert_eq!(late, "/knowledge?repo=9&conflict=1");
+    assert_eq!(panel.state(SERVICE).await, "not_used outdated");
+    assert!(panel.get(&late).await.1.contains("nothing was saved"));
+
+    panel.answer(SERVICE, "ask_again").await;
+    assert_eq!(panel.state(SERVICE).await, "open");
+    let tokens = panel.rule_id(TOKENS).await;
+    // The button of one rule in the group leaves the ticks of the others alone.
+    let drop = format!("repo=9&rule-{tokens}=on&drop={tokens}");
+    panel.post("confirm", &drop).await;
+    assert_eq!(panel.state(TOKENS).await, "not_used unwanted");
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn rules_that_the_code_does_not_show_are_decided_together(pool: PgPool) {
+    let quotes = ["Queues are named.", "Retries end.", "Clocks are injected."];
+    let panel = Panel::start_with(pool, |world| {
+        let rules = quotes.map(|quote| format!("- {quote}\n")).concat();
+        write(world, "main", &[("AGENTS.md", &rules)]);
+        world.rules = json!([rule(quotes[0]), rule(quotes[1]), rule(quotes[2])]);
+        world.searches = json!([look_for(1, &["queue"], false)]);
+        world.judgement = json!([]);
+    })
+    .await;
+    assert_eq!(panel.read().await, "done");
+    let html = panel.page().await;
+    for part in [
+        "Nothing left to clear up.",
+        "Not confirmed by the code <span class=\"pb-count\">3</span>",
+        "No matching code",
+        "Could not be checked",
+    ] {
+        assert!(html.contains(part), "{part} is missing in {html}");
+    }
+    let [queues, retries, clocks] = quotes.map(|quote| format!("Rule: {quote}"));
+    let (first, second) = (panel.rule_id(&queues).await, panel.rule_id(&retries).await);
+    // The list of rules that the code keeps to is another one.
+    let ticked = format!("repo=9&rule-{first}=on");
+    panel.post("confirm", &ticked).await;
+    assert_eq!(panel.state(&queues).await, "open");
+
+    panel
+        .post("confirm", &format!("{ticked}&unconfirmed=use"))
+        .await;
+    let drop = format!("repo=9&rule-{second}=on&unconfirmed=drop");
+    panel.post("confirm", &drop).await;
+    assert_eq!(panel.state(&queues).await, "in_use");
+    assert_eq!(panel.state(&retries).await, "not_used unwanted");
+    assert_eq!(panel.state(&clocks).await, "open");
+    let html = panel.page().await;
+    assert!(html.contains("just now, from 10.0.0.1"), "{html}");
+}
+
+/// Rules that an older version could not check, with what it stored about them.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_new_reading_checks_open_rules_again_although_their_text_is_the_same(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    panel.read().await;
+    sqlx::query(
+        r#"UPDATE rules SET claim = claim || '{"follow": "", "against": ""}', evidence = '{
+             "outcome": "unchecked", "tally": {"follow": 0, "against": 0, "files": 0},
+             "follow": [], "against": [], "is_outdated": false, "note": "Old."
+         }' WHERE evidence IS NOT NULL"#,
+    )
+    .execute(&panel.site.pool)
+    .await
+    .unwrap();
+    let html = panel.page().await;
+    assert!(html.contains("Could not be checked") && html.contains("Old."));
+
+    panel.world().rule_prompts.clear();
+    assert_eq!(panel.read().await, "done");
+    let html = panel.page().await;
+    assert!(html.contains("2 of 3 places follow it."), "{html}");
+    assert!(!html.contains("Old."), "{html}");
+    assert_eq!(panel.times_read("Commit often."), 0);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_repository_is_never_read_twice_at_once_and_a_reading_can_be_cancelled(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    let slow = Trouble::Slow(Duration::from_secs(60));
+    panel
+        .world()
+        .go_wrong(Method::POST, "/chat/completions", 1, slow);
+    tokio::join!(
+        panel.post("read", "repo=9"),
+        panel.post("read", "repo=9"),
+        panel.post("read", "repo=9"),
+    );
+    let asked = async || panel.world().rule_prompts.len() == 1;
+    panel.site.until("the model is asked", asked).await;
+    let count = "SELECT count(*) FROM rule_readings";
+    assert_eq!(number(&panel.site.pool, count).await, 1);
+    let html = panel.page().await;
+    assert!(html.contains("Reading now") && html.contains("Cancel the reading"));
+    assert!(html.contains(r#"http-equiv="refresh""#));
+
+    panel.post("cancel", "repo=9").await;
+    assert_eq!(panel.reading_ends(9).await, "cancelled");
+    let html = panel.page().await;
+    assert!(html.contains("The last reading was cancelled"));
+    assert!(!html.contains(r#"http-equiv="refresh""#));
+    assert_eq!(panel.read().await, "done");
+    assert_eq!(panel.world().rule_prompts.len(), 6);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn reaching_the_cost_limit_leaves_a_part_that_the_next_reading_completes(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    let store = SettingsStore::new(panel.site.pool.clone());
+    let mut settings = store.load().await.unwrap();
+    settings.reading_usd = 1.0;
+    store.save(&settings).await.unwrap();
+    panel.world().reported_cost = Some(0.9);
+    assert_eq!(panel.read().await, "partial");
+    let html = panel.page().await;
+    assert!(
+        html.contains("Only a part was read.") && html.contains("$1.00"),
+        "{html}"
+    );
+    // The rules were found, but nothing was left to compare them with the code.
+    assert!(html.contains("Could not be checked"));
+    assert_eq!(panel.world().rule_prompts.len(), 1);
+
+    settings.reading_usd = 100.0;
+    store.save(&settings).await.unwrap();
+    assert_eq!(panel.read().await, "done");
+    assert_eq!(panel.times_read("Commit often."), 1);
+    assert!(panel.page().await.contains("2 of 3 places follow it."));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_provider_that_is_down_is_tried_again_and_a_wrong_key_is_not(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    let down = Trouble::Refuse(503, vec![], "Unavailable");
+    panel
+        .world()
+        .go_wrong(Method::POST, "/chat/completions", 40, down);
+    panel.post("read", "repo=9").await;
+    let waits = "SELECT count(*) FROM rule_readings
+                 WHERE status = 'queued' AND error IS NOT NULL AND available_at > now()";
+    panel
+        .site
+        .until("the first try has failed", async || {
+            number(&panel.site.pool, waits).await == 1
+        })
+        .await;
+    assert!(
+        panel
+            .page()
+            .await
+            .contains("The last try failed and is repeated soon")
+    );
+    panel.post("cancel", "repo=9").await;
+
+    {
+        let mut world = panel.world();
+        world.recover();
+        let refused = Trouble::Refuse(401, vec![], "Invalid key");
+        world.go_wrong(Method::POST, "/chat/completions", 1, refused);
+    }
+    assert_eq!(panel.read().await, "failed");
+    assert!(panel.page().await.contains("The rules could not be read"));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_confirmation_lasts_as_long_as_the_text_it_was_given_for(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    panel.read().await;
+    panel.answer(SERVICE, "use").await;
+    let id = panel.rule_id(SERVICE).await;
+
+    // The same text in another place is still the confirmed one.
+    let moved = RULES.replace("# Rules\n\n", "# Rules\n\n- Use tabs.\n");
+    panel.write_rules(&moved).await;
+    assert!(panel.review("one").await.contains(SERVICE));
+    assert!(panel.page().await.contains("AGENTS.md:4"));
+
+    let changed = RULES.replace("a service", "a repository");
+    panel.write_rules(&changed).await;
+    assert!(!panel.review("two").await.contains(SERVICE));
+    assert_eq!(panel.state(SERVICE).await, "in_use changed");
+    assert!(
+        panel
+            .page()
+            .await
+            .contains("Paused, because its text changed")
+    );
+
+    panel
+        .world()
+        .tree
+        .remove(&("main".into(), "AGENTS.md".into()));
+    assert!(!panel.review("three").await.contains(SERVICE));
+    assert_eq!(panel.state(SERVICE).await, "in_use missing");
+
+    panel.write_rules(RULES).await;
+    assert!(panel.review("four").await.contains(SERVICE));
+    assert_eq!(panel.read().await, "done");
+    assert_eq!(panel.state(SERVICE).await, "in_use");
+    assert_eq!(panel.rule_id(SERVICE).await, id);
+
+    // Reading a changed text asks again instead of carrying the answer over.
+    panel.write_rules(&changed).await;
+    panel.world().rules = json!([rule("Handlers call a repository.")]);
+    assert_eq!(panel.read().await, "done");
+    assert_eq!(panel.state(SERVICE).await, "not_used replaced");
+    assert_eq!(
+        panel.state("Rule: Handlers call a repository.").await,
+        "open"
+    );
+    assert!(
+        panel
+            .answer(SERVICE, "ask_again")
+            .await
+            .contains("conflict")
+    );
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn trouble_with_the_rule_files_never_costs_a_review(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    panel.read().await;
+    panel.answer(SERVICE, "use").await;
+    let down = Trouble::Refuse(500, vec![], "Server Error");
+    panel.world().go_wrong(Method::GET, "/contents", 1, down);
+    assert!(panel.review("one").await.contains(SERVICE));
+    assert!(panel.review("two").await.contains(SERVICE));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn two_repositories_know_nothing_of_each_other(pool: PgPool) {
+    let panel = Panel::start_with(pool, |world| {
+        world.repos.push((10, "acme/api"));
+        let files = [("AGENTS.md", RULES), ("src/z.py", "db.get()\n")];
+        write(world, "api", &files);
+    })
+    .await;
+    panel.read().await;
+    panel.answer(SERVICE, "use").await;
+    let html = panel.get("/knowledge?repo=10").await.1;
+    assert!(html.contains("acme/web</option>") && html.contains("have not been read"));
+    assert!(!html.contains(SERVICE), "{html}");
+
+    let web = panel.rule_id(SERVICE).await;
+    let foreign = format!("repo=10&rule={web}&answer=drop");
+    assert!(panel.post("answer", &foreign).await.contains("conflict"));
+    assert_eq!(panel.state(SERVICE).await, "in_use");
+
+    panel.post("read", "repo=10").await;
+    assert_eq!(panel.reading_ends(10).await, "done");
+    assert_eq!(
+        panel.state(SERVICE).await,
+        "open",
+        "the newer one is of the other repository"
+    );
+    assert!(panel.review("one").await.contains(&format!("{web}")));
+
+    // The same pull request, seen through another installation, gets none of the rules.
+    sqlx::query("UPDATE rules SET installation_id = 6 WHERE repo_id = 9")
+        .execute(&panel.site.pool)
+        .await
+        .unwrap();
+    assert!(!panel.review("two").await.contains(SERVICE));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn what_a_rule_file_says_is_shown_and_sent_as_plain_data(pool: PgPool) {
+    let hostile = "Never <script>alert(1)</script> @acme/admins \"quote\".";
+    let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let panel = Panel::start_with(pool, |world| {
+        let rules = format!("- {hostile}\n- Use the token {secret} for tests.\n");
+        write(world, "main", &[("AGENTS.md", &rules)]);
+        world.rules = json!([rule(hostile)]);
+    })
+    .await;
+    assert_eq!(panel.read().await, "done");
+    let html = panel.page().await;
+    assert!(html.contains("&lt;script&gt;"), "{html}");
+    assert!(!html.contains("<script>alert"));
+    for prompt in &panel.world().rule_prompts {
+        assert!(!prompt.contains(secret), "{prompt}");
+    }
+
+    let text = format!("Rule: {hostile}");
+    panel.answer(&text, "use").await;
+    let id = panel.rule_id(&text).await;
+    {
+        let mut world = panel.world();
+        world.findings = findings(&[("src/c.py", "db.put(one)")]);
+        world.rule_breaks = json!([{"finding": 1, "rule": id}]);
+    }
+    panel.review("one").await;
+    let world = panel.world();
+    let comment = world.inline.last().unwrap()["body"].as_str().unwrap();
+    let (shown, _) = comment.split_once("<details>").unwrap();
+    assert!(
+        shown.contains("Breaks a rule of this repository"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("<script>") && !shown.contains("@acme"),
+        "{shown}"
+    );
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_repository_without_rules_gets_help_instead_of_an_error(pool: PgPool) {
+    let panel = Panel::start_with(pool, |world| {
+        world.tree.remove(&("main".into(), "AGENTS.md".into()));
+    })
+    .await;
+    assert_eq!(panel.read().await, "done");
+    let html = panel.page().await;
+    assert!(html.contains("No rule files found") && html.contains("CONTRIBUTING.md"));
+
+    let huge = "- A rule.\n".repeat(20_000);
+    panel.write_rules(&huge).await;
+    assert_eq!(panel.read().await, "done");
+    let html = panel.page().await;
+    assert!(html.contains("Files that were not read") && !html.contains("No rule files found"));
+
+    // A repository without a single commit.
+    panel.world().tree.clear();
+    assert_eq!(panel.read().await, "done");
+    assert!(panel.page().await.contains("No rule files found"));
+    assert!(panel.world().rule_prompts.is_empty());
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn rules_outlive_an_archive(pool: PgPool) {
+    let panel = Panel::start(pool.clone()).await;
+    panel.read().await;
+    panel.answer(SERVICE, "use").await;
+    let Panel { site, .. } = panel;
+    let rules = "SELECT count(*) FROM rules";
+    let kept = number(&pool, rules).await;
+    let Site { fake, .. } = site;
+    fake.world().archived = vec![9];
+    let archived = "SELECT count(*) FROM sweeps";
+    let _server = serve(pool.clone(), Mode::Live, &fake.url).await;
+    wait_until(async || number(&pool, archived).await == 0).await;
+    assert_eq!(number(&pool, rules).await, kept);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_reading_keeps_its_calls_after_the_next_one(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    assert_eq!(panel.read().await, "done");
+    let calls = StoredCall::all(&panel.site.pool).await;
+    let mut steps: Vec<_> = calls.iter().map(|call| call.step.as_str()).collect();
+    steps.dedup();
+    assert_eq!(
+        steps,
+        [
+            "extract_rules",
+            "search_rules",
+            "judge_rules",
+            "doubt_breaks"
+        ]
+    );
+    assert!(calls.iter().all(|call| call.part == Some(1)));
+    // One rule has no places to look at, so its search is tried once more.
+    let again: Vec<_> = calls
+        .iter()
+        .filter_map(|call| call.asked_again.as_deref())
+        .collect();
+    assert_eq!(again, ["nothing_found"]);
+
+    assert_eq!(panel.read().await, "done");
+    let kept = "SELECT count(DISTINCT reading_id) FROM model_calls";
+    assert_eq!(number(&panel.site.pool, kept).await, 2);
+    let found = "SELECT sum(rule_count) FROM rule_readings WHERE id = 1";
+    assert_eq!(number(&panel.site.pool, found).await, 3);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn old_readings_are_deleted_except_those_the_dashboard_shows(pool: PgPool) {
+    for (repo, status, days) in [
+        (9, "done", 400),
+        (9, "partial", 300),
+        (9, "failed", 250),
+        (9, "cancelled", 200),
+        (8, "done", 400),
+        (8, "failed", 10),
+        (8, "done", 1),
+    ] {
+        sqlx::query(
+            "INSERT INTO rule_readings (installation_id, repo_id, repo, status, limit_usd,
+                                        finished_at)
+             VALUES (5, $1, 'acme/web', $2::reading_status, 1,
+                     now() - make_interval(days => $3))",
+        )
+        .bind(repo)
+        .bind(status)
+        .bind(days)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let both = |world: &mut World| world.repos = vec![(8, "acme/api"), (9, "acme/web")];
+    let _panel = Panel::start_with(pool.clone(), both).await;
+    let left = async || {
+        let left: Vec<i64> = sqlx::query_scalar("SELECT id FROM rule_readings ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        left == [2, 4, 6, 7]
+    };
+    wait_until(left).await;
+}

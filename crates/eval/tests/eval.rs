@@ -1,0 +1,348 @@
+#![expect(clippy::unwrap_used, reason = "a panic is how a test helper fails")]
+
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use knightsaber_engine::{Crew, ReviewOptions};
+use knightsaber_eval::manifest::Manifest;
+use knightsaber_eval::prices::StepPrices;
+use knightsaber_eval::results::{HitId, RunDir, Settings, Verdict};
+use knightsaber_eval::run::{Limits, Progress, Setup, Steps, preview, run};
+use knightsaber_eval::score::{Tally, score};
+use knightsaber_llm::{Connection, GatewayConfig, GatewayKind, HttpClient, ModelClient};
+use serde_json::{Value, json};
+use wiremock::matchers::{body_partial_json, body_string_contains, method};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const OLD_SHOP: &str = "def total(price, tax):\n    return price + tax\n";
+const BUGGY_SHOP: &str = "def total(price, tax):\n    return price\n";
+
+/// A shop repository: a change that drops the tax, a clean change, and the later fix.
+struct Shop {
+    folder: PathBuf,
+    commits: Vec<String>,
+}
+
+impl Shop {
+    fn new(name: &str) -> Self {
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("repo")).unwrap();
+        let mut shop = Self {
+            folder,
+            commits: Vec::new(),
+        };
+        shop.git(&["init", "--quiet"]);
+        shop.commit("shop.py", OLD_SHOP, "Add a shop");
+        shop.commit("shop.py", BUGGY_SHOP, "Forget the tax");
+        shop.commit("till.py", "PAID = total(1, 2)\n", "Add a till");
+        shop.commit("shop.py", OLD_SHOP, "Fix the total");
+        shop
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.folder.join("repo")
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(self.repo())
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.org"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn commit(&mut self, path: &str, text: &str, message: &str) {
+        std::fs::write(self.repo().join(path), text).unwrap();
+        self.git(&["add", path]);
+        self.git(&["commit", "--quiet", "-m", message]);
+        self.commits.push(self.git(&["rev-parse", "HEAD"]));
+    }
+
+    fn manifest(&self, bug_line: u32) -> Manifest {
+        let [first, buggy, clean, fix] = &self.commits[..] else {
+            panic!("expected four commits");
+        };
+        let bug = json!({
+            "path": "shop.py", "start_line": bug_line, "end_line": bug_line,
+            "description": "The total leaves out the tax.", "fix": fix,
+            "category": "logic", "confidence": "high",
+        });
+        let manifest = json!({"cases": [
+            {"id": "tax", "base": first, "head": buggy, "hide_message": true, "bugs": [bug]},
+            {"id": "till", "base": buggy, "head": clean},
+        ]});
+        let path = self.folder.join("manifest.json");
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        Manifest::load(&path).unwrap()
+    }
+
+    fn results(&self) -> RunDir {
+        let results = RunDir::new(self.folder.join("results"));
+        results.start(&settings("reviewer")).unwrap();
+        results
+    }
+}
+
+fn settings(model: &str) -> Settings {
+    Settings {
+        finder: model.into(),
+        verifier: "verifier".into(),
+        summarizer: "summarizer".into(),
+        batch_chars: 1,
+        max_batches: 1,
+        max_findings: 1,
+        instructions: String::new(),
+    }
+}
+
+fn limits(max_usd: f64) -> Limits {
+    Limits {
+        parallel: NonZeroUsize::new(2).unwrap(),
+        max_cases: usize::MAX,
+        max_usd,
+        call_usd: 1.0,
+    }
+}
+
+async fn answer(server: &MockServer, model: &str, content: Value) {
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"model": model})))
+        .respond_with(completion(&content))
+        .mount(server)
+        .await;
+}
+
+fn completion(content: &Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "choices": [{"message": {"content": content.to_string()}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.25},
+    }))
+}
+
+struct Clients(Crew);
+
+impl Clients {
+    /// The answers carry their own price.
+    fn setup(&self) -> Setup<'_> {
+        Setup {
+            steps: Steps::All(&self.0),
+            prices: StepPrices::default(),
+        }
+    }
+}
+
+/// Reports the lost tax in every change, so it is not grounded in the clean one.
+async fn fake_models() -> (MockServer, Clients) {
+    let server = MockServer::start().await;
+    let summary = json!({"overview": "Changes a shop.", "walkthrough": [], "focus": []});
+    answer(&server, "summarizer", summary).await;
+    let triage = json!({
+        "decisions": [
+            {"finding": 1, "reason": "Loses money.", "same_cause_as": null, "tier": "stop"},
+        ],
+        "ranking": [1],
+    });
+    Mock::given(body_string_contains("same_cause_as"))
+        .respond_with(completion(&triage))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let finding = json!({
+        "path": "shop.py", "start_line": 2, "end_line": 2, "severity": "must_fix",
+        "category": "correctness", "title": "Tax is lost", "explanation": "Too cheap.",
+        "evidence": "return price", "replacement": null,
+    });
+    answer(
+        &server,
+        "reviewer",
+        json!({"findings": [finding], "missing_tests": []}),
+    )
+    .await;
+    let verdict = json!({
+        "finding": 1, "proof": "return price", "reason": "The tax is unused.", "ruling": "confirmed", "impact": "high",
+    });
+    answer(&server, "verifier", json!({"verdicts": [verdict]})).await;
+    let client = |model: &str| {
+        let gateway = GatewayConfig {
+            connection: Connection {
+                kind: GatewayKind::OpenRouter,
+                base_url: server.uri(),
+                api_key: Some("key".into()),
+            },
+            model: model.into(),
+            price: None,
+            max_output_tokens: None,
+        };
+        ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
+            .with_retry_delay(Duration::from_millis(1))
+    };
+    let clients = Clients(Crew::new(
+        client("reviewer"),
+        client("verifier"),
+        client("summarizer"),
+    ));
+    (server, clients)
+}
+
+#[tokio::test]
+async fn check_reports_lines_the_change_does_not_add() {
+    let shop = Shop::new("check");
+    assert_eq!(shop.manifest(2).check(&shop.repo()).await, [""; 0]);
+    let problems = shop.manifest(1).check(&shop.repo()).await;
+    assert_eq!(problems.len(), 1);
+    assert!(
+        problems[0].contains("adds none of lines 1-1"),
+        "{problems:?}"
+    );
+}
+
+#[tokio::test]
+async fn preview_counts_every_call() {
+    let shop = Shop::new("preview");
+    let options = ReviewOptions::default();
+    let previews = preview(&shop.repo(), &shop.manifest(2), &options, usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(previews.iter().map(|p| p.calls).collect::<Vec<_>>(), [4, 4]);
+}
+
+#[tokio::test]
+async fn a_run_stops_at_the_limit_resumes_and_is_scored() {
+    let shop = Shop::new("run");
+    let (server, models) = fake_models().await;
+    let (repo, manifest, results) = (shop.repo(), shop.manifest(2), shop.results());
+    let options = ReviewOptions::default();
+
+    let first = run(
+        &repo,
+        &manifest,
+        models.setup(),
+        &options,
+        limits(4.0),
+        &results,
+    )
+    .await
+    .unwrap();
+    let second = run(
+        &repo,
+        &manifest,
+        models.setup(),
+        &options,
+        limits(5.0),
+        &results,
+    )
+    .await
+    .unwrap();
+
+    // Each case reserves four calls at 1.00. Then the bug costs 1.00, and the clean one has nothing
+    // to verify or sort.
+    assert_eq!(
+        first,
+        Progress {
+            reviewed: 1,
+            not_started: 1,
+            charged_usd: 1.0,
+            ..Progress::default()
+        }
+    );
+    assert_eq!(
+        second,
+        Progress {
+            reviewed: 1,
+            already_reviewed: 1,
+            charged_usd: 1.5,
+            ..Progress::default()
+        }
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 6);
+    let bodies: Vec<_> = requests
+        .into_iter()
+        .map(|request| String::from_utf8(request.body).unwrap())
+        .collect();
+    assert!(
+        bodies
+            .iter()
+            .any(|body| body.contains("shop.py (elsewhere)")),
+        "the till shows the total it calls"
+    );
+    for body in bodies {
+        assert!(!body.contains("Forget the tax") && !body.contains("leaves out the tax"));
+    }
+
+    let report = score(&manifest, &results, 0).unwrap();
+    assert_eq!((report.bugs.possible, report.bugs.confirmed), (1, 0));
+    assert_eq!((report.bug_cases, report.clean_cases), (1, 1));
+    let hit = &report.to_judge[0].id;
+    results.judge(&manifest, hit, Verdict::Confirmed).unwrap();
+    let report = score(&manifest, &results, 0).unwrap();
+    assert_eq!(
+        report.bugs,
+        Tally {
+            confirmed: 1,
+            ..Tally::default()
+        }
+    );
+    assert!(report.to_judge.is_empty());
+}
+
+#[tokio::test]
+async fn failed_reviews_are_charged_and_tried_again() {
+    let shop = Shop::new("failed");
+    let (repo, manifest, results) = (shop.repo(), shop.manifest(2), shop.results());
+    let options = ReviewOptions::default();
+    let nowhere = ModelClient::new(HttpClient::new().unwrap(), Vec::new());
+    let offline = Clients(Crew::from(nowhere));
+    let failed = run(
+        &repo,
+        &manifest,
+        offline.setup(),
+        &options,
+        limits(9.0),
+        &results,
+    )
+    .await
+    .unwrap();
+    assert_eq!((failed.failed, failed.charged_usd), (2, 8.0));
+    assert_eq!(score(&manifest, &results, 0).unwrap().failed, 2);
+
+    let (_server, models) = fake_models().await;
+    let retried = run(
+        &repo,
+        &manifest,
+        models.setup(),
+        &options,
+        limits(16.0),
+        &results,
+    )
+    .await
+    .unwrap();
+    assert_eq!((retried.reviewed, retried.charged_usd), (2, 9.5));
+}
+
+#[test]
+fn a_results_folder_refuses_other_settings_and_unknown_hits() {
+    let shop = Shop::new("settings");
+    let results = shop.results();
+    assert!(results.start(&settings("other")).is_err());
+    let hit: HitId = "tax/1/1".parse().unwrap();
+    assert!(
+        results
+            .judge(&shop.manifest(2), &hit, Verdict::Rejected)
+            .is_err()
+    );
+    assert!("tax/1".parse::<HitId>().is_err());
+}
