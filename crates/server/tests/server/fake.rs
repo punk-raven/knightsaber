@@ -242,6 +242,18 @@ impl World {
         id
     }
 
+    /// Changes the code below the inline comments, so that GitHub no longer shows them on a line.
+    pub fn outdate_comments(&mut self) {
+        for comment in self.line_comments() {
+            comment["line"] = Value::Null;
+        }
+    }
+
+    fn line_comments(&mut self) -> impl Iterator<Item = &mut Value> {
+        let reviews = self.reviews.iter_mut();
+        reviews.flat_map(|(_, review)| review["comments"].as_array_mut().unwrap())
+    }
+
     /// Ends everything that [`Self::go_wrong`] started.
     pub fn recover(&mut self) {
         self.faults.clear();
@@ -696,6 +708,11 @@ impl World {
                 let url = pull_url(id(number));
                 let replies = self.replies.iter().filter(|reply| reply["pull_request_url"] == url);
                 page(posted.chain(replies.cloned()).collect())
+            }
+            ("PATCH", ["pulls", "comments", number]) => {
+                let index = usize::try_from(id(number)).unwrap() - 1;
+                self.line_comments().nth(index).unwrap()["body"] = body["body"].clone();
+                axum::Json(json!({"id": id(number)})).into_response()
             }
             ("POST", ["pulls", number, "comments", first, "replies"]) => {
                 let is_first = self.replies.iter().all(|reply| reply["id"] != id(first));

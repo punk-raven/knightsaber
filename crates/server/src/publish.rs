@@ -200,8 +200,10 @@ fn inline_body(finding: &StoredFinding, placed: &PlacedFinding, look: &Look) -> 
 
 /// Returns the finding that a comment of ours is about.
 pub(crate) fn finding_of(body: &str) -> Option<Fingerprint> {
-    // Only the end of a comment is certain not to quote anyone.
-    let body = body.trim_end().strip_suffix(COMMENT_MARKER)?;
+    // Only the end of a comment is certain not to quote anyone. A comment on code that has changed
+    // since is noted once and then ends without the marker.
+    let body = body.trim_end();
+    let body = body.strip_suffix(COMMENT_MARKER).unwrap_or(body);
     let (_, end) = body.rsplit_once(FINDING_MARKER)?;
     let fingerprint = end.strip_suffix(" -->")?;
     Some(Fingerprint::from(fingerprint.to_owned()))
@@ -371,6 +373,8 @@ mod tests {
         let body = written(&Look::Emoji);
         for body in [&body, &written(&pictures())] {
             let noted = format!("{}\n\n{body}", outdated_note("abc"));
+            let without_marker = noted.strip_suffix(COMMENT_MARKER).unwrap();
+            assert_eq!(finding_of(without_marker), Some(ours.clone()));
             assert_eq!(
                 links(&[comment(noted, url)]),
                 Links::from([(ours.clone(), url.into())])
