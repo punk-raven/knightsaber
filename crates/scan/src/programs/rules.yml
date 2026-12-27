@@ -1,4 +1,4 @@
-# Knightsaber's own rules for insecure code, under the MIT licence of this repository. They are
+# knightsaber's own rules for insecure code, under the MIT licence of this repository. They are
 # written from scratch: the rules of the Semgrep registry have a licence that forbids shipping them.
 #
 # ERROR becomes "Should fix" and WARNING becomes a suggestion. The title must say what is wrong in a

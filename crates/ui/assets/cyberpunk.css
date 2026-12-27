@@ -1,5 +1,5 @@
 /*
- * Knightsaber's look for unchanged Proa components and for our own parts.
+ * knightsaber's look for unchanged Proa components and for our own parts.
  * Load it after proa-free.css. Rules use Proa's stable data attributes, never its Tailwind
  * classes, so an update of Proa keeps the look.
  */

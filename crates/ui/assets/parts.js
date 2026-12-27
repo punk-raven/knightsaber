@@ -1,4 +1,4 @@
-/* Behavior of Knightsaber's own parts. Proa's script handles Proa's parts. */
+/* Behavior of knightsaber's own parts. Proa's script handles Proa's parts. */
 (() => {
   'use strict';
 

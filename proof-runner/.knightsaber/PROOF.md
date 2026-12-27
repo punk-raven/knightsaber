@@ -1,6 +1,6 @@
 # How to try this app
 
-Knightsaber reads this file from the default branch when someone comments `/prove` on a pull request.
+knightsaber reads this file from the default branch when someone comments `/prove` on a pull request.
 
 Write here what a new colleague would need to try the app by hand: what it is for, which pages matter most, what the test data contains, and what cannot be tried here, such as sending email.
 

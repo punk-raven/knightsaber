@@ -1,6 +1,6 @@
-# Tries a pull request in the real app, for Knightsaber. Only the Knightsaber server starts it.
+# Tries a pull request in the real app, for knightsaber. Only the knightsaber server starts it.
 # It has to be on the default branch. A pull request cannot change how it runs.
-name: Knightsaber proof
+name: knightsaber proof
 run-name: Proof ${{ inputs.proof }}
 
 on:

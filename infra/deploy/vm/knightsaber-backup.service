@@ -1,5 +1,5 @@
 [Unit]
-Description=Back up Knightsaber's database
+Description=Back up knightsaber's database
 After=docker.service
 Requires=docker.service
 

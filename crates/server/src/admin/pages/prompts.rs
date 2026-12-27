@@ -134,7 +134,7 @@ fn kinds(group: StepGroup, is_custom: bool) -> [Kind; 2] {
     ]
 }
 
-/// Whether the text of a step is still the one that Knightsaber comes with.
+/// Whether the text of a step is still the one that knightsaber comes with.
 fn step_tag(settings: &Settings, step: CallStep) -> Option<(BadgeVariant, &'static str)> {
     if settings.has_new_default(step) {
         return Some((BadgeVariant::Warning, "New default"));
@@ -557,7 +557,7 @@ impl<L: DataLoader> WebRenderSync<L> for NewDefault<'_> {
             <section class="pb-new-default" aria-label="New default">
                 <p>
                     <b>"The default has changed."</b>
-                    " Knightsaber comes with a new text for this step. Yours is still in use."
+                    " knightsaber comes with a new text for this step. Yours is still in use."
                 </p>
                 {Fold {
                     id: Some("new-default"),

@@ -1,6 +1,6 @@
 // Tries the old and the new version of an app in a browser and writes down what was seen.
 //
-// It decides nothing. The Knightsaber server compares the two versions and judges. The app is code from
+// It decides nothing. The knightsaber server compares the two versions and judges. The app is code from
 // a pull request, so it runs as a user of its own, who can read neither the order nor the results.
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';

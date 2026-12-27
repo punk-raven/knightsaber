@@ -110,7 +110,7 @@ pub(super) fn app_gone(is_from_env: bool) -> String {
     let next = if is_from_env {
         "The App is named in the environment. Change GITHUB_CLIENT_ID, GITHUB_PRIVATE_KEY_PATH and \
          GITHUB_WEBHOOK_SECRET to those of another App, or remove all three to set up a new one \
-         here. Then restart Knightsaber."
+         here. Then restart knightsaber."
     } else {
         "Set up a new App to go on."
     };

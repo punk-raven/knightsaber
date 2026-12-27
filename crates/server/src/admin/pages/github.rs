@@ -128,7 +128,7 @@ impl<L: DataLoader> WebRenderSync<L> for GitHubSection {
                     Some(name) => format!(
                         "The saved keys of \"{name}\" cannot be read, because \
                          KNIGHTSABER_SECRET_KEY has changed or is missing. Put the old value back \
-                         and restart Knightsaber, or connect an App again."
+                         and restart knightsaber, or connect an App again."
                     ),
                     None => "No GitHub App is connected yet, so nothing is reviewed.".to_owned(),
                 };
@@ -369,7 +369,7 @@ impl<L: DataLoader> WebRenderSync<L> for AddAccountPage {
                         <p class="pb-lead">
                             {owner}
                             " On GitHub, open Advanced and choose Make public. Then anyone can install \
-                             it, but Knightsaber only works for accounts that you allow. You cannot make it \
+                             it, but knightsaber only works for accounts that you allow. You cannot make it \
                              private again while other accounts have it."
                         </p>
                         {settings_url.as_deref().map(|url| html_sync! {

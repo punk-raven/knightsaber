@@ -57,7 +57,7 @@ pub(crate) struct OwnPrompts {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RepoVersion {
     pub repo_id: i64,
-    /// Missing when Knightsaber has not seen its name yet.
+    /// Missing when knightsaber has not seen its name yet.
     pub repo: Option<String>,
     pub step: CallStep,
     /// Missing while it uses the default.

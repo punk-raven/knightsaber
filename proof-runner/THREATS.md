@@ -6,7 +6,7 @@ A proof runs the code of a pull request. Whoever wrote that code may want to ste
 
 | Part | Trusted |
 |---|---|
-| The Knightsaber server, its database and its keys | Yes |
+| The knightsaber server, its database and its keys | Yes |
 | The default branch of the repository: the workflow, `.knightsaber/PROOF.md` and `.knightsaber/runner` | Yes |
 | An admin of the panel, who writes own proofs | Yes. Their words are only turned into steps, never into code |
 | People with write access, who may ask for a proof | Yes, to spend runner minutes |

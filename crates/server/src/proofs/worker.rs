@@ -348,7 +348,7 @@ impl Prover {
             .await?;
         if has_workflow == BranchFile::Missing {
             return Err(unprovable(format!(
-                "The default branch has no {workflow} yet. The README of Knightsaber says how to add it."
+                "The default branch has no {workflow} yet. The README of knightsaber says how to add it."
             )));
         }
         let file = match repo.branch_file(commit, GUIDE, MAX_GUIDE_BYTES).await? {
@@ -451,7 +451,7 @@ impl Prover {
                 tracing::warn!(%error, "GitHub did not start the workflow");
                 Err(unprovable(format!(
                     "GitHub did not start the workflow. {WORKFLOWS}/{WORKFLOW} on the default \
-                     branch may be switched off or from another version of Knightsaber."
+                     branch may be switched off or from another version of knightsaber."
                 )))
             }
             // It may have started all the same, so the next try looks for it first.

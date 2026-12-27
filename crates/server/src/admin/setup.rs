@@ -265,9 +265,9 @@ pub(super) async fn create_app(
         })
         .await?;
     let name = match form.owner {
-        Owner::Organization => format!("Knightsaber {}", shown.organization),
+        Owner::Organization => format!("knightsaber {}", shown.organization),
         // Names are unique on GitHub, and the account is not known yet.
-        Owner::Me => format!("Knightsaber {}", &state[..6]),
+        Owner::Me => format!("knightsaber {}", &state[..6]),
     };
     // The browser has its session where it is now, which can be another address than GitHub's.
     let here = browser_origin(&headers).unwrap_or_else(|| address.as_str().to_owned());

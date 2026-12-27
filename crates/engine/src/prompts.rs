@@ -1,4 +1,4 @@
-//! What each step tells its model. Knightsaber comes with a text for each, and an admin can word all
+//! What each step tells its model. knightsaber comes with a text for each, and an admin can word all
 //! of it differently. So nothing that keeps a review safe may rest on a sentence in here: the form of
 //! an answer, the limits, and how text of a pull request is shown are up to the code.
 
@@ -29,7 +29,7 @@ pub fn says_text_is_data(prompt: &str) -> bool {
     DATA_PHRASES.iter().any(|phrase| prompt.contains(phrase))
 }
 
-/// The instructions of a step as Knightsaber comes with them.
+/// The instructions of a step as knightsaber comes with them.
 #[derive(Debug)]
 pub struct DefaultPrompt {
     pub step: CallStep,

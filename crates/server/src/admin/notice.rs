@@ -91,7 +91,7 @@ impl fmt::Display for Done {
             Self::Reset => "The default is in use again",
             Self::CommonAgain => "The version for all repositories is in use again",
             Self::AccountAllowed => "Account allowed",
-            Self::AccountStopped => "Knightsaber no longer works for this account",
+            Self::AccountStopped => "knightsaber no longer works for this account",
         })
     }
 }
@@ -156,4 +156,4 @@ impl fmt::Display for Refusal {
 }
 
 pub(super) const NO_SECRET: &str =
-    "To save keys here, set KNIGHTSABER_SECRET_KEY in .env and restart Knightsaber.";
+    "To save keys here, set KNIGHTSABER_SECRET_KEY in .env and restart knightsaber.";

@@ -1,6 +1,6 @@
 # How to try this app
 
-A small app for invoices, for the tests of Knightsaber. The list of invoices is the most important page. It can be searched by customer, and a new invoice can be added.
+A small app for invoices, for the tests of knightsaber. The list of invoices is the most important page. It can be searched by customer, and a new invoice can be added.
 
 The test data has a few customers, among them Northwind. Nothing is saved after the app stops, and it sends nothing anywhere.
 

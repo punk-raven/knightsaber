@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::app::{GitHubError, RepoClient, is_name};
 
-pub(crate) const CHECK_NAME: &str = "Knightsaber";
+pub(crate) const CHECK_NAME: &str = "knightsaber";
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

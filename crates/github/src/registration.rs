@@ -222,7 +222,7 @@ mod tests {
 
     fn info(change: impl FnOnce(&mut Value)) -> AppInfo {
         let mut app = json!({
-            "id": 1, "client_id": "Iv1.a", "slug": "knightsaber-acme", "name": "Knightsaber acme",
+            "id": 1, "client_id": "Iv1.a", "slug": "knightsaber-acme", "name": "knightsaber acme",
             "owner": {"login": "acme", "type": "Organization"},
             "permissions": {
                 "checks": "write", "contents": "read", "issues": "write", "metadata": "read",
@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn a_manifest_asks_for_what_an_app_must_have_and_stays_private() {
         let manifest = Manifest {
-            name: "Knightsaber acme",
+            name: "knightsaber acme",
             address: "https://reviews.example.com",
             webhook_path: "/webhooks/github",
             redirect_url: "http://localhost:8080/setup/github/created",

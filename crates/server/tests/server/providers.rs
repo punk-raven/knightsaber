@@ -458,7 +458,7 @@ async fn a_saved_key_wins_over_the_environment_which_comes_back_when_it_is_remov
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn without_a_secret_only_a_server_without_a_key_can_be_added(pool: PgPool) {
     let panel = Panel::open_with(pool, |app, _| app.vault = None).await;
-    let how = "set KNIGHTSABER_SECRET_KEY in .env and restart Knightsaber";
+    let how = "set KNIGHTSABER_SECRET_KEY in .env and restart knightsaber";
     assert!(panel.page("/settings/providers").await.contains(how));
     let add = "/settings/add/open_router";
     let page = panel.page(add).await;

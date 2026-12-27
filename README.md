@@ -1,6 +1,6 @@
 <img src="crates/ui/assets/brand/logo.svg" width="96" height="96" alt="" />
 
-# Knightsaber
+# knightsaber
 
 Reviews pull requests on GitHub with inline comments, one-click fixes and a summary. It never approves or merges. On request it also [proves a change](#proofs): it tries the old and the new version in the real app, on a runner of the repository. The server itself never runs code from a pull request.
 
@@ -26,7 +26,7 @@ The score is not a model's opinion. It follows [a fixed rule](crates/server/src/
 
 ## Reply to a finding
 
-Write below a finding, as you would to a colleague. Knightsaber reads the newest code and answers in the same conversation.
+Write below a finding, as you would to a colleague. knightsaber reads the newest code and answers in the same conversation.
 
 | You write | What happens |
 |---|---|
@@ -38,7 +38,7 @@ Write below a finding, as you would to a colleague. Knightsaber reads the newest
 
 What was decided does not come up again in the same pull request while the code of the finding stays the same. The summary comment and the panel list what was set aside, and "Bring it back" in the panel undoes it.
 
-- **Who gets an answer.** Only people with write access. Everybody else is told so once in a conversation. Bots never get an answer, and people who talk to each other are left alone until somebody replies to Knightsaber or names it.
+- **Who gets an answer.** Only people with write access. Everybody else is told so once in a conversation. Bots never get an answer, and people who talk to each other are left alone until somebody replies to knightsaber or names it.
 - **Three modes.** Settings > Reviews has Off, Silent and Live. Silent is the start: the panel shows below each finding what would have been answered, and nothing is posted or changed. While reviews are silent, answers are too. "Try an answer" below a finding does the same with a text that you write there.
 - **What it never does.** It does not approve, merge, or close a conversation. A leaked secret stays on the list whatever anybody writes, and only the package check itself can tell that a package is fixed. A comment cannot change rules, prompts, settings or scores in any other way.
 - **When it stops.** After 5 answers of a model in one conversation, or $0.50 a day for a pull request, a person decides. "won't fix" and "reopen" cost nothing and always work.
@@ -125,7 +125,7 @@ The panel may be open to the internet. One password protects it, so keep the ran
 
 After five wrong passwords, an address has to wait, longer each time, up to 15 minutes. Other addresses can still sign in, and who is signed in stays so. Restarting the server ends all waits. A sign-in lasts 12 hours.
 
-The Caddy that comes with Knightsaber limits how large and how slow a request can be, and tells browsers to use only HTTPS for this domain for a year. Do the same in a proxy of your own.
+The Caddy that comes with knightsaber limits how large and how slow a request can be, and tells browsers to use only HTTPS for this domain for a year. Do the same in a proxy of your own.
 
 ### An App from the environment
 
@@ -351,7 +351,7 @@ The panel holds these limits in US dollars. Settings > Spending has those for a 
 
 - For a day, $10 at first. When it is reached, the check says so, and reviews wait until midnight UTC or until you raise the limit.
 - For one review, $3 at first. The rest of a larger change is listed as not reviewed. Comparing rules and comments with the code takes at most about $0.50 of it.
-- For all answers in one pull request, $0.50 a day at first. They count for the day too. When the limit for the day or of a provider is reached, Knightsaber says so once in the pull request and answers later.
+- For all answers in one pull request, $0.50 a day at first. They count for the day too. When the limit for the day or of a provider is reached, knightsaber says so once in the pull request and answers later.
 - For reading the rules of one repository, $1 at first. What was read until then is kept, and the next reading goes on from there. It counts for the day too. A search for unwritten rules has the same limit.
 
 Every provider also has a limit for a day and for a month, $5 and $50 for a new one. When it is reached, the backup model answers, or the review waits until the limit resets. Choose that on the page of the provider. Days and months are in UTC.
@@ -369,7 +369,7 @@ Changes to the tables go into a new file in `crates/server/migrations`. Never ed
 
 ## Model providers
 
-Add a provider under Settings > Providers in the panel: choose one, paste its key, tick models and set limits. Knightsaber tests the key before it saves it, encrypted with `KNIGHTSABER_SECRET_KEY`, and never shows it again. A key in the environment works too. A saved key wins over it, and it can only be switched off in the panel.
+Add a provider under Settings > Providers in the panel: choose one, paste its key, tick models and set limits. knightsaber tests the key before it saves it, encrypted with `KNIGHTSABER_SECRET_KEY`, and never shows it again. A key in the environment works too. A saved key wins over it, and it can only be switched off in the panel.
 
 Any provider can be switched off, and its key, models and limits stay for later. When prompts use it, a dialog lists them and proposes another model for all of them: the backup that most of them have already, or else the one whose price is closest to the most expensive model that goes. Choose another one there, or a different one for single prompts. Only models that can run are offered. The prompts change and the provider goes off in one step, so no review comes in between. The same dialog comes before you switch off a model that is in use, and before you remove a provider. When nothing else can take over, it says which prompts would stop, and you can still go on.
 
@@ -405,7 +405,7 @@ Claude and Gemini models are only allowed with their own provider, never through
 
 The address of your own server may be local. Addresses of cloud metadata services are refused, and redirects are not followed. In Docker, `localhost` is the container itself, so use `host.docker.internal` or the name of the other container.
 
-Some lists name models that a key may not use. Knightsaber notices when such a model is called, marks it as "Not available for this key", and uses the backup.
+Some lists name models that a key may not use. knightsaber notices when such a model is called, marks it as "Not available for this key", and uses the backup.
 
 Create the Claude key for one workspace. Keys that cover a whole organization are not supported.
 
@@ -424,15 +424,15 @@ Settings > Providers has a switch for it. It is off at first, and then nothing i
 
 A step without a model that can promise it does not run, and a review then says "Not reviewed". It never falls back to a provider without the promise.
 
-At OpenRouter, "zero retention" alone also allows companies that may keep prompts to look for abuse. Knightsaber leaves those out as well, so some models have no route left. OpenRouter's [public list](https://openrouter.ai/api/v1/endpoints/zdr) shows which ones have one.
+At OpenRouter, "zero retention" alone also allows companies that may keep prompts to look for abuse. knightsaber leaves those out as well, so some models have no route left. OpenRouter's [public list](https://openrouter.ai/api/v1/endpoints/zdr) shows which ones have one.
 
 What it does not promise:
 
-- Knightsaber cannot check what a provider does. A confirmation is your word, and counts until the key or the address changes.
+- knightsaber cannot check what a provider does. A confirmation is your word, and counts until the key or the address changes.
 - Providers may hold data for a short time to answer faster, in memory or on disk, often for up to a day.
 - Providers may keep what the law requires, or what they flag as abuse.
 - Work that is already running goes on as it began. What was sent before is not deleted.
-- Knightsaber itself still stores its reviews, and the command line reviewer does not know the switch.
+- knightsaber itself still stores its reviews, and the command line reviewer does not know the switch.
 
 ## When reviews start
 
@@ -464,7 +464,7 @@ The page Prompts in the panel shows what each step tells its model. Badges say w
 
 The select at the top of these three pages chooses a repository. The lists then show what counts there, and say whether it is "Common" or "Only here". New prompts, knowledge and proofs are for all repositories unless you choose some.
 
-**Default prompts** come with Knightsaber. The editor holds all that the model is told, and you can change all of it. The default is a template that always stays: "Reset to default" brings it back. Below the editor stands what the model gets besides, such as the changed code. When a new version of Knightsaber brings a better default, your text stays, and the page shows you the new one. Steps that a review cannot do without stay on. For the others, the page says what is missing while they are off.
+**Default prompts** come with knightsaber. The editor holds all that the model is told, and you can change all of it. The default is a template that always stays: "Reset to default" brings it back. Below the editor stands what the model gets besides, such as the changed code. When a new version of knightsaber brings a better default, your text stays, and the page shows you the new one. Steps that a review cannot do without stay on. For the others, the page says what is missing while they are off.
 
 A repository can have its own version of a default prompt. Choose the repository and press "Make a version for this repository". The version has its own text, models and switch, and counts there instead of the common one. Nothing of the two is mixed. "Use Default Template" deletes it, and the version for all repositories counts again. The log of a review says which of them each step used. Limits, spending and providers are the same for all repositories.
 

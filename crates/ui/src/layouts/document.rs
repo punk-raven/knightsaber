@@ -36,7 +36,7 @@ impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for Document<C> {
                     <meta charset="utf-8" />
                     <meta name="viewport" content="width=device-width, initial-scale=1" />
                     <meta name="color-scheme" content="light dark" />
-                    <title>{self.title} " - Knightsaber"</title>
+                    <title>{self.title} " - knightsaber"</title>
                     <link rel="icon" href={FAVICON.url()} sizes="48x48" />
                     <link rel="icon" href={FAVICON_32.url()} type="image/png" sizes="32x32" />
                     <link rel="icon" href={FAVICON_16.url()} type="image/png" sizes="16x16" />

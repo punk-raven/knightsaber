@@ -60,7 +60,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewsPage {
             {RunAssets}
             <div class="pb-stack">
                 <h1 class="pb-title">"Reviews"</h1>
-                <p class="pb-lead">"Every pull request Knightsaber has looked at."</p>
+                <p class="pb-lead">"Every pull request knightsaber has looked at."</p>
             </div>
             {asked.map(|asked| Notice { text: asked.text(), is_error: asked.is_error() })}
             {(!known.is_empty()).then(|| StartReview { known: &known })}

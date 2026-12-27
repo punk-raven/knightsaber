@@ -779,7 +779,7 @@ impl Fake {
             repos: vec![(9, "acme/web")],
             account: "acme".into(),
             installation_id: 5,
-            app: app("client", "Knightsaber acme"),
+            app: app("client", "knightsaber acme"),
             ..World::default()
         }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

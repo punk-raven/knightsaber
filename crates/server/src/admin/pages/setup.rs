@@ -430,7 +430,7 @@ impl AddressState {
             Self::Unknown => String::new(),
             Self::Works => "This address works".to_owned(),
             Self::Unreachable => {
-                "Knightsaber could not reach itself there. Some networks do not allow \
+                "knightsaber could not reach itself there. Some networks do not allow \
                                   that. If the address is right, go on."
                     .to_owned()
             }
@@ -462,7 +462,7 @@ impl<L: DataLoader> WebRenderSync<L> for AppPage {
         html_sync! {
             {Head {
                 title: "Connect GitHub",
-                lead: "Knightsaber needs its own GitHub App. GitHub creates it for you.",
+                lead: "knightsaber needs its own GitHub App. GitHub creates it for you.",
             }}
             {if !self.can_save {
                 NoSecretKey { app: self.unreadable.as_deref() }.render(cx)?;
@@ -472,7 +472,7 @@ impl<L: DataLoader> WebRenderSync<L> for AppPage {
                         tone: "warn",
                         title: &format!("The saved keys of \"{name}\" cannot be read"),
                         text: "KNIGHTSABER_SECRET_KEY has changed. Put the old value back and restart \
-                               Knightsaber, or connect an App again.",
+                               knightsaber, or connect an App again.",
                     }.render(cx)?;
                 }
                 self.form.render(cx)?;
@@ -493,7 +493,7 @@ impl<L: DataLoader> WebRenderSync<L> for NoSecretKey<'_> {
             None => "It encrypts the keys of the App before they are saved.".to_owned(),
         };
         html_sync! {
-            {Notice { tone: "warn", title: "Knightsaber needs a secret key first", text: &what }}
+            {Notice { tone: "warn", title: "knightsaber needs a secret key first", text: &what }}
             <ol class="ob-todo">
                 <li>"Create one with " <code>"openssl rand -hex 32"</code></li>
                 <li>"Add it to deploy/.env as " <code>"KNIGHTSABER_SECRET_KEY"</code></li>
@@ -728,7 +728,7 @@ pub(in crate::admin) struct ReplacePage {
 
 impl<L: DataLoader> WebRenderSync<L> for ReplacePage {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let title = format!("Knightsaber stops using \"{}\"", self.name);
+        let title = format!("knightsaber stops using \"{}\"", self.name);
         html_sync! {
             {Head { title: "Use another App", lead: "" }}
             {Notice {
@@ -770,7 +770,7 @@ impl<L: DataLoader> WebRenderSync<L> for ArrivalPage {
         let (title, text) = match self.arrival {
             Arrival::Busy => (
                 "One moment",
-                "Knightsaber is getting the keys of the App from GitHub.".to_owned(),
+                "knightsaber is getting the keys of the App from GitHub.".to_owned(),
             ),
             Arrival::NoAnswer => (
                 "GitHub does not answer",
@@ -800,7 +800,7 @@ impl<L: DataLoader> WebRenderSync<L> for ArrivalPage {
             Arrival::Overtaken => (
                 "Another App is connected",
                 format!(
-                    "Knightsaber uses \"{app_name}\" since then, so the new App was not taken over. \
+                    "knightsaber uses \"{app_name}\" since then, so the new App was not taken over. \
                      You can delete it. {WHERE_APPS_ARE}"
                 ),
             ),
@@ -976,7 +976,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                 {Notice {
                     tone: "warn",
                     title: "The GitHub App comes first",
-                    text: "Without it, Knightsaber cannot see any repositories.",
+                    text: "Without it, knightsaber cannot see any repositories.",
                 }}
                 <div class="ob-act">
                     {go(APP, "Create the GitHub App")}
@@ -990,7 +990,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                 {Notice {
                     tone: "bad",
                     title: "GitHub does not answer",
-                    text: "Knightsaber cannot tell where the App is installed. Try again in a moment.",
+                    text: "knightsaber cannot tell where the App is installed. Try again in a moment.",
                 }}
                 <div class="ob-act">
                     {go(REPOS, "Check again")}
@@ -1015,7 +1015,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                         Notice {
                             tone: "warn",
                             title,
-                            text: "Knightsaber only works for accounts that you allow in Settings \
+                            text: "knightsaber only works for accounts that you allow in Settings \
                                    under GitHub.",
                         }.render(cx)?;
                     }}
@@ -1226,7 +1226,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
                     id: "server",
                     label: "Address of your server",
                     problem: address_problem,
-                    hint: "Ollama, vLLM and others. A local address is allowed. Knightsaber sends code there.",
+                    hint: "Ollama, vLLM and others. A local address is allowed. knightsaber sends code there.",
                     control: TextField {
                         kind: TextKind::Code,
                         id: Some("server"),
@@ -1242,7 +1242,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
                 {if needs_secret {
                     Notice {
                         tone: "warn",
-                        title: "Knightsaber needs a secret key first",
+                        title: "knightsaber needs a secret key first",
                         text: super::super::notice::NO_SECRET,
                     }.render(cx)?;
                 } else {
