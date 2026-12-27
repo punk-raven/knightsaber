@@ -59,7 +59,7 @@
     const shown = create.querySelector('[data-app-name]');
     const showName = () => {
       const ending = names[create.elements.owner.value].value.trim() || '...';
-      shown.textContent = `${shown.dataset.appName} ${ending}`.slice(0, shown.dataset.max);
+      shown.textContent = `${shown.dataset.appName}-${ending}`.slice(0, shown.dataset.max);
     };
     create.addEventListener('input', showName);
     showName();

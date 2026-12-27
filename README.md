@@ -160,7 +160,7 @@ The setup has four steps. You can go back, switch between them and skip any of t
 3. **AI provider.** Enter the key of a model provider. The server tests it and proposes models.
 4. **Start.** Choose the mode and the spending limit.
 
-The App is called `knightsaber` and the name of your account, and you can change that on GitHub. Its logo is the one thing that GitHub takes only from you. The setup leads you through it once the App exists, and Settings > GitHub has the same steps:
+The App is called `knightsaber-` and the name of your account or organization, such as `knightsaber-acme`. You can change that on GitHub. Its logo is the one thing that GitHub takes only from you. The setup leads you through it once the App exists, and Settings > GitHub has the same steps:
 
 1. Download the [logo](crates/ui/assets/brand/icon-512x512.png).
 2. In the settings of the App on GitHub, find Display information. Press "Upload a logo", choose the file, then press "Set new avatar".

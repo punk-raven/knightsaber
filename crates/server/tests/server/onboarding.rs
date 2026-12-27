@@ -230,13 +230,13 @@ async fn a_server_without_an_app_gets_one_and_reviews_without_a_restart(pool: Pg
     }
 
     setup
-        .connect("code-1", "Iv1.new", "knightsaber acme", "")
+        .connect("code-1", "Iv1.new", "knightsaber-acme", "")
         .await;
     let html = setup.page("/setup/repositories").await;
     assert!(html.contains("Install on GitHub") && html.contains("/apps/knightsaber-acme/"));
     assert!(html.contains("Give the App its logo") && html.contains("data-copy=\"#fbe806\""));
     let html = setup.page("/setup/github").await;
-    assert!(html.contains("knightsaber acme") && html.contains(ADDRESS));
+    assert!(html.contains("knightsaber-acme") && html.contains(ADDRESS));
     // GitHub takes the picture only from a person.
     assert!(html.contains("https://github.com/organizations/Acme/settings/apps/knightsaber-acme"));
     let start = html.find("/assets/brand/icon-512x512.png").unwrap();
@@ -276,7 +276,7 @@ async fn a_server_without_an_app_gets_one_and_reviews_without_a_restart(pool: Pg
     let send = async |request| router.clone().oneshot(request).await.unwrap();
     assert_eq!(send(page_at("/", &cookie)).await.status(), StatusCode::OK);
     let html = text(send(page_at("/settings/github", &cookie)).await).await;
-    assert!(html.contains("knightsaber acme") && html.contains("1 repository"));
+    assert!(html.contains("knightsaber-acme") && html.contains("1 repository"));
     assert_eq!(send(event()).await.status(), StatusCode::ACCEPTED);
 }
 
@@ -298,7 +298,7 @@ async fn the_form_for_github_asks_for_what_a_review_needs_and_nothing_else(pool:
     assert!(html.contains(&target));
 
     let manifest = manifest(&html);
-    assert_eq!(manifest["name"], "knightsaber a-very-long-organizati");
+    assert_eq!(manifest["name"], "knightsaber-a-very-long-organizati");
     assert_eq!(manifest["public"], false);
     assert_eq!(
         manifest["redirect_url"],
@@ -404,12 +404,12 @@ async fn a_server_that_github_cannot_reach_gets_an_app_and_waits_for_no_event(po
     assert_eq!(sent["setup_url"], format!("{back}/repositories"));
 
     // GitHub may leave out the secret of a webhook that is off, and may not let it be set.
-    let mut new = created("Iv1.new", "knightsaber acme");
+    let mut new = created("Iv1.new", "knightsaber-acme");
     new["webhook_secret"] = Value::Null;
     {
         let mut world = setup.fake.world();
         world.new_apps.insert("code-1".to_owned(), new);
-        world.app = app("Iv1.new", "knightsaber acme");
+        world.app = app("Iv1.new", "knightsaber-acme");
         world.app["events"] = json!([]);
         let no = Trouble::Refuse(404, vec![], "Not Found");
         world.go_wrong(Method::PATCH, "/app/hook/config", 1, no);
@@ -455,7 +455,7 @@ async fn a_server_that_github_cannot_reach_gets_an_app_and_waits_for_no_event(po
 async fn an_app_without_an_address_takes_nothing_over_from_the_one_before(pool: PgPool) {
     let setup = Setup::start(pool).await;
     setup
-        .connect("code-1", "Iv1.old", "knightsaber acme", "")
+        .connect("code-1", "Iv1.old", "knightsaber-acme", "")
         .await;
     assert_eq!(setup.saved_address().await.as_deref(), Some(ADDRESS));
     let html = setup.begin_without_address("Iv1.old").await;
@@ -530,17 +530,17 @@ async fn an_app_for_the_own_account_is_named_after_it(pool: PgPool) {
     let cookie = sent.headers()[SET_COOKIE].to_str().unwrap().to_owned();
     let html = text(sent).await;
     assert!(html.contains("https://github.com/settings/apps/new?state="));
-    assert_eq!(manifest(&html)["name"], "knightsaber octocat");
+    assert_eq!(manifest(&html)["name"], "knightsaber-octocat");
 
     // Whoever comes back finds it, also in the preview.
     let cookies = format!("{}; {}", setup.cookie, cookie.split(';').next().unwrap());
     let html = text(setup.send(page_at("/setup/github", &cookies)).await).await;
-    assert!(html.contains("value=\"octocat\"") && html.contains(">knightsaber octocat<"));
+    assert!(html.contains("value=\"octocat\"") && html.contains(">knightsaber-octocat<"));
 
     let html = text(send("").await).await;
     assert_eq!(
         manifest(&html)["name"],
-        format!("knightsaber {}", &state_in(&html)[..6])
+        format!("knightsaber-{}", &state_in(&html)[..6])
     );
 
     let html = text(send("not/a/name").await).await;
@@ -565,7 +565,7 @@ async fn an_address_that_does_not_answer_warns_once_and_then_lets_go_on(pool: Pg
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn only_the_session_that_began_can_finish_and_only_once(pool: PgPool) {
     let setup = Setup::start(pool).await;
-    let new = created("Iv1.new", "knightsaber acme");
+    let new = created("Iv1.new", "knightsaber-acme");
     setup.fake.world().new_apps.insert("code-1".into(), new);
     let state = setup.begin("").await;
     let other = sign_in(&setup.router).await;
@@ -651,14 +651,14 @@ async fn trouble_after_github_created_the_app_never_leaves_half_of_it(pool: PgPo
     change("UPDATE github_app_creations SET expires_at = now() WHERE finished_at IS NULL").await;
     said("late", &state, "took too long").await;
 
-    let mut broken = created("Iv1.new", "knightsaber acme");
+    let mut broken = created("Iv1.new", "knightsaber-acme");
     broken["pem"] = json!("not a key");
     setup.fake.world().new_apps.insert("broken".into(), broken);
     let state = setup.begin("").await;
     said("broken", &state, "cannot be used").await;
 
     // GitHub is down right after it created the App. The same page works later.
-    let new = created("Iv1.new", "knightsaber acme");
+    let new = created("Iv1.new", "knightsaber-acme");
     {
         let mut world = setup.fake.world();
         world.new_apps.insert("code-1".into(), new);
@@ -688,7 +688,7 @@ async fn trouble_after_github_created_the_app_never_leaves_half_of_it(pool: PgPo
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn two_tabs_at_once_fetch_the_keys_once(pool: PgPool) {
     let setup = Setup::start(pool).await;
-    let new = created("Iv1.new", "knightsaber acme");
+    let new = created("Iv1.new", "knightsaber-acme");
     {
         let mut world = setup.fake.world();
         world.new_apps.insert("code-1".into(), new);
@@ -711,7 +711,7 @@ async fn two_tabs_at_once_fetch_the_keys_once(pool: PgPool) {
 async fn a_forged_installation_id_changes_nothing(pool: PgPool) {
     let setup = Setup::start(pool).await;
     setup
-        .connect("code-1", "Iv1.new", "knightsaber acme", "")
+        .connect("code-1", "Iv1.new", "knightsaber-acme", "")
         .await;
     let html = setup
         .page("/setup/repositories?installation_id=5&setup_action=install")
@@ -729,7 +729,7 @@ async fn an_account_costs_nothing_until_the_panel_allows_it(pool: PgPool) {
     let setup = Setup::start(pool.clone()).await;
     setup.fake.world().account = "stranger".to_owned();
     setup
-        .connect("code-1", "Iv1.new", "knightsaber acme", "")
+        .connect("code-1", "Iv1.new", "knightsaber-acme", "")
         .await;
     setup.install();
     let push = async |head: &str| {
@@ -771,7 +771,7 @@ async fn an_account_costs_nothing_until_the_panel_allows_it(pool: PgPool) {
 async fn a_new_app_takes_over_while_a_review_runs(pool: PgPool) {
     let setup = Setup::start(pool.clone()).await;
     setup
-        .connect("code-1", "Iv1.old", "knightsaber acme", "")
+        .connect("code-1", "Iv1.old", "knightsaber-acme", "")
         .await;
     {
         let mut world = setup.fake.world();
@@ -835,7 +835,7 @@ async fn a_new_app_takes_over_while_a_review_runs(pool: PgPool) {
 async fn a_failed_replacement_does_not_look_like_a_new_app(pool: PgPool) {
     let setup = Setup::start(pool).await;
     setup
-        .connect("code-1", "Iv1.old", "knightsaber acme", "")
+        .connect("code-1", "Iv1.old", "knightsaber-acme", "")
         .await;
     let state = setup.begin("Iv1.old").await;
     // Once from GitHub, and once more when the page is loaded again.
@@ -885,7 +885,7 @@ async fn an_own_app_is_checked_before_it_is_saved(pool: PgPool) {
 async fn saved_secrets_are_sealed_and_cannot_trade_places(pool: PgPool) {
     let setup = Setup::start(pool.clone()).await;
     setup
-        .connect("code-1", "Iv1.new", "knightsaber acme", "")
+        .connect("code-1", "Iv1.new", "knightsaber-acme", "")
         .await;
     let (key, secret): (Vec<u8>, Vec<u8>) =
         sqlx::query_as("SELECT private_key, webhook_secret FROM github_app")
@@ -965,7 +965,7 @@ async fn open_steps_stay_visible_after_the_setup_was_left(pool: PgPool) {
     assert!(html.contains("The GitHub App is not set up yet"));
     assert!(html.contains("/setup/github"));
     setup
-        .connect("code-1", "Iv1.new", "knightsaber acme", "")
+        .connect("code-1", "Iv1.new", "knightsaber-acme", "")
         .await;
     let html = setup.page("/").await;
     assert!(html.contains("No repository is connected yet"), "{html}");
@@ -975,7 +975,7 @@ async fn open_steps_stay_visible_after_the_setup_was_left(pool: PgPool) {
 async fn the_way_back_from_installing_leads_home_once_the_setup_is_over(pool: PgPool) {
     let setup = Setup::start(pool).await;
     setup
-        .connect("code-1", "Iv1.new", "knightsaber acme", "")
+        .connect("code-1", "Iv1.new", "knightsaber-acme", "")
         .await;
     let back = "/setup/repositories?setup_action=install";
     // The first setup goes on with its next step.

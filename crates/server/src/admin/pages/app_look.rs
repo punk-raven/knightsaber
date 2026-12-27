@@ -16,7 +16,7 @@ const BADGE_COLOR: &str = "#fbe806";
 
 /// Names an App after its account, or after something else that no other App has.
 pub(in crate::admin) fn app_name(ending: &str) -> String {
-    format!("{NAME} {ending}").chars().take(MAX_NAME).collect()
+    format!("{NAME}-{ending}").chars().take(MAX_NAME).collect()
 }
 
 /// Shows what GitHub is about to create.
@@ -147,8 +147,8 @@ mod tests {
 
     #[test]
     fn a_long_name_ends_where_github_wants_it_to() {
-        assert_eq!(app_name("acme"), "knightsaber acme");
+        assert_eq!(app_name("acme"), "knightsaber-acme");
         let long = app_name(&"a".repeat(39));
-        assert_eq!(long, format!("knightsaber {}", "a".repeat(22)));
+        assert_eq!(long, format!("knightsaber-{}", "a".repeat(22)));
     }
 }
