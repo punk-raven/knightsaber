@@ -18,8 +18,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::answers::{Answers, Reply};
 use crate::github_app::{GitHubLink, WEBHOOK_PATH};
 use crate::proofs::{ProofRequest, ProofStore, asks_for_proof};
-use crate::queue::{NewReview, Queue};
+use crate::queue::{Held, NewReview, Queue, STARTED_BY_HAND};
 use crate::requests::{Requests, ReviewRequest, asks_for_review};
+use crate::settings::SettingsStore;
 
 /// The largest payload GitHub sends.
 const MAX_BODY_BYTES: usize = 25 * 1024 * 1024;
@@ -31,6 +32,7 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) struct Webhook {
     github: GitHubLink,
     queue: Queue,
+    settings: SettingsStore,
     requests: Requests,
     proofs: ProofStore,
     answers: Answers,
@@ -141,6 +143,10 @@ struct Repository {
 struct PullRequest {
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
+    title: String,
+    /// Missing when the account was deleted.
+    user: Option<Commenter>,
     head: Head,
     base: Base,
 }
@@ -165,6 +171,7 @@ impl Webhook {
     pub fn new(
         github: GitHubLink,
         queue: Queue,
+        settings: SettingsStore,
         requests: Requests,
         proofs: ProofStore,
         answers: Answers,
@@ -172,6 +179,7 @@ impl Webhook {
         Self {
             github,
             queue,
+            settings,
             requests,
             proofs,
             answers,
@@ -272,8 +280,9 @@ impl Webhook {
     /// Looks for pull requests at once when an account gives the App new repositories.
     async fn installed(&self, event: InstallationEvent) -> StatusCode {
         let account = event.installation.account.login;
+        // The panel also shows accounts that are not allowed yet.
+        self.github.outdate_overview();
         if self.github.accounts().allows(&account) {
-            self.github.forget_overview().await;
             self.github.look_for_changes();
         }
         StatusCode::NO_CONTENT
@@ -320,15 +329,36 @@ impl Webhook {
             tracing::error!(%error, "could not look again at a proof");
             return StatusCode::INTERNAL_SERVER_ERROR;
         }
+        let PullRequest {
+            title,
+            user,
+            head,
+            base,
+            ..
+        } = event.pull_request;
         let review = NewReview {
             installation_id: event.installation.id,
             repo_id: event.repository.id,
             repo: event.repository.full_name,
             number: event.number,
-            head_sha: event.pull_request.head.sha,
-            base_ref: event.pull_request.base.r#ref,
+            head_sha: head.sha,
+            base_ref: base.r#ref,
         };
-        accepted(self.queue.push(&review).await)
+        let held = Held {
+            review: &review,
+            title: &title,
+            author: user.as_ref().map(|user| user.login.as_str()),
+            note: STARTED_BY_HAND,
+        };
+        accepted(self.start_or_hold(held).await)
+    }
+
+    async fn start_or_hold(&self, held: Held<'_>) -> sqlx::Result<()> {
+        if self.settings.load().await?.review_start.is_manual {
+            self.queue.add_waiting(held).await
+        } else {
+            self.queue.push(held.review).await
+        }
     }
 
     /// Only stores that there is a reply. Its text is read when it is answered.

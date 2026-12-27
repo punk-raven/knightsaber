@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
-use axum::extract::{Form, State};
+use axum::extract::{Form, Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use time::OffsetDateTime;
 
@@ -22,6 +22,41 @@ const RECENT: Duration = Duration::from_secs(60);
 #[derive(Deserialize)]
 pub(super) struct AccountForm {
     account: String,
+    /// The page with the button, when it is not the one in Settings.
+    from: Option<Origin>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Origin {
+    Home,
+}
+
+#[derive(Deserialize)]
+pub(super) struct OpenQuery {
+    /// The account whose repositories should change. Without one, GitHub asks for it.
+    account: Option<String>,
+}
+
+/// Leads to the page of GitHub that installs the App or changes its repositories. Whoever comes back
+/// sees what they changed, also when GitHub cannot reach this server.
+pub(super) async fn open(
+    State(admin): State<Admin>,
+    Query(OpenQuery { account }): Query<OpenQuery>,
+) -> Response {
+    let github = &admin.github;
+    let overview = github.last_overview(RECENT).await;
+    let app = github.app();
+    let installed = overview.iter().flat_map(|overview| &overview.accounts);
+    let manage_url = account.and_then(|account| {
+        let mut installed = installed.filter(|one| one.name.eq_ignore_ascii_case(&account));
+        installed.next()?.manage_url.clone()
+    });
+    let identity = overview.as_ref().map(|overview| &overview.identity);
+    let identity = identity.or_else(|| app.as_ref()?.identity.as_ref());
+    let page = manage_url.or_else(|| Some(github.install_url(identity?)));
+    github.outdate_overview();
+    Redirect::to(page.as_deref().unwrap_or("/")).into_response()
 }
 
 pub(super) async fn show_add(State(admin): State<Admin>) -> Result<Response, PageError> {
@@ -30,7 +65,7 @@ pub(super) async fn show_add(State(admin): State<Admin>) -> Result<Response, Pag
 
 pub(super) async fn allow(
     State(admin): State<Admin>,
-    Form(AccountForm { account }): Form<AccountForm>,
+    Form(AccountForm { account, from }): Form<AccountForm>,
 ) -> Result<Response, PageError> {
     let name = account.trim();
     if !is_account_name(name) {
@@ -39,12 +74,16 @@ pub(super) async fn allow(
     }
     admin.github.allow(name).await?;
     tracing::info!(account = name, "account allowed");
-    Ok(done(Section::GitHub.page(), Done::AccountAllowed))
+    let page = match from {
+        Some(Origin::Home) => "/",
+        None => Section::GitHub.page(),
+    };
+    Ok(done(page, Done::AccountAllowed))
 }
 
 pub(super) async fn stop_allowing(
     State(admin): State<Admin>,
-    Form(AccountForm { account }): Form<AccountForm>,
+    Form(AccountForm { account, .. }): Form<AccountForm>,
 ) -> Result<Response, PageError> {
     admin.github.stop_allowing(account.trim()).await?;
     tracing::info!(account, "account no longer allowed");
@@ -70,6 +109,7 @@ impl Admin {
             nav: Nav::Settings,
             is_live: settings.mode == Mode::Live,
             refresh_seconds: None,
+            starts: self.starts(&settings).await?,
             content: AddAccountPage {
                 app: identity.map(|app| (app.name.clone(), github.settings_url(app))),
                 install_url: identity.map(|app| github.install_url(app)),
@@ -148,6 +188,7 @@ impl Admin {
                 is_from_env: app.is_from_env(),
                 last_event: last_event.map(|at| OffsetDateTime::now_utc() - at),
                 has_answer: overview.is_some(),
+                is_gone: github.is_app_gone(),
             }),
             unreadable: None,
             accounts,

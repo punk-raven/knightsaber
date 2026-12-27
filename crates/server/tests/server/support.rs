@@ -76,6 +76,15 @@ pub async fn serve_with(
     change: impl FnOnce(&mut App),
 ) -> (Router, DropGuard) {
     save_settings(&pool, mode).await;
+    serve_saved(pool, outside, change).await
+}
+
+/// Like [`serve_with`], with the settings that are stored already.
+pub async fn serve_saved(
+    pool: PgPool,
+    outside: &str,
+    change: impl FnOnce(&mut App),
+) -> (Router, DropGuard) {
     let mut app = App {
         pool: pool.clone(),
         env_app: Some(EnvApp {

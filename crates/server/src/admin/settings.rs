@@ -13,15 +13,17 @@ use super::notice::{Done, Refusal};
 use super::pages::add_provider::Dialog;
 use super::pages::columns::Told;
 use super::pages::settings::{
-    AgentSettings, ProviderList, ProviderRow, ReviewSettings, SectionContent, SettingsPage,
-    SpendingSettings,
+    AutomationSettings, ProofAndRuleSettings, ProviderList, ProviderRow, ReviewSettings,
+    SectionContent, SettingsPage, SpendingSettings,
 };
+use super::pages::starts::{ProofStart, Starts};
 use super::pages::{Nav, Page};
 use super::{Admin, PageError};
 use crate::proofs::{AutomaticProofs, ProofSettings, RunnerChoice};
 use crate::repos::ChosenRepos;
 use crate::scans::read_private_packages;
-use crate::settings::{AnswersMode, Limits, Mode};
+use crate::settings::{AnswersMode, Limits, Mode, Settings, StepModels};
+use crate::steps::{self, StepGroup};
 
 /// The limit for the model calls of one proof.
 pub(super) const LOWEST_PROOF_USD: f64 = 0.1;
@@ -32,16 +34,18 @@ pub(super) const HIGHEST_PROOF_USD: f64 = 100.0;
 pub(super) enum Section {
     #[default]
     Reviews,
-    AgentSetup,
+    Automation,
+    ProofsAndRules,
     Spending,
     Providers,
     GitHub,
 }
 
 impl Section {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Reviews,
-        Self::AgentSetup,
+        Self::Automation,
+        Self::ProofsAndRules,
         Self::Spending,
         Self::Providers,
         Self::GitHub,
@@ -50,7 +54,8 @@ impl Section {
     pub const fn title(self) -> &'static str {
         match self {
             Self::Reviews => "Reviews",
-            Self::AgentSetup => "Agent Setup",
+            Self::Automation => "Automation",
+            Self::ProofsAndRules => "Proofs and rules",
             Self::Spending => "Spending",
             Self::Providers => "Providers",
             Self::GitHub => "GitHub",
@@ -60,7 +65,8 @@ impl Section {
     pub const fn page(self) -> &'static str {
         match self {
             Self::Reviews => "/settings",
-            Self::AgentSetup => "/settings/agent-setup",
+            Self::Automation => "/settings/automation",
+            Self::ProofsAndRules => "/settings/proofs-and-rules",
             Self::Spending => "/settings/spending",
             Self::Providers => "/settings/providers",
             Self::GitHub => "/settings/github",
@@ -78,9 +84,19 @@ pub(super) fn routes() -> Router<Admin> {
     };
     Router::new()
         .route(Section::Reviews.page(), show(Section::Reviews))
+        .route(Section::Automation.page(), show(Section::Automation))
         .route(
-            Section::AgentSetup.page(),
-            show(Section::AgentSetup).post(save_agent_setup),
+            Section::ProofsAndRules.page(),
+            show(Section::ProofsAndRules).post(save_proofs_and_rules),
+        )
+        // The name of the part above in earlier versions.
+        .route(
+            "/settings/agent-setup",
+            get(async || Redirect::to(Section::ProofsAndRules.page())).post(save_proofs_and_rules),
+        )
+        .route(
+            "/settings/automatic-reviews",
+            post(switch_automatic_reviews),
         )
         .route(Section::Spending.page(), show(Section::Spending))
         .route(Section::Providers.page(), show(Section::Providers))
@@ -302,18 +318,18 @@ async fn save_limits(
 }
 
 #[derive(Deserialize)]
-struct AgentSetupForm {
+struct ProofsAndRulesForm {
     proof_usd: String,
     proof_minutes: String,
     reading_usd: String,
     runner: RunnerChoice,
 }
 
-async fn save_agent_setup(
+async fn save_proofs_and_rules(
     State(admin): State<Admin>,
-    Form(form): Form<AgentSetupForm>,
+    Form(form): Form<ProofsAndRulesForm>,
 ) -> Result<Response, PageError> {
-    let section = Section::AgentSetup;
+    let section = Section::ProofsAndRules;
     let proof = form.proof_usd.trim().parse::<f64>().ok();
     let proof = proof.filter(|usd| (LOWEST_PROOF_USD..=HIGHEST_PROOF_USD).contains(usd));
     let Some(limit_usd) = proof else {
@@ -349,7 +365,7 @@ async fn save_agent_setup(
         limit_minutes,
         reading,
         ?runner,
-        "settings for Agent Setup changed"
+        "limits for proofs and rules changed"
     );
     Ok(done(section.page(), Done::Saved))
 }
@@ -368,24 +384,44 @@ async fn switch_previews(
         .change_settings(|settings| settings.public_previews = previews)
         .await?;
     tracing::info!(previews, "previews in comments switched");
-    Ok(done(Section::AgentSetup.page(), Done::Saved))
+    Ok(done(Section::ProofsAndRules.page(), Done::Saved))
 }
 
 #[derive(Deserialize)]
-struct AutomaticForm {
-    automatic: bool,
+struct StartForm {
+    mode: StartChoice,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StartChoice {
+    Automatic,
+    Manual,
+}
+
+async fn switch_automatic_reviews(
+    State(admin): State<Admin>,
+    Form(StartForm { mode }): Form<StartForm>,
+) -> Result<Response, PageError> {
+    admin
+        .settings
+        .change(|settings| settings.review_start.switch(mode == StartChoice::Manual))
+        .await?;
+    tracing::info!(?mode, "start of reviews changed");
+    Ok(done(Section::Automation.page(), Done::Saved))
 }
 
 async fn switch_automatic_proofs(
     State(admin): State<Admin>,
-    Form(AutomaticForm { automatic }): Form<AutomaticForm>,
+    Form(StartForm { mode }): Form<StartForm>,
 ) -> Result<Response, PageError> {
+    let is_on = mode == StartChoice::Automatic;
     admin
         .proofs
-        .change_settings(|settings| settings.automatic.switch(automatic))
+        .change_settings(|settings| settings.automatic.switch(is_on))
         .await?;
-    tracing::info!(automatic, "proofs that start by themselves switched");
-    Ok(done(Section::AgentSetup.page(), Done::Saved))
+    tracing::info!(?mode, "start of proofs changed");
+    Ok(done(Section::Automation.page(), Done::Saved))
 }
 
 /// Saves how many proofs start by themselves, and in which repositories.
@@ -393,7 +429,7 @@ async fn save_automatic_proofs(
     State(admin): State<Admin>,
     Form(fields): Form<Vec<(String, String)>>,
 ) -> Result<Response, PageError> {
-    let section = Section::AgentSetup;
+    let section = Section::Automation;
     let fields = Fields(fields);
     let a_day = fields.one("a_day").trim().parse::<u32>().ok();
     let Some(a_day) = a_day.filter(|a_day| (1..=AutomaticProofs::HIGHEST_A_DAY).contains(a_day))
@@ -469,9 +505,39 @@ pub(super) struct Extra {
 }
 
 impl Admin {
+    /// What every page says about starting a review or a proof. This runs for each of them, so it
+    /// only reads a few rows.
+    pub(super) async fn starts(&self, settings: &Settings) -> Result<Starts, PageError> {
+        let models = |group| steps::needed(group).map(|step| settings.models(step));
+        let choices = models(StepGroup::Reviews).chain(models(StepGroup::Proofs));
+        let on = self
+            .providers
+            .models_on(choices.flat_map(StepModels::choices))
+            .await?;
+        let proofs = self.proofs.settings().await?;
+        let can_run =
+            |group| models(group).all(|models| models.choices().any(|choice| on.contains(choice)));
+        Ok(Starts {
+            has_app: self.github.app().is_some(),
+            is_live: settings.mode == Mode::Live,
+            reviews_are_manual: settings.review_start.is_manual,
+            can_review: can_run(StepGroup::Reviews),
+            proofs: if proofs.automatic.is_on {
+                ProofStart::Automatic {
+                    repos: proofs.automatic.repos.ids().len(),
+                }
+            } else {
+                ProofStart::Manual
+            },
+            can_prove: can_run(StepGroup::Proofs),
+            proof_usd: proofs.limit_usd,
+        })
+    }
+
     pub(super) async fn settings_page(&self, extra: Extra) -> Result<Response, PageError> {
         let settings = self.settings.load().await?;
         let mode = settings.mode;
+        let starts = self.starts(&settings).await?;
         let providers = self.providers.list().await?;
         let alerts = if providers.is_empty() {
             // The part with the providers already says that one is needed.
@@ -487,6 +553,7 @@ impl Admin {
             Section::Reviews => SectionContent::Reviews(ReviewSettings {
                 mode,
                 asks_live: extra.asks_live,
+                is_manual: settings.review_start.is_manual,
                 answers: settings.answers,
                 asks_live_answers: extra.asks_live_answers,
                 misses_replies: settings.answers != AnswersMode::Off && self.misses_replies().await,
@@ -501,10 +568,14 @@ impl Admin {
                 has_opengrep: self.reviewer.scanners.programs().can_check_patterns(),
                 has_trivy: self.reviewer.scanners.programs().can_check_setup(),
             }),
-            Section::AgentSetup => SectionContent::AgentSetup(AgentSettings {
+            Section::Automation => SectionContent::Automation(AutomationSettings {
+                reviews_are_manual: settings.review_start.is_manual,
+                proofs: self.proofs.settings().await?.automatic,
+                known: self.knowledge.repos().await?,
+            }),
+            Section::ProofsAndRules => SectionContent::ProofsAndRules(ProofAndRuleSettings {
                 reading_usd: settings.reading_usd,
                 proofs: self.proofs.settings().await?,
-                known: self.knowledge.repos().await?,
                 can_be_public: self.github.look().origin().is_some(),
             }),
             Section::Spending => SectionContent::Spending(SpendingSettings {
@@ -531,6 +602,7 @@ impl Admin {
             nav: Nav::Settings,
             is_live: mode == Mode::Live,
             refresh_seconds: None,
+            starts,
             content: SettingsPage {
                 section: extra.section,
                 content,

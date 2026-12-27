@@ -291,10 +291,12 @@ async fn forms_of_other_sites_and_of_strangers_change_nothing(pool: PgPool) {
         ("/settings/mode", "mode=live_for_sure"),
         ("/settings/limits", "daily_usd=9&review_usd=9"),
         (
-            "/settings/agent-setup",
+            "/settings/proofs-and-rules",
             "proof_usd=9&proof_minutes=30&reading_usd=9&runner=github",
         ),
         ("/settings/previews", "previews=true"),
+        ("/settings/automatic-reviews", "mode=manual"),
+        ("/settings/automatic-proofs", "mode=automatic"),
         ("/settings/checks", "rules=false"),
         (
             "/agent-setup/prompts/steps/find",
@@ -379,15 +381,6 @@ async fn models_need_a_price_and_stay_on_while_a_step_uses_them(pool: PgPool) {
     let choice = |model| ModelChoice::new(GatewayKind::OpenRouter, model).unwrap();
     let expected = StepModels::try_from((choice("acme/coder"), Some(choice("acme/new"))));
     assert_eq!(finder, expected.unwrap());
-    let refused = panel.refused(switch, "off=acme%2Fcoder").await;
-    assert!(refused.contains("Used by Find. Pick another model first."));
-    let question = panel.page(&format!("{page}/remove")).await;
-    assert!(question.contains("Find still uses a model from OpenRouter."));
-    // A form from an older page does not remove it either.
-    let request = form(&format!("{page}/remove"), &panel.cookie, "same-origin", "");
-    let answer = panel.router.clone().oneshot(request).await.unwrap();
-    assert_eq!(answer.status(), StatusCode::OK);
-    assert!(text(answer).await.contains("Pick another model first."));
 
     for (models, reason) in [
         ("model=open_router&backup=none", "Choose a model."),
@@ -460,11 +453,6 @@ async fn a_saved_key_wins_over_the_environment_which_comes_back_when_it_is_remov
     assert!(panel.page(page).await.contains("abcd"));
     panel.send(&format!("{page}/switch"), "switch=off").await;
     assert!(panel.page(page).await.contains("Switch on"));
-    // MeshAPI is what every step uses.
-    let refused = panel
-        .refused("/settings/mesh_api/switch", "switch=off")
-        .await;
-    assert!(refused.contains("Used by Find, Verify and 17 more."));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -544,7 +532,7 @@ async fn going_live_is_asked_and_limits_must_fit_together(pool: PgPool) {
     panel.send("/settings/mode", "mode=silent").await;
     assert_eq!(panel.settings().load().await.unwrap().mode, Mode::Silent);
 
-    let agent_setup = "/settings/agent-setup";
+    let agent_setup = "/settings/proofs-and-rules";
     let low = "proof_usd=1&proof_minutes=30&reading_usd=0.5&runner=auto";
     panel.send(agent_setup, low).await;
     let before = panel.settings().load().await.unwrap();
@@ -605,7 +593,7 @@ async fn going_live_is_asked_and_limits_must_fit_together(pool: PgPool) {
     assert!(refused.contains("cannot have a higher limit than a day"));
     let low = "daily_usd=0.6&review_usd=0.5&answers_usd=0.5";
     let refused = panel.refused("/settings/limits", low).await;
-    assert!(refused.contains("Lower it under Agent Setup first."));
+    assert!(refused.contains("Lower it under Proofs and rules first."));
     let saved = panel.settings().load().await.unwrap();
     assert_eq!(saved.limits, Limits::new(25.0, 1.5).unwrap());
     for usd in [saved.reading_usd, saved.answers_usd] {

@@ -1,10 +1,12 @@
 //! The signed-in panel for choosing models and the review mode, and for reading reviews.
 
 mod agent_setup;
+mod connection;
 mod github;
 mod guard;
 mod home;
 mod knowledge;
+mod leaving;
 mod logs;
 mod notice;
 mod pages;
@@ -58,7 +60,8 @@ const MAX_LIST_BYTES: usize = 128 * 1024;
 /// The text of a prompt, of which every character can take up twelve bytes in a form.
 const MAX_PROMPT_BYTES: usize = 256 * 1024;
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'self'; script-src 'self'; \
-    connect-src 'self'; font-src 'self'; img-src 'self' data:; media-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+    connect-src 'self'; font-src 'self'; img-src 'self' data:; \
+    manifest-src 'self'; media-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 #[derive(Clone)]
 struct Admin {
@@ -155,6 +158,7 @@ pub(crate) fn router(
         .merge(setup)
         .route("/", get(home::show))
         .route("/settings/github/add", get(github::show_add))
+        .route("/settings/github/open", get(github::open))
         .route("/settings/github/allow", post(github::allow))
         .route("/settings/github/stop", post(github::stop_allowing))
         .route("/settings/add", get(providers::choose))
@@ -177,12 +181,18 @@ pub(crate) fn router(
         .route("/settings/{provider}/test", post(providers::test_key))
         .route("/settings/{provider}/refresh", post(providers::refresh))
         .route("/settings/{provider}/limits", post(providers::save_limits))
-        .route("/settings/{provider}/switch", post(providers::switch))
+        .route(
+            "/settings/{provider}/switch",
+            get(providers::ask_switch_off).post(providers::switch),
+        )
         .route(
             "/settings/{provider}/retention",
             post(providers::confirm_retention),
         )
-        .route("/settings/{provider}/model", post(providers::switch_model))
+        .route(
+            "/settings/{provider}/model",
+            get(providers::ask_model_off).post(providers::switch_model),
+        )
         .route("/settings/{provider}/price", post(providers::save_price))
         .route(
             "/settings/{provider}/remove",
@@ -195,12 +205,14 @@ pub(crate) fn router(
         .merge(knowledge::routes())
         .route("/reviews", get(reviews::show_list))
         .route("/reviews/open", get(reviews::open))
+        .route("/reviews/start", post(reviews::start))
         .route("/reviews/{id}", get(reviews::show_overview))
         .route("/reviews/{id}/findings", get(reviews::show_findings))
         .route("/reviews/{id}/files", get(reviews::show_files))
         .route("/reviews/{id}/log", get(reviews::show_log))
         .route("/reviews/{id}/marks", get(reviews::show_marks))
         .route("/reviews/{id}/again", post(reviews::again))
+        .route("/reviews/{id}/prove", post(reviews::prove))
         .route(
             "/reviews/{id}/findings/{index}/try",
             post(reviews::try_answer),
@@ -222,11 +234,11 @@ pub(crate) fn router(
     let own = [
         &pages::SCRIPT,
         &pages::columns::COLUMNS_CSS,
+        &pages::connection::HOME_CSS,
         &pages::list::RUNS_CSS,
         &pages::list::RUNS_JS,
         &pages::setup::SETUP_CSS,
         &pages::setup::SETUP_JS,
-        &pages::setup::APP_PICTURE,
     ];
     let assets = assets::ALL
         .into_iter()

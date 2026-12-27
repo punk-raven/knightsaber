@@ -85,10 +85,6 @@ impl<L: DataLoader> WebRenderSync<L> for LogsPage {
                     action: None,
                 }.render(cx)?;
             }}
-            <p class="pb-lead">
-                "A " <b>"rule reading"</b>
-                " is when Knightsaber reads files such as AGENTS.md and compares their rules with your code, or looks for rules that nobody wrote down."
-            </p>
         }
         .render(cx)
     }

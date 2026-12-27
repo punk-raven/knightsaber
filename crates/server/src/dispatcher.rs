@@ -325,6 +325,7 @@ impl Dispatcher {
                     github: &app.client,
                     waits_for_install: app.waits_for_install,
                     queue: &self.reviewer.queue,
+                    settings: &self.reviewer.settings,
                     missing: &missing,
                     accounts: &self.reviewer.accounts,
                     requests: &self.requests,

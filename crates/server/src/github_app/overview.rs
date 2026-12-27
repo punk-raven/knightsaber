@@ -1,9 +1,10 @@
 //! What GitHub says about the App: where it is installed, on which repositories, and who asked for it.
 
-use std::sync::{Arc, PoisonError};
+use std::collections::HashSet;
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use knightsaber_github::{GitHubApp, GitHubError, Installation};
+use knightsaber_github::{GitHubApp, GitHubError, InstalledRepo};
 use time::OffsetDateTime;
 
 use super::{ConnectedApp, GitHubLink, Identity};
@@ -36,78 +37,126 @@ pub(crate) struct Account {
     pub installed_at: OffsetDateTime,
     pub is_suspended: bool,
     /// Missing for an account that is not allowed, and when GitHub did not list them.
-    pub repos: Option<Vec<String>>,
+    pub repos: Option<Vec<InstalledRepo>>,
 }
 
-pub(super) struct Kept {
+/// Why there is no overview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Silence {
+    NoAnswer,
+    /// GitHub does not know the App, or its key.
+    UnknownApp,
+}
+
+#[derive(Clone)]
+struct Kept {
     client: Arc<GitHubApp>,
-    at: Instant,
-    /// Nothing when GitHub did not answer.
-    overview: Option<Arc<Overview>>,
+    asked_at: Instant,
+    answered_at: Instant,
+    answer: Result<Arc<Overview>, Silence>,
+}
+
+/// What GitHub said last.
+#[derive(Default)]
+pub(super) struct LastAnswer {
+    kept: Option<Kept>,
+    /// Whatever GitHub was asked before this time may have changed since.
+    outdated_at: Option<Instant>,
+}
+
+impl LastAnswer {
+    fn is_outdated(&self, kept: &Kept) -> bool {
+        self.outdated_at.is_some_and(|at| kept.asked_at <= at)
+    }
 }
 
 impl GitHubLink {
     /// Asks GitHub, unless it did so within `max_age`. Returns nothing without an App or an answer.
     pub async fn overview(&self, max_age: Duration) -> Option<Arc<Overview>> {
         let app = self.app()?;
-        let mut kept = self.0.overview.lock().await;
-        if let Some(kept) = &*kept
-            && Arc::ptr_eq(&kept.client, &app.client)
-        {
-            let max_age = match kept.overview {
-                Some(_) => max_age,
-                None => max_age.min(FAILURE_KEPT),
-            };
-            if kept.at.elapsed() < max_age {
-                return kept.overview.clone();
-            }
+        let _asking = self.0.asking.lock().await;
+        if let Some((kept, true)) = self.kept(&app, max_age) {
+            return kept.answer.ok();
         }
-        let overview = match tokio::time::timeout(LOOK_TIME, self.ask(&app)).await {
-            Ok(Ok(overview)) => Some(Arc::new(overview)),
+        let asked_at = Instant::now();
+        let answer = match tokio::time::timeout(LOOK_TIME, self.ask(&app)).await {
+            Ok(Ok(overview)) => Ok(Arc::new(overview)),
             Ok(Err(error)) => {
                 tracing::warn!(%error, "could not read where the GitHub App is installed");
-                None
+                Err(if error.is_unknown_app() {
+                    Silence::UnknownApp
+                } else {
+                    Silence::NoAnswer
+                })
             }
             Err(_) => {
                 tracing::warn!("GitHub took too long to say where the App is installed");
-                None
+                Err(Silence::NoAnswer)
             }
         };
-        *kept = Some(Kept {
+        self.last_answer().kept = Some(Kept {
             client: Arc::clone(&app.client),
-            at: Instant::now(),
-            overview: overview.clone(),
+            asked_at,
+            answered_at: Instant::now(),
+            answer: answer.clone(),
         });
-        overview
+        answer.ok()
     }
 
     /// Like [`Self::overview`], for pages that are about something else. Hands out the last answer
-    /// at once and asks again beside it, and without one it does not wait for long.
+    /// at once and asks again beside it. Without one, or when it is known to be outdated, it waits
+    /// a short time for a new one.
     pub async fn last_overview(&self, max_age: Duration) -> Option<Arc<Overview>> {
         let app = self.app()?;
-        let last = self.0.overview.try_lock().ok().and_then(|kept| {
-            let kept = kept.as_ref()?;
-            let is_current = Arc::ptr_eq(&kept.client, &app.client);
-            Some((kept.at, kept.overview.clone().filter(|_| is_current)?))
-        });
-        if let Some((at, overview)) = &last
-            && at.elapsed() < max_age
-        {
-            return Some(Arc::clone(overview));
+        let last = self.kept(&app, max_age);
+        if let Some((kept, true)) = last {
+            return kept.answer.ok();
         }
         let link = self.clone();
         let asking = tokio::spawn(async move { link.overview(max_age).await });
-        if let Some((_, overview)) = last {
-            return Some(overview);
+        let last = last.map(|(kept, _)| kept);
+        if let Some(kept) = &last
+            && !self.last_answer().is_outdated(kept)
+        {
+            return kept.answer.clone().ok();
         }
-        tokio::time::timeout(SHORT_LOOK_TIME, asking)
-            .await
-            .ok()?
-            .ok()?
+        match tokio::time::timeout(SHORT_LOOK_TIME, asking).await {
+            Ok(answer) => answer.ok()?,
+            Err(_) => last?.answer.ok(),
+        }
     }
 
-    pub async fn forget_overview(&self) {
-        *self.0.overview.lock().await = None;
+    /// The last answer about this App, and whether it is recent enough.
+    fn kept(&self, app: &ConnectedApp, max_age: Duration) -> Option<(Kept, bool)> {
+        let last = self.last_answer();
+        let kept = last.kept.as_ref()?;
+        if !Arc::ptr_eq(&kept.client, &app.client) {
+            return None;
+        }
+        let max_age = match kept.answer {
+            Ok(_) => max_age,
+            Err(_) => max_age.min(FAILURE_KEPT),
+        };
+        let is_recent = kept.answered_at.elapsed() < max_age && !last.is_outdated(kept);
+        Some((kept.clone(), is_recent))
+    }
+
+    fn last_answer(&self) -> MutexGuard<'_, LastAnswer> {
+        let last = self.0.last_answer.lock();
+        last.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether GitHub said last that it does not know the App, for example because it was deleted.
+    pub fn is_app_gone(&self) -> bool {
+        self.app().is_some_and(|app| {
+            let kept = self.kept(&app, Duration::MAX);
+            kept.is_some_and(|(kept, _)| matches!(kept.answer, Err(Silence::UnknownApp)))
+        })
+    }
+
+    /// Notes that something may have changed on GitHub, so that the next page asks again.
+    pub fn outdate_overview(&self) {
+        self.last_answer().outdated_at = Some(Instant::now());
     }
 
     async fn ask(&self, app: &ConnectedApp) -> Result<Overview, GitHubError> {
@@ -125,10 +174,8 @@ impl GitHubLink {
                 && !installation.is_suspended()
                 && self.accounts().is_allowed(installation.account());
             let repos = if is_listed {
-                self.announce(app, installation);
                 let repos = client.installed_repos(installation.id).await;
                 repos
-                    .map(|repos| repos.into_iter().map(|repo| repo.full_name).collect())
                     .inspect_err(|error| tracing::warn!(%error, "could not list the repositories"))
                     .ok()
             } else {
@@ -142,6 +189,7 @@ impl GitHubLink {
                 repos,
             });
         }
+        self.announce(&accounts);
         // Only shown, so it is no reason to show nothing.
         let requests = client.requesting_accounts().await.unwrap_or_default();
         Ok(Overview {
@@ -152,17 +200,19 @@ impl GitHubLink {
         })
     }
 
-    /// Lets the search for pull requests begin when someone sees an installation first.
-    fn announce(&self, app: &ConnectedApp, installation: &Installation) {
-        if !app.waits_for_install {
-            return;
-        }
+    /// Lets the search for pull requests begin when the panel sees a repository first. GitHub may
+    /// not reach this server, and the other pages only know what the search has found.
+    fn announce(&self, accounts: &[Account]) {
+        let repos = accounts.iter().filter_map(|account| account.repos.as_ref());
+        let now: HashSet<i64> = repos.flatten().map(|repo| repo.id).collect();
         let mut announced = self
             .0
             .announced
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if announced.insert(installation.id.0) {
+        let has_new = !now.is_subset(&announced);
+        *announced = now;
+        if has_new {
             self.look_for_changes();
         }
     }

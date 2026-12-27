@@ -9,13 +9,15 @@ use super::settings::{HIGHEST_PROOF_USD, LOWEST_PROOF_USD};
 use crate::draft::{Invalid, Refused, Thing};
 use crate::proofs::{AutomaticProofs, ProofSettings};
 use crate::scans::InvalidNames;
-use crate::settings::{InvalidStep, Limits, names};
+use crate::settings::{InvalidStep, Limits};
 
 /// Travels in an address, so it is one of a fixed list and never text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Done {
     Saved,
+    /// Something is off, and the prompts that used it have another model.
+    Replaced,
     Added,
     Removed,
     KeySaved,
@@ -57,7 +59,10 @@ pub(super) enum Refusal {
     DayBelowReading,
     Prices,
     NoPrice,
-    Used(Vec<String>),
+    /// The model that was chosen to take over cannot be used any more.
+    ReplacementGone,
+    /// Prompts or models are not as the dialog showed them.
+    UsersChanged,
     Models(InvalidStep),
     Invalid(Invalid),
     Refused(Thing, Refused),
@@ -70,6 +75,7 @@ impl fmt::Display for Done {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Saved => "Saved",
+            Self::Replaced => "Switched off. The prompts have their new models.",
             Self::Added => "Provider added",
             Self::Removed => "Provider removed",
             Self::KeySaved => "Key saved. Now switch on the models you want.",
@@ -129,17 +135,15 @@ impl fmt::Display for Refusal {
             Self::Limits => formatter
                 .write_str("One review or one reading cannot have a higher limit than a day."),
             Self::DayBelowReading => formatter.write_str(
-                "Reading the rules once has a higher limit than this day. Lower it under Agent Setup first.",
+                "Reading the rules once has a higher limit than this day. Lower it under Proofs and rules first.",
             ),
             Self::Prices => formatter.write_str("Enter both prices. Zero means free."),
             Self::NoPrice => formatter.write_str("Set a price first, so the spending limits work."),
-            Self::Used(steps) => {
-                write!(
-                    formatter,
-                    "Used by {}. Pick another model first.",
-                    names(steps)
-                )
+            Self::ReplacementGone => {
+                formatter.write_str("This model cannot be used any more. Choose another one.")
             }
+            Self::UsersChanged => formatter
+                .write_str("Someone changed the settings meanwhile. Look at this again."),
             Self::Models(reason) => write!(formatter, "{reason}"),
             Self::Invalid(reason) => write!(formatter, "{reason}"),
             Self::PrivatePackages(reason) => write!(formatter, "{reason}"),

@@ -8,11 +8,12 @@ use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
+use super::add_provider::Dialog;
 use super::provider_parts::{
     ConfirmData, DataPromise, KeepsDataTag, Meter, Note, PriceText, SaveWithoutScript, State,
     UsedBy, quiet_button, tile, tokens,
 };
-use super::settings::{Labeled, PageAlert, RefusedTag, RemoveOrSwitch};
+use super::settings::{Labeled, PageAlert, RefusedTag, SwitchAndRemove};
 use super::{age, amount, dollars};
 use crate::admin::notice::{Done, NO_SECRET, Refusal};
 use crate::admin::settings::Section;
@@ -62,18 +63,22 @@ pub(in crate::admin) struct ProviderPage {
     pub can_save_keys: bool,
     pub done: Option<Done>,
     pub refusal: Option<Refusal>,
+    /// Lies above the page.
+    pub dialog: Option<Dialog>,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+    fn render(mut self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let kind = self.provider.kind;
         let base = format!("/settings/{}", kind.id());
+        let dialog = self.dialog.take();
+        let is_covered = dialog.is_some();
         let note = Note {
             done: self.done,
             refusal: self.refusal.as_ref(),
         };
         html_sync! {
-            <div class="pb-stack">
+            <div class="pb-stack" inert={is_covered}>
                 <a class="pb-back" href={Section::Providers.page()}>"Back to providers"</a>
                 <h1 class="pb-title pb-provider-title">
                     {tile(kind, self.provider.tone())}
@@ -81,7 +86,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
                     {self.provider.state()}
                 </h1>
             </div>
-            <div class="pb-provider-page">
+            <div class="pb-provider-page" inert={is_covered}>
                 <div class="pb-section">
                     {KeyCard {
                         provider: &self.provider,
@@ -94,6 +99,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
                 </div>
                 {ModelsSection { page: &self, base: &base }}
             </div>
+            {dialog}
             {note}
         }
         .render(cx)
@@ -169,7 +175,7 @@ impl<L: DataLoader> WebRenderSync<L> for KeyCard<'_> {
                 }}
                 {KeyState { provider }}
                 {provider.kind.warning().map(|text| PageAlert { text, is_error: false })}
-                <div class="pb-remove">{RemoveOrSwitch { provider, back: None }}</div>
+                <div class="pb-remove">{SwitchAndRemove { provider, back: None }}</div>
             }),
             ..Card::default()
         }

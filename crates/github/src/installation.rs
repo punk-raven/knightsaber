@@ -60,6 +60,10 @@ pub struct OpenPullRequest {
     pub number: i64,
     #[serde(default)]
     pub draft: bool,
+    #[serde(default)]
+    pub title: String,
+    /// Missing when the account was deleted.
+    user: Option<Account>,
     head: Head,
     base: Base,
     #[serde(with = "rfc3339")]
@@ -118,6 +122,11 @@ impl OpenPullRequest {
     #[must_use]
     pub fn head_sha(&self) -> &str {
         &self.head.sha
+    }
+
+    #[must_use]
+    pub fn author(&self) -> Option<&str> {
+        self.user.as_ref().map(|user| user.login.as_str())
     }
 
     #[must_use]

@@ -74,6 +74,13 @@ pub struct Check {
     external_id: Value,
 }
 
+/// An account besides [`World::account`], with its own installation.
+pub struct OtherAccount {
+    pub installation: i64,
+    pub name: &'static str,
+    pub repos: Vec<(i64, &'static str)>,
+}
+
 #[derive(Default)]
 pub struct World {
     pub pulls: HashMap<i64, Pull>,
@@ -127,6 +134,10 @@ pub struct World {
     pub installed_at: Option<String>,
     /// The number of the installation, which is another one for every App.
     pub installation_id: i64,
+    /// Whether the account has suspended the App.
+    pub is_suspended: bool,
+    /// Other accounts that installed the App.
+    pub more_accounts: Vec<OtherAccount>,
     /// Accounts in which someone asked an owner for the App.
     pub app_requests: Vec<&'static str>,
     /// What GitHub tells about the App that calls.
@@ -169,6 +180,9 @@ pub struct World {
     pub is_flaky: bool,
     revoked: BTreeSet<String>,
     tokens: usize,
+    /// The installation of every token, as it stands in a header, and the token that asks now.
+    installations: HashMap<String, i64>,
+    caller: String,
     faults: Vec<Fault>,
 }
 
@@ -401,6 +415,9 @@ impl World {
         }
         if path.ends_with("/access_tokens") {
             self.tokens += 1;
+            let installation = path.split('/').nth(3).unwrap().parse().unwrap();
+            let caller = format!("Bearer t{}", self.tokens);
+            self.installations.insert(caller, installation);
             return axum::Json(json!({"token": format!("t{}", self.tokens)})).into_response();
         }
         if path == "/app/installations" {
@@ -410,10 +427,18 @@ impl World {
             let installed = installed.map(|time| {
                 json!({
                     "id": id, "account": account, "created_at": time,
+                    "suspended_at": self.is_suspended.then_some(time),
                     "html_url": format!("https://github.com/settings/installations/{id}"),
                 })
             });
-            return axum::Json(installed.collect::<Value>()).into_response();
+            let more = self.more_accounts.iter().map(|other| {
+                let id = other.installation;
+                json!({
+                    "id": id, "account": {"login": other.name}, "created_at": "2026-01-01T00:00:00Z",
+                    "html_url": format!("https://github.com/settings/installations/{id}"),
+                })
+            });
+            return axum::Json(installed.chain(more).collect::<Value>()).into_response();
         }
         if path == "/app/installation-requests" {
             let accounts = self.app_requests.iter();
@@ -435,7 +460,11 @@ impl World {
             };
         }
         if path == "/installation/repositories" {
-            let repos = self.repos.iter().map(|(id, name)| {
+            let installation = self.installations.get(&self.caller);
+            let mut more = self.more_accounts.iter();
+            let more = more.find(|other| Some(&other.installation) == installation);
+            let repos = more.map_or(&self.repos, |other| &other.repos);
+            let repos = repos.iter().map(|(id, name)| {
                 json!({"id": id, "full_name": name, "archived": self.archived.contains(id)})
             });
             let repos: Vec<Value> = repos.collect();
@@ -815,6 +844,7 @@ async fn handle(State(world): State<Arc<Mutex<World>>>, request: Request) -> Res
             return response;
         }
         let query = head.uri.query().unwrap_or_default();
+        world.caller = key.to_owned();
         let mut answer = world.answer(&head.method, path, query, &body);
         if let Some(left) = world.quota_left {
             let headers = answer.headers_mut();

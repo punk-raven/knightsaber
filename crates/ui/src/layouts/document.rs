@@ -1,7 +1,10 @@
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
-use crate::assets::{Asset, CHAKRA_PETCH, INTER, LOOK_CSS, PARTS_JS, PROA_CSS, PROA_JS, THEME_JS};
+use crate::assets::{
+    Asset, CHAKRA_PETCH, FAVICON, FAVICON_16, FAVICON_32, INTER, LOOK_CSS, PARTS_JS, PROA_CSS,
+    PROA_JS, THEME_JS, TOUCH_ICON, WEB_MANIFEST,
+};
 use crate::icons::LOGO;
 
 /// A whole HTML document.
@@ -34,7 +37,11 @@ impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for Document<C> {
                     <meta name="viewport" content="width=device-width, initial-scale=1" />
                     <meta name="color-scheme" content="light dark" />
                     <title>{self.title} " - Knightsaber"</title>
-                    <link rel="icon" href="data:," />
+                    <link rel="icon" href={FAVICON.url()} sizes="48x48" />
+                    <link rel="icon" href={FAVICON_32.url()} type="image/png" sizes="32x32" />
+                    <link rel="icon" href={FAVICON_16.url()} type="image/png" sizes="16x16" />
+                    <link rel="apple-touch-icon" href={TOUCH_ICON.url()} />
+                    <link rel="manifest" href={WEB_MANIFEST.url()} />
                     <link rel="preload" href={INTER.path()} as="font" type="font/woff2" crossorigin />
                     <link rel="preload" href={CHAKRA_PETCH.path()} as="font" type="font/woff2" crossorigin />
                     // Not deferred: a chosen look has to be known before anything is drawn.
@@ -64,7 +71,7 @@ pub struct Brand;
 impl<L: DataLoader> WebRenderSync<L> for Brand {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         html_sync! {
-            <span class="pb-brand">{StaticRaw(LOGO)} "Knightsaber"</span>
+            <span class="pb-brand">{StaticRaw(LOGO)} "knightsaber"</span>
         }
         .render(cx)
     }

@@ -414,7 +414,7 @@ async fn pages_name_files_that_exist(pool: PgPool) {
     let html = text(server.send(page_at("/sign-in", "")).await).await;
     let links = html.split("=\"/assets/").skip(1);
     let links: Vec<_> = links.map(|rest| rest.split('"').next().unwrap()).collect();
-    assert_eq!(links.len(), 8, "{html}");
+    assert_eq!(links.len(), 13, "{html}");
     for link in links {
         let answer = server.send(page_at(&format!("/assets/{link}"), "")).await;
         assert_eq!(answer.status(), StatusCode::OK, "{link}");

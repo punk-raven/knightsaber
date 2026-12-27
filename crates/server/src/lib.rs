@@ -27,6 +27,7 @@ mod providers;
 mod publish;
 mod queue;
 mod record;
+mod replace;
 mod repos;
 mod requests;
 mod reviewer;

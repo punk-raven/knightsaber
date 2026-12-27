@@ -27,8 +27,6 @@ pub(super) struct Columns<A, D> {
     /// The buttons next to the title.
     pub actions: A,
     pub alerts: Vec<String>,
-    /// Name, address, and whether it is the current one.
-    pub tabs: Vec<(&'static str, String, bool)>,
     pub select: Option<RepoSelect>,
     /// Names the list, so that the script knows it again on the next page.
     pub list_id: &'static str,
@@ -44,7 +42,6 @@ impl<L: DataLoader, A: WebRenderSync<L>, D: WebRenderSync<L>> WebRenderSync<L> f
             title,
             actions,
             alerts,
-            tabs,
             select,
             list_id,
             list,
@@ -57,22 +54,9 @@ impl<L: DataLoader, A: WebRenderSync<L>, D: WebRenderSync<L>> WebRenderSync<L> f
                 <header class="tc-head">
                     <div class="tc-title">
                         <h1 class="pb-title">{title}</h1>
+                        {select}
                         <div class="tc-actions">{actions}</div>
                     </div>
-                    {if !tabs.is_empty() {
-                        html_sync! {
-                            <div class="tc-bar">
-                                <nav class="tc-tabs" aria-label={title}>
-                                    {for (name, href, is_current) in tabs {
-                                        let current = is_current.then_some("page");
-                                        html_sync! { <a href={href} aria-current={current}>{name}</a> }
-                                            .render(cx)?;
-                                    }}
-                                </nav>
-                                {select}
-                            </div>
-                        }.render(cx)?;
-                    }}
                 </header>
                 {for text in &alerts { PageAlert { text, is_error: false }.render(cx)?; }}
                 <div class="tc-columns" data-slim={list.is_menu.then_some("true")}>
@@ -87,7 +71,7 @@ impl<L: DataLoader, A: WebRenderSync<L>, D: WebRenderSync<L>> WebRenderSync<L> f
     }
 }
 
-/// Chooses the repository that all tabs show.
+/// Chooses the repository that the page shows.
 pub(super) struct RepoSelect {
     /// Each with its number in the address, and an empty one for all of them.
     pub options: Vec<(String, String)>,
@@ -182,6 +166,8 @@ pub(in crate::admin) struct Bulk {
 pub(in crate::admin) struct Row {
     pub href: String,
     pub name: String,
+    /// What kind of entry it is, in small badges.
+    pub kinds: Vec<Kind>,
     /// For which repositories it is, in a word or two.
     pub mark: String,
     pub about: String,
@@ -190,6 +176,29 @@ pub(in crate::admin) struct Row {
     /// The name of a box to tick, where there are any.
     pub tick: Option<String>,
     pub is_current: bool,
+}
+
+/// A small badge that says what kind of entry something is.
+#[derive(Clone, Copy)]
+pub(in crate::admin) struct Kind {
+    pub text: &'static str,
+    /// Stands out from the usual ones.
+    pub is_special: bool,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for Kind {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let variant = if self.is_special {
+            BadgeVariant::Default
+        } else {
+            BadgeVariant::Secondary
+        };
+        Badge {
+            class: Some("tc-kind"),
+            ..tag_of(variant, self.text)
+        }
+        .render(cx)
+    }
 }
 
 pub(in crate::admin) struct RowSwitch {
@@ -302,6 +311,7 @@ impl<L: DataLoader> WebRenderSync<L> for ListRow<'_> {
         let Row {
             href,
             name,
+            kinds,
             mark,
             about,
             tag,
@@ -350,6 +360,7 @@ impl<L: DataLoader> WebRenderSync<L> for ListRow<'_> {
                 {tag.map(|(variant, text)| tag_of(variant, text))}
                 {(!about.is_empty()).then(|| html_sync! {
                     <small>
+                        {for kind in kinds { kind.render(cx)?; }}
                         {(!mark.is_empty()).then(|| html_sync! { <span class="tc-mark">{mark}</span> })}
                         {about}
                     </small>

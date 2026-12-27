@@ -1,9 +1,13 @@
 use knightsaber_ui::parts::{EmptyState, StatTile};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
+use super::columns::Told;
+use super::connection::{Connection, HOME_CSS, RepoChoice};
 use super::list::RunAssets;
 use super::reviews::ReviewTable;
+use super::settings::PageAlert;
 use super::{dollars, duration, link_button};
+use crate::admin::agent_setup::Place;
 use crate::runs::{Overview, Run};
 
 pub(in crate::admin) struct HomePage {
@@ -12,6 +16,12 @@ pub(in crate::admin) struct HomePage {
     pub daily_usd: f64,
     pub needs: Vec<Need>,
     pub reviews: Vec<Run>,
+    pub connection: Connection,
+    /// The repository that the page is about. Without one, it is about all.
+    pub repo: Option<RepoChoice>,
+    /// Whether the address names a repository that is not there.
+    pub has_unknown_repo: bool,
+    pub told: Told,
 }
 
 /// Something that only a person can do.
@@ -37,7 +47,18 @@ impl<L: DataLoader> WebRenderSync<L> for HomePage {
             .map_or("-".to_owned(), |percent| format!("{percent}%"));
         #[expect(clippy::cast_possible_truncation, reason = "no review takes that long")]
         let worked = worked_ms.map_or("-".to_owned(), |ms| duration(ms as i64));
+        let repo = self.repo.as_ref();
+        let place = Place {
+            repo: repo.map(|repo| repo.id),
+        };
         let limit = format!("of {}", dollars(self.daily_usd));
+        // Only the sum of all is kept, and the limit is for all too.
+        let spent_label = if repo.is_some() {
+            "Spent today, all repos"
+        } else {
+            "Spent today"
+        };
+        let alert = self.connection.alert();
         let reviews = reviews.to_string();
         let spent = dollars(self.spent_usd);
         let tile = |label, value| StatTile {
@@ -47,11 +68,35 @@ impl<L: DataLoader> WebRenderSync<L> for HomePage {
         };
         html_sync! {
             {RunAssets}
-            <h1 class="pb-title">"Home"</h1>
+            <link rel="stylesheet" href={HOME_CSS.url()} />
+            <div class="hm-head">
+                <div class="pb-stack">
+                    <h1 class="pb-title">"Home"</h1>
+                    {if let Some(repo) = repo {
+                        html_sync! {
+                            <p class="pb-lead">
+                                <span class="pb-mono">{repo.name.as_str()}</span>
+                                " "
+                                <a class="pb-more" href="/">"Show all"<span class="pb-sr">" repositories"</span></a>
+                            </p>
+                        }.render(cx)?;
+                    }}
+                </div>
+                {self.connection.button(place)}
+            </div>
+            {if let Some(alert) = &alert {
+                PageAlert { text: alert, is_error: true }.render(cx)?;
+            }}
+            {if self.has_unknown_repo {
+                PageAlert {
+                    text: "This repository is not connected. You see all repositories.",
+                    is_error: false,
+                }.render(cx)?;
+            }}
             <dl class="pb-stats">
                 {tile("Reviews this week", &reviews)}
                 {tile("Marked useful", &useful)}
-                {StatTile { note: Some(&limit), ..tile("Spent today", &spent) }}
+                {StatTile { note: Some(&limit), ..tile(spent_label, &spent) }}
                 {tile("Time per review", &worked)}
             </dl>
             {if !self.needs.is_empty() {
@@ -67,7 +112,7 @@ impl<L: DataLoader> WebRenderSync<L> for HomePage {
             <section class="pb-section" aria-labelledby="recent-heading">
                 <div class="pb-head">
                     <h2 class="pb-heading" id="recent-heading">"Recent reviews"</h2>
-                    <a class="pb-more" href="/reviews">"All reviews"</a>
+                    <a class="pb-more" href={place.at("/reviews")}>"All reviews"</a>
                 </div>
                 {if self.reviews.is_empty() {
                     EmptyState::<()> {
@@ -79,6 +124,7 @@ impl<L: DataLoader> WebRenderSync<L> for HomePage {
                     ReviewTable { reviews: &self.reviews }.render(cx)?;
                 }}
             </section>
+            {self.told}
         }
         .render(cx)
     }

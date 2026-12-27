@@ -108,6 +108,27 @@
   font-style: normal;
   color: var(--ink-2);
 }
+.rv-start {
+  --cut: 7px;
+  --face: var(--surface);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+.rv-start b {
+  font-weight: 600;
+}
+.rv-start [data-select] {
+  width: auto;
+  min-width: 200px;
+  max-width: 320px;
+}
+.rv-start [data-input] {
+  width: 110px;
+}
 .rv-filters {
   display: flex;
   flex-wrap: wrap;
@@ -1618,6 +1639,13 @@ div.rv-step b {
   }
   .rv-filters [data-input] {
     flex-basis: 100%;
+  }
+  .rv-start [data-select] {
+    flex: 1;
+    max-width: none;
+  }
+  .rv-start [data-button] {
+    width: 100%;
   }
   .rv-head .pb-head,
   .rv-acts {

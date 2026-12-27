@@ -7,13 +7,13 @@ use knightsaber_llm::{
 };
 use secrecy::SecretString;
 use serde_json::json;
-use sqlx::PgPool;
 use sqlx::types::Json;
+use sqlx::{PgExecutor, PgPool};
 
 use super::env::{EnvKeys, key_end};
 use super::retention::{Promise, Promises};
 use super::{KeySource, Model, Provider, ProviderLimits, ProviderRow};
-use crate::settings::Settings;
+use crate::settings::{ModelChoice, Settings};
 use crate::vault::Vault;
 
 const MODEL_COLUMNS: &str = "id, name, context, max_output, can_think, listed_price, own_price,
@@ -135,6 +135,34 @@ impl Providers {
         Ok(found)
     }
 
+    /// Tells which of these models are on, for every page. It does not ask what a provider promises,
+    /// and does not open its key.
+    pub async fn models_on(
+        &self,
+        choices: impl IntoIterator<Item = &ModelChoice>,
+    ) -> Result<Vec<ModelChoice>> {
+        let (providers, models): (Vec<&str>, Vec<&str>) = choices
+            .into_iter()
+            .map(|choice| (choice.provider().id(), choice.model()))
+            .unzip();
+        let on: Vec<(String, String, bool)> = sqlx::query_as(
+            "SELECT p.id, m.id, p.is_saved
+             FROM providers AS p JOIN provider_models AS m ON m.provider = p.id
+             WHERE p.is_on AND m.is_on
+               AND (p.id, m.id) IN (SELECT * FROM unnest($1::text[], $2::text[]))",
+        )
+        .bind(providers)
+        .bind(models)
+        .fetch_all(&self.pool)
+        .await?;
+        let on = on.into_iter().filter_map(|(provider, model, is_saved)| {
+            let kind = GatewayKind::from_id(&provider)?;
+            let has_key = is_saved || self.env.connection(kind).is_some();
+            ModelChoice::new(kind, &model).ok().filter(|_| has_key)
+        });
+        Ok(on.collect())
+    }
+
     pub async fn find(&self, kind: GatewayKind) -> Result<Option<Provider>> {
         let mut all = self.list().await?.into_iter();
         Ok(all.find(|provider| provider.kind == kind))
@@ -244,7 +272,11 @@ impl Providers {
 
     /// Deletes a saved key. A provider that is also in the environment goes on with that key, and any
     /// other is gone with its models and limits.
-    pub async fn remove(&self, kind: GatewayKind) -> sqlx::Result<()> {
+    pub async fn remove(
+        &self,
+        database: impl PgExecutor<'_>,
+        kind: GatewayKind,
+    ) -> sqlx::Result<()> {
         let query = if self.is_in_env(kind) {
             "UPDATE providers
              SET address = NULL, api_key = NULL, key_end = NULL, is_saved = false, problem = NULL,
@@ -253,18 +285,24 @@ impl Providers {
         } else {
             "DELETE FROM providers WHERE id = $1"
         };
-        sqlx::query(query)
-            .bind(kind.id())
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(query).bind(kind.id()).execute(database).await?;
         Ok(())
     }
 
-    pub async fn switch(&self, kind: GatewayKind, is_on: bool) -> sqlx::Result<()> {
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    pub async fn switch(
+        &self,
+        database: impl PgExecutor<'_>,
+        kind: GatewayKind,
+        is_on: bool,
+    ) -> sqlx::Result<()> {
         sqlx::query("UPDATE providers SET is_on = $2 WHERE id = $1")
             .bind(kind.id())
             .bind(is_on)
-            .execute(&self.pool)
+            .execute(database)
             .await?;
         Ok(())
     }
@@ -372,6 +410,7 @@ impl Providers {
     /// A model without a price cannot be switched on, because no limit would hold it.
     pub async fn switch_model(
         &self,
+        database: impl PgExecutor<'_>,
         kind: GatewayKind,
         model: &str,
         is_on: bool,
@@ -385,7 +424,7 @@ impl Providers {
         .bind(kind.id())
         .bind(model)
         .bind(is_on)
-        .fetch_optional(&self.pool)
+        .fetch_optional(database)
         .await?;
         Ok(match has_price {
             None => Switched::Unknown,

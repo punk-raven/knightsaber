@@ -10,7 +10,7 @@ const FINDERS: [&str; 2] = ["gpt-6.2-sol", "claude-sonnet-5-6"];
 const HELPERS: [&str; 2] = ["gpt-6-luna", "claude-haiku-5-5"];
 /// For an unknown model, the price of a million output tokens says best how strong it is. Beyond
 /// this one, a review costs more than most people expect.
-const MOST_USD: f64 = 20.0;
+pub(crate) const MOST_USD: f64 = 20.0;
 /// A helper that costs less than this part of the finder is usually too weak to judge it.
 const HELPER_SHARE: f64 = 0.1;
 

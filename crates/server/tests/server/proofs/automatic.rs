@@ -275,7 +275,7 @@ async fn the_choice_is_kept_and_starts_nothing_old(pool: PgPool) {
     }
     let saved = post(scope, "a_day=5&repos=acme%2Fweb").await;
     assert_eq!(saved, StatusCode::SEE_OTHER);
-    let saved = post("/settings/automatic-proofs", "automatic=true").await;
+    let saved = post("/settings/automatic-proofs", "mode=automatic").await;
     assert_eq!(saved, StatusCode::SEE_OTHER);
     let stored: Value = sqlx::query_scalar("SELECT data -> 'automatic' FROM proof_settings")
         .fetch_one(&pool)
@@ -288,4 +288,82 @@ async fn the_choice_is_kept_and_starts_nothing_old(pool: PgPool) {
     );
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     assert!(now - stored["since"].as_i64().unwrap() < 60, "{stored}");
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn with_manual_reviews_a_proof_follows_the_one_that_someone_starts(pool: PgPool) {
+    switch_on(&pool).await;
+    let mut hub = Hub::new(runner(good));
+    hub.reviews = true;
+    let site = Site::start(pool.clone(), Mode::Live, hub).await;
+    let cookie = sign_in(&site.router).await;
+    let send = async |page: &str, body: &str| {
+        let sent = site.send(form(page, &cookie, "same-origin", body)).await;
+        assert_eq!(sent.status(), StatusCode::SEE_OTHER, "{page}");
+    };
+    send("/settings/automatic-reviews", "mode=manual").await;
+    let mut event = opened(HEAD);
+    event["repository"]["id"] = json!(9);
+    let answer = site.send(webhook(&event, WEBHOOK_SECRET)).await;
+    assert_eq!(answer.status(), StatusCode::ACCEPTED);
+    let quiet = "UPDATE reviews SET created_at = created_at - interval '6 minutes',
+                                    available_at = available_at - interval '6 minutes'";
+    sqlx::query(quiet).execute(&pool).await.unwrap();
+    a_while().await;
+    assert_eq!(number(&pool, "SELECT count(*) FROM proofs").await, 0);
+
+    let id = number(&pool, "SELECT id FROM reviews").await;
+    send(&format!("/reviews/{id}/again"), "").await;
+    site.until("the review is posted", async || {
+        number(
+            &pool,
+            "SELECT count(*) FROM reviews WHERE status = 'posted'",
+        )
+        .await
+            == 1
+    })
+    .await;
+    sqlx::query(quiet).execute(&pool).await.unwrap();
+    let result = site.result().await;
+    assert_eq!(result["items"][0]["verdict"], "proven", "{result}");
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_panel_starts_a_proof_like_a_comment(pool: PgPool) {
+    let mut hub = Hub::new(runner(good));
+    hub.new_run = ("in_progress", DEFAULT);
+    // Nobody commented, so the access of nobody is looked up.
+    hub.permission = "read";
+    let site = Site::start(pool.clone(), Mode::Live, hub).await;
+    reviewed(&pool, HEAD, 10).await;
+    let cookie = sign_in(&site.router).await;
+    let id = number(&pool, "SELECT id FROM reviews").await;
+    let page = format!("/reviews/{id}/prove");
+    for _ in 0..2 {
+        let sent = site.send(form(&page, &cookie, "same-origin", "")).await;
+        let next = format!("/reviews/{id}?asked=proof_queued");
+        assert_eq!(sent.headers()[LOCATION], *next);
+        let told = text(site.send(get(&next, &cookie)).await).await;
+        assert!(told.contains("The proof is on its way"), "{told}");
+    }
+    assert_eq!(number(&pool, "SELECT count(*) FROM proofs").await, 1);
+    site.until("it runs", async || site.count("running").await == 1)
+        .await;
+
+    // A push starts it over, still without asking who commented.
+    {
+        let mut hub = site.hub();
+        hub.head = OTHER.into();
+        hub.new_run = Hub::new(runner(good)).new_run;
+    }
+    let mut event = opened(OTHER);
+    event["action"] = json!("synchronize");
+    event["repository"]["id"] = json!(9);
+    let answer = site.send(webhook(&event, WEBHOOK_SECRET)).await;
+    assert!(answer.status().is_success());
+    site.result().await;
+    let done = "SELECT count(*) FROM proofs WHERE from_panel AND NOT is_automatic
+                AND (status = 'replaced' OR head_sha = 'cccccccccccccccccccccccccccccccccccccccc')";
+    assert_eq!(number(&pool, done).await, 2);
+    assert!(!site.last_comment().contains("by itself"));
 }

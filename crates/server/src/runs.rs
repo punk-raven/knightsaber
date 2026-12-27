@@ -494,12 +494,14 @@ impl Runs {
         query.build_query_as().fetch_one(&self.pool).await
     }
 
-    pub async fn overview(&self) -> sqlx::Result<Overview> {
+    /// Adds up the reviews of one repository, or of all.
+    pub async fn overview(&self, repo_id: Option<i64>) -> sqlx::Result<Overview> {
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "WITH recent AS (
                  SELECT id, status FROM reviews
                  WHERE created_at >= now() - interval '7 days'
                    AND status IN ('posted', 'saved', 'failed')
+                   AND ($1::bigint IS NULL OR repo_id = $1)
              ), worked AS (
                  SELECT sum(ended_ms) AS ms
                  FROM (SELECT review_id, max(offset_ms + duration_ms) AS ended_ms
@@ -510,6 +512,7 @@ impl Runs {
                  SELECT item ->> 'mark' AS mark
                  FROM reviews, jsonb_array_elements(findings) AS item
                  WHERE status IN ('posted', 'saved') AND ({WEIGHT}) IS NOT NULL
+                   AND ($1::bigint IS NULL OR repo_id = $1)
              )
              SELECT (SELECT count(*) FROM recent) AS reviews,
                     (SELECT avg(ms)::float8 FROM worked) AS worked_ms,
@@ -517,6 +520,7 @@ impl Runs {
                     (SELECT count(*) FROM found WHERE mark IS NOT NULL) AS marked,
                     (SELECT count(*) FROM found WHERE mark IS NULL) AS unmarked"
         )))
+        .bind(repo_id)
         .fetch_one(&self.pool)
         .await
     }

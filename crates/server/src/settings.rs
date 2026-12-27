@@ -9,6 +9,7 @@ use serde_json::Value;
 use sqlx::postgres::PgTransaction;
 use sqlx::types::Json;
 use sqlx::{PgExecutor, PgPool};
+use time::OffsetDateTime;
 
 use crate::prompts::OwnPrompts;
 use crate::providers::{NoPromise, Provider, ZeroRetentionSettings};
@@ -32,6 +33,31 @@ pub enum AnswersMode {
     #[default]
     Silent,
     Live,
+}
+
+/// Whether reviews start by themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReviewStart {
+    /// Only `/review` or the panel starts one.
+    pub is_manual: bool,
+    /// When it last went back to automatic, as a Unix time. What the search finds from before that
+    /// goes on waiting, so that it is not all reviewed at once.
+    pub since: i64,
+}
+
+impl ReviewStart {
+    pub(crate) fn switch(&mut self, is_manual: bool) {
+        if self.is_manual && !is_manual {
+            self.since = OffsetDateTime::now_utc().unix_timestamp();
+        }
+        self.is_manual = is_manual;
+    }
+
+    /// Whether a pull request that the search found has to wait until someone starts its review.
+    pub(crate) fn holds(self, updated_at: OffsetDateTime) -> bool {
+        self.is_manual || updated_at.unix_timestamp() <= self.since
+    }
 }
 
 /// Why a choice of models cannot be used.
@@ -135,6 +161,30 @@ impl StepModels {
     /// Both in the order they should be tried.
     pub(crate) fn choices(&self) -> impl Iterator<Item = &ModelChoice> {
         std::iter::once(&self.first).chain(&self.backup)
+    }
+
+    /// The same after `is_leaving` models were replaced, or dropped without a `successor`. Nothing is
+    /// left when both would go.
+    pub(crate) fn replaced(
+        &self,
+        is_leaving: impl Fn(&ModelChoice) -> bool,
+        successor: Option<&ModelChoice>,
+    ) -> Option<Self> {
+        let mut rest = self.choices().filter_map(|choice| {
+            if is_leaving(choice) {
+                successor.cloned()
+            } else {
+                Some(choice.clone())
+            }
+        });
+        let first = rest.next()?;
+        let backup = rest.next().filter(|backup| *backup != first);
+        Some(Self { first, backup })
+    }
+
+    /// Whether one of them can be used.
+    pub(crate) fn can_run(&self, providers: &[Provider]) -> bool {
+        self.gateways(providers).is_ok()
     }
 
     /// Lists those that can be used, or says why the first choice cannot.
@@ -335,6 +385,8 @@ impl Default for Limits {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub mode: Mode,
+    #[serde(default)]
+    pub review_start: ReviewStart,
     /// Settings from before there were limits have none.
     #[serde(default)]
     pub limits: Limits,
@@ -413,6 +465,7 @@ impl Default for Settings {
         };
         Self {
             mode: Mode::Silent,
+            review_start: ReviewStart::default(),
             limits: Limits::default(),
             reading_usd: default_reading_usd(),
             answers: AnswersMode::default(),
@@ -487,19 +540,35 @@ impl Settings {
         }
     }
 
-    /// Everything that is on and needs a model, under its name for people.
-    fn users(&self) -> impl Iterator<Item = (Cow<'_, str>, &StepModels)> {
-        let steps = steps::all().filter(|step| self.is_on(*step));
-        let steps = steps.map(|step| (steps::name(step).into(), self.models(step)));
-        let custom = self.prompts.active();
-        let custom = custom.map(|prompt| (prompt.name.as_str().into(), &prompt.models));
-        let versions = self.prompts.versions.iter().filter(|version| version.is_on);
-        let versions = versions.map(|version| {
+    /// Every prompt with its models, also those that are off.
+    pub(crate) fn model_users(&self) -> impl Iterator<Item = ModelUser<'_>> {
+        let steps = steps::all().map(|step| ModelUser {
+            prompt: PromptKey::Step(step),
+            name: steps::name(step).into(),
+            models: self.models(step),
+            is_on: self.is_on(step),
+        });
+        let custom = self.prompts.custom.iter().map(|prompt| ModelUser {
+            prompt: PromptKey::Custom(prompt.id),
+            name: prompt.name.as_str().into(),
+            models: &prompt.models,
+            is_on: prompt.is_on,
+        });
+        let versions = self.prompts.versions.iter().map(|version| {
             let repo = version.repo.as_deref().unwrap_or("a repository");
-            let name = format!("{} for {repo}", steps::name(version.step));
-            (name.into(), &version.models)
+            ModelUser {
+                prompt: PromptKey::Version(version.repo_id, version.step),
+                name: format!("{} for {repo}", steps::name(version.step)).into(),
+                models: &version.models,
+                is_on: version.is_on,
+            }
         });
         steps.chain(custom).chain(versions)
+    }
+
+    /// Everything that is on and needs a model.
+    fn users(&self) -> impl Iterator<Item = ModelUser<'_>> {
+        self.model_users().filter(|user| user.is_on)
     }
 
     /// Names what uses a model of this provider, or this one of its models.
@@ -507,15 +576,33 @@ impl Settings {
         let uses = |choice: &ModelChoice| {
             choice.provider == provider && model.is_none_or(|model| choice.model == model)
         };
-        let users = self.users().filter(|(_, own)| own.choices().any(uses));
-        users.map(|(name, _)| name.into_owned()).collect()
+        let users = self.users().filter(|user| user.models.choices().any(uses));
+        users.map(|user| user.name.into_owned()).collect()
     }
 
     pub(crate) fn used_models(&self, provider: GatewayKind) -> impl Iterator<Item = &str> {
-        let choices = self.users().flat_map(|(_, models)| models.choices());
+        let choices = self.users().flat_map(|user| user.models.choices());
         choices
             .filter(move |choice| choice.provider == provider)
             .map(ModelChoice::model)
+    }
+
+    /// Takes over the models that `other` settings have, and nothing else.
+    pub(crate) fn with_models_of(&self, other: Self) -> Self {
+        let mut settings = Self {
+            finder: other.finder,
+            verifier: other.verifier,
+            summarizer: other.summarizer,
+            models: other.models,
+            ..self.clone()
+        };
+        for prompt in &mut settings.prompts.custom {
+            let current = other.prompts.custom.iter();
+            if let Some(current) = current.into_iter().find(|current| current.id == prompt.id) {
+                prompt.models.clone_from(&current.models);
+            }
+        }
+        settings
     }
 
     /// Lists the usable models of a step in the order they should be tried.
@@ -533,7 +620,7 @@ impl Settings {
     /// Lists what cannot run, with one entry for everything that has the same cause.
     pub(crate) fn missing(&self, providers: &[Provider]) -> Vec<MissingModel> {
         let mut missing: Vec<MissingModel> = Vec::new();
-        for (name, models) in self.users() {
+        for ModelUser { name, models, .. } in self.users() {
             let Err(reason) = models.gateways(providers) else {
                 continue;
             };
@@ -545,6 +632,25 @@ impl Settings {
         }
         missing
     }
+}
+
+/// Names a prompt. Two never share a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub(crate) enum PromptKey {
+    Step(CallStep),
+    Custom(i64),
+    /// What a repository has instead of the common one for a step.
+    Version(i64, CallStep),
+}
+
+/// A prompt and the models that it asks.
+#[derive(Debug)]
+pub(crate) struct ModelUser<'a> {
+    pub prompt: PromptKey,
+    /// Its name for people.
+    pub name: Cow<'a, str>,
+    pub models: &'a StepModels,
+    pub is_on: bool,
 }
 
 impl MissingModel {
@@ -879,6 +985,23 @@ mod tests {
         assert_eq!(used(CallStep::PlanProof), "shared");
         assert_eq!(used(CallStep::JudgeRules), "judge");
         assert_eq!(used(CallStep::Verify), "openai/gpt-6-luna");
+    }
+
+    #[test]
+    fn work_that_has_begun_takes_over_new_models_and_nothing_else() {
+        let models =
+            |name| StepModels::try_from((choice(GatewayKind::Mistral, name), None)).unwrap();
+        let begun = Settings::default();
+        let mut current = begun.clone();
+        current.mode = Mode::Live;
+        current.switch(CallStep::Summarize, false);
+        current.finder = models("shared");
+        current.models.insert(CallStep::Sort, models("sorter"));
+        let taken = begun.with_models_of(current.clone());
+        assert_eq!(taken.models(CallStep::Find), &current.finder);
+        assert_eq!(taken.models(CallStep::Sort), &models("sorter"));
+        assert_eq!(taken.mode, Mode::Silent);
+        assert!(taken.is_on(CallStep::Summarize));
     }
 
     #[test]

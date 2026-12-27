@@ -1,21 +1,25 @@
 //! The list of reviews.
 
-use knightsaber_ui::components::{ButtonColor, ButtonSize, ButtonVariant, TableCell, TableRow};
+use knightsaber_ui::components::{
+    Button, ButtonColor, ButtonSize, ButtonType, ButtonVariant, TableCell, TableRow,
+};
 use knightsaber_ui::parts::{
     ButtonLink, CodeText, Column, EmptyState, Fold, FoldLook, FramedTable, FullRow, PhoneLabel,
-    TextField,
+    TextField, ValueGroup, ValueOption, ValueSelect,
 };
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use time::OffsetDateTime;
 
 use super::list::{
-    DAYS, FilterSelect, ListQuery, Pager, RESULTS, ResultBadge, RunAssets, WEIGHTS, WeightTag,
+    DAYS, FilterSelect, ListQuery, Notice, Pager, RESULTS, ResultBadge, RunAssets, WEIGHTS,
+    WeightTag,
 };
-use super::review::{ApplyButton, Tab, weights};
+use super::review::{ApplyButton, Asked, Tab, weights};
 use super::words::{self, Record, name};
 use super::{age, dollars};
 use crate::calls::Work;
 use crate::queue::MarkTotal;
+use crate::repos::KnownRepo;
 use crate::runs::{RepoRuns, Run, RunResult};
 
 const PATH: &str = "/reviews";
@@ -31,6 +35,10 @@ pub(in crate::admin) struct ReviewsPage {
     /// False on a server that has not reviewed anything yet.
     pub has_any: bool,
     pub totals: Vec<MarkTotal>,
+    /// Where a review can be started.
+    pub known: Vec<KnownRepo>,
+    /// Why none was started.
+    pub asked: Option<Asked>,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for ReviewsPage {
@@ -43,6 +51,8 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewsPage {
             authors,
             has_any,
             totals,
+            known,
+            asked,
         } = self;
         let older = reviews.last().filter(|_| has_older);
         let older = older.map(|last| query.link(PATH, Some(last.position())));
@@ -52,6 +62,8 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewsPage {
                 <h1 class="pb-title">"Reviews"</h1>
                 <p class="pb-lead">"Every pull request Knightsaber has looked at."</p>
             </div>
+            {asked.map(|asked| Notice { text: asked.text(), is_error: asked.is_error() })}
+            {(!known.is_empty()).then(|| StartReview { known: &known })}
             {if has_any {
                 html_sync! {
                     {RepoSwitch { query: &query, repos: &repos }}
@@ -78,6 +90,55 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewsPage {
                     action: None,
                 }.render(cx)?;
             }}
+        }
+        .render(cx)
+    }
+}
+
+/// Asks for a review of a pull request that may not be in the list yet.
+struct StartReview<'a> {
+    known: &'a [KnownRepo],
+}
+
+impl<L: DataLoader> WebRenderSync<L> for StartReview<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let repos: Vec<_> = self
+            .known
+            .iter()
+            .map(|repo| (repo.repo_id.to_string(), name(&repo.repo)))
+            .collect();
+        let options: Vec<_> = repos
+            .iter()
+            .map(|(value, label)| ValueOption {
+                value,
+                label,
+                disabled: false,
+            })
+            .collect();
+        html_sync! {
+            <form class="rv-start pb-cut" method="post" action="/reviews/start" aria-label="Start a review">
+                <b>"Review a pull request"</b>
+                {ValueSelect {
+                    name: Some("repo"),
+                    value: options.first().map(|option| option.value),
+                    aria_label: Some("Repository"),
+                    groups: &[ValueGroup { label: None, options: &options }],
+                    ..ValueSelect::default()
+                }}
+                {TextField {
+                    name: Some("number"),
+                    placeholder: Some("#number"),
+                    aria_label: Some("Number of the pull request"),
+                    max_length: Some(12),
+                    required: true,
+                    ..TextField::default()
+                }}
+                {Button {
+                    button_type: ButtonType::Submit,
+                    children: Some("Start review"),
+                    ..Button::default()
+                }}
+            </form>
         }
         .render(cx)
     }

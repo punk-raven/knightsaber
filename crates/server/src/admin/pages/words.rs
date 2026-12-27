@@ -144,7 +144,7 @@ pub(super) fn pause(pause: Pause) -> &'static str {
         Pause::Skipped => "Nothing new to review",
         Pause::Closed => "The pull request is closed or a draft",
         Pause::Superseded => "A newer commit replaced it",
-        Pause::Waiting => "Waits for a /review comment",
+        Pause::Waiting => "Waits until someone starts it",
         Pause::Cancelled => "Cancelled",
     }
 }

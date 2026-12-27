@@ -47,7 +47,8 @@ pub(in crate::admin) struct SettingsPage<D = ()> {
 /// The part of the settings that is shown.
 pub(in crate::admin) enum SectionContent {
     Reviews(ReviewSettings),
-    AgentSetup(AgentSettings),
+    Automation(AutomationSettings),
+    ProofsAndRules(ProofAndRuleSettings),
     Spending(SpendingSettings),
     Providers(Box<ProviderList>),
     GitHub(GitHubSection),
@@ -57,7 +58,8 @@ impl<L: DataLoader> WebRenderSync<L> for SectionContent {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         match self {
             Self::Reviews(content) => content.render(cx),
-            Self::AgentSetup(content) => content.render(cx),
+            Self::Automation(content) => content.render(cx),
+            Self::ProofsAndRules(content) => content.render(cx),
             Self::Spending(content) => content.render(cx),
             Self::Providers(content) => content.render(cx),
             Self::GitHub(content) => content.render(cx),
@@ -78,7 +80,6 @@ impl<L: DataLoader, D: WebRenderSync<L>> WebRenderSync<L> for SettingsPage<D> {
                 title: "Settings",
                 actions: (),
                 alerts: self.alerts,
-                tabs: Vec::new(),
                 select: None,
                 list_id: "settings",
                 list: List {
@@ -152,6 +153,8 @@ pub(in crate::admin) struct ReviewSettings {
     pub mode: Mode,
     /// Whether to ask before reviews are posted from now on.
     pub asks_live: bool,
+    /// Whether reviews only start when someone asks.
+    pub is_manual: bool,
     pub answers: AnswersMode,
     /// Whether to ask before replies are answered on GitHub from now on.
     pub asks_live_answers: bool,
@@ -192,7 +195,13 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewSettings {
             </form>
             {(self.asks_live && !is_live).then(|| html_sync! {
                 <form class="pb-ask" method="post" action="/settings/mode" role="alert" data-inplace>
-                    <span>"Knightsaber will post on every new pull request from now on."</span>
+                    <span>
+                        {if self.is_manual {
+                            "Knightsaber will post every review that someone starts from now on."
+                        } else {
+                            "Knightsaber will post on every new pull request from now on."
+                        }}
+                    </span>
                     {ActionButton {
                         color: Some(ButtonColor::Primary),
                         variant: Some(ButtonVariant::Solid),
@@ -487,12 +496,115 @@ fn stepper<'a>(id: &'static str, label: &'static str, value: &'a str) -> AmountS
     }
 }
 
-/// The limits and the runner of what Agent Setup is about.
-pub(in crate::admin) struct AgentSettings {
-    pub reading_usd: f64,
-    pub proofs: ProofSettings,
+/// What starts by itself, and what only starts when someone asks.
+pub(in crate::admin) struct AutomationSettings {
+    pub reviews_are_manual: bool,
+    pub proofs: AutomaticProofs,
     /// The repositories to choose from.
     pub known: Vec<KnownRepo>,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for AutomationSettings {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self {
+            reviews_are_manual,
+            proofs,
+            known,
+        } = self;
+        let a_day = proofs.a_day.to_string();
+        let picked = proofs.repos.names(&known);
+        html_sync! {
+            {DetailHead { title: "Automation", children: () }}
+            <h3 id="review-start">"Reviews"</h3>
+            {StartForm {
+                action: "/settings/automatic-reviews",
+                labelled_by: "review-start",
+                is_automatic: !reviews_are_manual,
+                automatic: "New pull requests and pushes are reviewed at once.",
+                manual: "Comment /review on the pull request, or start one under Reviews.",
+            }}
+            {reviews_are_manual.then(|| html_sync! {
+                <p class="tc-quiet">
+                    "New pull requests wait under "
+                    <a class="pb-link" href="/reviews">"Reviews"</a>
+                    " and cost nothing. After you go back to Automatic, they wait until the next push."
+                </p>
+            })}
+            <h3 id="proof-start">"Proofs"</h3>
+            {StartForm {
+                action: "/settings/automatic-proofs",
+                labelled_by: "proof-start",
+                is_automatic: proofs.is_on,
+                automatic: "After the review, when code that runs has changed. Each one costs money.",
+                manual: "Comment /prove on the pull request, or press \"Start a proof\" on its review.",
+            }}
+            {(proofs.is_on && reviews_are_manual).then(|| html_sync! {
+                <p class="tc-quiet">
+                    "Reviews are Manual, so a proof only follows a review that someone has started."
+                </p>
+            })}
+            <form method="post" action="/settings/automatic-proofs/scope" data-inplace="change">
+                {Setting {
+                    name: "At most a day",
+                    about: "Proofs that start by themselves. /prove always works",
+                    control: AmountStepper {
+                        unit: AmountUnit::Count,
+                        min: 1.0,
+                        max: AutomaticProofs::HIGHEST_A_DAY.into(),
+                        ..stepper("a_day", "At most a day", &a_day)
+                    },
+                }}
+                <div class="tc-picker">
+                    {ReposField { known: &known, picked: &picked, invalid: false }}
+                </div>
+                {SaveWithoutScript}
+            </form>
+        }
+        .render(cx)
+    }
+}
+
+/// The choice between work that starts by itself and work that someone starts.
+struct StartForm {
+    action: &'static str,
+    labelled_by: &'static str,
+    is_automatic: bool,
+    automatic: &'static str,
+    manual: &'static str,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for StartForm {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        html_sync! {
+            <form
+                class="tc-choices is-two"
+                method="post"
+                action={self.action}
+                aria-labelledby={self.labelled_by}
+                data-inplace
+            >
+                {ModeButton {
+                    value: "automatic",
+                    name: "Automatic",
+                    about: self.automatic,
+                    is_chosen: self.is_automatic,
+                }}
+                {ModeButton {
+                    value: "manual",
+                    name: "Manual",
+                    about: self.manual,
+                    is_chosen: !self.is_automatic,
+                }}
+            </form>
+        }
+        .render(cx)
+    }
+}
+
+/// The limits for proofs and for reading the rules, and where proofs run.
+pub(in crate::admin) struct ProofAndRuleSettings {
+    pub reading_usd: f64,
+    pub proofs: ProofSettings,
     /// Without a public address, GitHub cannot load any picture.
     pub can_be_public: bool,
 }
@@ -505,14 +617,14 @@ const fn runner_value(choice: RunnerChoice) -> &'static str {
     }
 }
 
-impl<L: DataLoader> WebRenderSync<L> for AgentSettings {
+impl<L: DataLoader> WebRenderSync<L> for ProofAndRuleSettings {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let ProofSettings {
             runner,
             public_previews,
             limit_usd,
             limit_minutes,
-            automatic,
+            ..
         } = self.proofs;
         let options = [
             (RunnerChoice::Auto, "Automatic"),
@@ -530,12 +642,10 @@ impl<L: DataLoader> WebRenderSync<L> for AgentSettings {
         }];
         let (proof_limit, reading_limit) = (amount(limit_usd), amount(self.reading_usd));
         let minutes = limit_minutes.to_string();
-        let a_day = automatic.a_day.to_string();
-        let picked = automatic.repos.names(&self.known);
         html_sync! {
-            {DetailHead { title: "Agent Setup", children: () }}
+            {DetailHead { title: Section::ProofsAndRules.title(), children: () }}
             <div>
-                <form method="post" action={Section::AgentSetup.page()} data-inplace="change">
+                <form method="post" action={Section::ProofsAndRules.page()} data-inplace="change">
                     {Setting {
                         name: "Limit for one proof",
                         about: "For its model calls",
@@ -588,32 +698,6 @@ impl<L: DataLoader> WebRenderSync<L> for AgentSettings {
                         is_on: public_previews,
                     },
                 }}
-                {Setting {
-                    name: "Start proofs by themselves",
-                    about: "After the review, when code that runs has changed. Each one costs money.",
-                    control: SwitchForm {
-                        action: "/settings/automatic-proofs",
-                        name: "automatic",
-                        label: "Start proofs by themselves",
-                        is_on: automatic.is_on,
-                    },
-                }}
-                <form method="post" action="/settings/automatic-proofs/scope" data-inplace="change">
-                    {Setting {
-                        name: "At most a day",
-                        about: "Proofs that start by themselves. /prove always works",
-                        control: AmountStepper {
-                            unit: AmountUnit::Count,
-                            min: 1.0,
-                            max: AutomaticProofs::HIGHEST_A_DAY.into(),
-                            ..stepper("a_day", "At most a day", &a_day)
-                        },
-                    }}
-                    <div class="tc-picker">
-                        {ReposField { known: &self.known, picked: &picked, invalid: false }}
-                    </div>
-                    {SaveWithoutScript}
-                </form>
             </div>
         }
         .render(cx)
@@ -741,7 +825,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderList {
             }}
             <p class="tc-quiet">
                 "Prices are for 1 million tokens. Each step gets its model in "
-                <a class="pb-link" href={PROMPTS}>"Agent Setup"</a>
+                <a class="pb-link" href={PROMPTS}>"Prompts"</a>
                 "."
             </p>
         }
@@ -808,7 +892,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderRows<'_> {
                     <td class="tc-end">
                         <div class="pb-answers">
                             {link_button(&page, action, Some(&action_name))}
-                            {RemoveOrSwitch { provider, back: Some(&here) }}
+                            {SwitchAndRemove { provider, back: Some(&here) }}
                         </div>
                     </td>
                 </tr>
@@ -923,14 +1007,14 @@ impl<L: DataLoader> WebRenderSync<L> for ModelRow<'_> {
     }
 }
 
-/// A key from the environment cannot be removed here, so its provider can be switched off.
-pub(super) struct RemoveOrSwitch<'a> {
+/// The ways to stop using a provider. A key from the environment cannot be removed here.
+pub(super) struct SwitchAndRemove<'a> {
     pub provider: &'a Provider,
     /// The page to come back to. Missing for the page of the provider.
     pub back: Option<&'a str>,
 }
 
-impl<L: DataLoader> WebRenderSync<L> for RemoveOrSwitch<'_> {
+impl<L: DataLoader> WebRenderSync<L> for SwitchAndRemove<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let Provider {
             kind,
@@ -939,28 +1023,15 @@ impl<L: DataLoader> WebRenderSync<L> for RemoveOrSwitch<'_> {
             ..
         } = self.provider;
         let name = kind.name();
-        if *source != KeySource::Env {
-            let href = format!("/settings/{}/remove", kind.id());
-            let label = format!("Remove {name}");
-            return ButtonLink {
-                id: None,
-                href: &href,
-                size: Some(ButtonSize::Sm),
-                color: Some(ButtonColor::Destructive),
-                variant: Some(ButtonVariant::Outline),
-                aria_label: Some(&label),
-                children: "Remove",
-            }
-            .render(cx);
-        }
-        let action = format!("/settings/{}/switch", kind.id());
+        let page = format!("/settings/{}", kind.id());
         let (value, text) = if *is_on {
             ("off", "Switch off")
         } else {
             ("on", "Switch on")
         };
+        let switch = format!("{page}/switch");
         html_sync! {
-            <form method="post" action={action} data-inplace>
+            <form method="post" action={switch} data-inplace>
                 {if let Some(back) = self.back {
                     html_sync! { <input type="hidden" name="back" value={back} /> }.render(cx)?;
                 }}
@@ -972,6 +1043,28 @@ impl<L: DataLoader> WebRenderSync<L> for RemoveOrSwitch<'_> {
                     })
                 }}
             </form>
+        }
+        .render(cx)?;
+        if *source == KeySource::Env {
+            return Ok(());
+        }
+        let back = self.back.map(|back| [("back", back)]);
+        let query = back.and_then(|back| serde_urlencoded::to_string(back).ok());
+        let query = query.map(|query| format!("?{query}")).unwrap_or_default();
+        let href = format!("{page}/remove{query}");
+        let label = format!("Remove {name}");
+        html_sync! {
+            <div data-inplace>
+                {ButtonLink {
+                    id: None,
+                    href: &href,
+                    size: Some(ButtonSize::Sm),
+                    color: Some(ButtonColor::Destructive),
+                    variant: Some(ButtonVariant::Outline),
+                    aria_label: Some(&label),
+                    children: "Remove",
+                }}
+            </div>
         }
         .render(cx)
     }

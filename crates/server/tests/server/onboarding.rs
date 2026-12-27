@@ -36,7 +36,7 @@ struct Setup {
     _stop: DropGuard,
 }
 
-fn without_app(app: &mut App) {
+pub fn without_app(app: &mut App) {
     app.env_app = None;
     app.accounts = AllowedAccounts::default();
 }
@@ -207,7 +207,7 @@ async fn a_server_without_an_app_gets_one_and_reviews_without_a_restart(pool: Pg
     assert!(html.contains("Knightsaber acme") && html.contains(ADDRESS));
     // GitHub takes the picture only from a person.
     assert!(html.contains("https://github.com/organizations/Acme/settings/apps/knightsaber-acme"));
-    let start = html.find("/assets/app-picture.png").unwrap();
+    let start = html.find("/assets/brand/icon-512x512.png").unwrap();
     let picture = html[start..].split('"').next().unwrap();
     let picture = setup.send(page_at(picture, "")).await;
     assert_eq!(picture.status(), StatusCode::OK);
@@ -454,7 +454,7 @@ async fn the_way_back_from_github_works_without_the_cookie(pool: PgPool) {
         ),
         (
             "/setup/repositories?installation_id=99&setup_action=install",
-            "url=/setup/repositories\"",
+            "url=/setup/repositories?setup_action=install\"",
         ),
         (
             "/setup/github/created?code=%22%3E&state=a",
@@ -808,6 +808,32 @@ async fn open_steps_stay_visible_after_the_setup_was_left(pool: PgPool) {
         .await;
     let html = setup.page("/").await;
     assert!(html.contains("No repository is connected yet"), "{html}");
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_way_back_from_installing_leads_home_once_the_setup_is_over(pool: PgPool) {
+    let setup = Setup::start(pool).await;
+    setup
+        .connect("code-1", "Iv1.new", "Knightsaber acme", "")
+        .await;
+    let back = "/setup/repositories?setup_action=install";
+    // The first setup goes on with its next step.
+    assert_eq!(setup.get(back).await.status(), StatusCode::OK);
+    setup.post("/setup/start", "mode=silent&daily_usd=2").await;
+    setup.install();
+    assert_eq!(location(&setup.get(back).await), "/");
+    assert!(setup.page("/").await.contains("?repo=9"));
+    // Steps can still be opened by hand.
+    let html = setup.page("/setup/repositories").await;
+    assert!(html.contains("acme/web"));
+
+    let gone = Trouble::Refuse(401, vec![], "Bad credentials");
+    setup.fake.world().go_wrong(Method::GET, "/app", 100, gone);
+    setup.get(back).await;
+    let html = setup.page("/").await;
+    assert!(html.contains("Set up a new App") && html.contains("/setup/github?replace=ask"));
+    assert!(html.contains("GitHub does not know this GitHub App any more"));
+    assert!(!html.contains("GITHUB_CLIENT_ID"));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

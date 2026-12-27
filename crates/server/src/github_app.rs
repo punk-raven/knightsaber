@@ -144,9 +144,11 @@ struct Inner {
     accounts: Arc<AllowedAccounts>,
     state: RwLock<State>,
     changed: Notify,
-    /// Installations that were already reason enough to look for pull requests.
+    /// The repositories that the panel saw last.
     announced: Mutex<HashSet<i64>>,
-    overview: tokio::sync::Mutex<Option<overview::Kept>>,
+    last_answer: Mutex<overview::LastAnswer>,
+    /// Held while GitHub is asked for an overview, so that it is asked once at a time.
+    asking: tokio::sync::Mutex<()>,
     check: AddressCheck,
     /// How GitHub calls the App from the environment, once it was asked.
     env_slug: OnceCell<String>,
@@ -192,7 +194,8 @@ impl GitHubLink {
             state: RwLock::default(),
             changed: Notify::new(),
             announced: Mutex::default(),
-            overview: tokio::sync::Mutex::default(),
+            last_answer: Mutex::default(),
+            asking: tokio::sync::Mutex::default(),
             check: AddressCheck::new()?,
             env_slug: OnceCell::new(),
         }));
@@ -450,7 +453,7 @@ impl GitHubLink {
             .execute(&self.0.pool)
             .await?;
         self.reload().await?;
-        self.forget_overview().await;
+        self.outdate_overview();
         self.look_for_changes();
         Ok(())
     }
@@ -461,7 +464,7 @@ impl GitHubLink {
             .execute(&self.0.pool)
             .await?;
         self.reload().await?;
-        self.forget_overview().await;
+        self.outdate_overview();
         Ok(())
     }
 }

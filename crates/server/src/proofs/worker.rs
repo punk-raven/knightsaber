@@ -225,6 +225,9 @@ impl Prover {
             http,
             ..
         } = &*self.reviewer;
+        // In this order, a model that was replaced meanwhile is never asked for at a provider that
+        // is off by now.
+        let providers = providers.list().await?;
         let settings = settings.load_for(proof.repo_id).await?;
         let budget = ProofBudget {
             pool: pool.clone(),
@@ -232,7 +235,7 @@ impl Prover {
             daily_usd: settings.limits.daily_usd,
             own_usd: self.store.settings().await?.limit_usd,
         };
-        let gateways = settings.gateways(step, &providers.list().await?)?;
+        let gateways = settings.gateways(step, &providers)?;
         let model = ModelClient::new(http.clone(), gateways);
         let model = model.with_budget(Arc::new(budget));
         Ok((model, settings.prompts.texts()))
@@ -250,7 +253,8 @@ impl Prover {
             return Ok(Next::Forget);
         }
         let repo = self.repo(proof).await?;
-        if !proof.is_automatic && !repo.can_write(&proof.commenter).await? {
+        let has_commenter = !proof.is_automatic && !proof.from_panel;
+        if has_commenter && !repo.can_write(&proof.commenter).await? {
             tracing::info!(
                 commenter = proof.commenter,
                 "only people with write access can ask for a proof"
@@ -511,8 +515,8 @@ impl Prover {
         if proof.deadline.is_some_and(|deadline| now > deadline + LATE) {
             self.stop_run(proof, &workflows).await?;
             return Err(unprovable(
-                "It was stopped at its time limit. An admin can change it under Settings > Agent \
-                 Setup.",
+                "It was stopped at its time limit. An admin can change it under Settings > \
+                 Proofs and rules.",
             ));
         }
         Ok(Next::After(LOOK_AGAIN))

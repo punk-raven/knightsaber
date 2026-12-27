@@ -1,3 +1,5 @@
+<img src="crates/ui/assets/brand/logo.svg" width="96" height="96" alt="" />
+
 # Knightsaber
 
 Reviews pull requests on GitHub with inline comments, one-click fixes and a summary. It never approves or merges. On request it also [proves a change](#proofs): it tries the old and the new version in the real app, on a runner of the repository. The server itself never runs code from a pull request.
@@ -40,7 +42,7 @@ What was decided does not come up again in the same pull request while the code 
 - **Three modes.** Settings > Reviews has Off, Silent and Live. Silent is the start: the panel shows below each finding what would have been answered, and nothing is posted or changed. While reviews are silent, answers are too. "Try an answer" below a finding does the same with a text that you write there.
 - **What it never does.** It does not approve, merge, or close a conversation. A leaked secret stays on the list whatever anybody writes, and only the package check itself can tell that a package is fixed. A comment cannot change rules, prompts, settings or scores in any other way.
 - **When it stops.** After 5 answers of a model in one conversation, or $0.50 a day for a pull request, a person decides. "won't fix" and "reopen" cost nothing and always work.
-- **Suggested knowledge.** When people give the same reason in two pull requests of a repository, it appears as "Suggested" under Agent Setup > Knowledge. Reviews use it only after you press Add.
+- **Suggested knowledge.** When people give the same reason in two pull requests of a repository, it appears as "Suggested" on the page Knowledge. Reviews use it only after you press Add.
 
 Only findings with a comment of their own on a line can be answered, not those that are only in the summary.
 
@@ -77,9 +79,11 @@ The setup has four steps. You can go back, switch between them and skip any of t
 3. **AI provider.** Enter the key of a model provider. The server tests it and proposes models.
 4. **Start.** Choose the mode and the spending limit.
 
-A new App has no picture, and only you can upload one. If you want to, step 1 then has a [picture](crates/server/assets/app-picture.png) to download and a link to the settings of the App. Upload it there under Display information.
+A new App has no picture, and only you can upload one. If you want to, step 1 then has a [picture](crates/ui/assets/brand/icon-512x512.png) to download and a link to the settings of the App. Upload it there under Display information.
 
 The account that owns the App is allowed by itself. Add others under Settings > GitHub. Everything from accounts that are not allowed is ignored and costs nothing.
+
+Home shows how things stand with GitHub. While the App is installed nowhere, it has the button Connect GitHub, which leads to the installation and back. After that, the button has the name of your account and opens the list of repositories: choose one to see only its numbers and reviews, or add more. The amount spent today is always that of all repositories.
 
 ### 3. Try it silently, then go live
 
@@ -125,7 +129,7 @@ The Caddy that comes with Knightsaber limits how large and how slow a request ca
 
 ### An App from the environment
 
-A server that has its App in `deploy/.env` uses that one and never shows the setup. With Docker, the key file needs one more line there:
+A server that has its App in `deploy/.env` uses that one and never shows the setup. If that App is deleted on GitHub, Home says so: change the three `GITHUB_` settings to those of another App, or remove them to get the setup. With Docker, the key file needs one more line there:
 
 ```sh
 COMPOSE_FILE=compose.yaml:compose.pem.yaml
@@ -143,6 +147,7 @@ To make such an App by hand, open Settings > Developer settings > GitHub Apps on
 |---|---|
 | Webhook URL | `https://<your host>/webhooks/github` |
 | Webhook secret | The output of `openssl rand -hex 32` |
+| Setup URL | `https://<your host>/setup/repositories`, with "Redirect on update". It leads back to Home after the App was installed or got other repositories |
 | Repository permissions, read and write | Checks, Issues, Pull requests |
 | Repository permissions, read only | Contents, Metadata |
 | Events | Pull request, Issue comment, Pull request review comment |
@@ -179,36 +184,36 @@ Pull requests of people with write access, and of everyone GitHub shows as an ow
 
 GitHub decides who is who: the server asks its API, and never trusts what a pull request says. Bots count as strangers unless `REVIEW_BOTS` is on.
 
-`/review` also repeats a review that failed, and starts one for a pull request that was open before the server was.
+`/review` also repeats a review that failed, and starts one for a pull request that was open before the server was. In the panel, "Review a pull request" under Reviews starts one too: choose the repository and enter the number.
 
 ## Proofs
 
-Comment `/prove` or `prove it` on a line of its own to see whether a pull request does what it says. Only people with write access can ask, and never for a fork. Proofs can also [start by themselves](#proofs-that-start-by-themselves).
+Comment `/prove` or `prove it` on a line of its own to see whether a pull request does what it says. Only people with write access can ask, and never for a fork. "Start a proof" on the page of a review in the panel does the same. Proofs can also [start by themselves](#proofs-that-start-by-themselves).
 
 1. The server reads the pull request and plans a few tests: what the change claims, and existing flows near it that must still work.
 2. It starts a workflow in your repository. That starts the old version and the new one, does the same steps in both in a browser, and records them. What fails is tried up to three times.
-3. The server compares what was seen, and reports it in one comment: what is proven, what failed, what got worse and what could not be checked. The videos are in the panel under Agent Setup > Proofs > Results.
+3. The server compares what was seen, and reports it in one comment: what is proven, what failed, what got worse and what could not be checked. The videos are in the panel under Proofs > Results.
 
 A program decides from the recorded evidence. A claim counts as proven only when it was missing in the old version twice and there in the new one, and when a second model, which sees only the claim and the evidence, has no doubt. A result only informs and never blocks a merge.
 
-A new push stops the running proof and starts over. A proof ends at its time limit, 30 minutes at first, or at its spending limit, $2 at first, which counts for the day and for the provider too. Both are under Settings > Agent Setup. The time limit can be 10 to 120 minutes, is the same for all repositories, and applies to the next proof, not to one that has started. 5 minutes of it are kept for preparing and uploading, and both versions are built and tried in the rest, so a slow build needs a higher limit. Time spent waiting for a runner does not count. Files that were copied into a repository earlier follow the setting as well. Copy `.knightsaber/runner/proof.mjs` again so that a new version that was not ready in time counts as not checked, and not as broken. Recordings are deleted after 30 days, or earlier when all of them together take more than 2 GB.
+A new push stops the running proof and starts over. A proof ends at its time limit, 30 minutes at first, or at its spending limit, $2 at first, which counts for the day and for the provider too. Both are under Settings > Proofs and rules. The time limit can be 10 to 120 minutes, is the same for all repositories, and applies to the next proof, not to one that has started. 5 minutes of it are kept for preparing and uploading, and both versions are built and tried in the rest, so a slow build needs a higher limit. Time spent waiting for a runner does not count. Files that were copied into a repository earlier follow the setting as well. Copy `.knightsaber/runner/proof.mjs` again so that a new version that was not ready in time counts as not checked, and not as broken. Recordings are deleted after 30 days, or earlier when all of them together take more than 2 GB.
 
 ### Proofs that start by themselves
 
-Switch on "Start proofs by themselves" under Settings > Agent Setup. It is off at first, because each proof costs money and minutes of your runner. Choose the repositories, or leave the field empty for all. A proof then starts when all of this is true:
+Set proofs to Automatic under Settings > Automation. They are Manual at first, because each proof costs money and minutes of your runner. Choose the repositories, or leave the field empty for all. A proof then starts when all of this is true:
 
 - The pull request is open, not a draft and not from a fork, and a person with write access opened it. Bots do not count.
 - `.knightsaber/PROOF.md` and the workflow are on the default branch and can be used.
 - Code that runs has changed, not only documents, tests, lock files, comments, CI or images.
 - The review of the newest commit has ended well, and nobody has pushed for 5 minutes.
 
-A commit is proven by itself only once, a pull request at most 3 times, and all repositories together at most 10 times a day, counted in UTC. You can change the limit of a day. `/prove` always works and does not count. All other limits apply as usual. A push stops a proof that started by itself, and the new commit has to meet the same conditions. Reviews from before you switched it on, or before you changed the repositories, start nothing.
+A commit is proven by itself only once, a pull request at most 3 times, and all repositories together at most 10 times a day, counted in UTC. You can change the limit of a day. `/prove` always works and does not count. All other limits apply as usual. A push stops a proof that started by itself, and the new commit has to meet the same conditions. Reviews from before you switched it on, or before you changed the repositories, start nothing. While [reviews are Manual](#automatic-or-manual), a proof follows a review that someone has started.
 
-When a proof cannot start, nothing is written on the pull request. Agent Setup > Proofs > Results shows why for the newest commit. The comment with a result says that the proof started by itself.
+When a proof cannot start, nothing is written on the pull request. Proofs > Results in the panel shows why for the newest commit. The comment with a result says that the proof started by itself.
 
 ### Your own proofs
 
-Under Agent Setup > Proofs you can write down what has to work every time: a name, the repositories and the files it is about if not all, what to try, and what must happen, such as "Pay with an expired card" and "A message says that the card has expired". When a proof starts for a pull request that changes matching files, a model turns your words into steps, and they run together with the rest, in the same workflow run and within the same limits. Your proof holds when the new version does what must happen. If it does not, the comment says whether it still worked in the old version.
+On the page Proofs you can write down what has to work every time: a name, the repositories and the files it is about if not all, what to try, and what must happen, such as "Pay with an expired card" and "A message says that the card has expired". When a proof starts for a pull request that changes matching files, a model turns your words into steps, and they run together with the rest, in the same workflow run and within the same limits. Your proof holds when the new version does what must happen. If it does not, the comment says whether it still worked in the old version.
 
 A repository can have 20 of them, with those for all repositories, and at most 5 run in one proof. The comment names those that did not get their turn, and they come first the next time. The page shows the last result of each, for every repository on its own. They never block a merge. When they cannot be planned, the rest of the proof goes on without them.
 
@@ -233,11 +238,11 @@ These files always come from the default branch, so a pull request cannot change
 
 The workflow runs on Blacksmith where a workflow of the repository already does, and on GitHub's runners elsewhere. When no Blacksmith runner takes the job within 3 minutes, it moves to GitHub. The panel can fix one of them.
 
-In Silent mode nothing is posted, and results are only in the panel. In Live mode, comments show pictures only when "Show previews in comments" is on under Settings > Agent Setup and the server knows its public address, from the setup or from `PUBLIC_URL`. Whoever has the secret link of a preview can then see it. Videos always need the sign-in.
+In Silent mode nothing is posted, and results are only in the panel. In Live mode, comments show pictures only when "Show previews in comments" is on under Settings > Proofs and rules and the server knows its public address, from the setup or from `PUBLIC_URL`. Whoever has the secret link of a preview can then see it. Videos always need the sign-in.
 
 ## The rules of a repository
 
-The server can learn the rules that a team has written down, and point out changes that break them. Open Agent Setup > Knowledge in the panel, choose a repository and press "Read the rules".
+The server can learn the rules that a team has written down, and point out changes that break them. Open Knowledge in the panel, choose a repository and press "Read the rules".
 
 1. It reads AGENTS.md, CLAUDE.md, GEMINI.md and CONTRIBUTING.md in any folder, `.claude/rules`, `.cursor/rules`, `.cursorrules`, `.github/copilot-instructions.md` and `.github/instructions`, on the default branch. A file applies to its folder, and `paths`, `globs` or `applyTo` at its top narrow that down.
 2. It compares every rule with the code. A model proposes what to search for, the server finds the places and picks up to 10 of them from different files, and the model says for each one whether it keeps to the rule. A place that seems to break a rule is looked at a second time. The server counts, and the panel says when it looked at only a part of the places.
@@ -342,7 +347,7 @@ Do not commit a file with your key. Many tools can also pass on a variable from 
 
 ## What it may spend
 
-The panel holds these limits in US dollars. Settings > Spending has those for a day, a review and answers, and shows what each model cost today. Settings > Agent Setup has those for a reading and a [proof](#proofs).
+The panel holds these limits in US dollars. Settings > Spending has those for a day, a review and answers, and shows what each model cost today. Settings > Proofs and rules has those for a reading and a [proof](#proofs).
 
 - For a day, $10 at first. When it is reached, the check says so, and reviews wait until midnight UTC or until you raise the limit.
 - For one review, $3 at first. The rest of a larger change is listed as not reviewed. Comparing rules and comments with the code takes at most about $0.50 of it.
@@ -366,7 +371,9 @@ Changes to the tables go into a new file in `crates/server/migrations`. Never ed
 
 Add a provider under Settings > Providers in the panel: choose one, paste its key, tick models and set limits. Knightsaber tests the key before it saves it, encrypted with `KNIGHTSABER_SECRET_KEY`, and never shows it again. A key in the environment works too. A saved key wins over it, and it can only be switched off in the panel.
 
-Each step has its own model under Agent Setup in the panel, and can have a backup. A new server starts with these. The other steps start with the model of the one that is most like them.
+Any provider can be switched off, and its key, models and limits stay for later. When prompts use it, a dialog lists them and proposes another model for all of them: the backup that most of them have already, or else the one whose price is closest to the most expensive model that goes. Choose another one there, or a different one for single prompts. Only models that can run are offered. The prompts change and the provider goes off in one step, so no review comes in between. The same dialog comes before you switch off a model that is in use, and before you remove a provider. When nothing else can take over, it says which prompts would stop, and you can still go on.
+
+Each step has its own model under Prompts in the panel, and can have a backup. A new server starts with these. The other steps start with the model of the one that is most like them.
 
 | Step | Default |
 |---|---|
@@ -431,6 +438,14 @@ What it does not promise:
 
 A review starts when a pull request is opened, reopened, pushed to or marked as ready, and when its base branch changes. At startup and every hour, the server also looks for open pull requests whose event was lost. It only considers those that changed since the App was installed, or since it last looked. When it looks at a repository for the first time, or again after more than a day without it, it takes `/review` and `/prove` only from comments of the last day. Replies to findings are found the same way, never older than a day.
 
+### Automatic or manual
+
+Settings > Automation sets reviews and proofs to Automatic or Manual, each on its own. Reviews are Automatic at first and proofs are Manual. The line at the top of every page in the panel says what is set and how to start one.
+
+While reviews are Manual, no event and no search starts one. An open pull request is listed under Reviews, costs nothing and gets no check on GitHub. Its review starts when someone with write access comments `/review`, or when you press "Start review" in the panel. The search still finds a `/review` whose event was lost. The next push waits again, but a push during a review that was started moves it on to the new commit. What was queued before the switch is still reviewed.
+
+After you switch back to Automatic, everything from before goes on waiting, so that it is not all reviewed at once. A new push or `/review` starts it.
+
 ### Later reviews
 
 After a push, only files that changed are read again. A finding stays on the list while its code is there, and is not posted twice. The sorting step also gets what earlier reviews of the pull request found, and leaves out what says the same in other words. That counts for findings that are still open, for those that people decided about in a reply or marked as wrong or trivial in the panel, and for those that a review left out. One with such a mark also leaves the summary with the next review. What was left out can be reported again once its own lines change, or when you mark it as useful.
@@ -445,9 +460,9 @@ Put `.knightsaber/instructions.md` in a repository to say what to look at hardes
 
 ## Prompts
 
-Agent Setup in the panel shows what each step tells its model. The steps of a review and of answers are under Prompts, those that work on rules and proofs are under Knowledge and Proofs, each behind the filter "Prompts".
+The page Prompts in the panel shows what each step tells its model. Badges say what a prompt is for, which is Review, Answers, Knowledge or Proof, and whether it is a default or a custom one. The filters above the list show one kind alone. Proofs and Knowledge have pages of their own without prompts.
 
-The select next to the tabs chooses a repository. The lists then show what counts there, and say whether it is "Common" or "Only here". New prompts, knowledge and proofs are for all repositories unless you choose some.
+The select at the top of these three pages chooses a repository. The lists then show what counts there, and say whether it is "Common" or "Only here". New prompts, knowledge and proofs are for all repositories unless you choose some.
 
 **Default prompts** come with Knightsaber. The editor holds all that the model is told, and you can change all of it. The default is a template that always stays: "Reset to default" brings it back. Below the editor stands what the model gets besides, such as the changed code. When a new version of Knightsaber brings a better default, your text stays, and the page shows you the new one. Steps that a review cannot do without stay on. For the others, the page says what is missing while they are off.
 
@@ -479,7 +494,7 @@ Reviews of a pull request are deleted once it has had none for `REVIEW_RETENTION
 
 About answers to comments, the server stores the comment that was answered, with known forms of keys and passwords taken out, the name of who wrote it, the answer, and who decided what about a finding. Of a comment that gets no answer it keeps only the number and the name, never the text. When a comment is deleted on GitHub, its text and the answer are deleted here too. All of this is deleted together with the reviews of the pull request. Reasons that can become knowledge are kept as one general sentence with the numbers of the pull requests, at most 200 for a repository.
 
-When GitHub no longer lists a repository or a whole account, its rules, readings, proofs, answers and suggested knowledge, and its own versions of prompts, are kept for 7 more days, because one answer can be wrong and your decisions about rules cannot be recovered. They are deleted only when every hourly look in those 7 days has missed the repository. If the server was off for more than a day, the days are counted again from the start. A repository that comes back in time keeps everything, also when the App was installed anew or the repository has moved to another account that has it. Until then you cannot choose it under Agent Setup. Prompts, knowledge and proofs that you wrote always stay. One for several repositories only loses the deleted one. One that was only for the deleted repository is switched off and says why, so that it never counts for all. Its reviews are deleted by their age, like all others.
+When GitHub no longer lists a repository or a whole account, its rules, readings, proofs, answers and suggested knowledge, and its own versions of prompts, are kept for 7 more days, because one answer can be wrong and your decisions about rules cannot be recovered. They are deleted only when every hourly look in those 7 days has missed the repository. If the server was off for more than a day, the days are counted again from the start. A repository that comes back in time keeps everything, also when the App was installed anew or the repository has moved to another account that has it. Until then you cannot choose it on the pages Prompts, Proofs and Knowledge. Prompts, knowledge and proofs that you wrote always stay. One for several repositories only loses the deleted one. One that was only for the deleted repository is switched off and says why, so that it never counts for all. Its reviews are deleted by their age, like all others.
 
 Every call to a model is recorded with its step, provider, model, tokens, thinking, attempts, time, cost and, if it failed, a reason from a fixed list. Calls for a custom prompt also keep its name. Prompts, code, answers and the text of the thinking are never recorded. A finding names the calls that found, checked and sorted it, and the one that looked at its label again. The records are deleted with their review. Those of rule readings are deleted `REVIEW_RETENTION_DAYS` after the reading, except for the newest reading and the newest with a result.
 

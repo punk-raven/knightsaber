@@ -9,8 +9,9 @@ use crate::accounts::AllowedAccounts;
 use crate::answers::{Answers, Reply};
 use crate::missing::MissingRepos;
 use crate::proofs::{ProofRequest, ProofStore, asks_for_proof};
-use crate::queue::{NewReview, Queue, Sweep};
+use crate::queue::{Held, NewReview, Queue, STARTED_BY_HAND, Sweep};
 use crate::requests::{Requests, ReviewRequest, asks_for_review};
+use crate::settings::SettingsStore;
 
 const NOT_YET_REVIEWED: &str = "It was already open when this server began to look at the repository. \
      It is reviewed when a new commit arrives or someone with write access comments /review.";
@@ -27,6 +28,7 @@ pub(crate) struct CatchUp<'a> {
     /// Whether the App is new and was not found on any repository yet.
     pub waits_for_install: bool,
     pub queue: &'a Queue,
+    pub settings: &'a SettingsStore,
     pub missing: &'a MissingRepos,
     pub accounts: &'a AllowedAccounts,
     pub requests: &'a Requests,
@@ -37,7 +39,21 @@ pub(crate) struct CatchUp<'a> {
 
 struct Missed {
     review: NewReview,
+    title: String,
+    author: Option<String>,
     created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
+}
+
+impl Missed {
+    fn held<'a>(&'a self, note: &'a str) -> Held<'a> {
+        Held {
+            review: &self.review,
+            title: &self.title,
+            author: self.author.as_deref(),
+            note,
+        }
+    }
 }
 
 impl CatchUp<'_> {
@@ -126,8 +142,13 @@ impl CatchUp<'_> {
                 }
             };
             if sweep.searched {
+                let start = self.settings.load().await?.review_start;
                 for missed in found {
-                    self.queue.push_missed(&missed.review).await?;
+                    if start.holds(missed.updated_at) {
+                        self.queue.add_waiting(missed.held(STARTED_BY_HAND)).await?;
+                    } else {
+                        self.queue.push_missed(&missed.review).await?;
+                    }
                 }
                 self.queue.finish_sweep(&sweep).await?;
             } else {
@@ -145,13 +166,17 @@ impl CatchUp<'_> {
     /// Keeps the first start from reviewing everything that is open.
     async fn queue_newest(&self, mut already_open: Vec<Missed>) -> sqlx::Result<()> {
         already_open.sort_by_key(|missed| std::cmp::Reverse(missed.created_at));
+        let is_manual = self.settings.load().await?.review_start.is_manual;
         for (index, missed) in already_open.iter().enumerate() {
-            if index < self.limits.first_start_reviews {
+            if !is_manual && index < self.limits.first_start_reviews {
                 self.queue.push_missed(&missed.review).await?;
             } else {
-                self.queue
-                    .add_waiting(&missed.review, NOT_YET_REVIEWED)
-                    .await?;
+                let note = if is_manual {
+                    STARTED_BY_HAND
+                } else {
+                    NOT_YET_REVIEWED
+                };
+                self.queue.add_waiting(missed.held(note)).await?;
             }
         }
         Ok(())
@@ -192,7 +217,10 @@ impl CatchUp<'_> {
                     head_sha: pull.head_sha().to_owned(),
                     base_ref: pull.base_ref().to_owned(),
                 },
+                title: pull.title.clone(),
+                author: pull.author().map(str::to_owned),
                 created_at: pull.created_at,
+                updated_at: pull.updated_at,
             });
         }
         Ok(missed)

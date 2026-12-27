@@ -230,7 +230,8 @@ impl Hub {
             }])),
             ("GET", ["commits"]) => ok(json!([{"sha": self.default_commit}])),
             ("GET", ["commits", _, "check-runs"]) => ok(json!({"check_runs": [
-                {"name": "Knightsaber", "conclusion": "neutral"}, {"name": "ci", "conclusion": "success"},
+                {"id": 1, "name": "Knightsaber", "status": "completed", "conclusion": "neutral"},
+                {"id": 2, "name": "ci", "status": "completed", "conclusion": "success"},
             ]})),
             // Only the default branch counts for the files of a proof.
             ("GET", ["contents", ".github", "workflows"]) => {
@@ -319,7 +320,7 @@ impl Hub {
             ("POST", ["pulls", "7", "reviews"]) => ok(json!({"id": 1})),
             ("GET", ["tarball", _]) => refuse(404),
             // A push starts a review too, which has its own tests.
-            ("POST", ["check-runs"]) => refuse(403),
+            ("POST", ["check-runs"]) | ("PATCH", ["check-runs", _]) => refuse(403),
             other => panic!("nobody expected {other:?}"),
         }
     }
@@ -390,7 +391,12 @@ impl Site {
                 .fetch_all(&self.pool)
                 .await
                 .unwrap();
-        panic!("gave up waiting until {what}: {rows:?}");
+        let reviews: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT status::text, error FROM reviews ORDER BY id")
+                .fetch_all(&self.pool)
+                .await
+                .unwrap();
+        panic!("gave up waiting until {what}: {rows:?}, {reviews:?}");
     }
 
     async fn count(&self, status: &str) -> i64 {

@@ -16,7 +16,7 @@
   margin: 14px 28px 0;
 }
 
-/* The title, the tabs and the buttons ------------------------------------------------------- */
+/* The title and the buttons ---------------------------------------------------------------- */
 
 .tc-head {
   padding: 20px 28px 0;
@@ -40,39 +40,9 @@
 }
 .tc-choose {
   display: flex;
+  flex: 0 1 260px;
   gap: 8px;
   min-width: 200px;
-}
-.tc-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-.tc-bar .tc-choose {
-  flex: 0 0 260px;
-  min-width: 0;
-  margin-bottom: 6px;
-}
-.tc-tabs {
-  display: flex;
-  gap: 4px;
-  overflow-x: auto;
-}
-.tc-tabs a {
-  padding: 9px 14px;
-  border-bottom: 2px solid transparent;
-  font-size: 13.5px;
-  color: var(--ink-2);
-  text-decoration: none;
-  white-space: nowrap;
-}
-.tc-tabs a:hover {
-  color: var(--ink);
-}
-.tc-tabs [aria-current] {
-  border-color: var(--cyan);
-  color: var(--cyan);
 }
 
 /* Says that a prompt is the common one, next to the way to make another. */
@@ -115,10 +85,10 @@
 
 .tc-filters {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin: 0 6px 8px;
   padding: 2px 0 8px;
-  overflow-x: auto;
 }
 .tc-filters a {
   flex: none;
@@ -224,6 +194,20 @@
 }
 .tc-row[data-lead] > small {
   grid-column: 2 / -1;
+}
+/* What kind of entry it is. Smaller than the badges that say how something is. */
+.tc-kind {
+  --cut: 2px;
+  height: 18px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+.tc-kind[data-variant='secondary'] {
+  --edge: var(--line-strong);
+  color: var(--ink-2);
+}
+.tc-row > small > .tc-kind {
+  margin-right: 6px;
 }
 .tc-row[data-off] > a {
   color: var(--ink-3);
@@ -335,6 +319,9 @@
   gap: 10px;
 }
 @media (min-width: 720px) {
+  .tc-choices.is-two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .tc-choices.is-three {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -570,8 +557,7 @@
   }
   .pb-shell:has(.tc-page) .pb-side,
   .tc-list,
-  .tc-detail,
-  .tc-filters {
+  .tc-detail {
     scrollbar-color: var(--line-strong) transparent;
     scrollbar-width: thin;
   }
@@ -579,6 +565,10 @@
 @media (max-width: 1250px) {
   .tc-columns {
     grid-template-columns: 300px minmax(0, 1fr);
+  }
+  /* Room for the model next to the badges. */
+  .tc-columns:has(> [data-list='prompts']) {
+    grid-template-columns: 350px minmax(0, 1fr);
   }
 }
 
@@ -590,21 +580,10 @@
   .tc-head {
     padding: 16px 16px 0;
   }
-  .tc-bar {
-    flex-direction: column-reverse;
-    align-items: stretch;
-    gap: 4px;
-  }
-  .tc-bar .tc-choose {
-    flex: none;
-  }
-  .tc-tabs a {
-    display: flex;
-    align-items: center;
-    min-height: 42px;
-  }
-  .tc-filters {
-    scrollbar-width: none;
+  /* Below the title and the buttons. */
+  .tc-choose {
+    flex: 1 0 100%;
+    order: 1;
   }
   .tc-filters a {
     display: flex;
@@ -612,6 +591,7 @@
     min-height: 36px;
   }
   .tc-columns,
+  .tc-columns:has(> [data-list='prompts']),
   .tc-columns[data-slim] {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto 1fr;

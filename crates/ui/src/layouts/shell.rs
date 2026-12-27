@@ -15,15 +15,17 @@ pub struct NavLink {
 
 /// The frame of every page for someone who is signed in.
 #[derive(Debug)]
-pub struct Shell<'a, C> {
+pub struct Shell<'a, S, C> {
     pub links: &'a [NavLink],
     pub is_live: bool,
     /// Where the form of the button "Sign out" is sent.
     pub sign_out: &'static str,
+    /// One line above the page.
+    pub strip: S,
     pub content: C,
 }
 
-impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for Shell<'_, C> {
+impl<L: DataLoader, S: WebRenderSync<L>, C: WebRenderSync<L>> WebRenderSync<L> for Shell<'_, S, C> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let (mode, state) = if self.is_live {
             ("Live mode", "live")
@@ -54,6 +56,7 @@ impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for Shell<'_, C> {
                         </form>
                     </div>
                 </header>
+                {self.strip}
                 <div class="pb-workspace">
                     <aside class="pb-side">
                         <p>"Admin panel"</p>

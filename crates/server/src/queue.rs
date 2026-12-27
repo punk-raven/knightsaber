@@ -5,6 +5,7 @@ use std::time::Duration;
 use knightsaber_engine::{FinderMemory, Fingerprint, Review};
 use knightsaber_github::{CommentId, Installation, InstalledRepo, PullRequestInfo};
 use sqlx::PgPool;
+use sqlx::postgres::PgTransaction;
 use sqlx::types::Json;
 use time::OffsetDateTime;
 use tokio::sync::Notify;
@@ -14,6 +15,10 @@ use crate::record::{FindingKind, Mark, StoredDrop, StoredFinding, StoredList};
 use crate::reviewer::MAX_ATTEMPTS;
 use crate::scans::{Placed, Scanner, Scans};
 use crate::summary::Report;
+
+/// Why a pull request waits while reviews are started by hand.
+pub(crate) const STARTED_BY_HAND: &str = "Reviews are set to Manual, so it waits. Someone with write access \
+     can comment /review on the pull request, or you press \"Start review\" here.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "review_status", rename_all = "snake_case")]
@@ -44,6 +49,16 @@ pub struct NewReview {
     pub head_sha: String,
     /// The branch it is to be merged into.
     pub base_ref: String,
+}
+
+/// A pull request that waits until someone starts its review.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Held<'a> {
+    pub review: &'a NewReview,
+    pub title: &'a str,
+    pub author: Option<&'a str>,
+    /// Why it waits.
+    pub note: &'a str,
 }
 
 /// Names a pull request for good, because its repository can get another name.
@@ -214,6 +229,11 @@ pub(crate) struct Failure<'a> {
     pub over_limit: bool,
 }
 
+/// Postgres does not accept this character.
+fn plain(text: &str) -> String {
+    text.replace('\0', "")
+}
+
 #[derive(Debug, Clone)]
 pub struct Queue {
     pool: PgPool,
@@ -245,13 +265,46 @@ impl Queue {
         self.add(review, Cause::Request).await
     }
 
-    /// Stores a pull request that is only reviewed once someone asks or a new commit arrives.
-    pub(crate) async fn add_waiting(&self, review: &NewReview, note: &str) -> sqlx::Result<()> {
+    /// Stores a pull request that is only reviewed once someone asks. A review that is under way
+    /// moves on to the new commit, because it was started already.
+    pub(crate) async fn add_waiting(&self, held: Held<'_>) -> sqlx::Result<()> {
+        let Held {
+            review,
+            title,
+            author,
+            note,
+        } = held;
+        let mut transaction = self.lock(review).await?;
+        let is_under_way: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM reviews
+                            WHERE repo_id = $1 AND number = $2 AND (head_sha, base_ref) <> ($3, $4)
+                              AND status IN ('queued', 'running'))",
+        )
+        .bind(review.repo_id)
+        .bind(review.number)
+        .bind(&review.head_sha)
+        .bind(&review.base_ref)
+        .fetch_one(&mut *transaction)
+        .await?;
+        if is_under_way {
+            return self.add_locked(transaction, review, Cause::Event).await;
+        }
         sqlx::query(
-            "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref,
-                                  status, finished_at, notes)
-             VALUES ($1, $2, $3, $4, $5, $6, 'waiting', now(), ARRAY[$7])
-             ON CONFLICT DO NOTHING",
+            "WITH stored AS (
+                 INSERT INTO reviews AS r (installation_id, repo_id, repo, number, head_sha,
+                                           base_ref, status, finished_at, notes, title, author)
+                 VALUES ($1, $2, $3, $4, $5, $6, 'waiting', now(), ARRAY[$7], $8, $9)
+                 ON CONFLICT (repo_id, number, head_sha, base_ref) DO UPDATE
+                 SET status = 'waiting', finished_at = now(), available_at = now(),
+                     claim = r.claim + 1, error = NULL, notes = excluded.notes,
+                     title = excluded.title, author = excluded.author,
+                     installation_id = excluded.installation_id, repo = excluded.repo
+                 WHERE r.status IN ('superseded', 'closed')
+                 RETURNING id
+             )
+             UPDATE reviews SET status = 'superseded', finished_at = now()
+             WHERE repo_id = $2 AND number = $4 AND (head_sha, base_ref) <> ($5, $6)
+               AND status = 'waiting' AND EXISTS (SELECT FROM stored)",
         )
         .bind(review.installation_id)
         .bind(review.repo_id)
@@ -260,19 +313,35 @@ impl Queue {
         .bind(&review.head_sha)
         .bind(&review.base_ref)
         .bind(note)
-        .execute(&self.pool)
+        .bind(plain(title))
+        .bind(author)
+        .execute(&mut *transaction)
         .await?;
-        Ok(())
+        transaction.commit().await
     }
 
-    async fn add(&self, review: &NewReview, cause: Cause) -> sqlx::Result<()> {
+    /// Events for one pull request arrive together and would otherwise lock each other's rows.
+    async fn lock(&self, review: &NewReview) -> sqlx::Result<PgTransaction<'static>> {
         let mut transaction = self.pool.begin().await?;
-        // Events for one pull request arrive together and would otherwise lock each other's rows.
         sqlx::query("SELECT pg_advisory_xact_lock(hashint8extended($1, $2))")
             .bind(review.repo_id)
             .bind(review.number)
             .execute(&mut *transaction)
             .await?;
+        Ok(transaction)
+    }
+
+    async fn add(&self, review: &NewReview, cause: Cause) -> sqlx::Result<()> {
+        let transaction = self.lock(review).await?;
+        self.add_locked(transaction, review, cause).await
+    }
+
+    async fn add_locked(
+        &self,
+        mut transaction: PgTransaction<'static>,
+        review: &NewReview,
+        cause: Cause,
+    ) -> sqlx::Result<()> {
         if cause == Cause::Request {
             // A worker may be finding out at this moment that nobody has asked yet.
             sqlx::query(
@@ -328,8 +397,6 @@ impl Queue {
     /// Keeps what a person knows the pull request by. The review does not wait for a locked row,
     /// because this is done again before it is published.
     pub(crate) async fn describe(&self, job: &Job, info: &PullRequestInfo) -> sqlx::Result<()> {
-        // Postgres does not accept this character.
-        let plain = |text: &str| text.replace('\0', "");
         sqlx::query(
             "UPDATE reviews SET title = $3, author = $4, head_ref = $5
              WHERE id = (SELECT id FROM reviews WHERE id = $1 AND claim = $2

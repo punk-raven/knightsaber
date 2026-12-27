@@ -2,18 +2,23 @@
 
 use knightsaber_engine::{DATA_PHRASES, DefaultPrompt, Role, says_text_is_data};
 use knightsaber_llm::CallStep;
+use knightsaber_ui::components::BadgeVariant;
 use knightsaber_ui::parts::{ActionButton, Checkbox, Fold, FoldLook, PromptEditor};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
+use serde::{Deserialize, Serialize};
 
 use super::agent_setup::{
-    FilesField, FormEnd, NameField, OnOrOff, Problem, Reach, ReposField, entry_switch, guard, mark,
+    Explained, FilesField, FormEnd, NameField, OnOrOff, Problem, Reach, ReposField, entry_switch,
+    guard, mark,
 };
-use super::columns::{DetailHead, Question, Row, SmallBox, quiet_link};
+use super::columns::{
+    DetailHead, Filter, Kind, Question, Row, RowSwitch, SmallBox, quiet_link, tag_of,
+};
 pub(in crate::admin) use super::model_fields::Chosen;
 use super::model_fields::{ModelFields, Offered};
 use super::words;
 use super::{counted, dollars};
-use crate::admin::agent_setup::{PROMPTS, Place, Repos, step_page};
+use crate::admin::agent_setup::{self, PROMPTS, Repos, step_page};
 use crate::admin::notice::Refusal;
 use crate::draft::{Invalid, Refused};
 use crate::prompts::{self, CustomPrompt, MAX_TEXT_CHARS};
@@ -27,6 +32,157 @@ use crate::steps::{self, StepGroup, Switching};
 const USE_DEFAULT: &str = "Use Default Template";
 const PREVIEW: &str = "/agent-setup/preview";
 
+pub(in crate::admin) type Spot = agent_setup::Spot<Show>;
+
+/// Which prompts the list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::admin) enum Show {
+    #[default]
+    All,
+    Review,
+    Answers,
+    Knowledge,
+    Proof,
+    Custom,
+}
+
+impl Show {
+    const ALL: [Self; 6] = [
+        Self::All,
+        Self::Review,
+        Self::Answers,
+        Self::Knowledge,
+        Self::Proof,
+        Self::Custom,
+    ];
+
+    /// Missing for those that are not about one kind of step.
+    const fn group(self) -> Option<StepGroup> {
+        match self {
+            Self::All | Self::Custom => None,
+            Self::Review => Some(StepGroup::Reviews),
+            Self::Answers => Some(StepGroup::Answers),
+            Self::Knowledge => Some(StepGroup::Knowledge),
+            Self::Proof => Some(StepGroup::Proofs),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self.group() {
+            Some(group) => group.kind(),
+            None if self == Self::Custom => "Custom",
+            None => "All",
+        }
+    }
+
+    /// The value in an address.
+    pub const fn value(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Review => "review",
+            Self::Answers => "answers",
+            Self::Knowledge => "knowledge",
+            Self::Proof => "proof",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn has(self, group: StepGroup) -> bool {
+        self == Self::All || self.group() == Some(group)
+    }
+
+    /// Custom prompts are a part of every review.
+    pub const fn has_custom(self) -> bool {
+        matches!(self, Self::All | Self::Review | Self::Custom)
+    }
+}
+
+impl Spot {
+    pub fn filters(self) -> Vec<Filter> {
+        let filters = Show::ALL.map(|show| Filter {
+            name: show.name(),
+            count: None,
+            href: Self { show, ..self }.at(PROMPTS),
+            is_current: show == self.show,
+        });
+        filters.into()
+    }
+
+    /// The form for a new prompt. The list then shows it.
+    pub fn new_page(self) -> String {
+        let show = if self.show.has_custom() {
+            self.show
+        } else {
+            Show::All
+        };
+        Self { show, ..self }.at(&format!("{PROMPTS}/new"))
+    }
+}
+
+/// What a prompt is for, and who wrote it.
+fn kinds(group: StepGroup, is_custom: bool) -> [Kind; 2] {
+    [
+        Kind {
+            text: group.kind(),
+            is_special: false,
+        },
+        Kind {
+            text: if is_custom { "Custom" } else { "Default" },
+            is_special: is_custom,
+        },
+    ]
+}
+
+/// Whether the text of a step is still the one that Knightsaber comes with.
+fn step_tag(settings: &Settings, step: CallStep) -> Option<(BadgeVariant, &'static str)> {
+    if settings.has_new_default(step) {
+        return Some((BadgeVariant::Warning, "New default"));
+    }
+    let is_edited = settings.prompts.steps.contains_key(&step);
+    is_edited.then_some((BadgeVariant::Secondary, "Edited"))
+}
+
+/// The rows of the steps of a group. With a repository, `settings` are what counts there.
+pub(in crate::admin) fn step_rows(
+    settings: &Settings,
+    group: StepGroup,
+    current: Option<CallStep>,
+    place: Spot,
+) -> Vec<Row> {
+    let rows = group.steps().iter().map(|step| {
+        let page = step_page(*step);
+        let is_version = settings.prompts.of_repo.contains(step);
+        let versions = settings.prompts.versions.iter();
+        let versions = versions.filter(|version| version.step == *step).count();
+        let mark = match (place.repo, versions) {
+            (Some(_), _) if is_version => "Only here".to_owned(),
+            (Some(_), _) => "Common".to_owned(),
+            (None, 0) => String::new(),
+            (None, 1) => "1 own version".to_owned(),
+            (None, count) => format!("{count} own versions"),
+        };
+        let is_always_on = matches!(steps::switching(*step), Switching::Never(_));
+        Row {
+            name: steps::name(*step).to_owned(),
+            kinds: kinds(group, false).into(),
+            mark,
+            about: settings.models(*step).first().model().to_owned(),
+            tag: step_tag(settings, *step),
+            switch: Some(RowSwitch {
+                action: place.at(&format!("{page}/switch")),
+                is_on: settings.is_on(*step),
+                // The common one would also switch the other repositories.
+                is_fixed: is_always_on || (place.repo.is_some() && !is_version),
+            }),
+            is_current: current == Some(*step),
+            href: place.at(&page),
+            tick: None,
+        }
+    });
+    rows.collect()
+}
+
 pub(in crate::admin) fn custom_page(id: i64) -> String {
     format!("{PROMPTS}/custom/{id}")
 }
@@ -35,6 +191,7 @@ pub(in crate::admin) fn custom_row(
     prompt: &CustomPrompt,
     current: Option<i64>,
     repos: &Repos,
+    place: Spot,
 ) -> Row {
     let page = custom_page(prompt.id);
     let about = if prompt.patterns.is_empty() {
@@ -44,6 +201,7 @@ pub(in crate::admin) fn custom_row(
     };
     Row {
         name: words::name(&prompt.name).into_owned(),
+        kinds: kinds(StepGroup::Reviews, true).into(),
         mark: mark(&prompt.repos, repos),
         about,
         switch: Some(entry_switch(
@@ -53,13 +211,13 @@ pub(in crate::admin) fn custom_row(
             repos.place,
         )),
         is_current: current == Some(prompt.id),
-        href: repos.place.at(&page),
+        href: place.at(&page),
         ..Row::default()
     }
 }
 
 /// Before a custom prompt is deleted.
-pub(in crate::admin) fn ask_delete(prompt: &CustomPrompt, place: Place) -> Question {
+pub(in crate::admin) fn ask_delete(prompt: &CustomPrompt, place: Spot) -> Question {
     let page = custom_page(prompt.id);
     Question {
         title: format!("Delete {}?", words::name(&prompt.name)),
@@ -73,7 +231,7 @@ pub(in crate::admin) fn ask_delete(prompt: &CustomPrompt, place: Place) -> Quest
 }
 
 /// Before the own text of a step is deleted.
-pub(in crate::admin) fn ask_reset(settings: &Settings, step: CallStep, place: Place) -> Question {
+pub(in crate::admin) fn ask_reset(settings: &Settings, step: CallStep, place: Spot) -> Question {
     let page = step_page(step);
     Question {
         title: format!("Reset {}?", steps::name(step)),
@@ -90,7 +248,7 @@ pub(in crate::admin) fn ask_reset(settings: &Settings, step: CallStep, place: Pl
 }
 
 /// Before the version of a repository is deleted. `settings` are the common ones.
-pub(in crate::admin) fn ask_common(settings: &Settings, step: CallStep, place: Place) -> Question {
+pub(in crate::admin) fn ask_common(settings: &Settings, step: CallStep, place: Spot) -> Question {
     let page = step_page(step);
     Question {
         title: format!("{USE_DEFAULT} for {}?", steps::name(step)),
@@ -147,7 +305,7 @@ pub(in crate::admin) struct StepDetail {
     /// With a repository, what counts there.
     pub settings: Settings,
     pub version: Version,
-    pub place: Place,
+    pub place: Spot,
     pub step: CallStep,
     pub default: &'static DefaultPrompt,
     pub providers: Vec<Provider>,
@@ -200,9 +358,16 @@ impl<L: DataLoader> WebRenderSync<L> for StepDetail {
         });
         let target = format!("{action}#detail");
         html_sync! {
-            {DetailHead { title: steps::name(step), children: OnOrOff(state) }}
+            {DetailHead {
+                title: steps::name(step),
+                children: html_sync! {
+                    {step_tag(&settings, step).map(|(variant, text)| tag_of(variant, text))}
+                    {for kind in kinds(StepGroup::of(step), false) { kind.render(cx)?; }}
+                    {OnOrOff(state)}
+                },
+            }}
             <p class="tc-quiet" id="about" data-swap>{steps::does(step)} "." {note.map(|_| " ")} {note}</p>
-            {VersionLine { version: &version, make: &below("version"), page: &page }}
+            {VersionLine { version: &version, make: &below("version"), page: &page, place }}
             {Problem { refusal: form.refusal.as_ref(), theirs: form.theirs.as_deref() }}
             {has_new_default.then(|| NewDefault { action: &choose, seen: &form.seen, text: default.text })}
             <form class="tc-form" method="post" action={target} data-guard={guard(form.refusal.is_some())}>
@@ -240,6 +405,7 @@ struct VersionLine<'a> {
     /// The form for a version of this repository.
     make: &'a str,
     page: &'a str,
+    place: Spot,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for VersionLine<'_> {
@@ -250,7 +416,7 @@ impl<L: DataLoader> WebRenderSync<L> for VersionLine<'_> {
                 <p class="tc-quiet">
                     "These repositories have their own version:"
                     {for (repo, id) in others {
-                        let page = Place { repo: Some(*id) }.at(self.page);
+                        let page = Spot { repo: Some(*id), ..self.place }.at(self.page);
                         html_sync! { " " <a class="pb-link" href={page}>{repo.as_str()}</a> }.render(cx)?;
                     }}
                 </p>
@@ -448,6 +614,7 @@ pub(in crate::admin) struct CustomDetail {
     pub reach: ChosenRepos,
     pub providers: Vec<Provider>,
     pub repos: Repos,
+    pub place: Spot,
     pub form: CustomForm,
     /// Of the last 30 days.
     pub cost: Option<PromptCost>,
@@ -461,10 +628,10 @@ impl<L: DataLoader> WebRenderSync<L> for CustomDetail {
             reach,
             providers,
             repos,
+            place,
             form,
             cost,
         } = self;
-        let place = repos.place;
         let page = id.map_or(format!("{PROMPTS}/new"), custom_page);
         let (action, delete) = (place.at(&page), place.at(&format!("{page}/delete")));
         let overview = place.at(PROMPTS);
@@ -497,9 +664,12 @@ impl<L: DataLoader> WebRenderSync<L> for CustomDetail {
         html_sync! {
             {DetailHead {
                 title: &title,
-                children: id.map(|_| OnOrOff(if is_on { "On" } else { "Off" })),
+                children: html_sync! {
+                    {for kind in kinds(StepGroup::Reviews, true) { kind.render(cx)?; }}
+                    {id.map(|_| OnOrOff(if is_on { "On" } else { "Off" }))}
+                },
             }}
-            {id.map(|_| Reach { repos: &reach, place })}
+            {id.map(|_| Reach { repos: &reach, place: place.seen() })}
             <p class="tc-quiet">{prompts::limits()}</p>
             {Problem { refusal, theirs: form.theirs.as_deref() }}
             <form class="tc-form" method="post" action={target} data-guard={guard(form.refusal.is_some())}>
@@ -544,10 +714,11 @@ impl<L: DataLoader> WebRenderSync<L> for CustomDetail {
     }
 }
 
-/// The right side of the tab with the prompts.
+/// The right side of the page.
 pub(in crate::admin) enum PromptDetail {
     Step(Box<StepDetail>),
     Custom(Box<CustomDetail>),
+    Explained(Explained),
 }
 
 impl<L: DataLoader> WebRenderSync<L> for PromptDetail {
@@ -555,6 +726,7 @@ impl<L: DataLoader> WebRenderSync<L> for PromptDetail {
         match self {
             Self::Step(detail) => detail.render(cx),
             Self::Custom(detail) => detail.render(cx),
+            Self::Explained(detail) => detail.render(cx),
         }
     }
 }

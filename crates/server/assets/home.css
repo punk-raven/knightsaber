@@ -1,0 +1,229 @@
+/* The top of Home: the title, and how this server stands with GitHub. */
+
+.hm-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+/* In line with the button beside it. */
+.hm-head .pb-title {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+}
+.hm-head .pb-lead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+}
+
+/* A label with two lines leaves the numbers beside it where they are. */
+.hm-head ~ .pb-stats > div {
+  align-content: start;
+}
+
+/* What is missing ---------------------------------------------------------------------------- */
+
+.hm-connect {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px 16px;
+  min-width: 0;
+}
+.hm-connect > p {
+  max-width: 54ch;
+  font-size: 13px;
+  color: var(--ink-2);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.hm-connect > .pb-answers {
+  flex: none;
+}
+.hm-connect form [data-button] {
+  height: 34px;
+}
+
+/* The menu ----------------------------------------------------------------------------------- */
+
+.hm-menu {
+  position: relative;
+  flex: none;
+  max-width: 100%;
+}
+.hm-menu > summary {
+  max-width: min(320px, 100%);
+  list-style: none;
+}
+.hm-menu > summary::-webkit-details-marker {
+  display: none;
+}
+.hm-menu[open] > summary {
+  --edge: var(--cyan);
+}
+.hm-name {
+  overflow: hidden;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+}
+.hm-arrow {
+  display: grid;
+  color: var(--ink-3);
+  transform: rotate(90deg);
+}
+.hm-arrow svg {
+  width: 13px;
+  height: 13px;
+}
+.hm-menu[open] .hm-arrow {
+  color: var(--cyan);
+  transform: rotate(-90deg);
+}
+.hm-pop {
+  --cut: 7px;
+  --edge: var(--cyan);
+  --face: var(--surface);
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 6px);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  max-height: min(480px, 70vh);
+  padding: 8px;
+  font-size: 13.5px;
+}
+.hm-find {
+  padding: 0 0 8px;
+}
+.hm-find input {
+  width: 100%;
+}
+@media (scripting: none) {
+  .hm-find {
+    display: none;
+  }
+}
+.hm-list {
+  min-height: 0;
+  overflow-y: auto;
+}
+.hm-list h2 {
+  padding: 12px 12px 4px;
+  font: 600 13px/1.5 var(--font-display);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.hm-pop a:not([data-button]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-left: 2px solid transparent;
+  color: inherit;
+  text-decoration: none;
+}
+.hm-pop a:not([data-button]):hover {
+  background: var(--raised);
+}
+.hm-pop a:not([data-button]):focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: -2px;
+}
+.hm-list a > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.hm-list a > svg {
+  flex: none;
+}
+.hm-list a[aria-current] {
+  border-color: var(--cyan);
+  background: var(--cyan-deep);
+  color: var(--cyan);
+}
+.hm-pop [hidden] {
+  display: none;
+}
+.hm-note {
+  padding: 6px 12px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.hm-note:empty {
+  display: none;
+}
+.hm-foot {
+  flex: none;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.hm-foot > a svg {
+  width: 14px;
+  height: 14px;
+  color: var(--cyan);
+}
+.hm-other {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 4px 8px 12px;
+}
+.hm-other > p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.hm-other small {
+  display: block;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+@media (max-width: 640px) {
+  .hm-head:has(> .hm-connect) {
+    flex-direction: column;
+  }
+  .hm-connect {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .hm-connect > p {
+    text-align: left;
+  }
+  .hm-connect {
+    width: 100%;
+  }
+  .hm-connect > .pb-answers {
+    flex-flow: row nowrap;
+  }
+  .hm-connect > .pb-answers > a {
+    flex: 1;
+  }
+  .hm-connect form [data-button],
+  .hm-head .pb-title {
+    height: 40px;
+  }
+  /* As wide as the page, whatever the length of the name on the button. */
+  .hm-head {
+    position: relative;
+  }
+  .hm-menu {
+    position: static;
+    max-width: 65%;
+  }
+  .hm-pop {
+    left: 0;
+    width: auto;
+  }
+  .hm-pop a:not([data-button]) {
+    min-height: 40px;
+  }
+}
