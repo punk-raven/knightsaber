@@ -24,7 +24,7 @@ It never approves, merges or closes anything, and the server never runs code fro
 | You need | Docker and a key of an AI provider | A key of an AI provider |
 | Reviews with summary, line comments and fixes | Yes | Yes |
 | Admin panel, answers to replies, proofs, knowledge, security checks | Yes | No |
-| Later pushes | Reads only what changed | Reads the whole pull request again |
+| Later pushes | Reads only what changed | Reads the whole PR again |
 
 Both are free. Your AI provider bills you for the models.
 
