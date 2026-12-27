@@ -237,6 +237,8 @@ pub struct MissingModel {
 /// Why a model cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unusable {
+    /// There is no provider at all, so naming the one of the model would mislead.
+    NoneYet,
     NoProvider,
     ProviderOff,
     UnreadableKey,
@@ -254,6 +256,7 @@ impl fmt::Display for MissingModel {
         } = self;
         write!(formatter, "{} cannot run: ", names(users))?;
         match reason {
+            Unusable::NoneYet => formatter.write_str("no AI provider is set up yet"),
             Unusable::NoProvider => write!(formatter, "{provider} has no API key"),
             Unusable::ProviderOff => write!(formatter, "{provider} is switched off"),
             Unusable::UnreadableKey => {
@@ -454,7 +457,7 @@ const fn default_answers_usd() -> f64 {
 }
 
 impl Default for Settings {
-    /// The only place that names the models a new server starts with.
+    /// Only holds the place until there is a provider: the first one gives its models to all prompts.
     fn default() -> Self {
         let only = |provider, model: &str| StepModels {
             first: ModelChoice {
@@ -665,6 +668,9 @@ impl MissingModel {
 
 impl ModelChoice {
     fn gateway(&self, providers: &[Provider]) -> Result<GatewayConfig, Unusable> {
+        if providers.is_empty() {
+            return Err(Unusable::NoneYet);
+        }
         let mut providers = providers.iter();
         let provider = providers
             .find(|provider| provider.kind == self.provider)
@@ -841,7 +847,7 @@ mod tests {
             let missing = settings.gateways(CallStep::Find, providers).unwrap_err();
             missing.to_string()
         };
-        assert_eq!(why(&[]), "Find cannot run: Claude has no API key");
+        assert_eq!(why(&[]), "Find cannot run: no AI provider is set up yet");
         both[0].models.clear();
         assert_eq!(kinds(&both), [GatewayKind::OpenRouter]);
         let alone = &mut both[..1];
@@ -1011,7 +1017,7 @@ mod tests {
             let missing = settings.missing(&[]);
             missing.iter().map(MissingModel::to_string).collect()
         };
-        let reason = "cannot run: OpenRouter has no API key";
+        let reason = "cannot run: no AI provider is set up yet";
         let expected = [
             format!("Find, Sort and 2 more {reason}"),
             format!("Verify, Check Must fix again and 13 more {reason}"),
@@ -1026,7 +1032,8 @@ mod tests {
             missing(&settings)[1],
             format!("Verify, Check Must fix again and 10 more {reason}")
         );
-        let users = settings.users_of(GatewayKind::OpenRouter, Some("openai/gpt-6.2-sol"));
+        let first = settings.finder.first();
+        let users = settings.users_of(first.provider(), Some(first.model()));
         assert_eq!(names(&users[..3]), "Find, Sort and Plan the proof");
     }
 }

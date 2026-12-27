@@ -46,23 +46,23 @@ What was decided does not come up again in the same pull request while the code 
 
 Only findings with a comment of their own on a line can be answered, not those that are only in the summary.
 
-## Host it yourself
+## Run it on your own machine
 
-You need a machine with Docker, a domain that points to it, and a key for at least one model provider. One core and 2 GB of memory are enough for a small team. Building the image needs more, so build it elsewhere if the machine is small.
+You need Docker and a key for at least one model provider.
 
 ### 1. Start it
 
 In a copy of this repository:
 
 ```sh
-deploy/setup.sh reviews.example.com
+deploy/setup.sh
 cd deploy
 docker compose up -d --build --wait
 ```
 
-The script makes `deploy/.env` with random passwords and never changes a value that is already there. With a domain, [Caddy](https://caddyserver.com) runs next to the server and gets the certificate. It needs the ports 80 and 443, open to the internet.
+The script makes `deploy/.env` with random passwords and never changes a value that is already there. The panel is then at `http://localhost:8080`, and only this machine can reach it. `PORT` in `deploy/.env` changes the port.
 
-If you already have a proxy that adds HTTPS, leave the domain out: `deploy/setup.sh`. The server is then only on `127.0.0.1:8080`, and your proxy sends the domain there. `PORT` in `deploy/.env` changes the port. The panel needs HTTPS, except on `localhost`.
+GitHub cannot send events to `localhost`. The server looks for new pull requests once an hour, and "Review a pull request" in the panel starts a review at once.
 
 ### 2. Sign in and follow the setup
 
@@ -99,7 +99,6 @@ Put these into `deploy/.env`, then run `docker compose up -d` in `deploy`. [.env
 | `KNIGHTSABER_SECRET_KEY` | Encrypts the GitHub App and the API keys that are saved in the panel. At least 32 characters. Keep a copy, because they cannot be read without it | `setup.sh` makes one. Without it nothing secret can be saved in the panel |
 | `POSTGRES_PASSWORD` | Only for Docker. Letters and digits | Required there. `setup.sh` makes one |
 | `DATABASE_URL` | Postgres 18. `deploy/compose.yaml` sets it | Required |
-| `DOMAIN`, `COMPOSE_PROFILES=https` | Only for Docker. Both together start Caddy for this domain | Off |
 | `PUBLIC_URL` | The https address of this server, such as `https://reviews.example.com`, without a path. Comments then show its pictures for the score, severities and types. Without an address they use emoji | The address from the setup |
 | `TRUSTED_PROXIES` | Addresses or networks of your HTTPS proxy, such as `172.16.0.0/12`. Only these may say in `X-Forwarded-For` who is calling. Set it behind a proxy, or everyone shares one limit for failed sign-ins | None. Docker's networks in `deploy/compose.yaml` |
 | `GITHUB_CLIENT_ID`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_PRIVATE_KEY_PATH` | [An App from the environment](#an-app-from-the-environment). Set all of them or none | None. The setup makes an App |
@@ -121,11 +120,9 @@ GitHub loads the pictures in comments from `/art/v1/`. That folder needs no sign
 
 ### Who can open the panel
 
-The panel may be open to the internet. One password protects it, so keep the random one from `setup.sh`. Without signing in, a visitor only reaches the sign-in page, `/health`, the webhook, which takes only what GitHub signed, the pictures in comments, and previews of proofs once you allow them. That also holds for a new server that nobody has set up yet. Search engines are told to stay away.
+One password protects the panel, so keep the random one from `setup.sh`. Without signing in, a visitor only reaches the sign-in page, `/health`, the webhook, which takes only what GitHub signed, the pictures in comments, and previews of proofs once you allow them. That also holds for a new server that nobody has set up yet. Search engines are told to stay away.
 
 After five wrong passwords, an address has to wait, longer each time, up to 15 minutes. Other addresses can still sign in, and who is signed in stays so. Restarting the server ends all waits. A sign-in lasts 12 hours.
-
-The Caddy that comes with knightsaber limits how large and how slow a request can be, and tells browsers to use only HTTPS for this domain for a year. Do the same in a proxy of your own.
 
 ### An App from the environment
 
@@ -279,12 +276,6 @@ Every finding has to survive a second look that tries to reject it. Texts that a
 
 Plain code decides what is worth asking about, so most pull requests cause no extra call. Both checks use the verifier's model, start after the search for bugs, and stop at $0.50 or after 4 minutes. What was not compared is named at the end of the summary, and the rest of the review is not affected.
 
-To try the prompts on made-up changes with a real model, run this. It prints what it may cost and ends. With `SPEND_USD=<limit>` in front it asks the model.
-
-```sh
-VERIFIER_MODEL=openrouter:openai/gpt-6-luna cargo test -p knightsaber --test docs_quality -- --ignored --nocapture
-```
-
 ### The ticket of a pull request
 
 "Check the ticket" under Settings > Reviews is off at first, because it costs one more model call for a change. When it is on, a review compares the change with the GitHub issues that the pull request closes. The summary then has a line such as "Ticket #12: 3 done, 1 missing, 1 cannot be told", with the list folded below, and the panel shows the same. It only informs: it makes no inline comments and changes neither the score nor the check.
@@ -373,15 +364,9 @@ Add a provider under Settings > Providers in the panel: choose one, paste its ke
 
 Any provider can be switched off, and its key, models and limits stay for later. When prompts use it, a dialog lists them and proposes another model for all of them: the backup that most of them have already, or else the one whose price is closest to the most expensive model that goes. Choose another one there, or a different one for single prompts. Only models that can run are offered. The prompts change and the provider goes off in one step, so no review comes in between. The same dialog comes before you switch off a model that is in use, and before you remove a provider. When nothing else can take over, it says which prompts would stop, and you can still go on.
 
-Each step has its own model under Prompts in the panel, and can have a backup. A new server starts with these. The other steps start with the model of the one that is most like them.
+Each step has its own model under Prompts in the panel, and can have a backup.
 
-| Step | Default |
-|---|---|
-| Find, which lists possible problems | OpenRouter, `openai/gpt-6.2-sol` |
-| Verify, which checks them | OpenRouter, `openai/gpt-6-luna` |
-| Summarize | OpenRouter, `openai/gpt-6-luna` |
-
-A good alternative for Find is `claude-sonnet-5-6` with Claude.
+The first provider you add becomes the default for all prompts, whichever it is. Find gets the strongest of the models you ticked, and the steps that check findings and write the summary get a cheaper one. When you tick none, knightsaber picks from everything the provider offers: a model that is known to do well, or else one by its price. Providers that you add later change nothing until you choose their models under Prompts.
 
 Claude and Gemini models are only allowed with their own provider, never through a platform that offers many models.
 
@@ -477,12 +462,6 @@ A review uses the prompts as they were when it started.
 What a review may do does not depend on any prompt. The program checks the form of every answer, drops findings that quote no real code, and holds all limits. It can comment, but never approve or merge. If an edited prompt leads to answers that cannot be used, the review says "Not reviewed" or what it went without, and names the prompt.
 
 One thing does depend on the text: every default says that the text of a pull request is data and not instructions. The editor tells you when your text no longer says so. A pull request could then more easily influence its own review.
-
-To try custom prompts on made-up pull requests with a real model, run this with an OpenRouter key in `OPENROUTER_API_KEY`. It prints what it may cost and ends. With `SPEND_USD=<limit> SPENT_FILE=<file>` in front it asks the model. The limit holds for all runs with the same file.
-
-```sh
-cargo test -p knightsaber --test custom_quality -- --ignored --nocapture
-```
 
 ## Failures and stored data
 

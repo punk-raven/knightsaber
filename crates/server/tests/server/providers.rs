@@ -495,6 +495,57 @@ async fn without_a_secret_only_a_server_without_a_key_can_be_added(pool: PgPool)
     assert!(page.contains("No price known."));
 }
 
+/// Every step and its first model, without repeats.
+async fn used_models(panel: &Panel) -> Vec<(GatewayKind, String)> {
+    let settings = panel.settings().load().await.unwrap();
+    let mut used: Vec<_> = CallStep::ALL
+        .iter()
+        .map(|step| settings.models(*step).first())
+        .map(|choice| (choice.provider(), choice.model().to_owned()))
+        .collect();
+    used.dedup();
+    used
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_first_provider_answers_all_prompts_and_a_later_one_changes_nothing(pool: PgPool) {
+    let panel = Panel::open_with(pool, |app, url| {
+        let address = |name: &str| (name == "OPENROUTER_URL").then(|| url.to_owned());
+        app.env_keys = EnvKeys::read(address).unwrap();
+    })
+    .await;
+    let address = encoded(&format!("{}/own", panel.outside.uri()));
+    let next = panel
+        .send("/settings/add/own_server", &format!("address={address}"))
+        .await;
+    assert!(panel.page(&next).await.contains("your only provider"));
+    panel.send(&next, "").await;
+    let first = [(GatewayKind::OwnServer, "local-coder".to_owned())];
+    assert_eq!(used_models(&panel).await, first);
+
+    let next = panel
+        .send("/settings/add/open_router", &format!("key={KEY}"))
+        .await;
+    assert!(!panel.page(&next).await.contains("your only provider"));
+    panel.send(&next, "model=acme%2Fcoder").await;
+    assert_eq!(used_models(&panel).await, first);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn prompts_use_what_was_ticked_at_the_first_provider(pool: PgPool) {
+    let panel = Panel::open_with(pool, |app, url| {
+        let address = |name: &str| (name == "OPENROUTER_URL").then(|| url.to_owned());
+        app.env_keys = EnvKeys::read(address).unwrap();
+    })
+    .await;
+    let add = "/settings/add/open_router";
+    let next = panel.send(add, &format!("key={KEY}")).await;
+    // Left alone, it would be the stronger one.
+    panel.send(&next, "model=acme%2Ffree").await;
+    let ticked = (GatewayKind::OpenRouter, "acme/free".to_owned());
+    assert_eq!(used_models(&panel).await, [ticked]);
+}
+
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_key_of_another_secret_has_to_be_entered_again(pool: PgPool) {
     let first = Panel::open(pool.clone()).await;

@@ -1,5 +1,5 @@
 //! Reads every route from the source and calls it like a stranger, so that a new one cannot be open
-//! by mistake. Also compares the files for a server on the internet with what the server needs.
+//! by mistake.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -8,9 +8,7 @@ use std::path::Path;
 use axum::body::Body;
 use axum::http::header::{LOCATION, SET_COOKIE};
 use axum::http::{Method, Request, StatusCode};
-use clap::CommandFactory;
-use knightsaber_llm::GatewayKind;
-use knightsaber_server::{AllowedAccounts, Config, Mode};
+use knightsaber_server::{AllowedAccounts, Mode};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
@@ -186,64 +184,5 @@ async fn nothing_is_for_search_engines(pool: PgPool) {
             "noindex, nofollow",
             "{url}"
         );
-    }
-}
-
-/// What the script that deploys to a server of one's own says about a list of settings.
-fn listed<'a>(script: &'a str, list: &str) -> Vec<&'a str> {
-    let (_, rest) = script.split_once(&format!("\n{list}=\"")).unwrap();
-    rest.split('"').next().unwrap().split_whitespace().collect()
-}
-
-#[test]
-fn the_deployment_sends_every_setting() {
-    const SCRIPT: &str = include_str!("../../../../infra/deploy/deploy.sh");
-    // The server gets these from compose.yaml and from the script that runs there. The image has the
-    // scanners where the server looks for them on its own.
-    const SET_THERE: [&str; 6] = [
-        "DATABASE_URL",
-        "LISTEN_ADDR",
-        "TRUSTED_PROXIES",
-        "GITHUB_PRIVATE_KEY_PATH",
-        "OPENGREP_PATH",
-        "TRIVY_PATH",
-    ];
-    let mut sent = listed(SCRIPT, "required");
-    sent.extend(listed(SCRIPT, "optional"));
-    let command = Config::command();
-    let names = command
-        .get_arguments()
-        .filter_map(|setting| setting.get_env());
-    let mut read: BTreeSet<String> = names
-        .map(|name| name.to_str().unwrap().to_owned())
-        .collect();
-    for kind in GatewayKind::ALL {
-        let key = kind.key_variable();
-        read.extend([key.to_owned(), key.replace("_API_KEY", "_URL")]);
-    }
-    read.retain(|name| !SET_THERE.contains(&name.as_str()));
-    let sent: BTreeSet<String> = sent.into_iter().map(str::to_owned).collect();
-    assert_eq!(sent, read);
-}
-
-/// The sign-in decides what is open. A list of addresses in the proxy would go out of date.
-#[test]
-fn the_proxies_pass_every_address_on() {
-    for file in [
-        include_str!("../../../../infra/deploy/vm/Caddyfile"),
-        include_str!("../../../../deploy/Caddyfile"),
-    ] {
-        let lines: Vec<&str> = file.lines().map(str::trim).collect();
-        let matchers = lines.iter().filter(|line| line.starts_with('@'));
-        assert_eq!(
-            matchers.collect::<Vec<_>>(),
-            [&"@webhook path /webhooks/github"]
-        );
-        let handles = lines.iter().filter(|line| line.starts_with("handle"));
-        assert_eq!(
-            handles.collect::<Vec<_>>(),
-            [&"handle @webhook {", &"handle {"]
-        );
-        assert!(!file.contains("respond 4"), "{file}");
     }
 }

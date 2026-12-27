@@ -492,7 +492,7 @@ async fn a_wrong_setting_is_named_when_the_program_starts(pool: PgPool) {
         ("PUBLIC_URL", Some("http://a.test/x"), "PUBLIC_URL: \"http"),
         ("ALLOWED_ACCOUNTS", Some(" , "), "ALLOWED_ACCOUNTS is empty"),
         ("ALLOWED_ACCOUNTS", Some("*"), "not a GitHub account name"),
-        ("TRUSTED_PROXIES", Some("caddy"), "TRUSTED_PROXIES"),
+        ("TRUSTED_PROXIES", Some("my-proxy"), "TRUSTED_PROXIES"),
         ("REVIEW_BOTS", Some("perhaps"), "review-bots"),
         ("ADMIN_PASSWORD", None, "admin-password"),
         ("ADMIN_PASSWORD", Some("pass-word"), "ADMIN_PASSWORD"),

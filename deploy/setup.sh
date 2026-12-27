@@ -1,9 +1,6 @@
 #!/bin/sh
 # Makes deploy/.env with random passwords, for a first start. See README.md.
 # Values that are already there stay as they are.
-#
-#   deploy/setup.sh                       a proxy of yours adds HTTPS
-#   deploy/setup.sh reviews.example.com   Caddy adds HTTPS for this domain
 set -eu
 umask 077
 
@@ -11,14 +8,6 @@ fail() {
 	printf '%s\n' "$*" >&2
 	exit 1
 }
-
-[ $# -le 1 ] || fail "Use: deploy/setup.sh [domain]"
-domain=${1:-}
-case $domain in
-*[!A-Za-z0-9.-]* | -* | .* | *.) fail "Give the domain alone, like reviews.example.com" ;;
-'' | *.*) ;;
-*) fail "Give the whole domain, like reviews.example.com" ;;
-esac
 
 cd "$(dirname "$0")"
 file=.env
@@ -65,26 +54,13 @@ add ADMIN_PASSWORD "$password"
 add POSTGRES_PASSWORD "$database"
 # The name from before the project was renamed still works.
 has PUNKBIT_SECRET_KEY || add KNIGHTSABER_SECRET_KEY "$secret"
-if [ -n "$domain" ]; then
-	add DOMAIN "$domain"
-	add COMPOSE_PROFILES https
-	if ! grep -Fqx "DOMAIN=$domain" "$file" || ! grep -Eq '^COMPOSE_PROFILES=.*https' "$file"; then
-		fail "deploy/.env already has another DOMAIN or COMPOSE_PROFILES. Set them there to
-  DOMAIN=$domain
-  COMPOSE_PROFILES=https"
-	fi
-	address="https://$domain"
-else
-	address="http://localhost:8080 on this machine, or the https address of your proxy"
-fi
-
 cat <<END
 $made
 
 1. Start the server. The first time takes some minutes:
      cd deploy
      docker compose up -d --build --wait
-2. Open $address
+2. Open http://localhost:8080, or the port that you set in deploy/.env
 3. Sign in. Your password is in deploy/.env. In that folder, this shows it:
      grep ADMIN_PASSWORD .env
 END

@@ -846,6 +846,10 @@ impl Admin {
         if let Some(provider) = providers.iter().find(|provider| provider.kind == kind) {
             offered.retain(|model| !provider.promise.leaves_out(&model.id));
         }
+        // What someone has ticked comes before anything else.
+        if offered.iter().any(|model| model.is_on) {
+            offered.retain(|model| model.is_on);
+        }
         Ok(Models {
             open: open_roles(settings, providers),
             suggestion: suggest(kind, &offered),
@@ -873,7 +877,7 @@ impl Admin {
             if is_usable(used) {
                 used
             } else {
-                connected.unwrap_or(GatewayKind::OpenRouter)
+                connected.unwrap_or(GatewayKind::OpenAi)
             }
         });
         let connected = providers.iter().find(|provider| provider.kind == kind);
@@ -904,7 +908,7 @@ impl Admin {
     }
 
     /// Switches on and saves the models that the page has shown. What works already stays.
-    async fn take_models(&self, kind: GatewayKind) -> Result<(), PageError> {
+    pub(super) async fn take_models(&self, kind: GatewayKind) -> Result<(), PageError> {
         let settings = self.settings.load().await?;
         let providers = self.providers.list().await?;
         let models = self.models_for(kind, &settings, &providers).await?;
@@ -936,7 +940,7 @@ impl Admin {
         };
         self.settings.change(change).await?;
         self.queue.resume_over_limit().await?;
-        tracing::info!(provider = %kind, "models chosen in the setup");
+        tracing::info!(provider = %kind, "models of the first provider chosen");
         Ok(())
     }
 
