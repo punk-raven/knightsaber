@@ -108,7 +108,7 @@
     note.className = isError ? 'pb-note is-error' : 'pb-note';
     note.setAttribute('role', isError ? 'alert' : 'status');
     note.textContent = text;
-    document.querySelector('.pb-main').append(note);
+    document.querySelector('.pb-main, .ob-main').append(note);
     settle();
   }
   const complain = (text) => tell(text, true);

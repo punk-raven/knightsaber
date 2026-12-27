@@ -142,6 +142,8 @@ pub struct World {
     pub app_requests: Vec<&'static str>,
     /// What GitHub tells about the App that calls.
     pub app: Value,
+    /// Where GitHub sends the events of the App.
+    pub hook_url: String,
     /// New Apps by the code that hands out their keys once.
     pub new_apps: HashMap<String, Value>,
     /// The description of every pull request.
@@ -449,8 +451,7 @@ impl World {
             return axum::Json(self.app.clone()).into_response();
         }
         if path == "/app/hook/config" {
-            let url = "https://reviews.example.com/webhooks/github";
-            return axum::Json(json!({"url": url})).into_response();
+            return axum::Json(json!({"url": self.hook_url})).into_response();
         }
         if let Some(code) = path.strip_prefix("/app-manifests/") {
             let code = code.trim_end_matches("/conversions");
@@ -760,6 +761,7 @@ impl Drop for Fake {
 impl Fake {
     pub async fn start() -> Self {
         let world = Arc::new(Mutex::new(World {
+            hook_url: "https://reviews.example.com/webhooks/github".to_owned(),
             findings: json!([]),
             custom_findings: json!([]),
             missing_tests: json!([]),

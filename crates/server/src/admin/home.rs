@@ -87,6 +87,7 @@ pub(super) async fn show(
             connection,
             repo,
             has_unknown_repo,
+            has_no_address: admin.github.has_no_address(),
             told: Told {
                 done: query.done,
                 refusal: None,

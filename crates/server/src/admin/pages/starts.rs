@@ -169,8 +169,8 @@ impl<L: DataLoader> WebRenderSync<L> for ModelIsOff {
     }
 }
 
-/// A comment to write on a pull request. Pressing it copies it.
-struct CopyCommand(&'static str);
+/// Something to enter on GitHub, such as a comment on a pull request. Pressing it copies it.
+pub(super) struct CopyCommand(pub &'static str);
 
 impl<L: DataLoader> WebRenderSync<L> for CopyCommand {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {

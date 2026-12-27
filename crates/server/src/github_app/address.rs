@@ -30,7 +30,6 @@ const LOCAL_ENDINGS: [&str; 8] = [
 /// Why GitHub cannot reach an address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AddressProblem {
-    Missing,
     /// Not https, or only known inside a network.
     NotPublic,
     /// It has a user, a path or something else that does not belong there.
@@ -40,7 +39,6 @@ pub(crate) enum AddressProblem {
 impl fmt::Display for AddressProblem {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::Missing => "Enter the address of this server.",
             Self::NotPublic => {
                 "GitHub cannot reach this. It needs a public address that starts with https."
             }
@@ -54,9 +52,6 @@ impl fmt::Display for AddressProblem {
 /// Reads an address that everyone on the internet could reach.
 pub(crate) fn public_address(text: &str) -> Result<PublicUrl, AddressProblem> {
     let text = text.trim();
-    if text.is_empty() {
-        return Err(AddressProblem::Missing);
-    }
     if !text.to_lowercase().starts_with("https://") {
         return Err(AddressProblem::NotPublic);
     }
@@ -220,8 +215,8 @@ mod tests {
         ] {
             assert_eq!(public_address(text).unwrap().as_str(), origin);
         }
-        assert_eq!(public_address("  "), Err(AddressProblem::Missing));
         for text in [
+            "  ",
             "http://reviews.example.com",
             "ftp://reviews.example.com",
             "reviews.example.com",

@@ -23,7 +23,7 @@ pub use pull_request::{
     Author, BranchFile, CheckConclusion, CheckRunId, CommentId, FolderEntry, LineComment,
     PatchFile, PullRequestInfo, ReviewComment,
 };
-pub use registration::{AppInfo, CreatedApp, Manifest, fetch_created_app};
+pub use registration::{AppInfo, CreatedApp, DESCRIPTION, Manifest, fetch_created_app};
 pub use threads::{FoundReply, REPLY_EVENT, ThreadComment};
 pub use workflow::{
     CiState, ProposedChange, RunId, RunStatus, WorkflowClient, WorkflowRun, WorkflowStart,

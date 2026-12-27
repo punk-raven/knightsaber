@@ -28,12 +28,22 @@ const EVENTS: [&str; 2] = ["pull_request", "issue_comment"];
 /// A new App gets these too. One without them still does everything, only later.
 const EXTRA_EVENTS: [&str; 1] = [REPLY_EVENT];
 
+/// What people read about the App when they install it.
+pub const DESCRIPTION: &str = "Reviews pull requests with inline comments, one-click fixes and a \
+    summary. It never approves, merges or pushes. Someone with write access can comment /review to \
+    ask for a review. It runs on a server that the owner of this App controls.";
+/// Tells whoever clicks on the App what it is.
+const HOMEPAGE: &str = "https://github.com/punk-raven/knightsaber";
+/// GitHub wants a webhook in every manifest. This one is never called, because it is not active.
+const NO_WEBHOOK: &str = "https://example.com/webhooks/github";
+
 /// What GitHub is asked to create.
 #[derive(Debug, Clone, Copy)]
 pub struct Manifest<'a> {
     pub name: &'a str,
-    /// The address at which GitHub reaches the server, without a slash at the end.
-    pub address: &'a str,
+    /// The address at which GitHub reaches the server, without a slash at the end. Without one, the
+    /// App gets no events.
+    pub address: Option<&'a str>,
     pub webhook_path: &'a str,
     /// Where the browser goes once the App exists.
     pub redirect_url: &'a str,
@@ -44,12 +54,16 @@ pub struct Manifest<'a> {
 impl Manifest<'_> {
     #[must_use]
     pub fn to_json(self) -> Value {
+        let webhook = self
+            .address
+            .map(|address| format!("{address}{}", self.webhook_path));
         json!({
             "name": self.name,
-            "url": self.address,
+            "url": HOMEPAGE,
+            "description": DESCRIPTION,
             "hook_attributes": {
-                "url": format!("{}{}", self.address, self.webhook_path),
-                "active": true,
+                "active": webhook.is_some(),
+                "url": webhook.as_deref().unwrap_or(NO_WEBHOOK),
             },
             "redirect_url": self.redirect_url,
             "setup_url": self.setup_url,
@@ -184,7 +198,7 @@ impl GitHubApp {
         Ok(accounts.filter_map(|account| account.login).collect())
     }
 
-    /// Tells where GitHub sends the events of this App.
+    /// Tells where GitHub sends the events of this App, unless it was created without an address.
     pub async fn webhook_url(self: &Arc<Self>) -> Result<Option<String>, GitHubError> {
         #[derive(Deserialize)]
         struct Hook {
@@ -197,19 +211,23 @@ impl GitHubApp {
             .await?
             .json()
             .await?;
-        Ok(hook.url)
+        Ok(hook.url.filter(|url| url != NO_WEBHOOK))
     }
 
+    /// Sets where GitHub sends events, and what it signs them with. Whether the webhook is active
+    /// can only be changed on GitHub's page.
     pub async fn set_webhook(
         self: &Arc<Self>,
-        url: &str,
+        url: Option<&str>,
         secret: &SecretString,
     ) -> Result<(), GitHubError> {
         let client = self.client(Scope::App);
         let request = client
             .request(Method::PATCH, "/app/hook/config")
             .json(&json!({
-                "url": url, "content_type": "json", "secret": secret.expose_secret(),
+                "url": url.unwrap_or(NO_WEBHOOK),
+                "content_type": "json",
+                "secret": secret.expose_secret(),
             }));
         client.send("setting the webhook", request).await?;
         Ok(())
@@ -265,17 +283,38 @@ mod tests {
     fn a_manifest_asks_for_what_an_app_must_have_and_stays_private() {
         let manifest = Manifest {
             name: "knightsaber acme",
-            address: "https://reviews.example.com",
+            address: Some("https://reviews.example.com"),
             webhook_path: "/webhooks/github",
             redirect_url: "http://localhost:8080/setup/github/created",
             setup_url: "https://reviews.example.com/setup/repositories",
+        };
+        let local = Manifest {
+            address: None,
+            ..manifest
         }
         .to_json();
+        let manifest = manifest.to_json();
         assert_eq!(manifest["public"], false);
+        assert_eq!(manifest["url"], HOMEPAGE);
+        assert_eq!(manifest["description"], DESCRIPTION);
+        assert_eq!(manifest["hook_attributes"]["active"], true);
         assert_eq!(
             manifest["hook_attributes"]["url"],
             "https://reviews.example.com/webhooks/github"
         );
+        // Without an address, only the webhook is another.
+        assert_eq!(
+            local["hook_attributes"],
+            json!({"url": NO_WEBHOOK, "active": false})
+        );
+        for same in [
+            "url",
+            "description",
+            "default_events",
+            "default_permissions",
+        ] {
+            assert_eq!(local[same], manifest[same], "{same}");
+        }
         let created = info(|app| {
             app["permissions"] = manifest["default_permissions"].clone();
             app["events"] = manifest["default_events"].clone();

@@ -689,7 +689,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProofAndRuleSettings {
                     about: if self.can_be_public {
                         "A short preview by secret link. The full video needs sign-in."
                     } else {
-                        "GitHub cannot reach this server yet. Set PUBLIC_URL first."
+                        "This needs a public address. Set PUBLIC_URL in the .env file first."
                     },
                     control: SwitchForm {
                         action: "/settings/previews",

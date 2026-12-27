@@ -146,7 +146,7 @@ impl Config {
                 "the GitHub App is only named in part: {} missing. Set GITHUB_CLIENT_ID, \
                  GITHUB_PRIVATE_KEY_PATH and GITHUB_WEBHOOK_SECRET together, or none of them to \
                  connect the App in the panel. With Docker, the key file also needs \
-                 deploy/compose.pem.yaml",
+                 compose.pem.yaml",
                 match &missing[..] {
                     [one] => format!("{one} is"),
                     names => format!("{} are", names.join(" and ")),

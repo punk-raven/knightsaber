@@ -292,21 +292,25 @@
 .ob-box [data-can] svg {
   color: var(--green);
 }
-.ob-picture {
+.ob-look {
   display: flex;
   gap: 14px;
 }
-.ob-picture img {
+.ob-look > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.ob-box h2 + .ob-look {
+  margin-top: 10px;
+}
+.ob-look .ob-app-badge {
   flex: none;
   width: 56px;
   height: 56px;
 }
-.ob-picture div > div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 16px;
-  margin-top: 4px;
-  font-size: 13px;
+.ob-look li {
+  display: list-item;
 }
 .ob-notice {
   display: grid;

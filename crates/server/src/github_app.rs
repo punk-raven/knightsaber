@@ -391,6 +391,13 @@ impl GitHubLink {
         self.0.env_address.clone().or_else(|| self.state().address)
     }
 
+    /// Whether GitHub reports nothing to this server, because nobody has given it an address. Only
+    /// the search finds pull requests then. An App from the environment may have an address that
+    /// is not known here.
+    pub fn has_no_address(&self) -> bool {
+        !self.is_from_env() && self.address().is_none() && self.last_event().is_none()
+    }
+
     /// How comments look right now. An address from the panel only counts once GitHub has proven
     /// that it gets through, because comments with broken pictures stay on the pull requests.
     pub fn look(&self) -> Look {

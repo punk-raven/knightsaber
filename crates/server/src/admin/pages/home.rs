@@ -1,10 +1,10 @@
-use knightsaber_ui::parts::{EmptyState, StatTile};
+use knightsaber_ui::parts::StatTile;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::columns::Told;
 use super::connection::{Connection, HOME_CSS, RepoChoice};
 use super::list::RunAssets;
-use super::reviews::ReviewTable;
+use super::reviews::{NoReviews, ReviewTable};
 use super::settings::PageAlert;
 use super::{dollars, duration, link_button};
 use crate::admin::agent_setup::Place;
@@ -22,6 +22,7 @@ pub(in crate::admin) struct HomePage {
     /// Whether the address names a repository that is not there.
     pub has_unknown_repo: bool,
     pub told: Told,
+    pub has_no_address: bool,
 }
 
 /// Something that only a person can do.
@@ -115,11 +116,7 @@ impl<L: DataLoader> WebRenderSync<L> for HomePage {
                     <a class="pb-more" href={place.at("/reviews")}>"All reviews"</a>
                 </div>
                 {if self.reviews.is_empty() {
-                    EmptyState::<()> {
-                        title: "No reviews yet",
-                        description: "They appear here when a pull request is opened.",
-                        action: None,
-                    }.render(cx)?;
+                    NoReviews { has_no_address: self.has_no_address }.render(cx)?;
                 } else {
                     ReviewTable { reviews: &self.reviews }.render(cx)?;
                 }}

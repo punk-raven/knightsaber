@@ -3,6 +3,7 @@
 pub(super) mod add_provider;
 pub(super) mod agent_setup;
 pub(super) mod answers;
+pub(super) mod app_look;
 mod calls;
 pub(super) mod columns;
 pub(super) mod connection;
