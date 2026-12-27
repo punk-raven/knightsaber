@@ -88,7 +88,7 @@ async fn another_look_keeps_the_comments_that_are_already_there(pool: PgPool) {
     assert_eq!(world.reviews.len(), 1, "a finding was posted again");
     assert_eq!(world.summaries.len(), 1, "the summary was not found again");
     let summary = &world.summaries[0].1;
-    let score = r#"<img src="https://reviews.example.com/art/v1/score-4.svg" alt="Review score 4 of 5, low merge risk">"#;
+    let score = r#"<img src="https://reviews.example.com/art/v1/score-4.svg" alt="Review score 4 of 5, low merge risk" height="40">"#;
     assert!(summary.contains(score), "{summary}");
     // The link shows that the older comment was recognized.
     assert!(summary.contains("[Wrong total](https://"), "{summary}");

@@ -12,6 +12,9 @@ use crate::score::Assessment;
 pub(crate) const RELEASED: &str =
     "https://raw.githubusercontent.com/punk-raven/knightsaber/v0.1.0/crates/server/assets/art/";
 
+/// The score opens the summary, so it is larger than the other banners.
+pub(crate) const SCORE_HEIGHT: u32 = 40;
+
 /// The address at which GitHub reaches this server, like `https://reviews.example.com`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicUrl(String);
@@ -105,8 +108,9 @@ impl Look {
             _ => Picture::Score1,
         };
         let risk = assessment.risk().to_lowercase();
-        let alt = format!(r#"alt="Review score {score} of 5, {risk} merge risk""#);
-        self.image(picture.file(), &alt)
+        let text = format!("Review score {score} of 5, {risk} merge risk");
+        let attributes = format!(r#"alt="{text}" height="{SCORE_HEIGHT}""#);
+        self.image(picture.file(), &attributes)
     }
 
     /// How the comment about a finding begins.

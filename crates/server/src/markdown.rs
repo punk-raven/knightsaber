@@ -149,8 +149,8 @@ pub(crate) mod test_util {
     use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
     use crate::art::{FOLDER, ICON_SIZE};
-    use crate::look::RELEASED;
     use crate::look::test_util::ORIGIN;
+    use crate::look::{RELEASED, SCORE_HEIGHT};
 
     /// The only HTML that comments contain, apart from titles that no model writes.
     const OWN_HTML: [&str; 8] = [
@@ -192,7 +192,15 @@ pub(crate) mod test_util {
             let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.');
             let is_known = file.chars().all(is_plain) && !alt.contains(['<', '>', '&']);
             let icon_end = format!(r#" width="{ICON_SIZE}" align="absmiddle">"#);
-            (is_known && (rest == ">" || rest == icon_end)).then(|| {
+            let score_end = format!(r#" height="{SCORE_HEIGHT}">"#);
+            let end = if file.starts_with("score-") {
+                score_end
+            } else if alt.is_empty() {
+                icon_end
+            } else {
+                ">".to_owned()
+            };
+            (is_known && rest == end).then(|| {
                 self.pictures.push((file.to_owned(), alt.to_owned()));
                 alt.to_owned()
             })
