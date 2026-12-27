@@ -63,34 +63,6 @@
     event.target.closest('[data-auto-submit]')?.requestSubmit();
   });
 
-  async function copy(text) {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      // Only pages with https have a clipboard.
-      const field = document.createElement('textarea');
-      field.value = text;
-      field.className = 'pb-sr';
-      document.body.append(field);
-      field.select();
-      const isCopied = document.execCommand('copy');
-      field.remove();
-      if (!isCopied) {
-        throw new Error('the browser refused');
-      }
-    }
-  }
-  document.addEventListener('click', (event) => {
-    const button = event.target.closest('[data-copy]');
-    if (button) {
-      copy(button.dataset.copy).then(
-        () => window.Proa?.Sonner?.success('Copied'),
-        () => window.Proa?.Sonner?.error('The browser did not allow copying'),
-      );
-      button.focus();
-    }
-  });
-
   // Shows another step of a run without moving the page.
   document.addEventListener('click', async (event) => {
     const step = event.target.closest('[data-pick]');

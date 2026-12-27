@@ -12,26 +12,25 @@ use knightsaber_engine::knowledge::USUAL_UNWRITTEN;
 use serde::Deserialize;
 
 use super::agent_setup::{
-    Fields, KNOWLEDGE, Place, Repos, Shown, SwitchForm, number_or_nothing, refused, saved,
+    Fields, KNOWLEDGE, PROMPTS, Repos, Shown, SwitchForm, number_or_nothing, refused, saved,
     unknown_repo, way_back,
 };
 use super::notice::{Done, Refusal};
-use super::pages::agent_setup::{Explained, SetupPage, Tab, step_rows};
-use super::pages::columns::{Group, List, Question, Told};
-use super::pages::dollars;
+use super::pages::agent_setup::{Explained, SetupPage};
+use super::pages::columns::{List, Question, Told};
 use super::pages::knowledge::{
     Actions, Chosen, Entries, KnowledgeDetail, Origin, OwnDetail, OwnForm, RuleDetail, Show, Spot,
     ask_delete, ask_search, show_value,
 };
-use super::pages::prompts::StepDetail;
+use super::pages::prompts::{Show as PromptShow, Spot as PromptSpot};
+use super::pages::{Nav, dollars};
 use super::settings::done;
-use super::{Admin, PageError, agent_setup};
+use super::{Admin, PageError};
 use crate::draft::{Invalid, Refused};
 use crate::knowledge::{
     Answer, Bulk, KNOWLEDGE as ENTRY, KnowledgeDraft, OwnKind, OwnKnowledge, ReadingKind, Reason,
 };
 use crate::repos::{ChosenRepos, KnownRepo};
-use crate::steps::StepGroup;
 
 pub(super) fn routes() -> Router<Admin> {
     Router::new()
@@ -399,9 +398,7 @@ async fn add_own(
 }
 
 fn own_page(id: i64, spot: Spot, draft: &KnowledgeDraft) -> String {
-    let Place { repo } = spot.seen().with(draft.repos());
-    let spot = Spot { repo, ..spot };
-    Chosen::Own(id).page(spot)
+    Chosen::Own(id).page(spot.with(draft.repos()))
 }
 
 async fn save_own(
@@ -677,15 +674,23 @@ impl Admin {
         let groups = entries.groups(spot, chosen, &repos);
         let left_out = entries.left_out().len();
         let more = (left_out > 0).then(|| ("Files that were not read", Chosen::LeftOut.page(spot)));
+        let prompts = PromptSpot {
+            repo: spot.repo,
+            show: PromptShow::Knowledge,
+        };
         let list = List {
             status: if repos.known.is_empty() {
                 String::new()
             } else {
                 entries.status()
             },
+            filters: entries.filters(spot),
             groups,
             empty: "Nothing here.",
-            more: more.into_iter().collect(),
+            more: more
+                .into_iter()
+                .chain([("Prompts for knowledge", prompts.at(PROMPTS))])
+                .collect(),
             here: chosen.map_or_else(|| spot.page(""), |chosen| chosen.page(spot)),
             ..List::default()
         };
@@ -697,22 +702,36 @@ impl Admin {
             KnowledgeDetail::Explained(_) | KnowledgeDetail::NoFiles | KnowledgeDetail::Rule(_)
         );
         let reloads = entries.is_reading() && !entries.has_questions() && is_quiet;
-        self.knowledge_frame(KnowledgeFrame {
-            repos,
-            spot,
-            entries,
-            list,
-            detail,
-            question,
-            told: view.told,
+        let settings = match spot.repo {
+            Some(repo) => self.settings.load_for(repo).await?,
+            None => self.settings.load().await?,
+        };
+        SetupPage {
+            nav: Nav::Knowledge,
+            mode: settings.mode,
+            starts: self.starts(&settings).await?,
+            refresh_seconds: reloads.then_some(10),
             alerts: view
                 .has_conflict
                 .then(|| conflict.to_owned())
                 .into_iter()
                 .collect(),
-            refresh_seconds: reloads.then_some(10),
-        })
-        .await
+            stay: KNOWLEDGE.to_owned(),
+            show: (spot.show != Show::All).then(|| show_value(spot.show)),
+            repos,
+            actions: Actions {
+                repo: entries.repo,
+                place: spot,
+                is_reading: entries.is_reading(),
+                was_read: entries.readings.complete.is_some(),
+            },
+            list_id: "knowledge",
+            list,
+            detail,
+            question,
+            told: view.told,
+        }
+        .respond()
     }
 
     /// Says why there is nothing to show.
@@ -735,7 +754,7 @@ impl Admin {
         } else if entries.repo.is_none() {
             (
                 "Nothing here for all repositories",
-                "Choose a repository above to see its rules, or add knowledge.".to_owned(),
+                "Here is what reviews know about your code: the rules from the files of a repository, and what you add yourself. Choose a repository above to read its rules, or press \"Add knowledge\".".to_owned(),
             )
         } else if complete.is_none() && !entries.is_reading() {
             (
@@ -762,105 +781,6 @@ impl Admin {
         };
         Ok(KnowledgeDetail::Explained(Explained { title, text }))
     }
-
-    /// Shows a prompt that works on knowledge.
-    pub(super) async fn knowledge_step(
-        &self,
-        detail: StepDetail,
-        repos: Repos,
-        question: Option<Question>,
-        told: Told,
-    ) -> Result<Response, PageError> {
-        let place = repos.place;
-        let spot = Spot {
-            repo: place.repo,
-            show: Show::All,
-        };
-        let entries = self.entries(&repos).await?;
-        let steps = StepGroup::Knowledge.steps();
-        let list = List {
-            groups: vec![Group {
-                rows: step_rows(&detail.settings, steps, Some(detail.step), place),
-                ..Group::default()
-            }],
-            here: place.at(&agent_setup::step_page(detail.step)),
-            ..List::default()
-        };
-        self.knowledge_frame(KnowledgeFrame {
-            repos,
-            spot,
-            entries,
-            list,
-            detail: KnowledgeDetail::Step(detail),
-            question,
-            told,
-            alerts: Vec::new(),
-            refresh_seconds: None,
-        })
-        .await
-    }
-
-    async fn knowledge_frame(&self, frame: KnowledgeFrame) -> Result<Response, PageError> {
-        let KnowledgeFrame {
-            repos,
-            spot,
-            entries,
-            list,
-            detail,
-            question,
-            told,
-            mut alerts,
-            refresh_seconds,
-        } = frame;
-        let settings = match spot.repo {
-            Some(repo) => self.settings.load_for(repo).await?,
-            None => self.settings.load().await?,
-        };
-        let step = match &detail {
-            KnowledgeDetail::Step(detail) => Some(detail.step),
-            _ => None,
-        };
-        let shows_steps = step.is_some();
-        if shows_steps {
-            alerts.extend(self.missing_models(&settings).await?);
-        }
-        SetupPage {
-            tab: Tab::Knowledge,
-            mode: settings.mode,
-            refresh_seconds,
-            alerts,
-            stay: step.map_or_else(|| KNOWLEDGE.to_owned(), agent_setup::step_page),
-            show: (!shows_steps && spot.show != Show::All).then(|| show_value(spot.show)),
-            repos,
-            actions: Actions {
-                repo: entries.repo,
-                place: spot,
-                is_reading: entries.is_reading(),
-                was_read: entries.readings.complete.is_some(),
-            },
-            list_id: "knowledge",
-            list: List {
-                filters: entries.filters(spot, shows_steps),
-                ..list
-            },
-            detail,
-            question,
-            told,
-        }
-        .respond()
-    }
-}
-
-struct KnowledgeFrame {
-    repos: Repos,
-    spot: Spot,
-    entries: Entries,
-    list: List,
-    detail: KnowledgeDetail,
-    question: Option<Question>,
-    told: Told,
-    alerts: Vec<String>,
-    refresh_seconds: Option<u8>,
 }
 
 fn stored_form(stored: &OwnKnowledge, known: &[KnownRepo]) -> OwnForm {

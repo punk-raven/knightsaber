@@ -781,9 +781,12 @@ const MOVE_RULE: &str = "UPDATE rules
      WHERE id = $1";
 
 /// Locks the reading, so that it cannot be cancelled halfway through a change.
+///
+/// The lock lets others refer to the reading, as a model call beside this does when it is noted.
 pub(super) async fn holds(connection: &mut PgConnection, job: &ReadingJob) -> sqlx::Result<bool> {
     let held: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM rule_readings WHERE id = $1 AND claim = $2 AND status = 'running' FOR UPDATE",
+        "SELECT id FROM rule_readings WHERE id = $1 AND claim = $2 AND status = 'running'
+         FOR NO KEY UPDATE",
     )
     .bind(job.id)
     .bind(job.claim)
@@ -810,4 +813,37 @@ fn fingerprint(claim: &Claim) -> String {
         hash.update([0]);
     }
     hex::encode(hash.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test(migrator = "crate::MIGRATIONS")]
+    async fn a_part_is_saved_while_a_model_call_is_being_noted(pool: PgPool) {
+        sqlx::query(
+            "INSERT INTO rule_readings (installation_id, repo_id, repo, limit_usd)
+             VALUES (5, 9, 'acme/web', 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let store = KnowledgeStore::new(pool.clone());
+        let job = store.claim(Duration::from_secs(60)).await.unwrap().unwrap();
+        let mut noting = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO model_calls (reading_id, claim, step, gateway, model, input_tokens,
+                                      output_tokens, turns, offset_ms, duration_ms, cost_usd,
+                                      estimated_usd)
+             VALUES ($1, $2, 'extract_rules', 'groq', 'coder', 1, 1, 1, 0, 1, 0, 0)",
+        )
+        .bind(job.id)
+        .bind(job.claim)
+        .execute(&mut *noting)
+        .await
+        .unwrap();
+        let part = Part::default();
+        let saved = tokio::time::timeout(Duration::from_secs(5), store.save_part(&job, &part));
+        assert!(saved.await.expect("nothing to wait for").unwrap());
+    }
 }

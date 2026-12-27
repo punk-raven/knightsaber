@@ -118,6 +118,19 @@ fn of(versions: &FileVersions, counts: impl Fn(&String) -> bool) -> FileVersions
 }
 
 impl Reviewer {
+    /// Lists the providers, with the models that the settings name right now. Since the work began, a
+    /// model can have been replaced and its provider switched off.
+    pub(crate) async fn current_models(
+        &self,
+        settings: &Settings,
+        repo_id: i64,
+    ) -> Result<(Vec<Provider>, Settings)> {
+        // The other way round, the replacement could come in between.
+        let providers = self.providers.list().await?;
+        let current = self.settings.load_for(repo_id).await?;
+        Ok((providers, settings.with_models_of(current)))
+    }
+
     /// Finds the models of an attempt, which begins now.
     pub(super) async fn crew(&self, job: &Job, settings: &Settings) -> Result<(Crew, Instant)> {
         let start = Instant::now();
@@ -128,13 +141,13 @@ impl Reviewer {
             job.claim,
             settings.prompts.used(),
         );
-        let providers = self.providers.list().await?;
+        let (providers, settings) = self.current_models(settings, job.repo_id).await?;
         let client = |step, gateways| {
             let budget = self.spending.budget(job.id, settings.limits, step);
             let client = ModelClient::new(self.http.clone(), gateways);
             client.with_budget(budget).with_log(Arc::clone(&log))
         };
-        Ok((crew(settings, &providers, client)?, start))
+        Ok((crew(&settings, &providers, client)?, start))
     }
 
     pub(super) async fn ask_models(

@@ -12,9 +12,9 @@ use crate::fake::{Fake, Trouble, file};
 use crate::faults::{Site, hours_ago, swept, wait_until};
 use crate::support::{WEBHOOK_SECRET, opened, serve_with, signed};
 
-const ASK: &str = "Looks harmless.\r\n/review\r\n";
+pub const ASK: &str = "Looks harmless.\r\n/review\r\n";
 
-fn comment(id: i64, number: i64, login: &str, body: &str) -> Value {
+pub fn comment(id: i64, number: i64, login: &str, body: &str) -> Value {
     json!({
         "action": "created", "installation": {"id": 5},
         "repository": {"id": 9, "full_name": "acme/web"},
@@ -24,7 +24,7 @@ fn comment(id: i64, number: i64, login: &str, body: &str) -> Value {
 }
 
 /// The same comment as GitHub lists it.
-fn listed(id: i64, number: i64, login: &str, created_at: &str) -> Value {
+pub fn listed(id: i64, number: i64, login: &str, created_at: &str) -> Value {
     json!({
         "id": id, "body": ASK, "user": {"login": login, "type": "User"},
         "html_url": format!("https://github.com/acme/web/pull/{number}#issuecomment-{id}"),
@@ -33,14 +33,14 @@ fn listed(id: i64, number: i64, login: &str, created_at: &str) -> Value {
     })
 }
 
-async fn comment_on(site: &Site, event: &Value) -> StatusCode {
+pub async fn comment_on(site: &Site, event: &Value) -> StatusCode {
     let request = signed("issue_comment", event.to_string().into(), WEBHOOK_SECRET);
     let response = site.router.clone().oneshot(request).await.unwrap();
     response.status()
 }
 
 /// Opens a pull request of someone GitHub does not call a member.
-fn open_by(fake: &Fake, number: i64, head: &str, author: &str) {
+pub fn open_by(fake: &Fake, number: i64, head: &str, author: &str) {
     let mut world = fake.world();
     world.open(number, head, vec![file("a.py", &format!("code_{head}()"))]);
     let pull = world.pulls.get_mut(&number).unwrap();

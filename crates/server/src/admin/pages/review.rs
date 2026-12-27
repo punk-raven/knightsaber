@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use knightsaber_engine::DropCause;
-use knightsaber_ui::components::{Button, ButtonType, Toaster};
+use knightsaber_ui::components::{Button, ButtonColor, ButtonType, ButtonVariant, Toaster};
 use knightsaber_ui::parts::{CodeText, StatTile, ValueGroup, ValueOption, ValueSelect};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use sqlx::types::Json;
@@ -21,7 +21,7 @@ use super::words::{self, Record, count, number};
 use super::{age, dollars, upper_first};
 use crate::queue::NewReview;
 use crate::record::{StoredDrop, StoredList};
-use crate::runs::{Call, ReviewPage, RunResult, Sibling, Weight};
+use crate::runs::{Call, Pause, ReviewPage, RunResult, Sibling, Weight};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -161,7 +161,7 @@ impl ReviewView {
     }
 }
 
-/// What to tell after someone asked for a new review.
+/// What to tell after someone asked for a review or a proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(in crate::admin) enum Asked {
@@ -170,9 +170,16 @@ pub(in crate::admin) enum Asked {
     Closed,
     NoAnswer,
     NoAccess,
+    ProofQueued,
 }
 
 impl Asked {
+    /// What the list of reviews can tell. All others belong to a review.
+    pub fn read(value: &str) -> Option<Self> {
+        let told = [Self::Closed, Self::NoAnswer, Self::NoAccess];
+        told.into_iter().find(|asked| asked.value() == value)
+    }
+
     pub fn value(self) -> &'static str {
         match self {
             Self::Queued => "queued",
@@ -180,22 +187,28 @@ impl Asked {
             Self::Closed => "closed",
             Self::NoAnswer => "no_answer",
             Self::NoAccess => "no_access",
+            Self::ProofQueued => "proof_queued",
         }
     }
 
-    fn text(self) -> &'static str {
+    pub fn is_error(self) -> bool {
+        !matches!(self, Self::Queued | Self::Same | Self::ProofQueued)
+    }
+
+    pub fn text(self) -> &'static str {
         match self {
             Self::Queued => "The new review is on its way.",
             Self::Same => {
                 "The newest commit already has a review, so there is nothing new to look at. Push a commit to get another one."
             }
-            Self::Closed => "This pull request is closed, so it was not reviewed again.",
+            Self::Closed => "This pull request is closed, so nothing was started.",
             Self::NoAnswer => {
-                "GitHub did not answer, so no review was started. Try again in a moment."
+                "GitHub did not answer, so nothing was started. Try again in a moment."
             }
             Self::NoAccess => {
-                "Knightsaber can no longer read this pull request on GitHub, so no review was started."
+                "Knightsaber cannot read this pull request on GitHub, so nothing was started."
             }
+            Self::ProofQueued => "The proof is on its way. Its result appears with the proofs.",
         }
     }
 }
@@ -241,8 +254,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewDetail {
             {RunAssets}
             {Head { view: &view, tab }}
             {if let Some(asked) = asked {
-                let is_error = !matches!(asked, Asked::Queued | Asked::Same);
-                Notice { text: asked.text(), is_error }.render(cx)?;
+                Notice { text: asked.text(), is_error: asked.is_error() }.render(cx)?;
             }}
             {Tabs { view: &view, tab, file_count }}
             {match shows {
@@ -296,6 +308,8 @@ impl<L: DataLoader> WebRenderSync<L> for Head<'_> {
             .collect();
         let id = review.id.to_string();
         let again = format!("/reviews/{id}/again");
+        let prove = format!("/reviews/{id}/prove");
+        let waits = run.pause == Some(Pause::Waiting);
         let reason = run.reason();
         html_sync! {
             <header class="rv-head">
@@ -316,10 +330,19 @@ impl<L: DataLoader> WebRenderSync<L> for Head<'_> {
                             }}
                             {ApplyButton("Open")}
                         </form>
+                        <form method="post" action={prove}>
+                            {Button {
+                                button_type: ButtonType::Submit,
+                                color: Some(ButtonColor::Secondary),
+                                variant: Some(ButtonVariant::Outline),
+                                children: Some("Start a proof"),
+                                ..Button::default()
+                            }}
+                        </form>
                         <form method="post" action={again}>
                             {Button {
                                 button_type: ButtonType::Submit,
-                                children: Some("Review again"),
+                                children: Some(if waits { "Start review" } else { "Review again" }),
                                 ..Button::default()
                             }}
                         </form>

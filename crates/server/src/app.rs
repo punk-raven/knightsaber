@@ -142,6 +142,7 @@ impl App {
                 Webhook::new(
                     github.clone(),
                     queue.clone(),
+                    settings.clone(),
                     requests,
                     proofs.clone(),
                     answers.clone(),

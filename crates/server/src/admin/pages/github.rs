@@ -9,6 +9,7 @@ use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::columns::DetailHead;
+use super::connection::app_gone;
 use super::settings::{Labeled, MISSES_REPLIES, PageAlert};
 use super::setup::SETUP_CSS;
 use super::{age, counted, link_button};
@@ -30,6 +31,8 @@ pub(in crate::admin) struct AppRow {
     /// How long ago the last event arrived.
     pub last_event: Option<time::Duration>,
     pub has_answer: bool,
+    /// Whether GitHub says that it does not know the App.
+    pub is_gone: bool,
 }
 
 pub(in crate::admin) struct AccountRow {
@@ -53,7 +56,7 @@ pub(in crate::admin) enum AccountState {
 }
 
 impl AccountState {
-    fn text(self) -> String {
+    pub(super) fn text(self) -> String {
         match self {
             Self::Repos(count) => {
                 let count = i64::try_from(count).unwrap_or(i64::MAX);
@@ -88,7 +91,9 @@ impl<L: DataLoader> WebRenderSync<L> for GitHubSection {
                 }),
             }}
             {if let Some(app) = app {
-                if !app.has_answer {
+                if app.is_gone {
+                    PageAlert { text: &app_gone(app.is_from_env), is_error: true }.render(cx)?;
+                } else if !app.has_answer {
                     PageAlert {
                         text: "GitHub does not answer right now, so the accounts may be incomplete.",
                         is_error: false,
@@ -234,6 +239,15 @@ struct AccountForm<'a> {
     action: &'static str,
     text: &'static str,
     account: &'a str,
+    is_on_home: bool,
+}
+
+/// Allows an account from Home, and comes back there.
+pub(super) fn allow_on_home<L: DataLoader>(account: &str) -> impl WebRenderSync<L> {
+    AccountForm {
+        is_on_home: true,
+        ..account_form("allow", "Allow", account)
+    }
 }
 
 fn account_form<'a>(action: &'static str, text: &'static str, account: &'a str) -> AccountForm<'a> {
@@ -241,6 +255,7 @@ fn account_form<'a>(action: &'static str, text: &'static str, account: &'a str) 
         action,
         text,
         account,
+        is_on_home: false,
     }
 }
 
@@ -250,6 +265,7 @@ impl<L: DataLoader> WebRenderSync<L> for AccountForm<'_> {
         let account = self.account;
         html_sync! {
             <form method="post" action={action} data-inplace>
+                {self.is_on_home.then(|| html_sync! { <input type="hidden" name="from" value="home" /> })}
                 {ActionButton {
                     size: Some(ButtonSize::Sm),
                     ..ActionButton::new("account", account, html_sync! {

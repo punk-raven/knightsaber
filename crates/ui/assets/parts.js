@@ -151,6 +151,166 @@
     });
   }
 
+  // Combobox --------------------------------------------------------------------------------
+
+  // Puts a field to search in front of a dropdown, which stays in the form and holds the choice.
+  function combobox(root) {
+    const select = root.querySelector('select');
+    const template = root.querySelector('template');
+    // An older browser keeps the dropdown.
+    if (!template || !HTMLElement.prototype.showPopover) return;
+    root.append(template.content);
+    template.remove();
+    const [control, input, popup, list, empty, status] = [
+      'control', 'input', 'popup', 'list', 'empty', 'status',
+    ].map((name) => part(root, 'combobox', name));
+    const isWanted = select.autofocus || document.activeElement === select;
+    // The label points to the field from here on.
+    input.id = select.id;
+    select.removeAttribute('id');
+    list.setAttribute('aria-label', input.ariaLabel ?? input.labels[0]?.textContent.trim() ?? '');
+    select.autofocus = false;
+    select.hidden = true;
+    let shown = [];
+    let active = 0;
+    let isOpen = false;
+    let watching;
+
+    // Selected text makes way for what is typed next.
+    const rest = () => {
+      input.value = select.selectedOptions[0]?.textContent.trim() ?? '';
+      if (document.activeElement === input) input.select();
+    };
+
+    // The list lies above everything, so that no dialog cuts it off.
+    function place() {
+      const box = control.getBoundingClientRect();
+      const below = window.innerHeight - box.bottom;
+      popup.style.width = `${box.width}px`;
+      popup.style.left = `${box.left}px`;
+      const isAbove = below < popup.offsetHeight + 8 && box.top > below;
+      popup.style.top = `${isAbove ? box.top - popup.offsetHeight - 4 : box.bottom + 4}px`;
+    }
+
+    function close() {
+      if (!isOpen) return;
+      isOpen = false;
+      watching.abort();
+      popup.hidePopover();
+      input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
+    }
+
+    function mark() {
+      [...list.children].forEach((row, index) => {
+        row.setAttribute('aria-selected', String(index === active));
+      });
+      if (!shown.length) {
+        input.removeAttribute('aria-activedescendant');
+        return;
+      }
+      input.setAttribute('aria-activedescendant', list.children[active].id);
+      list.children[active].scrollIntoView({ block: 'nearest' });
+    }
+
+    function cell(tag, name, text) {
+      const element = document.createElement(tag);
+      element.dataset.scope = 'combobox';
+      element.dataset.part = name;
+      element.textContent = text;
+      return element;
+    }
+
+    // Everything is there until something is typed.
+    function draw(typed = '') {
+      const words = typed.toLowerCase().split(/\s+/).filter(Boolean);
+      shown = [...select.options].filter((option) => {
+        const text = `${option.textContent} ${option.value}`.toLowerCase();
+        return words.every((word) => text.includes(word));
+      });
+      active = Math.max(0, shown.findIndex((option) => option.selected));
+      list.replaceChildren(
+        ...shown.map((option, index) => {
+          const row = cell('li', 'option', option.dataset.label);
+          row.id = `${list.id}-${index}`;
+          row.setAttribute('role', 'option');
+          row.toggleAttribute('data-chosen', option.selected);
+          if (option.dataset.note) row.append(' ', cell('span', 'note', option.dataset.note));
+          return row;
+        }),
+      );
+      empty.hidden = shown.length > 0;
+      status.textContent = shown.length ? '' : empty.textContent;
+      if (!isOpen) {
+        isOpen = true;
+        popup.showPopover();
+        input.setAttribute('aria-expanded', 'true');
+        watching = new AbortController();
+        const { signal } = watching;
+        window.addEventListener('resize', place, { signal });
+        window.addEventListener('scroll', place, { signal, capture: true, passive: true });
+      }
+      place();
+      mark();
+    }
+
+    function pick(option) {
+      const isNew = !option.selected;
+      select.value = option.value;
+      rest();
+      close();
+      if (isNew) select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    input.addEventListener('focus', () => input.select());
+    input.addEventListener('input', () => draw(input.value));
+    input.addEventListener('blur', () => {
+      close();
+      rest();
+    });
+    input.addEventListener('keydown', (event) => {
+      // Enter also ends the entry of Chinese, Japanese and Korean text.
+      if (event.isComposing) return;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (!isOpen) {
+          draw();
+        } else if (shown.length) {
+          const step = event.key === 'ArrowDown' ? 1 : -1;
+          active = (active + step + shown.length) % shown.length;
+          mark();
+        }
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        if (!isOpen) draw();
+        else if (shown[active]) pick(shown[active]);
+      } else if (event.key === 'Escape' && isOpen) {
+        // Closes only the list, not a dialog around it.
+        event.stopPropagation();
+        close();
+        rest();
+      }
+    });
+    // The press that opens the list would otherwise unselect the text after the click.
+    control.addEventListener('mousedown', (event) => {
+      if (!isOpen) event.preventDefault();
+    });
+    control.addEventListener('click', () => {
+      input.focus();
+      if (isOpen) return;
+      rest();
+      draw();
+    });
+    // Keeps the focus in the input while an option is clicked.
+    popup.addEventListener('mousedown', (event) => event.preventDefault());
+    list.addEventListener('click', (event) => {
+      const row = event.target.closest('[role="option"]');
+      if (row) pick(shown[[...list.children].indexOf(row)]);
+    });
+    rest();
+    if (isWanted) input.focus({ preventScroll: true });
+  }
+
   // Number field ----------------------------------------------------------------------------
 
   // Listens on the document, because a page can replace its fields.
@@ -235,9 +395,13 @@
     message.remove();
   }
 
-  roots('folder-search').forEach(folderSearch);
+  function enhance() {
+    roots('folder-search').forEach(folderSearch);
+    roots('combobox').forEach(combobox);
+  }
+  enhance();
   // A page can take over the content of another one without being loaded again.
-  document.addEventListener('contentchange', () => roots('folder-search').forEach(folderSearch));
+  document.addEventListener('contentchange', enhance);
   roots('prompt-editor').forEach(promptEditor);
   document.querySelectorAll('[data-flash]').forEach(flash);
 })();

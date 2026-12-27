@@ -11,7 +11,7 @@ pub(crate) use refresh::Refresher;
 pub use retention::ZeroRetentionSettings;
 pub(crate) use retention::{NoPromise, Promise};
 pub(crate) use store::{Providers, Switched};
-pub(crate) use suggest::{Suggestion, suggest};
+pub(crate) use suggest::{MOST_USD, Suggestion, suggest};
 
 use knightsaber_llm::{CallProblem, Connection, GatewayKind, Price};
 use sqlx::types::{Json, Text};

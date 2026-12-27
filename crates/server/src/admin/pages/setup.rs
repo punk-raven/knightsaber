@@ -2,7 +2,7 @@
 
 use axum::response::{Html, IntoResponse, Response};
 use knightsaber_llm::GatewayKind;
-use knightsaber_ui::assets::Asset;
+use knightsaber_ui::assets::{Asset, ICON_512};
 use knightsaber_ui::components::{Button, ButtonColor, ButtonSize, ButtonType, ButtonVariant};
 use knightsaber_ui::icons::{CHECK, CLOCK, CROSS};
 use knightsaber_ui::layouts::{Brand, Document};
@@ -29,13 +29,6 @@ pub(in crate::admin) static SETUP_JS: Asset = Asset::new(
     "/assets/setup.js",
     "text/javascript",
     include_bytes!("../../../assets/setup.js"),
-);
-
-/// GitHub allows no picture in what it creates an App from, so people upload it themselves.
-pub(in crate::admin) static APP_PICTURE: Asset = Asset::new(
-    "/assets/app-picture.png",
-    "image/png",
-    include_bytes!("../../../assets/app-picture.png"),
 );
 
 /// More repositories of one account are only counted.
@@ -699,13 +692,14 @@ impl<L: DataLoader> WebRenderSync<L> for AppReady {
     }
 }
 
+/// GitHub allows no picture in what it creates an App from, so people upload it themselves.
 struct PictureHint<'a> {
     settings_url: &'a str,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for PictureHint<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let picture = APP_PICTURE.url();
+        let picture = ICON_512.url();
         html_sync! {
             <section class="ob-box ob-picture pb-cut" aria-labelledby="picture-heading">
                 <img src={picture} alt="" width="56" height="56" />
@@ -938,7 +932,12 @@ impl From<&Account> for AccountRepos {
         Self {
             name: account.name.clone(),
             manage_url: account.manage_url.clone(),
-            repos: account.repos.clone().unwrap_or_default(),
+            repos: account
+                .repos
+                .iter()
+                .flatten()
+                .map(|repo| repo.full_name.clone())
+                .collect(),
         }
     }
 }

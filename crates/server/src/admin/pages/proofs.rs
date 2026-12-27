@@ -1,4 +1,4 @@
-//! The tab with the proofs that an admin wrote and the results, and the page of one proof.
+//! The proofs that an admin wrote and the results, and the page of one proof.
 
 use knightsaber_proof::{
     Gap, Item, Judged, Kind, Moment, Outcome, ProofResult, Side, Verdict, file_name,
@@ -14,7 +14,6 @@ use super::agent_setup::{
     entry_switch, guard, mark,
 };
 use super::columns::{DetailHead, Question, Row, SmallBox, tag_of};
-use super::prompts::StepDetail;
 use super::settings::PageAlert;
 use super::{age, dollars, link_button, words};
 use crate::admin::agent_setup::{PROOFS, Place, RESULTS, Repos};
@@ -54,7 +53,7 @@ pub(in crate::admin) fn own_row(own: &StoredOwn, current: Option<i64>, repos: &R
         switch: Some(entry_switch(&page, own.is_on, &own.repos, repos.place)),
         is_current: current == Some(own.id),
         href: repos.place.at(&page),
-        tick: None,
+        ..Row::default()
     }
 }
 
@@ -120,12 +119,11 @@ pub(in crate::admin) fn ask_delete(own: &StoredOwn, place: Place) -> Question {
     }
 }
 
-/// The right side of the tab.
+/// The right side of the page.
 pub(in crate::admin) enum ProofDetail {
     Own(Box<OwnDetail>),
     Result(Box<ResultDetail>),
     Explained(Explained),
-    Step(Box<StepDetail>),
 }
 
 impl<L: DataLoader> WebRenderSync<L> for ProofDetail {
@@ -134,7 +132,6 @@ impl<L: DataLoader> WebRenderSync<L> for ProofDetail {
             Self::Own(detail) => detail.render(cx),
             Self::Result(detail) => detail.render(cx),
             Self::Explained(detail) => detail.render(cx),
-            Self::Step(detail) => detail.render(cx),
         }
     }
 }

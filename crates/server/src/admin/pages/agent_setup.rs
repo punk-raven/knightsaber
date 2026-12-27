@@ -1,39 +1,32 @@
-//! What the three parts of Agent Setup have in common.
+//! What the pages Prompts, Proofs and Knowledge have in common.
 
-use knightsaber_llm::CallStep;
-use knightsaber_ui::components::{BadgeVariant, ButtonColor};
+use knightsaber_ui::components::ButtonColor;
 use knightsaber_ui::parts::{
     ButtonLink, Checkbox, Fold, FoldLook, FolderSearch, TextArea, TextField,
 };
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::columns::{
-    Columns, List, Question, RepoSelect, Row, RowSwitch, Told, quiet_link, save_button,
+    Columns, List, Question, RepoSelect, RowSwitch, Told, quiet_link, save_button,
 };
 use super::settings::{Labeled, PageAlert};
-use super::words;
-use crate::admin::agent_setup::{KNOWLEDGE, PROMPTS, PROOFS, Place, Repos, step_page};
+use super::starts::Starts;
+use super::{Nav, words};
+use crate::admin::agent_setup::{Place, Repos};
 use crate::admin::notice::Refusal;
 use crate::draft::MAX_NAME_CHARS;
 use crate::repos::{ChosenRepos, KnownRepo, Scope};
-use crate::settings::{Mode, Settings};
-use crate::steps::{self, Switching};
+use crate::settings::Mode;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::admin) enum Tab {
-    Prompts,
-    Proofs,
-    Knowledge,
-}
-
-/// A page of Agent Setup.
+/// A page with a list for all repositories or for one.
 pub(in crate::admin) struct SetupPage<A, D> {
-    pub tab: Tab,
+    pub nav: Nav,
     pub repos: Repos,
     /// The page that shows another repository, with the filter that stays.
     pub stay: String,
     pub show: Option<&'static str>,
     pub mode: Mode,
+    pub starts: Starts,
     pub refresh_seconds: Option<u8>,
     /// What the admin should know before anything else.
     pub alerts: Vec<String>,
@@ -48,7 +41,6 @@ pub(in crate::admin) struct SetupPage<A, D> {
 impl<L: DataLoader, A: WebRenderSync<L>, D: WebRenderSync<L>> WebRenderSync<L> for SetupPage<A, D> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let Repos { known, place } = self.repos;
-        let tab = |name, href, tab| (name, place.at(href), tab == self.tab);
         let all = (String::new(), "All repositories".to_owned());
         let options = known.into_iter();
         let options = options.map(|repo| (repo.repo_id.to_string(), repo.repo));
@@ -60,14 +52,9 @@ impl<L: DataLoader, A: WebRenderSync<L>, D: WebRenderSync<L>> WebRenderSync<L> f
         };
         html_sync! {
             {Columns {
-                title: "Agent Setup",
+                title: self.nav.title(),
                 actions: self.actions,
                 alerts: self.alerts,
-                tabs: vec![
-                    tab("Prompts", PROMPTS, Tab::Prompts),
-                    tab("Proofs", PROOFS, Tab::Proofs),
-                    tab("Knowledge", KNOWLEDGE, Tab::Knowledge),
-                ],
                 select: (select.options.len() > 1).then_some(select),
                 list_id: self.list_id,
                 list: self.list,
@@ -96,51 +83,6 @@ impl<L: DataLoader> WebRenderSync<L> for NewButton {
         }
         .render(cx)
     }
-}
-
-/// The rows of the steps that a tab is about. With a repository, `settings` are what counts there.
-pub(in crate::admin) fn step_rows(
-    settings: &Settings,
-    steps: &[CallStep],
-    current: Option<CallStep>,
-    place: Place,
-) -> Vec<Row> {
-    let rows = steps.iter().map(|step| {
-        let page = step_page(*step);
-        let tag = if settings.has_new_default(*step) {
-            Some((BadgeVariant::Warning, "New default"))
-        } else {
-            let is_edited = settings.prompts.steps.contains_key(step);
-            is_edited.then_some((BadgeVariant::Secondary, "Edited"))
-        };
-        let is_version = settings.prompts.of_repo.contains(step);
-        let versions = settings.prompts.versions.iter();
-        let versions = versions.filter(|version| version.step == *step).count();
-        let mark = match (place.repo, versions) {
-            (Some(_), _) if is_version => "Only here".to_owned(),
-            (Some(_), _) => "Common".to_owned(),
-            (None, 0) => String::new(),
-            (None, 1) => "1 own version".to_owned(),
-            (None, count) => format!("{count} own versions"),
-        };
-        let is_always_on = matches!(steps::switching(*step), Switching::Never(_));
-        Row {
-            name: steps::name(*step).to_owned(),
-            mark,
-            about: settings.models(*step).first().model().to_owned(),
-            tag,
-            switch: Some(RowSwitch {
-                action: place.at(&format!("{page}/switch")),
-                is_on: settings.is_on(*step),
-                // The common one would also switch the other repositories.
-                is_fixed: is_always_on || (place.repo.is_some() && !is_version),
-            }),
-            is_current: current == Some(*step),
-            href: place.at(&page),
-            tick: None,
-        }
-    });
-    rows.collect()
 }
 
 /// Whether something is on, next to its title. It follows the switch in the list.

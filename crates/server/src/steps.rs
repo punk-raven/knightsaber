@@ -30,6 +30,25 @@ impl StepGroup {
         group.unwrap_or(Self::Reviews)
     }
 
+    /// Says on a badge what kind of prompt a step has.
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::Reviews => "Review",
+            Self::Answers => "Answers",
+            Self::Knowledge => "Knowledge",
+            Self::Proofs => "Proof",
+        }
+    }
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Reviews => "Reviews",
+            Self::Answers => "Answers to comments",
+            Self::Knowledge => "Knowledge",
+            Self::Proofs => "Proofs",
+        }
+    }
+
     /// Its steps in the order in which they are usually asked.
     pub const fn steps(self) -> &'static [CallStep] {
         match self {
@@ -60,6 +79,12 @@ impl StepGroup {
             ],
         }
     }
+}
+
+/// The steps that none of this work can do without.
+pub(crate) fn needed(group: StepGroup) -> impl Iterator<Item = CallStep> {
+    let steps = group.steps().iter().copied();
+    steps.filter(|step| matches!(switching(*step), Switching::Never(_)))
 }
 
 /// Every step that has a prompt of its own, in the order of the page.

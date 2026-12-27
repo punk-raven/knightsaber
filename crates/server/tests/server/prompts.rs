@@ -34,22 +34,31 @@ fn warns(page: &str) -> Option<bool> {
     Some(!tag.contains("hidden"))
 }
 
-/// Every step that a list of some tab leads to.
-async fn steps(panel: &Panel) -> BTreeSet<String> {
-    let mut found = BTreeSet::new();
-    let mut pages: Vec<String> = [LIST, "/agent-setup/proofs", "/agent-setup/knowledge"]
-        .map(str::to_owned)
-        .into();
-    while let Some(page) = pages.pop() {
-        let list = panel.page(&page).await;
-        for link in list.split(r#"href="/agent-setup/prompts/steps/"#).skip(1) {
-            let step = link.split(['"', '#', '/']).next().unwrap();
-            if found.insert(step.to_owned()) {
-                pages.push(format!("/agent-setup/prompts/steps/{step}"));
-            }
-        }
-    }
-    found
+/// The steps that a list leads to.
+async fn steps(panel: &Panel, page: &str) -> BTreeSet<String> {
+    let page = panel.page(page).await;
+    let links = page.split(r#"href="/agent-setup/prompts/steps/"#).skip(1);
+    let steps = links.map(|link| link.split(['"', '#', '/', '?']).next().unwrap().to_owned());
+    steps.collect()
+}
+
+/// The badges in the row of a prompt.
+fn badges(page: &str, name: &str) -> Vec<String> {
+    let (_, row) = page.split_once(&format!(">{name}</a>")).unwrap();
+    let (row, _) = row.split_once("</li>").unwrap();
+    let badges = row.split("data-badge").skip(1);
+    let badges = badges.map(|badge| between(badge, ">", "<").to_owned());
+    badges.collect()
+}
+
+/// The entry of the side menu that is marked as the current page.
+fn current(page: &str) -> &str {
+    let (_, menu) = page
+        .split_once(r#"<nav aria-label="Admin panel">"#)
+        .unwrap();
+    let (menu, _) = menu.split_once("</nav>").unwrap();
+    let (_, link) = menu.split_once(r#"aria-current="page""#).unwrap();
+    between(link, "</svg>", "<")
 }
 
 async fn count(pool: &PgPool, table: &str) -> i64 {
@@ -75,7 +84,7 @@ async fn know_repo(pool: &PgPool) {
 async fn saving_a_step_as_it_is_changes_nothing(pool: PgPool) {
     let panel = Panel::open(pool).await;
     let before = panel.settings().load().await.unwrap();
-    let steps = steps(&panel).await;
+    let steps = steps(&panel, LIST).await;
     assert_eq!(steps.len(), 20);
     for step in steps {
         // Browsers send these line ends.
@@ -96,6 +105,82 @@ async fn saving_a_step_as_it_is_changes_nothing(pool: PgPool) {
             .status(),
         StatusCode::NOT_FOUND
     );
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn every_prompt_is_on_one_page_with_what_it_is_for(pool: PgPool) {
+    let panel = crate::agent_setup::open(pool).await;
+    panel.add_open_router().await;
+    let empty = panel.page(&format!("{LIST}?show=custom")).await;
+    assert!(empty.contains("A custom prompt looks for what you ask in every review."));
+    let ask = encoded(&custom_text("Look for forms."));
+    let body = format!("name=Forms&{MODELS}&text={ask}&repos=acme%2Fweb");
+    // It would not be in the list of the prompts for proofs.
+    let proofs = panel.page(&format!("{LIST}?repo=9&show=proof")).await;
+    assert!(
+        proofs.contains(&format!(r#"href="{NEW}?repo=9""#)),
+        "{proofs}"
+    );
+    let added = panel.send(&format!("{NEW}?show=custom"), &body).await;
+    assert!(
+        added.ends_with("?show=custom&done=created#detail"),
+        "{added}"
+    );
+
+    let all = panel.page(LIST).await;
+    for (name, kind, origin) in [
+        ("Find", "Review", "Default"),
+        ("Check comments again", "Review", "Default"),
+        ("Answer comments", "Answers", "Default"),
+        ("Read rules", "Knowledge", "Default"),
+        ("Plan the proof", "Proof", "Default"),
+        ("Forms", "Review", "Custom"),
+    ] {
+        assert_eq!(badges(&all, name), [kind, origin], "{name}");
+    }
+    for (show, count, has_custom) in [
+        ("all", 20, true),
+        ("review", 9, true),
+        ("answers", 2, false),
+        ("knowledge", 6, false),
+        ("proof", 3, false),
+        ("custom", 0, true),
+    ] {
+        let page = format!("{LIST}?show={show}");
+        assert_eq!(steps(&panel, &page).await.len(), count, "{show}");
+        let page = panel.page(&page).await;
+        assert_eq!(page.contains(">Forms</a>"), has_custom, "{show}");
+        assert_eq!(current(&page), "Prompts");
+    }
+
+    // The filter and the repository stay while someone works on a prompt.
+    let plan = "/agent-setup/prompts/steps/plan_proof";
+    let shown = panel.page(&format!("{plan}?repo=9&show=proof")).await;
+    assert!(shown.contains(r#"<input type="hidden" name="show" value="proof""#));
+    assert!(!shown.contains(">Find</a>"));
+    let form = panel.step_form("plan_proof", "model=&backup=none").await;
+    let saved = panel.send(&format!("{plan}?show=proof"), &form).await;
+    assert_eq!(saved, format!("{plan}?show=proof&done=saved#detail"));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn proofs_and_knowledge_have_pages_without_prompts(pool: PgPool) {
+    let panel = crate::agent_setup::open(pool).await;
+    for (page, name, show) in [
+        ("proofs", "Proofs", "proof"),
+        ("proofs/new", "Proofs", "proof"),
+        ("proofs/results", "Proofs", "proof"),
+        ("knowledge", "Knowledge", "knowledge"),
+        ("knowledge/new", "Knowledge", "knowledge"),
+    ] {
+        let url = format!("/agent-setup/{page}?repo=9");
+        assert!(steps(&panel, &url).await.is_empty(), "{page}");
+        let shown = panel.page(&url).await;
+        assert_eq!(current(&shown), name, "{page}");
+        assert_eq!(between(&shown, "<h1 class=\"pb-title\">", "<"), name);
+        let link = format!(r#"href="{LIST}?repo=9&amp;show={show}""#);
+        assert!(shown.contains(&link), "{page}: {shown}");
+    }
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -225,10 +310,10 @@ async fn a_step_can_have_models_of_its_own(pool: PgPool) {
     let edit = panel.step_form("sort", MODELS).await;
     panel.send("/agent-setup/prompts/steps/sort", &edit).await;
     assert_eq!(used().await, [false, true, false]);
-    let refused = panel
-        .refused("/settings/open_router/model", "off=acme%2Fcoder")
+    let question = panel
+        .send("/settings/open_router/model", "off=acme%2Fcoder")
         .await;
-    assert!(refused.contains("Used by Sort."));
+    assert!(panel.page(&question).await.contains("<b>Sort</b>"));
     let verify = panel.page("/agent-setup/prompts/steps/verify").await;
     let summarize = panel.page("/agent-setup/prompts/steps/summarize").await;
     for part in [r#"name="shared""#, " similar prompts<", ">Show list<"] {
@@ -304,10 +389,15 @@ async fn a_custom_prompt_is_added_changed_switched_and_deleted(pool: PgPool) {
     assert!(list.contains("Forms &lt;i&gt;") && list.contains("src/web/**, *.html"));
     let refused = panel.refused(NEW, &body.replace("Forms", "FORMS")).await;
     assert!(refused.contains("Another prompt has this name already."));
-    let used = panel
-        .refused("/settings/open_router/model", "off=acme%2Fcoder")
+    let question = panel
+        .send("/settings/open_router/model", "off=acme%2Fcoder")
         .await;
-    assert!(used.contains("Used by Forms"));
+    assert!(
+        panel
+            .page(&question)
+            .await
+            .contains("<b>Forms &lt;i&gt;</b>")
+    );
 
     let shown = panel.page(&page).await;
     let seen = between(&shown, r#"name="seen" value=""#, "\"").to_owned();
@@ -327,10 +417,11 @@ async fn a_custom_prompt_is_added_changed_switched_and_deleted(pool: PgPool) {
     assert_eq!(warns(&refused), Some(true));
 
     panel.send(&format!("{page}/switch"), "switch=off").await;
-    // What no prompt uses can be switched off again.
-    panel
+    // What no prompt uses goes off without a question.
+    let off = panel
         .send("/settings/open_router/model", "off=acme%2Fcoder")
         .await;
+    assert_eq!(off, "/settings/open_router?done=saved");
     let question = panel.page(&format!("{page}/delete")).await;
     assert!(question.contains("Delete Forms?"));
     assert_eq!(count(&panel.pool, "custom_prompts").await, 1);

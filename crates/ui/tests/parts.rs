@@ -1,9 +1,9 @@
 //! The markup of our own parts, also with hostile text.
 
 use knightsaber_ui::parts::{
-    ActionButton, AlertContent, ButtonLink, Checkbox, ChoiceOption, EmptyState, Fold, FoldLook,
-    FolderSearch, NumberField, PromptEditor, StatTile, TextArea, TextField, TraceSpan,
-    TraceTimeline, TwoPartChoice, ValueGroup, ValueOption, ValueSelect,
+    ActionButton, AlertContent, ButtonLink, Checkbox, ChoiceOption, Combobox, ComboboxOption,
+    EmptyState, Fold, FoldLook, FolderSearch, NumberField, PromptEditor, StatTile, TextArea,
+    TextField, TraceSpan, TraceTimeline, TwoPartChoice, ValueGroup, ValueOption, ValueSelect,
 };
 use proa::render_to_string;
 
@@ -124,6 +124,38 @@ fn selects_and_fields_escape() {
         })
     };
     assert_escaped(&number(HOSTILE), &number("x"));
+}
+
+#[test]
+fn a_combobox_escapes_and_works_as_a_plain_dropdown() {
+    let combobox = |text: &str| {
+        render_to_string(Combobox {
+            id: text,
+            name: text,
+            options: &[
+                ComboboxOption {
+                    value: "",
+                    label: "None",
+                    note: None,
+                },
+                ComboboxOption {
+                    value: text,
+                    label: text,
+                    note: Some(text),
+                },
+            ],
+            value: text,
+            empty: text,
+            aria_label: Some(text),
+            described_by: Some(text),
+            ..Combobox::default()
+        })
+    };
+    assert_escaped(&combobox(HOSTILE), &combobox("x"));
+    let plain = combobox("x");
+    assert!(plain.contains(">None</option>"), "{plain}");
+    assert!(plain.contains(">x - x</option>"), "{plain}");
+    assert_eq!(plain.matches(" selected").count(), 1, "{plain}");
 }
 
 #[test]

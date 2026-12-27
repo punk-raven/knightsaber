@@ -27,6 +27,7 @@ pub(super) async fn show_list(
         nav: Nav::Logs,
         is_live: settings.mode == Mode::Live,
         refresh_seconds: None,
+        starts: admin.starts(&settings).await?,
         content: LogsPage {
             totals: admin.runs.totals(&query.filter).await?,
             has_any: !repos.is_empty(),
@@ -73,6 +74,7 @@ pub(super) async fn show_run(
         nav: Nav::Logs,
         is_live: settings.mode == Mode::Live,
         refresh_seconds: None,
+        starts: admin.starts(&settings).await?,
         content: LogDetail {
             run,
             calls,

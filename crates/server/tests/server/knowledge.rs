@@ -169,7 +169,15 @@ impl Panel {
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        panic!("the reading of {repo} did not end");
+        let last: String = sqlx::query_scalar(
+            "SELECT to_jsonb(r)::text FROM rule_readings r WHERE repo_id = $1
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(repo)
+        .fetch_one(&self.site.pool)
+        .await
+        .unwrap();
+        panic!("the reading of {repo} did not end: {last}");
     }
 
     async fn rule_id(&self, text: &str) -> i64 {

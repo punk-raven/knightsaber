@@ -361,6 +361,7 @@ mod tests {
             preview_token: "f".repeat(64),
             was_posted: false,
             is_automatic: false,
+            from_panel: false,
             counts_on: None,
             created_at: OffsetDateTime::UNIX_EPOCH,
             finished_at: None,

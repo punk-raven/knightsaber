@@ -345,7 +345,7 @@ impl GitHubLink {
         };
         if is_saved {
             tracing::info!(app = new.identity.name, "GitHub App connected");
-            self.forget_overview().await;
+            self.outdate_overview();
             self.reload().await?;
             self.look_for_changes();
         }

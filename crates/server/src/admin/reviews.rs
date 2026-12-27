@@ -61,6 +61,8 @@ pub(super) async fn show_list(
     State(admin): State<Admin>,
     Query(pairs): Pairs,
 ) -> Result<Response, PageError> {
+    let asked = pairs.iter().find(|(key, _)| key == "asked");
+    let asked = asked.and_then(|(_, value)| Asked::read(value));
     let mut query = ListQuery::read(pairs);
     query.filter.kind = Some(RunKind::Review);
     let time = RunFilter {
@@ -94,12 +96,15 @@ pub(super) async fn show_list(
         nav: Nav::Reviews,
         is_live: settings.mode == Mode::Live,
         refresh_seconds: None,
+        starts: admin.starts(&settings).await?,
         content: ReviewsPage {
             reviews,
             has_older,
             repos,
             authors: admin.runs.authors(&time).await?,
             has_any,
+            known: admin.knowledge.repos().await?,
+            asked,
             totals: admin.queue.mark_totals().await?,
             query,
         },
@@ -152,6 +157,7 @@ impl Admin {
             nav: Nav::Reviews,
             is_live: settings.mode == Mode::Live,
             refresh_seconds: is_loading.then_some(RETRY_SECONDS),
+            starts: self.starts(&settings).await?,
             content: ReviewDetail {
                 file_count: match &state {
                     DiffState::Ready(diff) => Some(diff.files.len()),
@@ -354,54 +360,129 @@ pub(super) async fn again(
     let Some(view) = admin.review(id).await? else {
         return Ok(not_found());
     };
+    let (new, asked) = admin.start_review(view.subject()).await?;
+    Ok(answer(new.unwrap_or(id), asked))
+}
+
+/// Tries the newest commit in the real app, like the comment `/prove`.
+pub(super) async fn prove(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+) -> Result<Response, PageError> {
+    let Some(view) = admin.review(id).await? else {
+        return Ok(not_found());
+    };
     let old = view.subject();
-    let (id, asked) = match admin.newest(&old).await {
-        Err(error) => {
-            let is_gone = matches!(
-                error.downcast_ref::<GitHubError>(),
-                Some(GitHubError::Rejected { status, .. }) if status.is_client_error()
-            );
-            let error = format!("{error:#}");
-            tracing::warn!(
-                error,
-                repo = old.repo,
-                number = old.number,
-                "could not review again"
-            );
-            let asked = if is_gone {
-                Asked::NoAccess
-            } else {
-                Asked::NoAnswer
-            };
-            (id, asked)
-        }
-        Ok(pull) if !pull.is_open => (id, Asked::Closed),
+    let asked = match admin.newest(&old).await {
+        Err(asked) => asked,
         Ok(pull) => {
             let new = NewReview {
                 head_sha: pull.head_sha,
-                base_ref: pull.base_ref,
                 ..old
             };
-            admin.queue.push_approved(&new).await?;
-            match admin.runs.of_commit(&new).await? {
-                Some((id, false)) => (id, Asked::Queued),
-                Some((id, true)) => (id, Asked::Same),
-                None => (id, Asked::NoAnswer),
-            }
+            admin.proofs.ask_in_panel(&new, &pull.title).await?;
+            tracing::info!(
+                repo = new.repo,
+                number = new.number,
+                "proof started in the panel"
+            );
+            Asked::ProofQueued
         }
     };
+    Ok(answer(id, asked))
+}
+
+#[derive(Deserialize)]
+pub(super) struct StartForm {
+    repo: i64,
+    number: String,
+}
+
+/// Asks for a review of any open pull request.
+pub(super) async fn start(
+    State(admin): State<Admin>,
+    Form(StartForm { repo, number }): Form<StartForm>,
+) -> Result<Response, PageError> {
+    let known = admin.knowledge.repos().await?;
+    let known = known.into_iter().find(|known| known.repo_id == repo);
+    let number = number.trim();
+    let number = number.strip_prefix('#').unwrap_or(number).parse::<i64>();
+    let (Some(known), Ok(number @ 1..)) = (known, number) else {
+        return Ok(answer_in_list(Asked::NoAccess));
+    };
+    let wanted = NewReview {
+        installation_id: known.installation_id,
+        repo_id: repo,
+        repo: known.repo,
+        number,
+        head_sha: String::new(),
+        base_ref: String::new(),
+    };
+    Ok(match admin.start_review(wanted).await? {
+        (Some(id), asked) => answer(id, asked),
+        (None, asked) => answer_in_list(asked),
+    })
+}
+
+fn answer(id: i64, asked: Asked) -> Response {
     let page = format!("{}?asked={}", Tab::Overview.path(id), asked.value());
-    Ok(Redirect::to(&page).into_response())
+    Redirect::to(&page).into_response()
+}
+
+fn answer_in_list(asked: Asked) -> Response {
+    Redirect::to(&format!("/reviews?asked={}", asked.value())).into_response()
 }
 
 impl Admin {
-    async fn newest(&self, review: &NewReview) -> anyhow::Result<PullRequestInfo> {
+    /// Queues the newest commit of a pull request, and returns its review.
+    async fn start_review(&self, wanted: NewReview) -> Result<(Option<i64>, Asked), PageError> {
+        let pull = match self.newest(&wanted).await {
+            Ok(pull) => pull,
+            Err(asked) => return Ok((None, asked)),
+        };
+        let new = NewReview {
+            head_sha: pull.head_sha,
+            base_ref: pull.base_ref,
+            ..wanted
+        };
+        self.queue.push_approved(&new).await?;
+        Ok(match self.runs.of_commit(&new).await? {
+            Some((id, false)) => (Some(id), Asked::Queued),
+            Some((id, true)) => (Some(id), Asked::Same),
+            None => (None, Asked::NoAnswer),
+        })
+    }
+
+    /// Reads a pull request that has to be open, or says why nothing can be started for it.
+    async fn newest(&self, review: &NewReview) -> Result<PullRequestInfo, Asked> {
         let read = async {
             let id = InstallationId(review.installation_id);
             let repo = self.github.client()?.repo(id, review.repo.parse()?).await?;
             anyhow::Ok(repo.pull_request(review.number).await?)
         };
-        tokio::time::timeout(PATIENT_WAIT, read).await?
+        let answer = tokio::time::timeout(PATIENT_WAIT, read).await;
+        match answer.map_err(anyhow::Error::from).flatten() {
+            Ok(pull) if pull.is_open => Ok(pull),
+            Ok(_) => Err(Asked::Closed),
+            Err(error) => {
+                let is_gone = matches!(
+                    error.downcast_ref::<GitHubError>(),
+                    Some(GitHubError::Rejected { status, .. }) if status.is_client_error()
+                );
+                let error = format!("{error:#}");
+                tracing::warn!(
+                    error,
+                    repo = review.repo,
+                    number = review.number,
+                    "could not read a pull request to start something for it"
+                );
+                Err(if is_gone {
+                    Asked::NoAccess
+                } else {
+                    Asked::NoAnswer
+                })
+            }
+        }
     }
 }
 

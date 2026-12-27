@@ -1,4 +1,4 @@
-//! The tab with what reviews know: the rules from the files of a repository, and what the admin
+//! What reviews know: the rules from the files of a repository, and what the admin
 //! wrote themselves.
 
 use std::fmt::Write;
@@ -18,10 +18,9 @@ use super::agent_setup::{
 use super::columns::{
     Bulk, DetailHead, Filter, Group, Question, Row, SmallBox, quiet_link, save_button, tag_of,
 };
-use super::prompts::StepDetail;
 use super::provider_parts::quiet_button;
 use super::{age, dollars, upper_first, words};
-use crate::admin::agent_setup::{KNOWLEDGE, Place as Seen, Repos, number_or_nothing, step_page};
+use crate::admin::agent_setup::{self, KNOWLEDGE, Repos};
 use crate::admin::notice::Refusal;
 use crate::answers::Suggestion;
 use crate::draft::{Invalid, Refused};
@@ -31,7 +30,6 @@ use crate::knowledge::{
 };
 use crate::repos::KnownRepo;
 use crate::settings::names;
-use crate::steps::StepGroup;
 
 const SHOWN_PLACES: usize = 6;
 /// A title is one line. The whole rule is below it.
@@ -59,35 +57,12 @@ pub(in crate::admin) enum Show {
     Own,
 }
 
-/// What stays the same from one entry to the next.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
-pub(in crate::admin) struct Spot {
-    #[serde(
-        default,
-        deserialize_with = "number_or_nothing",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub repo: Option<i64>,
-    #[serde(default, skip_serializing_if = "is_all")]
-    pub show: Show,
-}
-
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde wants it")]
-fn is_all(show: &Show) -> bool {
-    *show == Show::All
-}
+pub(in crate::admin) type Spot = agent_setup::Spot<Show>;
 
 impl Spot {
-    pub fn seen(self) -> Seen {
-        Seen { repo: self.repo }
-    }
-
-    /// The address of a page below the tab, such as `/new`.
+    /// The address of a page below this one, such as `/new`.
     pub fn page(self, below: &str) -> String {
-        match serde_urlencoded::to_string(self) {
-            Ok(query) if !query.is_empty() => format!("{KNOWLEDGE}{below}?{query}"),
-            _ => format!("{KNOWLEDGE}{below}"),
-        }
+        self.at(&format!("{KNOWLEDGE}{below}"))
     }
 }
 
@@ -205,7 +180,7 @@ impl Chosen {
         place.page(&self.below())
     }
 
-    /// The address below the tab.
+    /// The address below the page.
     fn below(self) -> String {
         match self {
             Self::Rule(id) => format!("/rules/{id}"),
@@ -269,7 +244,7 @@ impl Entries {
         }
     }
 
-    pub fn filters(&self, place: Spot, shows_steps: bool) -> Vec<Filter> {
+    pub fn filters(&self, place: Spot) -> Vec<Filter> {
         let open = self.rules.iter().filter(|rule| standing(rule).is_open());
         let elsewhere = self.questions.iter().map(|(_, _, count)| *count);
         let elsewhere = usize::try_from(elsewhere.sum::<i64>()).unwrap_or_default();
@@ -278,12 +253,11 @@ impl Entries {
             .filter(|rule| standing(rule) == Standing::InUse)
             .count()
             + self.own.iter().filter(|own| own.is_on).count();
-        let steps = StepGroup::Knowledge.steps();
         let filter = |name, count, show| Filter {
             name,
             count,
             href: Spot { show, ..place }.page(""),
-            is_current: !shows_steps && place.show == show,
+            is_current: place.show == show,
         };
         vec![
             filter("All", None, Show::All),
@@ -294,12 +268,6 @@ impl Entries {
             ),
             filter("In use", Some(used), Show::Used),
             filter("Added by you", Some(self.own.len()), Show::Own),
-            Filter {
-                name: "Prompts",
-                count: Some(steps.len()),
-                href: place.seen().at(&step_page(steps[0])),
-                is_current: shows_steps,
-            },
         ]
     }
 
@@ -776,7 +744,7 @@ impl AboutRepo {
     }
 }
 
-/// The right side of the tab.
+/// The right side of the page.
 pub(in crate::admin) enum KnowledgeDetail {
     Rule(RuleDetail),
     Own(OwnDetail),
@@ -784,7 +752,6 @@ pub(in crate::admin) enum KnowledgeDetail {
     /// No rule file was found.
     NoFiles,
     Explained(Explained),
-    Step(StepDetail),
 }
 
 impl<L: DataLoader> WebRenderSync<L> for KnowledgeDetail {
@@ -795,7 +762,6 @@ impl<L: DataLoader> WebRenderSync<L> for KnowledgeDetail {
             Self::LeftOut(files) => NotRead { files }.render(cx),
             Self::NoFiles => NoFiles.render(cx),
             Self::Explained(detail) => detail.render(cx),
-            Self::Step(detail) => detail.render(cx),
         }
     }
 }

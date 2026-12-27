@@ -5,6 +5,7 @@ pub(super) mod agent_setup;
 pub(super) mod answers;
 mod calls;
 pub(super) mod columns;
+pub(super) mod connection;
 pub(super) mod file_icon;
 mod file_tree;
 pub(super) mod files;
@@ -15,17 +16,19 @@ pub(super) mod home;
 pub(super) mod knowledge;
 pub(super) mod list;
 pub(super) mod logs;
-mod model_fields;
+pub(super) mod model_fields;
 pub(super) mod prompts;
 pub(super) mod proofs;
 pub(super) mod provider;
 mod provider_parts;
+pub(super) mod replace;
 pub(super) mod review;
 pub(super) mod reviews;
 mod scans;
 pub(super) mod settings;
 pub(super) mod setup;
 pub(super) mod sign_in;
+pub(super) mod starts;
 mod tickets;
 mod words;
 
@@ -40,7 +43,8 @@ use knightsaber_ui::parts::ButtonLink;
 use proa::WebRenderSync;
 
 use super::PageError;
-use super::agent_setup::PROMPTS;
+use super::agent_setup::{KNOWLEDGE, PROMPTS, PROOFS};
+use starts::Starts;
 
 pub(super) static SCRIPT: Asset = Asset::new(
     "/assets/pages.js",
@@ -53,16 +57,20 @@ pub(super) static SCRIPT: Asset = Asset::new(
 pub(super) enum Nav {
     Home,
     Reviews,
-    AgentSetup,
+    Prompts,
+    Proofs,
+    Knowledge,
     Logs,
     Settings,
 }
 
 impl Nav {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::Home,
         Self::Reviews,
-        Self::AgentSetup,
+        Self::Prompts,
+        Self::Proofs,
+        Self::Knowledge,
         Self::Logs,
         Self::Settings,
     ];
@@ -72,7 +80,9 @@ impl Nav {
             Self::Home => "Home",
             Self::Settings => "Settings",
             Self::Reviews => "Reviews",
-            Self::AgentSetup => "Agent Setup",
+            Self::Prompts => "Prompts",
+            Self::Proofs => "Proofs",
+            Self::Knowledge => "Knowledge",
             Self::Logs => "Logs",
         }
     }
@@ -82,7 +92,9 @@ impl Nav {
             Self::Home => ("/", icons::HOME),
             Self::Settings => ("/settings", icons::SETTINGS),
             Self::Reviews => ("/reviews", icons::REVIEWS),
-            Self::AgentSetup => (PROMPTS, icons::PROMPTS),
+            Self::Prompts => (PROMPTS, icons::PROMPTS),
+            Self::Proofs => (PROOFS, icons::PROOFS),
+            Self::Knowledge => (KNOWLEDGE, icons::KNOWLEDGE),
             Self::Logs => ("/logs", icons::LOGS),
         };
         NavLink {
@@ -99,6 +111,7 @@ pub(super) struct Page<C> {
     pub nav: Nav,
     pub is_live: bool,
     pub refresh_seconds: Option<u8>,
+    pub starts: Starts,
     pub content: C,
 }
 
@@ -113,6 +126,7 @@ impl<C: WebRenderSync> Page<C> {
                 links: &links,
                 is_live: self.is_live,
                 sign_out: "/sign-out",
+                strip: self.starts,
                 content: self.content,
             },
         };

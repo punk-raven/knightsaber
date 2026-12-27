@@ -125,6 +125,14 @@ impl GitHubError {
         matches!(self, Self::Rejected { status, .. } if *status == StatusCode::NOT_FOUND)
     }
 
+    /// Whether GitHub does not know who asks: the App is deleted, or its key is.
+    #[must_use]
+    pub fn is_unknown_app(&self) -> bool {
+        let is_unauthorized =
+            matches!(self, Self::Rejected { status, .. } if *status == StatusCode::UNAUTHORIZED);
+        is_unauthorized || self.is_not_found()
+    }
+
     /// Whether GitHub certainly did not carry out the request.
     #[must_use]
     pub fn is_refusal(&self) -> bool {

@@ -8,7 +8,8 @@ use knightsaber_llm::{CallProblem, Connection, GatewayKind, LlmError, Price, own
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
-use super::agent_setup::{OnOff, refused};
+use super::agent_setup::{Fields, refused};
+use super::leaving::Origin;
 use super::notice::{Done, Refusal};
 use super::pages::add_provider::Dialog;
 use super::pages::provider::{HIGHEST_MONTH_USD, ModelFilter, ProviderPage};
@@ -17,6 +18,7 @@ use super::pages::{Nav, Page};
 use super::settings::{Extra, Section, dollars, done, open_in};
 use super::{Admin, PageError};
 use crate::providers::{KeySource, Promise, Provider, ProviderLimits, Switched};
+use crate::replace::{How, Leaving};
 use crate::settings::{Limits, Mode, Settings};
 
 /// The provider that the address names.
@@ -39,11 +41,11 @@ pub(super) struct ProviderQuery {
     done: Option<Done>,
 }
 
-fn page_of(kind: GatewayKind) -> String {
+pub(super) fn page_of(kind: GatewayKind) -> String {
     format!("/settings/{}", kind.id())
 }
 
-fn filtered_page_of(kind: GatewayKind, filter: &ModelFilter) -> String {
+pub(super) fn filtered_page_of(kind: GatewayKind, filter: &ModelFilter) -> String {
     let page = page_of(kind);
     match serde_urlencoded::to_string(filter) {
         Ok(query) if !query.is_empty() => format!("{page}?{query}"),
@@ -57,7 +59,7 @@ pub(super) async fn show(
     Query(query): Query<ProviderQuery>,
     Query(filter): Query<ModelFilter>,
 ) -> Result<Response, PageError> {
-    admin.provider_page(kind, query, filter, None).await
+    admin.provider_page(kind, query, filter, None, None).await
 }
 
 #[derive(Deserialize)]
@@ -156,33 +158,45 @@ pub(super) async fn save_limits(
     Ok(done(&page_of(kind), Done::Saved))
 }
 
+/// The page to come back to, and for a model which one.
 #[derive(Deserialize)]
-pub(super) struct SwitchForm {
-    switch: OnOff,
-    /// The list of providers, when the form stands there.
+pub(super) struct AskQuery {
+    #[serde(default)]
+    off: String,
     #[serde(default)]
     back: String,
+}
+
+pub(super) async fn ask_switch_off(
+    State(admin): State<Admin>,
+    Kind(kind): Kind,
+    Query(query): Query<AskQuery>,
+) -> Result<Response, PageError> {
+    let leaving = Leaving::new(kind, How::SwitchedOff);
+    let origin = Origin::read(kind, &query.back);
+    admin.show_question(&leaving, origin).await
 }
 
 pub(super) async fn switch(
     State(admin): State<Admin>,
     Kind(kind): Kind,
-    Form(form): Form<SwitchForm>,
+    Form(fields): Form<Vec<(String, String)>>,
 ) -> Result<Response, PageError> {
-    let is_on = form.switch == OnOff::On;
-    let used = admin.settings.load().await?.users_of(kind, None);
-    if !is_on && !used.is_empty() {
-        let refusal = Refusal::Used(used);
-        return match open_in(&form.back) {
-            Some(open) => admin.refuse_in_list(open, refusal).await,
-            None => admin.refuse_plainly(kind, refusal).await,
-        };
+    let fields = Fields(fields);
+    let origin = Origin::read(kind, &fields.one("back"));
+    match fields.one("switch").as_str() {
+        "on" => {}
+        "off" => {
+            let leaving = Leaving::new(kind, How::SwitchedOff);
+            return admin.leave(&leaving, origin, &fields).await;
+        }
+        _ => return Ok(StatusCode::BAD_REQUEST.into_response()),
     }
-    admin.providers.switch(kind, is_on).await?;
+    let providers = &admin.providers;
+    providers.switch(providers.pool(), kind, true).await?;
     admin.queue.resume_over_limit().await?;
-    tracing::info!(provider = %kind, is_on, "provider switched");
-    let page = open_in(&form.back).map_or_else(|| page_of(kind), |open| providers_page(&open));
-    Ok(done(&page, Done::Saved))
+    tracing::info!(provider = %kind, "provider switched on");
+    Ok(done(&origin.page(kind), Done::Saved))
 }
 
 #[derive(Deserialize)]
@@ -229,59 +243,61 @@ pub(super) async fn confirm_retention(
     Ok(done(&page, Done::Saved))
 }
 
-/// Has the name of the model under what should happen to it.
-#[derive(Deserialize)]
-pub(super) struct ModelForm {
-    on: Option<String>,
-    off: Option<String>,
-    /// The list of providers, when the form stands there.
-    #[serde(default)]
-    back: String,
-    #[serde(flatten)]
-    filter: ModelFilter,
+pub(super) async fn ask_model_off(
+    State(admin): State<Admin>,
+    Kind(kind): Kind,
+    Query(query): Query<AskQuery>,
+) -> Result<Response, PageError> {
+    let leaving = Leaving::new(kind, How::Model(query.off));
+    let origin = Origin::read(kind, &query.back);
+    admin.show_question(&leaving, origin).await
 }
 
+/// The form has the name of the model under what should happen to it.
 pub(super) async fn switch_model(
     State(admin): State<Admin>,
     Kind(kind): Kind,
-    Form(form): Form<ModelForm>,
+    Form(fields): Form<Vec<(String, String)>>,
 ) -> Result<Response, PageError> {
-    let ModelForm {
-        on,
-        off,
-        back,
-        filter,
-    } = form;
-    let open = open_in(&back);
-    let (model, is_on) = match (on, off) {
-        (Some(model), None) => (model, true),
-        (None, Some(model)) => (model, false),
+    let fields = Fields(fields);
+    let back = fields.one("back");
+    let origin = if back.is_empty() {
+        let shown = |name| Some(fields.one(name)).filter(|value| !value.is_empty());
+        Origin::Provider(ModelFilter {
+            q: fields.one("q"),
+            only: shown("only"),
+            think: shown("think"),
+        })
+    } else {
+        Origin::read(kind, &back)
+    };
+    let (on, off) = (fields.one("on"), fields.one("off"));
+    let model = match (on.is_empty(), off.is_empty()) {
+        (false, true) => on,
+        (true, false) => {
+            let leaving = Leaving::new(kind, How::Model(off));
+            return admin.leave(&leaving, origin, &fields).await;
+        }
         _ => return Ok(StatusCode::BAD_REQUEST.into_response()),
     };
-    let query = ProviderQuery::default();
-    let used = admin.settings.load().await?.users_of(kind, Some(&model));
-    if !is_on && !used.is_empty() {
-        let refusal = Refusal::Used(used);
-        return match open {
-            Some(open) => admin.refuse_in_list(open, refusal).await,
-            None => admin.refuse_provider(kind, query, filter, refusal).await,
-        };
-    }
-    match admin.providers.switch_model(kind, &model, is_on).await? {
+    let providers = &admin.providers;
+    let database = providers.pool();
+    match providers.switch_model(database, kind, &model, true).await? {
         Switched::Done => {
             admin.queue.resume_over_limit().await?;
-            tracing::info!(provider = %kind, model, is_on, "model switched");
-            let page = open.map_or_else(
-                || filtered_page_of(kind, &filter),
-                |open| providers_page(&open),
-            );
-            Ok(done(&page, Done::Saved))
+            tracing::info!(provider = %kind, model, "model switched on");
+            Ok(done(&origin.page(kind), Done::Saved))
         }
         Switched::NoPrice => {
+            let filter = match origin {
+                Origin::Provider(filter) => filter,
+                Origin::List(_) => ModelFilter::default(),
+            };
+            let query = ProviderQuery::default();
             let refusal = Refusal::NoPrice;
             admin.refuse_provider(kind, query, filter, refusal).await
         }
-        Switched::Unknown => Ok(Redirect::to(&filtered_page_of(kind, &filter)).into_response()),
+        Switched::Unknown => Ok(Redirect::to(&origin.page(kind)).into_response()),
     }
 }
 
@@ -430,38 +446,26 @@ pub(super) async fn finish(
 pub(super) async fn ask_remove(
     State(admin): State<Admin>,
     Kind(kind): Kind,
+    Query(query): Query<AskQuery>,
 ) -> Result<Response, PageError> {
-    let Some(provider) = admin.providers.find(kind).await? else {
-        return Ok(Redirect::to(Section::Providers.page()).into_response());
-    };
-    if provider.source == KeySource::Env {
+    let provider = admin.providers.find(kind).await?;
+    if provider.is_some_and(|provider| provider.source == KeySource::Env) {
         return Ok(Redirect::to(&page_of(kind)).into_response());
     }
-    let is_in_env = admin.providers.is_in_env(kind);
-    let used = if is_in_env {
-        Vec::new()
-    } else {
-        admin.settings.load().await?.users_of(kind, None)
-    };
-    let dialog = Dialog::Remove {
-        kind,
-        used,
-        is_in_env,
-    };
-    admin.dialog(dialog).await
+    let leaving = Leaving::new(kind, How::Removed);
+    let origin = Origin::read(kind, &query.back);
+    admin.show_question(&leaving, origin).await
 }
 
 pub(super) async fn remove(
     State(admin): State<Admin>,
     Kind(kind): Kind,
+    Form(fields): Form<Vec<(String, String)>>,
 ) -> Result<Response, PageError> {
-    let used = admin.settings.load().await?.users_of(kind, None);
-    if !used.is_empty() && !admin.providers.is_in_env(kind) {
-        return ask_remove(State(admin), Kind(kind)).await;
-    }
-    admin.providers.remove(kind).await?;
-    tracing::info!(provider = %kind, "provider removed");
-    Ok(done(Section::Providers.page(), Done::Removed))
+    let leaving = Leaving::new(kind, How::Removed);
+    let fields = Fields(fields);
+    let origin = Origin::read(kind, &fields.one("back"));
+    admin.leave(&leaving, origin, &fields).await
 }
 
 /// What to tell someone about an answer. An account without credit still has a working key, and the
@@ -603,7 +607,7 @@ impl Admin {
         refusal: Refusal,
     ) -> Result<Response, PageError> {
         let page = self
-            .provider_page(kind, query, filter, Some(refusal))
+            .provider_page(kind, query, filter, Some(refusal), None)
             .await?;
         if page.status().is_redirection() {
             return Ok(page);
@@ -611,12 +615,13 @@ impl Admin {
         Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
     }
 
-    async fn provider_page(
+    pub(super) async fn provider_page(
         &self,
         kind: GatewayKind,
         query: ProviderQuery,
         filter: ModelFilter,
         refusal: Option<Refusal>,
+        dialog: Option<Dialog>,
     ) -> Result<Response, PageError> {
         let Some(provider) = self.providers.find(kind).await? else {
             return Ok(Redirect::to(Section::Providers.page()).into_response());
@@ -627,6 +632,7 @@ impl Admin {
             nav: Nav::Settings,
             is_live: settings.mode == Mode::Live,
             refresh_seconds: None,
+            starts: self.starts(&settings).await?,
             content: ProviderPage {
                 settings,
                 spent: spent.get(&kind).copied().unwrap_or_default(),
@@ -638,6 +644,7 @@ impl Admin {
                 can_save_keys: self.providers.can_save_keys(),
                 done: query.done,
                 refusal,
+                dialog,
             },
         }
         .respond()

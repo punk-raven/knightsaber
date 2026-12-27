@@ -1,4 +1,4 @@
-//! The styles, scripts and fonts that every page loads.
+//! The styles, scripts, fonts and icons that every page loads.
 
 use std::sync::OnceLock;
 
@@ -87,9 +87,45 @@ pub(crate) static CHAKRA_PETCH: Asset = Asset::new(
     "font/woff2",
     include_bytes!("../assets/fonts/chakra-petch-latin-600.woff2"),
 );
+pub(crate) static FAVICON: Asset = Asset::new(
+    "/assets/brand/favicon.ico",
+    "image/x-icon",
+    include_bytes!("../assets/brand/favicon.ico"),
+);
+pub(crate) static FAVICON_16: Asset = Asset::new(
+    "/assets/brand/favicon-16x16.png",
+    "image/png",
+    include_bytes!("../assets/brand/favicon-16x16.png"),
+);
+pub(crate) static FAVICON_32: Asset = Asset::new(
+    "/assets/brand/favicon-32x32.png",
+    "image/png",
+    include_bytes!("../assets/brand/favicon-32x32.png"),
+);
+pub(crate) static TOUCH_ICON: Asset = Asset::new(
+    "/assets/brand/apple-touch-icon.png",
+    "image/png",
+    include_bytes!("../assets/brand/apple-touch-icon.png"),
+);
+pub(crate) static ICON_192: Asset = Asset::new(
+    "/assets/brand/icon-192x192.png",
+    "image/png",
+    include_bytes!("../assets/brand/icon-192x192.png"),
+);
+/// The logo in the size that GitHub wants for the picture of an App.
+pub static ICON_512: Asset = Asset::new(
+    "/assets/brand/icon-512x512.png",
+    "image/png",
+    include_bytes!("../assets/brand/icon-512x512.png"),
+);
+pub(crate) static WEB_MANIFEST: Asset = Asset::new(
+    "/assets/brand/site.webmanifest",
+    "application/manifest+json",
+    include_bytes!("../assets/brand/site.webmanifest"),
+);
 
 /// Everything that the server has to answer for [`crate::layouts::Document`].
-pub static ALL: [&Asset; 7] = [
+pub static ALL: [&Asset; 14] = [
     &PROA_CSS,
     &LOOK_CSS,
     &PROA_JS,
@@ -97,6 +133,13 @@ pub static ALL: [&Asset; 7] = [
     &THEME_JS,
     &INTER,
     &CHAKRA_PETCH,
+    &FAVICON,
+    &FAVICON_16,
+    &FAVICON_32,
+    &TOUCH_ICON,
+    &ICON_192,
+    &ICON_512,
+    &WEB_MANIFEST,
 ];
 
 #[cfg(test)]

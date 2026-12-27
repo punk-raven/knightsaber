@@ -12,17 +12,15 @@ use axum::http::header::{
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use knightsaber_llm::CallStep;
 use serde::Deserialize;
 
 use super::agent_setup::{
-    Fields, PROOFS, Place, RESULTS, Repos, Shown, SwitchForm, refused, saved, step_page,
-    unknown_repo,
+    Fields, PROMPTS, PROOFS, Place, RESULTS, Repos, Shown, SwitchForm, refused, saved, unknown_repo,
 };
 use super::notice::{Done, Refusal};
-use super::pages::agent_setup::{Explained, NewButton, SetupPage, Tab, step_rows};
+use super::pages::agent_setup::{Explained, NewButton, SetupPage};
 use super::pages::columns::{Filter, Group, List, Question, Told};
-use super::pages::prompts::StepDetail;
+use super::pages::prompts::{Show, Spot as PromptSpot};
 use super::pages::proofs::{
     self as page, LastRun, OwnDetail, OwnForm, ProofDetail, ProofPage, ResultDetail,
 };
@@ -33,7 +31,6 @@ use crate::draft::{Invalid, Refused};
 use crate::proofs::{PROOF, Proof, ProofDraft, ProofField, ProofRow, ProofStore, StoredOwn};
 use crate::repos::ChosenRepos;
 use crate::settings::{Mode, SettingsStore};
-use crate::steps::StepGroup;
 
 const RECENT_PROOFS: i64 = 50;
 /// The most that one answer holds. A browser asks for the rest of a video by itself.
@@ -72,7 +69,7 @@ async fn list(
     let Some(first) = own.first() else {
         let explained = Explained {
             title: "No own proofs yet",
-            text: "Write what a person would do in the app and what must happen. It is then tried with every proof of a matching pull request.".to_owned(),
+            text: "Here you write down what has to work every time. Press \"New proof\", say what a person would do in the app and what must happen, and it is tried with every proof of a matching pull request.".to_owned(),
         };
         let detail = ProofDetail::Explained(explained);
         let shown = Listed::Own { own, current: None };
@@ -266,13 +263,12 @@ async fn show_result(
     admin.results_page(Some(id), place, before).await
 }
 
-/// What the list of the tab shows.
+/// What the list shows.
 enum Listed {
     Own {
         own: Vec<StoredOwn>,
         current: Option<i64>,
     },
-    Steps(CallStep),
     Results {
         proofs: Vec<ProofRow>,
         has_older: bool,
@@ -311,7 +307,7 @@ impl Admin {
             }
             None => ProofDetail::Explained(Explained {
                 title: "No results yet",
-                text: "A proof tries a pull request in the real app, the old version against the new one. Someone with write access starts it with the comment /prove. It can also start by itself, see Settings > Agent Setup.".to_owned(),
+                text: "A proof tries a pull request in the real app, the old version against the new one. Someone with write access starts it with the comment /prove. It can also start by itself, see Settings > Automation.".to_owned(),
             }),
         };
         let proofs = self.proofs.recent(place.repo, before, RECENT_PROOFS + 1);
@@ -403,19 +399,6 @@ impl Admin {
         self.proofs_page(shown, detail, repos, None, told).await
     }
 
-    /// Shows a prompt that works on proofs.
-    pub(super) async fn proof_step(
-        &self,
-        detail: StepDetail,
-        repos: Repos,
-        question: Option<Question>,
-        told: Told,
-    ) -> Result<Response, PageError> {
-        let shown = Listed::Steps(detail.step);
-        let detail = ProofDetail::Step(Box::new(detail));
-        self.proofs_page(shown, detail, repos, question, told).await
-    }
-
     async fn proofs_page(
         &self,
         shown: Listed,
@@ -431,10 +414,8 @@ impl Admin {
         };
         let stay = match &shown {
             Listed::Own { .. } => PROOFS.to_owned(),
-            Listed::Steps(step) => step_page(*step),
             Listed::Results { .. } => RESULTS.to_owned(),
         };
-        let steps = StepGroup::Proofs.steps();
         let own = match &shown {
             Listed::Own { own, .. } => own.len(),
             _ => self.proofs.own_proofs(place.repo).await?.len(),
@@ -447,16 +428,10 @@ impl Admin {
         };
         let filters = vec![
             filter(
-                "Custom",
+                "Own proofs",
                 Some(own),
                 PROOFS,
                 matches!(shown, Listed::Own { .. }),
-            ),
-            filter(
-                "Prompts",
-                Some(steps.len()),
-                &step_page(steps[0]),
-                matches!(shown, Listed::Steps(_)),
             ),
             filter(
                 "Results",
@@ -465,9 +440,12 @@ impl Admin {
                 matches!(shown, Listed::Results { .. }),
             ),
         ];
+        let prompts = PromptSpot {
+            repo: place.repo,
+            show: Show::Proof,
+        };
         let mut refresh_seconds = None;
-        let mut alerts = Vec::new();
-        let list = match shown {
+        let mut list = match shown {
             Listed::Own { own, current } => {
                 let rows = own.iter();
                 let rows = rows.map(|own| page::own_row(own, current, &repos));
@@ -478,17 +456,6 @@ impl Admin {
                     }],
                     empty: "No own proofs yet.",
                     here: place.at(&current.map_or_else(|| PROOFS.to_owned(), page::own_page)),
-                    ..List::default()
-                }
-            }
-            Listed::Steps(current) => {
-                alerts = self.missing_models(&settings).await?;
-                List {
-                    groups: vec![Group {
-                        rows: step_rows(&settings, steps, Some(current), place),
-                        ..Group::default()
-                    }],
-                    here: place.at(&step_page(current)),
                     ..List::default()
                 }
             }
@@ -518,14 +485,16 @@ impl Admin {
                 }
             }
         };
+        list.more.push(("Prompts for proofs", prompts.at(PROMPTS)));
         SetupPage {
-            tab: Tab::Proofs,
+            nav: Nav::Proofs,
             repos,
             stay,
             show: None,
             mode: settings.mode,
+            starts: self.starts(&settings).await?,
             refresh_seconds,
-            alerts,
+            alerts: Vec::new(),
             actions: NewButton {
                 href: place.at(&format!("{PROOFS}/new")),
                 text: "New proof",
@@ -561,10 +530,12 @@ async fn show(
     };
     let files = admin.proofs.file_names(id).await?;
     let is_running = proof.finished_at.is_none();
+    let settings = admin.settings.load().await?;
     Page {
-        nav: Nav::AgentSetup,
-        is_live: admin.settings.load().await?.mode == Mode::Live,
+        nav: Nav::Proofs,
+        is_live: settings.mode == Mode::Live,
         refresh_seconds: is_running.then_some(10),
+        starts: admin.starts(&settings).await?,
         content: ProofPage { proof, files, spot },
     }
     .respond()

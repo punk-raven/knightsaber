@@ -1,4 +1,5 @@
-//! What the pages of Agent Setup have in common: their addresses, and the way from the old ones.
+//! What the pages Prompts, Proofs and Knowledge have in common: their addresses, and the way from
+//! the old ones.
 
 use axum::Router;
 use axum::extract::{OriginalUri, Query, State};
@@ -8,12 +9,12 @@ use axum::routing::{get, post};
 use axum::{Form, extract::DefaultBodyLimit};
 use knightsaber_llm::CallStep;
 use proa::WebRenderSync;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::notice::{Done, Refusal};
+use super::pages::Page;
 use super::pages::agent_setup::SetupPage;
 use super::pages::columns::Told;
-use super::pages::{Nav, Page};
 use super::settings::{done, done_query};
 use super::{Admin, MAX_PROMPT_BYTES, PageError};
 use crate::draft::{Refused, Thing};
@@ -93,6 +94,44 @@ impl Place {
         Self {
             repo: self.repo.filter(|repo| repos.includes(*repo)),
         }
+    }
+}
+
+/// What stays the same from one entry of a list to the next: the repository and the filter.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(bound(serialize = "S: Serialize + Default + PartialEq"))]
+pub(super) struct Spot<S> {
+    #[serde(
+        default,
+        deserialize_with = "number_or_nothing",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub repo: Option<i64>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub show: S,
+}
+
+fn is_default<S: Default + PartialEq>(show: &S) -> bool {
+    *show == S::default()
+}
+
+impl<S: Copy + Default + PartialEq + Serialize> Spot<S> {
+    pub fn seen(self) -> Place {
+        Place { repo: self.repo }
+    }
+
+    /// Keeps both in the address of another page.
+    pub fn at(self, page: &str) -> String {
+        match serde_urlencoded::to_string(self) {
+            Ok(query) if !query.is_empty() => format!("{page}?{query}"),
+            _ => page.to_owned(),
+        }
+    }
+
+    /// Where an entry is in the list after its repositories were chosen.
+    pub fn with(self, repos: &ChosenRepos) -> Self {
+        let Place { repo } = self.seen().with(repos);
+        Self { repo, ..self }
     }
 }
 
@@ -187,7 +226,7 @@ impl SwitchForm {
     }
 }
 
-/// Takes only pages of Agent Setup, because the address comes from a form.
+/// Takes only pages with these lists, because the address comes from a form.
 pub(super) fn way_back(back: &str) -> Option<&str> {
     let uri: Uri = back.parse().ok()?;
     let is_ours = uri.authority().is_none() && uri.path().starts_with("/agent-setup/");
@@ -259,9 +298,10 @@ pub(super) fn refused(page: Response) -> Response {
 impl<A: WebRenderSync, D: WebRenderSync> SetupPage<A, D> {
     pub(super) fn respond(self) -> Result<Response, PageError> {
         Page {
-            nav: Nav::AgentSetup,
+            nav: self.nav,
             is_live: self.mode == Mode::Live,
             refresh_seconds: self.refresh_seconds,
+            starts: self.starts,
             content: self,
         }
         .respond()
@@ -296,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn a_form_cannot_lead_away_from_agent_setup() {
+    fn a_form_cannot_lead_away_from_these_pages() {
         let page = "/agent-setup/knowledge?repo=9&show=ask";
         assert_eq!(way_back(page), Some(page));
         for other in [

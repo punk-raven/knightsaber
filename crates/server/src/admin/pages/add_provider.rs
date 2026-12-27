@@ -1,4 +1,4 @@
-//! The dialogs above the settings: four steps to add a provider, and the question before one goes.
+//! The dialogs above the settings: four steps to add a provider, and the questions before one goes.
 
 use knightsaber_llm::{GatewayGroup, GatewayKind};
 use knightsaber_ui::components::{Button, ButtonColor, ButtonType, ButtonVariant};
@@ -9,15 +9,16 @@ use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::provider::HIGHEST_MONTH_USD;
 use super::provider_parts::{KeepsDataTag, PriceText, tile};
+use super::replace::Replace;
 use super::settings::{Labeled, PageAlert};
 use super::{amount, counted};
 use crate::admin::notice::{NO_SECRET, Refusal};
 use crate::admin::settings::Section;
 use crate::providers::{Model, Promise, ProviderLimits};
-use crate::settings::{Limits, names};
+use crate::settings::Limits;
 
 const STEPS: [&str; 4] = ["Provider", "Key", "Models", "Limits"];
-const TITLE: &str = "dialog-title";
+pub(super) const TITLE: &str = "dialog-title";
 
 pub(in crate::admin) enum Dialog {
     Choose {
@@ -46,16 +47,22 @@ pub(in crate::admin) enum Dialog {
     },
     Remove {
         kind: GatewayKind,
-        /// The steps that would have no model any more.
-        used: Vec<String>,
         /// Whether the key in the environment takes over.
         is_in_env: bool,
+        /// The page to come back to.
+        back: String,
     },
+    /// Before something goes that prompts use.
+    Replace(Box<Replace>),
 }
 
 impl<L: DataLoader> WebRenderSync<L> for Dialog {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let is_danger = matches!(self, Self::Remove { .. });
+        let is_danger = match &self {
+            Self::Remove { .. } => true,
+            Self::Replace(replace) => replace.is_danger(),
+            _ => false,
+        };
         Overlay {
             labelled_by: TITLE,
             is_danger,
@@ -107,14 +114,15 @@ impl<L: DataLoader> WebRenderSync<L> for Content {
             .render(cx),
             Dialog::Remove {
                 kind,
-                used,
                 is_in_env,
+                back,
             } => Remove {
                 kind,
-                used,
                 is_in_env,
+                back,
             }
             .render(cx),
+            Dialog::Replace(replace) => replace.as_ref().render(cx),
         }
     }
 }
@@ -150,7 +158,7 @@ impl<L: DataLoader, T: WebRenderSync<L>> WebRenderSync<L> for Header<T> {
     }
 }
 
-struct ErrorText<'a>(Option<&'a Refusal>);
+pub(super) struct ErrorText<'a>(pub Option<&'a Refusal>);
 
 impl<L: DataLoader> WebRenderSync<L> for ErrorText<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
@@ -162,7 +170,7 @@ impl<L: DataLoader> WebRenderSync<L> for ErrorText<'_> {
     }
 }
 
-fn quiet_link<'a>(href: &'a str, text: &'a str) -> ButtonLink<'a, &'a str> {
+pub(super) fn quiet_link<'a>(href: &'a str, text: &'a str) -> ButtonLink<'a, &'a str> {
     ButtonLink {
         href,
         color: Some(ButtonColor::Secondary),
@@ -172,11 +180,33 @@ fn quiet_link<'a>(href: &'a str, text: &'a str) -> ButtonLink<'a, &'a str> {
     }
 }
 
-fn main_button<C: Default>(text: C) -> Button<C> {
+pub(super) fn main_button<C: Default>(text: C) -> Button<C> {
     Button {
         button_type: ButtonType::Submit,
         children: Some(text),
         ..Button::default()
+    }
+}
+
+pub(super) fn danger_button<C: Default>(text: C) -> Button<C> {
+    Button {
+        color: Some(ButtonColor::Destructive),
+        variant: Some(ButtonVariant::Solid),
+        ..main_button(text)
+    }
+}
+
+/// Goes back to where a question was asked.
+pub(super) struct Cancel<'a> {
+    pub back: &'a str,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for Cancel<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        html_sync! {
+            <div data-close data-inplace>{quiet_link(self.back, "Cancel")}</div>
+        }
+        .render(cx)
     }
 }
 
@@ -506,7 +536,7 @@ impl<L: DataLoader> WebRenderSync<L> for LimitRow {
 }
 
 /// The name as it stands inside a sentence.
-fn within_text(kind: GatewayKind) -> &'static str {
+pub(super) fn within_text(kind: GatewayKind) -> &'static str {
     match kind {
         GatewayKind::OwnServer => "your own server",
         kind => kind.name(),
@@ -515,22 +545,15 @@ fn within_text(kind: GatewayKind) -> &'static str {
 
 struct Remove {
     kind: GatewayKind,
-    used: Vec<String>,
     is_in_env: bool,
+    back: String,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for Remove {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let name = within_text(self.kind);
         let action = format!("/settings/{}/remove", self.kind.id());
-        let can_remove = self.used.is_empty();
-        let text = if !can_remove {
-            let verb = if self.used.len() == 1 { "uses" } else { "use" };
-            format!(
-                "{} still {verb} a model from {name}. Pick another model first.",
-                names(&self.used)
-            )
-        } else if self.is_in_env {
+        let text = if self.is_in_env {
             format!(
                 "Knightsaber deletes the saved key and uses the key for {name} from .env again."
             )
@@ -546,14 +569,9 @@ impl<L: DataLoader> WebRenderSync<L> for Remove {
             <div class="pb-dialog-body"><p class="pb-lead">{text}</p></div>
             <form class="pb-dialog-foot" method="post" action={action} data-inplace>
                 <span class="pb-space"></span>
-                <span data-close>
-                    {quiet_link(Section::Providers.page(), if can_remove { "Cancel" } else { "Close" })}
-                </span>
-                {can_remove.then(|| Button {
-                    color: Some(ButtonColor::Destructive),
-                    variant: Some(ButtonVariant::Solid),
-                    ..main_button("Remove")
-                })}
+                {Cancel { back: &self.back }}
+                {danger_button("Remove")}
+                <input type="hidden" name="back" value={self.back.as_str()} />
             </form>
         }
         .render(cx)

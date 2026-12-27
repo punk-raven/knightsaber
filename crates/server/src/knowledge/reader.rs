@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -101,8 +102,10 @@ impl Reader {
         if !accounts.allows_repo(&name) {
             return Err(AccountNotAllowed(name.owner().to_owned()).into());
         }
-        let settings = settings.load_for(job.repo_id).await?;
+        // In this order, a model that was replaced meanwhile is never asked for at a provider that
+        // is off by now.
         let providers_on = providers.list().await?;
+        let settings = settings.load_for(job.repo_id).await?;
         let budget = spending.reading_budget(job.id, job.limit_usd, settings.limits);
         let log = AttemptLog::start(
             pool.clone(),
@@ -198,10 +201,27 @@ impl Reader {
         let open = self.store.open_claims(job).await?;
         let mut outline = Outline::default();
         let mut parts = std::pin::pin!(repository.read(crew, &known, &open));
-        while let Some(part) = parts.next().await {
+        let mut waiting = VecDeque::new();
+        loop {
+            let next = match waiting.pop_front() {
+                Some(part) => Some(part),
+                None => parts.next().await,
+            };
+            let Some(part) = next else { break };
             // Reviews and readings fail in the same ways, and wait in the same way.
             let part = part.map_err(|error| explained(&crew.prompts, job.kind.steps(), error))?;
-            if !self.store.save_part(job, &part).await? {
+            // The other parts go on meanwhile. One that stands still could hold the lock that every
+            // model call of this server needs.
+            let is_saved = {
+                let mut save = std::pin::pin!(self.store.save_part(job, &part));
+                loop {
+                    tokio::select! {
+                        saved = &mut save => break saved?,
+                        Some(other) = parts.next() => waiting.push_back(other),
+                    }
+                }
+            };
+            if !is_saved {
                 return Ok(());
             }
             outline

@@ -5,6 +5,7 @@
   const NOTE_MS = 4000;
   const TYPING_MS = 250;
   const STEPPING_MS = 500;
+  const FOCUSABLE = 'a, button, input:not([type=hidden]), select, summary';
 
   // What a page tells only once. Otherwise a reload would tell it again.
   const ONCE = ['done', 'refused', 'conflict'];
@@ -28,19 +29,26 @@
 
   // A question that came with the page is the first thing the keyboard reaches.
   if (document.activeElement === document.body) {
-    document.querySelector('[role=dialog]')?.querySelector('a, button, input')?.focus();
+    document.querySelector('[role=dialog]')?.querySelector(FOCUSABLE)?.focus();
   }
 
   // Forms that stay on the page ---------------------------------------------------------------
 
+  const action = (element) => element.closest('form')?.getAttribute('action');
+  // Where a switch goes next changes with every press, so it does not tell which one it is.
+  const facts = (element) => {
+    if (element.role === 'switch') return ['aria-label'];
+    return element.name === 'switch' ? ['name'] : ['aria-label', 'name', 'value'];
+  };
   const same = (element, other) =>
     element.tagName === other.tagName &&
     (other.id
       ? element.id === other.id
-      : // The value of a switch is where it goes next, so it changes with every press.
-        ['aria-label', 'name', ...(element.role === 'switch' ? [] : ['value'])].every(
-          (name) => element.getAttribute(name) === other.getAttribute(name),
-        ));
+      : action(element) === action(other) &&
+        facts(other).every((name) => element.getAttribute(name) === other.getAttribute(name)));
+
+  // What opened the dialog that is shown, to go back to it.
+  let opener = null;
 
   // Takes over the content of another page, and keeps the focus, the position and what is open.
   // Only some parts of it when the others may hold text that is not saved yet.
@@ -52,6 +60,8 @@
     const focused = document.activeElement;
     const open = [...main.querySelectorAll('details[open][id]')].map(({ id }) => id);
     const top = window.scrollY;
+    const hadDialog = Boolean(main.querySelector('[role=dialog]'));
+    if (!hadDialog) opener = focused;
     if (onlyParts) {
       for (const part of main.querySelectorAll('[data-swap]')) {
         const changed = page.getElementById(part.id);
@@ -63,6 +73,12 @@
       main.replaceChildren(...next.childNodes);
     }
     document.querySelector('.pb-mode')?.replaceWith(page.querySelector('.pb-mode'));
+    const [starts, changed] = [document, page].map((each) => each.querySelector('.pb-starts'));
+    if (starts && changed) {
+      const isOpen = starts.querySelector('details')?.open;
+      starts.replaceWith(changed);
+      if (isOpen) changed.querySelector('details')?.setAttribute('open', '');
+    }
     document.dispatchEvent(new Event('contentchange'));
     for (const id of open) {
       const fold = document.getElementById(id);
@@ -72,26 +88,60 @@
     for (const [id, offset] of columns) document.getElementById(id)?.scrollTo(0, offset ?? 0);
     const wanted = main.querySelector('[autofocus]');
     const dialog = main.querySelector('[role=dialog]');
+    const known = hadDialog && !dialog ? opener : focused;
     const before =
-      focused && focused !== document.body
-        ? [...(dialog ?? main).querySelectorAll('a, button, input, select, summary')].find((each) =>
-            same(each, focused),
-          )
+      known && known !== document.body
+        ? [...(dialog ?? main).querySelectorAll(FOCUSABLE)].find((each) => same(each, known))
         : null;
-    (wanted ?? before ?? dialog?.querySelector('a, button, input'))?.focus({ preventScroll: true });
+    // The field of a dialog may have the focus already.
+    if (!dialog?.contains(document.activeElement)) {
+      const target = wanted ?? before ?? dialog?.querySelector(FOCUSABLE);
+      target?.focus({ preventScroll: true });
+    }
     settle();
     return true;
   }
 
-  function complain(text) {
+  function tell(text, isError) {
     document.querySelector('.pb-note')?.remove();
     const note = document.createElement('p');
-    note.className = 'pb-note is-error';
-    note.setAttribute('role', 'alert');
+    note.className = isError ? 'pb-note is-error' : 'pb-note';
+    note.setAttribute('role', isError ? 'alert' : 'status');
     note.textContent = text;
     document.querySelector('.pb-main').append(note);
     settle();
   }
+  const complain = (text) => tell(text, true);
+
+  async function copy(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Only pages with https have a clipboard.
+      const field = document.createElement('textarea');
+      field.value = text;
+      field.className = 'pb-sr';
+      document.body.append(field);
+      field.select();
+      const isCopied = document.execCommand('copy');
+      field.remove();
+      if (!isCopied) {
+        throw new Error('the browser refused');
+      }
+    }
+  }
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-copy]');
+    if (!button) return;
+    // Pages with toasts of their own use them.
+    const toasts = document.querySelector('[data-sonner-toaster]') && window.Proa?.Sonner;
+    const refused = 'The browser did not allow copying';
+    copy(button.dataset.copy).then(
+      () => (toasts ? toasts.success('Copied') : tell('Copied')),
+      () => (toasts ? toasts.error(refused) : complain(refused)),
+    );
+    button.focus();
+  });
 
   // One at a time and in order. Only the answer to the last one is shown, so that it never undoes
   // what someone has changed since.
@@ -193,6 +243,57 @@
     document.querySelector('[role=dialog] [data-close] a')?.click();
   });
 
+  // Menus --------------------------------------------------------------------------------------
+
+  const openMenu = () => document.querySelector('[data-menu][open]');
+  document.addEventListener('click', (event) => {
+    const menu = openMenu();
+    if (menu && !menu.contains(event.target)) menu.open = false;
+  });
+  // What is chosen can be further down in the list.
+  document.addEventListener('toggle', ({ target }) => {
+    if (!target.matches('[data-menu][open]')) return;
+    target.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
+  }, true);
+  document.addEventListener('focusin', (event) => {
+    const menu = openMenu();
+    if (menu && !menu.contains(event.target)) menu.open = false;
+  });
+  document.addEventListener('keydown', (event) => {
+    const menu = openMenu();
+    if (!menu || !menu.contains(document.activeElement)) return;
+    if (event.key === 'Escape') {
+      menu.open = false;
+      menu.querySelector('summary').focus();
+      event.preventDefault();
+      return;
+    }
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!step) return;
+    const stops = [...menu.querySelectorAll('summary, input:not([type=hidden]), a, button')];
+    const shown = stops.filter((stop) => stop.checkVisibility());
+    const next = shown.indexOf(document.activeElement) + step;
+    shown[Math.max(0, Math.min(next, shown.length - 1))].focus();
+    event.preventDefault();
+  });
+  document.addEventListener('input', (event) => {
+    if (event.target.id !== 'find-repo') return;
+    const wanted = event.target.value.trim().toLowerCase();
+    const list = event.target.closest('[data-menu]').querySelector('.hm-list');
+    let found = 0;
+    for (const group of list.querySelectorAll('section')) {
+      const name = group.ariaLabel.toLowerCase();
+      const links = [...group.querySelectorAll('a')];
+      for (const link of links) {
+        link.hidden = !`${name}/${link.textContent.trim().toLowerCase()}`.includes(wanted);
+      }
+      const shown = links.filter((link) => !link.hidden).length;
+      group.hidden = Boolean(wanted) && !shown;
+      found += shown;
+    }
+    list.querySelector('[data-none]').textContent = found ? '' : 'No repository with this name';
+  });
+
   // Lists next to what was chosen from them ----------------------------------------------------
 
   // Each entry is a page of its own, and on the next page the list stands where it stood.
@@ -200,26 +301,14 @@
     list,
     key: `list-${list.dataset.list}`,
   }));
-  const filters = () => document.querySelector('.tc-filters');
   for (const { list, key } of lists) {
-    const [top, left] = (sessionStorage.getItem(key) ?? '0 0').split(' ');
-    list.scrollTop = top;
-    filters()?.scrollTo(left, 0);
+    list.scrollTop = sessionStorage.getItem(key) ?? 0;
     const isPhone = getComputedStyle(list).overflowY !== 'auto';
     const current = list.querySelector('[data-current]');
     if (!isPhone) current?.scrollIntoView({ block: 'nearest' });
-    const pressed = list.querySelector('.tc-filters [aria-current]');
-    if (pressed) {
-      const [box, row] = [pressed, filters()].map((each) => each.getBoundingClientRect());
-      if (box.left < row.left || box.right > row.right) {
-        filters().scrollLeft += box.left - row.left - (row.width - box.width) / 2;
-      }
-    }
   }
   window.addEventListener('pagehide', () => {
-    for (const { list, key } of lists) {
-      sessionStorage.setItem(key, `${list.scrollTop} ${filters()?.scrollLeft ?? 0}`);
-    }
+    for (const { list, key } of lists) sessionStorage.setItem(key, list.scrollTop);
   });
 
   // Goes there as soon as something else is chosen.

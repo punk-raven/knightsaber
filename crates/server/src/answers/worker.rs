@@ -677,7 +677,7 @@ impl Answerer {
             job.claim,
             settings.prompts.used(),
         );
-        let list = providers.list().await?;
+        let (list, settings) = self.reviewer.current_models(settings, job.repo_id).await?;
         let budget = spending.answer_budget(job.id, settings.answers_usd, settings.limits);
         let model = |step| -> Result<ModelClient> {
             let gateways = settings.gateways(step, &list)?;

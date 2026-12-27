@@ -791,7 +791,7 @@ fn reason_to_wait(error: &anyhow::Error) -> Option<(&'static str, &'static str)>
 const EDITED_PROMPT: CheckResult = (
     CheckConclusion::Neutral,
     "Not reviewed",
-    "The model gave no usable answer. The prompt for this step was edited, which can be the reason. An admin can reset it under Agent Setup. This does not block the pull request.",
+    "The model gave no usable answer. The prompt for this step was edited, which can be the reason. An admin can reset it under Prompts. This does not block the pull request.",
 );
 
 const KEEPS_DATA: CheckResult = (

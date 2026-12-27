@@ -1,4 +1,4 @@
-//! What an admin adds on the page Agent Setup, as a browser without scripts sends it.
+//! What an admin adds on the pages Prompts, Proofs and Knowledge, as a browser without scripts sends it.
 
 use axum::http::StatusCode;
 use axum::http::header::LOCATION;

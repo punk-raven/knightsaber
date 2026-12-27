@@ -15,6 +15,7 @@ use tokio::sync::Notify;
 use super::automatic::AutomaticProofs;
 use super::runner::RunnerChoice;
 use super::secret;
+use crate::queue::NewReview;
 
 const KEPT_DAYS: i32 = 30;
 /// Of all recordings together. The oldest ones go first.
@@ -87,6 +88,8 @@ pub(crate) struct Proof {
     pub was_posted: bool,
     /// It started by itself.
     pub is_automatic: bool,
+    /// Someone asked for it in the panel.
+    pub from_panel: bool,
     /// The day whose limit it counts for.
     pub counts_on: Option<Date>,
     pub created_at: OffsetDateTime,
@@ -189,6 +192,31 @@ impl ProofStore {
         Ok(())
     }
 
+    /// Queues a proof that someone wants in the panel, unless one of this commit was asked for and
+    /// is still going on.
+    pub async fn ask_in_panel(&self, review: &NewReview, title: &str) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO proofs
+                 (installation_id, repo_id, repo, number, commenter, title, head_sha, from_panel,
+                  preview_token)
+             SELECT $1, $2, $3, $4, '', $5, $6, true, $7
+             WHERE NOT EXISTS (
+                 SELECT FROM proofs WHERE repo_id = $2 AND number = $4 AND head_sha = $6
+                   AND NOT is_automatic AND status NOT IN ('done', 'replaced'))",
+        )
+        .bind(review.installation_id)
+        .bind(review.repo_id)
+        .bind(&review.repo)
+        .bind(review.number)
+        .bind(knightsaber_proof::clean_line(title, 300))
+        .bind(&review.head_sha)
+        .bind(secret()?)
+        .execute(&self.pool)
+        .await?;
+        self.changed.notify_one();
+        Ok(())
+    }
+
     /// Resolves when this process has added a proof.
     pub async fn wait_for_one(&self) {
         self.changed.notified().await;
@@ -205,8 +233,8 @@ impl ProofStore {
                  RETURNING *
              )
              INSERT INTO proofs
-                 (installation_id, repo_id, repo, number, commenter, preview_token)
-             SELECT installation_id, repo_id, repo, number, commenter, $4
+                 (installation_id, repo_id, repo, number, commenter, from_panel, preview_token)
+             SELECT installation_id, repo_id, repo, number, commenter, from_panel, $4
              FROM old WHERE NOT is_automatic ORDER BY id DESC LIMIT 1",
         )
         .bind(repo_id)

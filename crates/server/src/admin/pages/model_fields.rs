@@ -45,6 +45,11 @@ impl<'a> Offered<'a> {
     }
 }
 
+/// How a form writes a choice.
+pub(in crate::admin) fn value_of(choice: &ModelChoice) -> String {
+    value(choice.provider(), choice.model())
+}
+
 /// How a form writes a model. No id of a provider has a space.
 fn value(provider: GatewayKind, model: &str) -> String {
     format!("{} {model}", provider.id())
@@ -59,10 +64,9 @@ pub(in crate::admin) struct Chosen {
 
 impl From<&StepModels> for Chosen {
     fn from(models: &StepModels) -> Self {
-        let value = |choice: &ModelChoice| value(choice.provider(), choice.model());
         Self {
-            model: value(models.first()),
-            backup: models.backup().map(value).unwrap_or_default(),
+            model: value_of(models.first()),
+            backup: models.backup().map(value_of).unwrap_or_default(),
         }
     }
 }

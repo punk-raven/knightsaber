@@ -17,7 +17,6 @@ use serde_json::json;
 use time::OffsetDateTime;
 
 use super::notice::Refusal;
-use super::pages::home::Need;
 use super::pages::setup::{
     AddressState, AppPage, AppReady, ArrivalPage, CreateForm, OwnPage, Progress, ProviderPage,
     ReplacePage, ReposPage, SendPage, SetupPage, StartPage, Step, Waiting,
@@ -39,6 +38,8 @@ pub(super) const APP: &str = "/setup/github";
 pub(super) const CREATED: &str = "/setup/github/created";
 pub(super) const OWN: &str = "/setup/github/own";
 pub(super) const REPOS: &str = "/setup/repositories";
+/// The same page for whoever comes back from installing the App.
+const AFTER_INSTALL: &str = "/setup/repositories?setup_action=install";
 pub(super) const PROVIDER: &str = "/setup/provider";
 pub(super) const START: &str = "/setup/start";
 
@@ -67,17 +68,32 @@ pub(super) const MAX_OWN_BYTES: usize = 64 * 1024;
 /// The steps that need a model. What they use is shown before it is saved.
 const ROLES: [CallStep; 3] = [CallStep::Find, CallStep::Verify, CallStep::Summarize];
 
-/// A server with an App in the environment has nothing to set up here.
+/// A server with an App in the environment has nothing to set up here. Whoever comes back from
+/// installing the App goes on to Home, unless the first setup still has steps to show.
 pub(super) async fn only_without_env_app(
     State(admin): State<Admin>,
     request: Request,
     next: Next,
 ) -> Response {
-    if admin.github.is_from_env() {
+    let github = &admin.github;
+    let is_after_install = is_after_install(request.uri());
+    if is_after_install {
+        github.outdate_overview();
+    }
+    let is_about_repos = request.uri().path() == REPOS;
+    if is_about_repos && (github.is_from_env() || is_after_install && github.is_set_up()) {
+        Redirect::to("/").into_response()
+    } else if github.is_from_env() {
         Redirect::to(Section::GitHub.page()).into_response()
     } else {
         next.run(request).await
     }
+}
+
+/// Whether GitHub leads here because the App was installed, or got other repositories.
+fn is_after_install(uri: &Uri) -> bool {
+    let query = Query::<Vec<(String, String)>>::try_from_uri(uri);
+    query.is_ok_and(|Query(pairs)| pairs.iter().any(|(name, _)| name == "setup_action"))
 }
 
 /// Where the browser should go when GitHub has sent it to one of these pages. Nothing is taken over
@@ -86,6 +102,9 @@ pub(super) fn address_after_github(uri: &Uri) -> Option<String> {
     let page = [APP, CREATED, OWN, REPOS, PROVIDER, START]
         .into_iter()
         .find(|page| *page == uri.path())?;
+    if page == REPOS && is_after_install(uri) {
+        return Some(AFTER_INSTALL.to_owned());
+    }
     if page != CREATED {
         return Some(page.to_owned());
     }
@@ -715,27 +734,6 @@ impl Admin {
         })
     }
 
-    /// What Home says about a step on GitHub that was left out. It speaks about providers itself.
-    pub(super) async fn open_step(&self) -> Result<Option<Need>, PageError> {
-        if self.github.is_from_env() {
-            return Ok(None);
-        }
-        let overview = self.github.last_overview(RECENT).await;
-        let (text, step) = if self.github.app().is_none() {
-            ("The GitHub App is not set up yet", Step::App)
-        } else if overview.is_some_and(|overview| self.count_repos(&overview) == 0) {
-            ("No repository is connected yet", Step::Repos)
-        } else {
-            return Ok(None);
-        };
-        Ok(Some(Need {
-            is_bad: true,
-            text: text.to_owned(),
-            action: "Set up",
-            href: step.path().to_owned(),
-        }))
-    }
-
     /// The address that GitHub will use. The one from the environment cannot be changed here.
     fn address_in(&self, text: &str) -> Result<PublicUrl, AddressProblem> {
         match self.github.env_address() {
@@ -922,7 +920,10 @@ impl Admin {
             if kind == GatewayKind::OwnServer {
                 self.count_as_free(kind, model).await?;
             }
-            self.providers.switch_model(kind, model, true).await?;
+            let database = self.providers.pool();
+            self.providers
+                .switch_model(database, kind, model, true)
+                .await?;
             chosen.push((*step, shared));
         }
         if chosen.is_empty() {
@@ -973,8 +974,9 @@ mod tests {
         }
         assert_eq!(
             after("/setup/repositories?installation_id=1&setup_action=install").as_deref(),
-            Some(REPOS)
+            Some(AFTER_INSTALL)
         );
+        assert_eq!(after("/setup/repositories").as_deref(), Some(REPOS));
         assert_eq!(after("/settings"), None);
         assert_eq!(after("/setup//evil.example"), None);
     }
