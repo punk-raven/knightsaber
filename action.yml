@@ -1,8 +1,8 @@
 # GitHub Marketplace refuses the name of a GitHub user, and one is called knightsaber.
-name: knightsaber review
+name: knightsaber-ai
 description: Reviews pull requests with inline comments, one-click fixes and a summary
 branding:
-  icon: shield
+  icon: git-pull-request
   color: yellow
 
 # The key of a model provider comes from env, such as OPENROUTER_API_KEY. README.md lists them all.

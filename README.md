@@ -1,6 +1,10 @@
-<img src="crates/ui/assets/brand/logo.svg" width="96" height="96" alt="" />
+<p align="center">
+  <img src="crates/ui/assets/brand/logo.svg" width="96" height="96" alt="" />
+</p>
 
-# knightsaber
+<h1 align="center">
+  <img src="crates/ui/assets/brand/wordmark.png" width="480" alt="knightsaber" />
+</h1>
 
 knightsaber reviews pull requests on GitHub. It comments on the lines that need attention, offers one-click fixes, and sums up each change with a score. You run it yourself, with your own GitHub App and the AI provider you choose.
 
@@ -105,7 +109,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: punk-raven/knightsaber@v0.1.0
+      - uses: punk-raven/knightsaber@v0.1.1
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 ```

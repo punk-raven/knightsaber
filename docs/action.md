@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: punk-raven/knightsaber@v0.1.0
+      - uses: punk-raven/knightsaber@v0.1.1
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 ```
@@ -65,7 +65,7 @@ The comments come from `github-actions`. To see your own name and picture there,
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
-      - uses: punk-raven/knightsaber@v0.1.0
+      - uses: punk-raven/knightsaber@v0.1.1
         with:
           github-token: ${{ steps.app.outputs.token || github.token }}
         env:
