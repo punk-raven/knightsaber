@@ -306,6 +306,11 @@
     const isPhone = getComputedStyle(list).overflowY !== 'auto';
     const current = list.querySelector('[data-current]');
     if (!isPhone) current?.scrollIntoView({ block: 'nearest' });
+    // There the rows can stand next to each other, wider than the screen.
+    const row = current?.parentElement;
+    if (isPhone && row) {
+      row.scrollLeft = current.offsetLeft - row.offsetLeft - (row.clientWidth - current.offsetWidth) / 2;
+    }
   }
   window.addEventListener('pagehide', () => {
     for (const { list, key } of lists) sessionStorage.setItem(key, list.scrollTop);
