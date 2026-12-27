@@ -1,11 +1,19 @@
-//! How comments look: with this server's pictures, or with emoji when GitHub cannot load them.
+//! How comments look, and where GitHub loads their pictures.
 
 use anyhow::{Context, Result};
 use axum::http::Uri;
 use knightsaber_core::finding::{Category, Severity};
 
-use crate::art::{FindingLine, ICON_SIZE, Picture};
+use crate::art::{FOLDER, FindingLine, ICON_SIZE, Picture};
 use crate::score::Assessment;
+
+/// Has the pictures for servers that GitHub cannot reach. The files of a release never change, so
+/// comments keep their look. A new picture needs a release that has it here.
+pub(crate) const RELEASED: &str =
+    "https://raw.githubusercontent.com/punk-raven/knightsaber/v0.1.0/crates/server/assets/art/";
+
+/// The score opens the summary, so it is larger than the other banners.
+pub(crate) const SCORE_HEIGHT: u32 = 40;
 
 /// The address at which GitHub reaches this server, like `https://reviews.example.com`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,210 +65,81 @@ fn https_origin(text: &str) -> Option<String> {
     is_origin.then_some(origin)
 }
 
-/// A foldable part of a comment.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Section {
-    Walkthrough,
-    LookFirst,
-    NotReviewed,
-    Architecture,
-    Inline,
-    Minor,
-    SetAside,
-    FixAll,
-    FixOne,
-}
-
-impl Section {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Walkthrough => "Walkthrough",
-            Self::LookFirst => "Look at first",
-            Self::NotReviewed => "Not reviewed",
-            Self::Architecture => "Architecture findings",
-            Self::Inline => "Inline comments",
-            Self::Minor => "Minor",
-            Self::SetAside => "Set aside",
-            Self::FixAll => "Prompt to fix all issues",
-            Self::FixOne => "Prompt to fix this issue",
-        }
-    }
-
-    fn emoji(self) -> &'static str {
-        match self {
-            Self::Walkthrough | Self::LookFirst | Self::SetAside => "",
-            Self::NotReviewed => "⚠️ ",
-            Self::Architecture => "🏛️ ",
-            Self::Inline => "💬 ",
-            Self::Minor => "🧹 ",
-            Self::FixAll | Self::FixOne => "🤖 ",
-        }
-    }
-}
-
-/// Everything that differs between comments with and without pictures.
+/// Draws the pictures of comments.
 ///
 /// Nothing in here takes text from a model or a pull request, so none can reach an address.
-#[derive(Debug, Clone)]
-pub(crate) enum Look {
-    Emoji,
-    Pictures(PublicUrl),
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Look {
+    /// This server, when GitHub can load pictures from it.
+    address: Option<PublicUrl>,
 }
 
 impl From<Option<PublicUrl>> for Look {
     fn from(address: Option<PublicUrl>) -> Self {
-        address.map_or(Self::Emoji, Self::Pictures)
+        Self { address }
     }
 }
 
 impl Look {
     /// Where people and GitHub reach this server.
     pub fn origin(&self) -> Option<&str> {
-        match self {
-            Self::Emoji => None,
-            Self::Pictures(PublicUrl(origin)) => Some(origin),
-        }
+        self.address.as_ref().map(PublicUrl::as_str)
     }
 
-    /// Shows a picture that has a text of its own, or that text alone.
+    /// Shows a picture that has a text of its own.
     pub fn banner(&self, picture: Picture, text: &'static str) -> String {
-        match self {
-            Self::Emoji => format!("**{text}**"),
-            Self::Pictures(address) => image(address, picture.path(), &format!(r#"alt="{text}""#)),
-        }
+        self.image(picture.file(), &format!(r#"alt="{text}""#))
     }
 
-    /// Stands next to a word that says the same.
-    pub fn icon(&self, picture: Picture, emoji: &'static str) -> String {
-        match self {
-            Self::Emoji => emoji.to_owned(),
-            Self::Pictures(address) => icon(address, picture),
-        }
+    /// Stands next to a word that says the same, so it has no text of its own for a screen reader.
+    pub fn icon(&self, picture: Picture) -> String {
+        let attributes = format!(r#"alt="" width="{ICON_SIZE}" align="absmiddle""#);
+        self.image(picture.file(), &attributes)
     }
 
     /// The score and the merge risk.
     pub fn score(&self, assessment: &Assessment) -> String {
         let score = assessment.score();
-        let risk = assessment.risk();
-        match self {
-            Self::Emoji => {
-                let dots = format!("{}{}", "●".repeat(score), "○".repeat(5 - score));
-                let light = match score {
-                    4.. => "🟢",
-                    3 => "🟡",
-                    2 => "🟠",
-                    _ => "🔴",
-                };
-                format!("{dots} **Review score {score}/5** · {light} {risk} merge risk")
-            }
-            Self::Pictures(address) => {
-                let picture = match score {
-                    5.. => Picture::Score5,
-                    4 => Picture::Score4,
-                    3 => Picture::Score3,
-                    2 => Picture::Score2,
-                    _ => Picture::Score1,
-                };
-                let risk = risk.to_lowercase();
-                let alt = format!(r#"alt="Review score {score} of 5, {risk} merge risk""#);
-                image(address, picture.path(), &alt)
-            }
-        }
-    }
-
-    /// Stands above the findings. The pictures need no heading to stand out.
-    pub fn findings_heading(&self) -> &'static str {
-        match self {
-            Self::Emoji => "\n\n### Findings by type",
-            Self::Pictures(_) => "",
-        }
-    }
-
-    pub fn title(&self, section: Section) -> String {
-        self.heading(section, "")
-    }
-
-    pub fn counted_title(&self, section: Section, count: usize) -> String {
-        self.heading(section, &format!(" ({count})"))
-    }
-
-    /// `text` must not come from a model.
-    pub fn ticket_title(&self, text: &str) -> String {
-        match self {
-            Self::Emoji => format!("🎫 {text}"),
-            Self::Pictures(_) => format!("<b>{text}</b>"),
-        }
-    }
-
-    fn heading(&self, section: Section, count: &str) -> String {
-        let name = section.name();
-        match self {
-            Self::Emoji => format!("{}{name}{count}", section.emoji()),
-            // GitHub reads no Markdown in the title of a fold.
-            Self::Pictures(_) => format!("<b>{name}{count}</b>"),
-        }
+        let picture = match score {
+            5.. => Picture::Score5,
+            4 => Picture::Score4,
+            3 => Picture::Score3,
+            2 => Picture::Score2,
+            _ => Picture::Score1,
+        };
+        let risk = assessment.risk().to_lowercase();
+        let text = format!("Review score {score} of 5, {risk} merge risk");
+        let attributes = format!(r#"alt="{text}" height="{SCORE_HEIGHT}""#);
+        self.image(picture.file(), &attributes)
     }
 
     /// How the comment about a finding begins.
     pub fn finding_line(&self, severity: Severity, category: Category) -> String {
-        match self {
-            Self::Emoji => format!("{} · {}", self.severity(severity), self.category(category)),
-            Self::Pictures(address) => {
-                let line = FindingLine::new(severity, category);
-                image(
-                    address,
-                    line.path,
-                    &format!(r#"alt="{severity}. {category}""#),
-                )
-            }
-        }
+        let line = FindingLine::new(severity, category);
+        self.image(line.file, &format!(r#"alt="{severity}. {category}""#))
     }
 
     /// How a list entry begins.
     pub fn severity_and_category(&self, severity: Severity, category: Category) -> String {
-        let category = self.category(category);
-        match self {
-            Self::Emoji => format!("{} {category}", emoji(severity)),
-            Self::Pictures(_) => format!("{} · {category}", self.severity(severity)),
-        }
+        format!("{} · {}", self.severity(severity), self.category(category))
     }
 
     pub fn severity(&self, severity: Severity) -> String {
-        match self {
-            Self::Emoji => format!("{} **{severity}**", emoji(severity)),
-            Self::Pictures(address) => {
-                format!("{} **{severity}**", icon(address, severity.into()))
-            }
-        }
+        format!("{} **{severity}**", self.icon(severity.into()))
     }
 
     pub fn category(&self, category: Category) -> String {
-        match self {
-            Self::Emoji => format!("**{category}**"),
-            Self::Pictures(address) => {
-                format!("{} **{category}**", icon(address, category.into()))
-            }
-        }
+        format!("{} **{category}**", self.icon(category.into()))
     }
-}
 
-fn emoji(severity: Severity) -> &'static str {
-    match severity {
-        Severity::MustFix => "🔴",
-        Severity::ShouldFix => "🟠",
-        Severity::Suggestion => "🔵",
+    /// GitHub links every image to its file unless it stands in a `<picture>`.
+    fn image(&self, file: &str, attributes: &str) -> String {
+        let source = match self.origin() {
+            Some(origin) => format!("{origin}{FOLDER}{file}"),
+            None => format!("{RELEASED}{file}"),
+        };
+        format!(r#"<picture><img src="{source}" {attributes}></picture>"#)
     }
-}
-
-/// Stands next to a word that says the same, so it has no text of its own for a screen reader.
-fn icon(address: &PublicUrl, picture: Picture) -> String {
-    let attributes = format!(r#"alt="" width="{ICON_SIZE}" align="absmiddle""#);
-    image(address, picture.path(), &attributes)
-}
-
-/// GitHub links every image to its file unless it stands in a `<picture>`.
-fn image(PublicUrl(origin): &PublicUrl, path: &str, attributes: &str) -> String {
-    format!(r#"<picture><img src="{origin}{path}" {attributes}></picture>"#)
 }
 
 #[cfg(test)]
@@ -269,8 +148,9 @@ pub(crate) mod test_util {
 
     pub const ORIGIN: &str = "https://reviews.example.com";
 
-    pub fn pictures() -> Look {
-        Look::Pictures(PublicUrl(ORIGIN.to_owned()))
+    /// The look of a server that GitHub reaches.
+    pub fn with_address() -> Look {
+        Look::from(PublicUrl::saved(ORIGIN))
     }
 }
 
@@ -280,7 +160,7 @@ mod tests {
 
     #[test]
     fn a_picture_says_in_words_what_it_shows() {
-        let look = test_util::pictures();
+        let look = test_util::with_address();
         assert_eq!(
             look.severity(Severity::MustFix),
             "<picture><img src=\"https://reviews.example.com/art/v1/must-fix.svg\" \
@@ -299,11 +179,14 @@ mod tests {
             let score = look.score(&assessment);
             assert!(score.contains(expected), "{score}");
         }
-        let title = look.counted_title(Section::NotReviewed, 2);
-        assert_eq!(title, "<b>Not reviewed (2)</b>");
-        assert_eq!(
-            look.title(Section::FixAll),
-            "<b>Prompt to fix all issues</b>"
+    }
+
+    #[test]
+    fn a_server_without_an_address_shows_the_pictures_of_a_release() {
+        let icon = Look::default().icon(Picture::MustFix);
+        assert!(
+            icon.contains(&format!("src=\"{RELEASED}must-fix.svg\"")),
+            "{icon}"
         );
     }
 

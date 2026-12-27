@@ -3,26 +3,32 @@
 #![expect(clippy::unwrap_used, reason = "a failed unwrap fails the test")]
 
 use std::collections::HashMap;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 const TOKEN: &str = "token-of-the-workflow";
 const KEY: &str = "key-of-the-model-provider";
-/// Whom the token belongs to.
+/// The account of every workflow.
 const LOGIN: &str = "github-actions[bot]";
 const PULL: &str = "/repos/acme/web/pulls/7";
+const CHECKS: &str = "/repos/acme/web/check-runs";
 const SUMMARIES: &str = "/repos/acme/web/issues/7/comments";
+/// An App of somebody's own.
+const APP: &str = "acme-reviews[bot]";
 const LINE: &str = "total = price";
 
 /// What GitHub knows, and how the model behaves.
 struct World {
     head: &'static str,
+    /// Whom the token belongs to.
+    login: &'static str,
     is_draft: bool,
     author: &'static str,
     /// People by the permission that GitHub reports for them.
@@ -33,6 +39,11 @@ struct World {
     /// The evidence of what the finder reports.
     findings: Vec<&'static str>,
     model_fails: bool,
+    /// Whether the model never answers.
+    model_hangs: bool,
+    /// Whether the token may write checks.
+    takes_checks: bool,
+    checks: Vec<Value>,
     /// Whether GitHub takes comments on lines.
     takes_lines: bool,
     /// Method, path and body of every request.
@@ -47,6 +58,19 @@ struct Ended {
     is_success: bool,
     /// What a person sees in the log of the workflow.
     log: String,
+}
+
+impl From<std::io::Result<Output>> for Ended {
+    fn from(output: std::io::Result<Output>) -> Self {
+        let output = output.unwrap();
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+        let log = text(&output.stdout) + &text(&output.stderr);
+        assert!(!log.contains(TOKEN) && !log.contains(KEY), "{log}");
+        Self {
+            is_success: output.status.success(),
+            log,
+        }
+    }
 }
 
 fn user(login: &str) -> Value {
@@ -70,6 +94,9 @@ impl World {
         if self.model_fails {
             let refusal = json!({"error": {"message": "This model is broken."}});
             return ResponseTemplate::new(400).set_body_json(refusal);
+        }
+        if self.model_hangs {
+            return ResponseTemplate::new(200).set_delay(Duration::from_secs(60));
         }
         let schema = body["response_format"].to_string();
         completion(&if schema.contains("walkthrough") {
@@ -114,7 +141,7 @@ impl World {
             let Some(comment) = comments.find(|comment| comment["id"] == id) else {
                 return missing();
             };
-            if comment["user"]["login"] != LOGIN {
+            if comment["user"]["login"] != self.login {
                 let refusal = json!({"message": "Resource not accessible by integration"});
                 return ResponseTemplate::new(403).set_body_json(refusal);
             }
@@ -122,7 +149,7 @@ impl World {
             return ok(json!({"id": 1}));
         }
         match (verb, path) {
-            ("POST", "/graphql") => ok(json!({"data": {"viewer": {"login": LOGIN}}})),
+            ("POST", "/graphql") => ok(json!({"data": {"viewer": {"login": self.login}}})),
             ("GET", PULL) => ok(json!({
                 "title": "Add totals", "body": null, "state": "open", "draft": self.is_draft,
                 "changed_files": 1, "head": {"sha": self.head, "ref": "totals"},
@@ -142,7 +169,7 @@ impl World {
             ("POST", SUMMARIES) => {
                 let id = 100 + self.summaries.len();
                 self.summaries
-                    .push(json!({"id": id, "body": body["body"], "user": user(LOGIN)}));
+                    .push(json!({"id": id, "body": body["body"], "user": user(self.login)}));
                 ok(json!({"id": id}))
             }
             ("POST", "/repos/acme/web/pulls/7/reviews") => {
@@ -155,12 +182,25 @@ impl World {
                     let id = 200 + self.on_lines.len();
                     self.on_lines.push(json!({
                         "id": id, "body": comment["body"], "line": comment["line"],
-                        "user": user(LOGIN),
+                        "user": user(self.login),
                         "html_url": format!("https://github.com/acme/web/pull/7#discussion_r{id}"),
                     }));
                 }
                 self.reviews
-                    .push(json!({"id": 1, "body": body["body"], "user": user(LOGIN)}));
+                    .push(json!({"id": 1, "body": body["body"], "user": user(self.login)}));
+                ok(json!({"id": 1}))
+            }
+            ("POST" | "PATCH", _) if path.starts_with(CHECKS) && !self.takes_checks => {
+                let refusal = json!({"message": "Resource not accessible by integration"});
+                ResponseTemplate::new(403).set_body_json(refusal)
+            }
+            ("POST", CHECKS) => {
+                self.checks.push(body.clone());
+                ok(json!({"id": self.checks.len()}))
+            }
+            ("PATCH", "/repos/acme/web/check-runs/1") => {
+                let changes = body.as_object().unwrap().clone();
+                self.checks[0].as_object_mut().unwrap().extend(changes);
                 ok(json!({"id": 1}))
             }
             _ => missing(),
@@ -207,6 +247,7 @@ impl Site {
     async fn new() -> Self {
         let outside = Outside(Arc::new(Mutex::new(World {
             head: "abc1234def",
+            login: LOGIN,
             is_draft: false,
             author: "dev",
             people: HashMap::from([("dev", "write"), ("boss", "admin"), ("reader", "read")]),
@@ -215,6 +256,9 @@ impl Site {
             on_lines: Vec::new(),
             findings: vec![LINE],
             model_fails: false,
+            model_hangs: false,
+            takes_checks: true,
+            checks: Vec::new(),
             takes_lines: true,
             asked: Vec::new(),
         })));
@@ -240,9 +284,13 @@ impl Site {
     }
 
     async fn run_with(&self, name: &str, event: &Value, settings: &[(&str, &str)]) -> Ended {
+        Ended::from(self.start(name, event, settings).wait_with_output().await)
+    }
+
+    fn start(&self, name: &str, event: &Value, settings: &[(&str, &str)]) -> Child {
         let path = self.folder.path().join("event.json");
         std::fs::write(&path, event.to_string()).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_knightsaber-action"))
+        Command::new(env!("CARGO_BIN_EXE_knightsaber-action"))
             .env_clear()
             .env("GITHUB_EVENT_NAME", name)
             .env("GITHUB_EVENT_PATH", path)
@@ -258,16 +306,11 @@ impl Site {
             .env("RUST_LOG", "trace")
             .envs(settings.iter().copied())
             .stdin(Stdio::null())
-            .output()
-            .await
-            .unwrap();
-        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
-        let log = text(&output.stdout) + &text(&output.stderr);
-        assert!(!log.contains(TOKEN) && !log.contains(KEY), "{log}");
-        Ended {
-            is_success: output.status.success(),
-            log,
-        }
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
     }
 
     /// Checks that the run was green, said why it did nothing, and neither posted nor paid.
@@ -558,4 +601,81 @@ async fn the_limit_holds_before_the_first_call() {
     let world = site.world();
     let mut asked = world.asked.iter();
     assert!(asked.all(|(_, path, _)| path != "/chat/completions"));
+}
+
+/// Checks how the only check ended.
+fn assert_ended(world: &World, conclusion: &str, title: &str) {
+    let [check] = &world.checks[..] else {
+        panic!("{:?}", world.checks);
+    };
+    assert_eq!(check["name"], "knightsaber");
+    assert_eq!(check["head_sha"], "abc1234def");
+    assert_eq!(check["status"], "completed", "{check}");
+    assert_eq!(check["conclusion"], conclusion, "{check}");
+    assert_eq!(check["output"]["title"], title, "{check}");
+}
+
+#[tokio::test]
+async fn an_app_gets_a_check_of_its_own_and_the_workflow_does_not() {
+    let site = Site::new().await;
+    let event = pull_request("opened", "abc1234def");
+    site.run("pull_request", &event).await;
+    assert!(site.world().checks.is_empty(), "GitHub has one already");
+
+    site.world().login = APP;
+    let ended = site.run("pull_request", &event).await;
+    assert!(ended.is_success, "{}", ended.log);
+    assert_ended(&site.world(), "success", "Reviewed");
+}
+
+#[tokio::test]
+async fn a_check_ends_with_a_review_that_fails() {
+    let site = Site::new().await;
+    site.world().login = APP;
+    site.world().model_fails = true;
+    let event = pull_request("opened", "abc1234def");
+    let ended = site.run("pull_request", &event).await;
+    assert!(!ended.is_success, "{}", ended.log);
+    assert_ended(&site.world(), "neutral", "Not reviewed");
+}
+
+#[tokio::test]
+async fn a_token_that_may_not_write_checks_still_gets_a_review() {
+    let site = Site::new().await;
+    site.world().login = APP;
+    site.world().takes_checks = false;
+    let event = pull_request("opened", "abc1234def");
+    let ended = site.run("pull_request", &event).await;
+    assert!(ended.is_success, "{}", ended.log);
+    assert!(ended.log.contains("no check of its own"), "{}", ended.log);
+    assert_eq!(site.world().summaries.len(), 1);
+}
+
+#[tokio::test]
+async fn a_cancelled_run_leaves_no_check_open() {
+    for signal in ["-INT", "-TERM"] {
+        let site = Site::new().await;
+        site.world().login = APP;
+        site.world().model_hangs = true;
+        let event = pull_request("opened", "abc1234def");
+        let program = site.start("pull_request", &event, &[("GROQ_API_KEY", KEY)]);
+        let is_asked = |(_, path, _): &(String, String, Value)| path == "/chat/completions";
+        for _ in 0..200 {
+            if site.world().asked.iter().any(is_asked) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let id = program.id().unwrap().to_string();
+        Command::new("kill")
+            .args([signal, &id])
+            .status()
+            .await
+            .unwrap();
+        let ended = Ended::from(program.wait_with_output().await);
+        assert!(!ended.is_success, "{}", ended.log);
+        assert!(ended.log.contains("the run was cancelled"), "{}", ended.log);
+        assert_ended(&site.world(), "cancelled", "Cancelled");
+        assert!(site.world().summaries.is_empty());
+    }
 }

@@ -56,7 +56,7 @@ Put these into `.env`, then run `docker compose up -d`. [.env.example](../.env.e
 | `KNIGHTSABER_SECRET_KEY` | Encrypts the GitHub App and the API keys that are saved in the panel. At least 32 characters. Keep a copy, because they cannot be read without it | `setup.sh` makes one. Without it nothing secret can be saved in the panel |
 | `POSTGRES_PASSWORD` | Only for Docker. Letters and digits | Required there. `setup.sh` makes one |
 | `DATABASE_URL` | Postgres 18. `compose.yaml` sets it | Required |
-| `PUBLIC_URL` | The https address of this server, such as `https://reviews.example.com`, without a path. Comments then show its pictures for the score, severities and types. Without an address they use emoji | The address from the setup, if you entered one |
+| `PUBLIC_URL` | The https address of this server, such as `https://reviews.example.com`, without a path. The pictures in comments then come from this server, and otherwise from this project on GitHub | The address from the setup, if you entered one |
 | `TRUSTED_PROXIES` | Addresses or networks of your HTTPS proxy, such as `172.16.0.0/12`. Only these may say in `X-Forwarded-For` who is calling. Set it behind a proxy, or everyone shares one limit for failed sign-ins | None. Docker's networks in `compose.yaml` |
 | `GITHUB_CLIENT_ID`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_PRIVATE_KEY_PATH` | [An App from the environment](#an-app-from-the-environment). Set all of them or none | None. The setup makes an App |
 | `ALLOWED_ACCOUNTS` | GitHub users and organizations to work for, with commas in between, besides those allowed in the panel. Change it when an account is renamed | None. Required with an App from the environment |
@@ -73,7 +73,7 @@ Put these into `.env`, then run `docker compose up -d`. [.env.example](../.env.e
 
 The server reports its health at `/health`.
 
-GitHub loads the pictures in comments from `/art/v1/`. That folder needs no sign-in and holds only those pictures, so a proxy that limits who can reach the server has to let it through, like `/webhooks/github`. Comments that are already posted need the pictures too, so keep the address working. Previews of proofs come from `/proof-preview/` and need the same, once you allow them. Changing the address changes the comments written from then on and posts no finding again.
+With an address, GitHub loads the pictures in comments from `/art/v1/`. That folder needs no sign-in and holds only those pictures, so a proxy that limits who can reach the server has to let it through, like `/webhooks/github`. Comments that are already posted need the pictures too, so keep the address working. Previews of proofs come from `/proof-preview/` and need the same, once you allow them. Changing the address changes the comments written from then on and posts no finding again.
 
 ## Who can open the panel
 

@@ -119,10 +119,10 @@ pub(crate) const fn word(verdict: Verdict) -> &'static str {
 
 fn mark(verdict: Verdict, look: &Look) -> String {
     let icon = match verdict {
-        Verdict::Proven | Verdict::Same => look.icon(Picture::Matches, "✅"),
-        Verdict::Failed | Verdict::Regression => look.icon(Picture::Regression, "❌"),
-        Verdict::AlreadyBroken => look.icon(Picture::ShouldFix, "⚠️"),
-        Verdict::NotChecked => look.icon(Picture::NotChecked, "➖"),
+        Verdict::Proven | Verdict::Same => look.icon(Picture::Matches),
+        Verdict::Failed | Verdict::Regression => look.icon(Picture::Regression),
+        Verdict::AlreadyBroken => look.icon(Picture::ShouldFix),
+        Verdict::NotChecked => look.icon(Picture::NotChecked),
     };
     format!("{icon} **{}**:", word(verdict))
 }
@@ -317,7 +317,7 @@ mod tests {
     use time::OffsetDateTime;
 
     use super::*;
-    use crate::look::test_util::{ORIGIN, pictures};
+    use crate::look::test_util::{ORIGIN, with_address};
     use crate::markdown::test_util::{hostile_text, read};
     use crate::proofs::ProofStatus;
 
@@ -416,7 +416,7 @@ mod tests {
     proptest! {
         #[test]
         fn hostile_text_stays_text(text in hostile_text()) {
-            let body = comment(&text, Verdict::NotChecked, false, &pictures());
+            let body = comment(&text, Verdict::NotChecked, false, &with_address());
             let shown = read(&body);
             shown.assert_reaches_nobody();
             // Two versions with three links each, and one to the whole report.
@@ -433,7 +433,7 @@ mod tests {
     fn the_longest_comment_fits() {
         for text in ["|<#".repeat(400), "\u{1f600}".repeat(400), "@".repeat(1200)] {
             for verdict in [Verdict::Regression, Verdict::NotChecked] {
-                let body = comment(&text, verdict, true, &pictures());
+                let body = comment(&text, verdict, true, &with_address());
                 assert!(body.len() < LONGEST, "{}", body.len());
             }
         }
@@ -441,8 +441,9 @@ mod tests {
 
     #[test]
     fn without_a_public_address_there_are_no_links() {
-        let body = comment("text", Verdict::Regression, true, &Look::Emoji);
-        assert!(!body.contains("http") && !body.contains("<img"), "{body}");
-        assert!(body.starts_with("**Proof: something that worked before is broken**"));
+        let body = comment("text", Verdict::Regression, true, &Look::default());
+        let shown = read(&body);
+        assert!(shown.links.is_empty(), "{body}");
+        assert_eq!(shown.pictures[0].0, "proof-regression.svg");
     }
 }

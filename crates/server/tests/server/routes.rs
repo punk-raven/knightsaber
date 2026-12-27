@@ -24,7 +24,7 @@ const PUBLIC: [&str; 6] = [
     "/proof-preview/{token}/{name}",
 ];
 /// These add one route for each file that is built into the program.
-const BUILT_IN: [&str; 2] = ["art.rs: path", "admin/mod.rs: asset.path()"];
+const BUILT_IN: [&str; 2] = ["art.rs: &path", "admin/mod.rs: asset.path()"];
 
 struct Source {
     name: String,

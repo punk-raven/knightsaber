@@ -192,7 +192,7 @@ fn inline_body(finding: &StoredFinding, placed: &PlacedFinding, look: &Look) -> 
     if let Some(replacement) = &placed.finding.replacement {
         push_if_it_fits(&mut body, &suggestion(replacement));
     }
-    push_if_it_fits(&mut body, &prompt_to_fix(finding, look));
+    push_if_it_fits(&mut body, &prompt_to_fix(finding));
     let _ = write!(body, "{FINDING_MARKER}{} -->", finding.fingerprint);
     body.push_str(COMMENT_MARKER);
     body
@@ -256,7 +256,7 @@ mod tests {
 
     use super::*;
     use crate::finding_text::UNCERTAIN_NOTE;
-    use crate::look::test_util::pictures;
+    use crate::look::test_util::with_address;
     use crate::markdown::test_util::{hostile_text, read};
     use crate::prompts::PromptNames;
     use crate::record;
@@ -295,7 +295,7 @@ mod tests {
     }
 
     fn draft(findings: Vec<PlacedFinding>) -> Draft {
-        draft_with(findings, &Look::Emoji)
+        draft_with(findings, &Look::default())
     }
 
     fn draft_with(findings: Vec<PlacedFinding>, look: &Look) -> Draft {
@@ -366,12 +366,12 @@ mod tests {
         let mut quoting = finding(Category::Security);
         quoting.replacement = Some(format!("{FINDING_MARKER}forged -->"));
         let ours = Fingerprint::of(&quoting);
-        let written = |look| {
-            let draft = draft_with(vec![placed(quoting.clone(), INLINE, false)], look);
+        let written = |look: Look| {
+            let draft = draft_with(vec![placed(quoting.clone(), INLINE, false)], &look);
             draft.findings.unwrap().comments.remove(0).body
         };
-        let body = written(&Look::Emoji);
-        for body in [&body, &written(&pictures())] {
+        let body = written(Look::default());
+        for body in [&body, &written(with_address())] {
             let noted = format!("{}\n\n{body}", outdated_note("abc"));
             let without_marker = noted.strip_suffix(COMMENT_MARKER).unwrap();
             assert_eq!(finding_of(without_marker), Some(ours.clone()));
@@ -414,7 +414,7 @@ mod tests {
             replacement: Some("x".repeat(59_000)),
             ..finding(Category::Security)
         };
-        for look in [Look::Emoji, pictures()] {
+        for look in [Look::default(), with_address()] {
             let all = (0..9).map(|_| placed(long.clone(), INLINE, true));
             let findings = draft_with(all.collect(), &look).findings.unwrap();
             for body in [&findings.comments[0].body, &findings.body(false, true, "")] {
@@ -438,10 +438,10 @@ mod tests {
             rule in hostile_text(),
             source in hostile_text(),
             uncertain: bool,
-            has_pictures: bool,
+            has_address: bool,
             is_own: bool,
         ) {
-            let look = if has_pictures { pictures() } else { Look::Emoji };
+            let look = if has_address { with_address() } else { Look::default() };
             let finding = Finding {
                 title,
                 explanation,
@@ -461,7 +461,6 @@ mod tests {
             let found = vec![placed(finding, INLINE, uncertain)];
             let draft = draft_under(&rules, found, &look);
             let body = &draft.findings.unwrap().comments[0].body;
-            prop_assert!(has_pictures || body.starts_with("🔴 **Must fix** · **Security**"));
             prop_assert_eq!(body.contains(UNCERTAIN_NOTE), uncertain);
             prop_assert_eq!(body.contains("Breaks a rule of this repository"), !is_own);
             prop_assert_eq!(body.contains("Breaks the rule \""), is_own);
@@ -469,11 +468,9 @@ mod tests {
             let shown = read(body);
             shown.assert_reaches_nobody();
             prop_assert!(shown.links.is_empty(), "{:?}", body);
-            let robot = if has_pictures { "" } else { "🤖 " };
-            prop_assert_eq!(&shown.folds, &[format!("{robot}Prompt to fix this issue")]);
+            prop_assert_eq!(&shown.folds, &["Prompt to fix this issue"]);
             let files: Vec<&str> = shown.pictures.iter().map(|(file, _)| file.as_str()).collect();
-            let own = ["finding-must-fix-security.svg"];
-            prop_assert_eq!(files, if has_pictures { &own[..] } else { &[] }, "{:?}", body);
+            prop_assert_eq!(files, ["finding-must-fix-security.svg"], "{:?}", body);
             // Indented text is a harmless block without a language.
             let blocks = shown.blocks.iter().filter(|(language, _)| !language.is_empty());
             let [(first, suggested), (second, prompt)] = blocks.collect::<Vec<_>>()[..] else {

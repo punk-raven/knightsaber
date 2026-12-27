@@ -198,12 +198,12 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::look::test_util::pictures;
+    use crate::look::test_util::with_address;
     use crate::markdown::test_util::{hostile_text, read};
     use crate::publish::COMMENT_MARKER;
 
     #[test]
-    fn every_verdict_reads_well_with_and_without_pictures() {
+    fn every_verdict_reads_well() {
         for verdict in Verdict::ALL.iter().copied() {
             let facts = Facts {
                 reason: "The code says so.",
@@ -211,13 +211,14 @@ mod tests {
                 head_sha: "8f475d9aaaa",
                 ..Facts::default()
             };
-            let plain = write(verdict, &facts, &Look::Emoji);
-            assert!(!plain.contains("<img"), "{plain}");
-            let shown = write(verdict, &facts, &pictures());
-            assert_eq!(
-                plain.starts_with("**Answer: "),
-                shown.contains("alt=\"Answer: ")
-            );
+            let body = write(verdict, &facts, &Look::default());
+            let shown = read(&body);
+            assert!(shown.pictures.len() <= 1, "{body}");
+            for (file, text) in &shown.pictures {
+                assert!(file.starts_with("answer-"), "{body}");
+                assert!(text.starts_with("Answer: "), "{body}");
+            }
+            assert_eq!(shown, read(&write(verdict, &facts, &with_address())));
         }
     }
 
@@ -233,7 +234,7 @@ mod tests {
         #[test]
         fn a_model_can_neither_reach_anybody_nor_forge_a_marker(reason in hostile_text()) {
             let facts = Facts { reason: &reason, ..Facts::default() };
-            let text = write(Verdict::Explained, &facts, &pictures());
+            let text = write(Verdict::Explained, &facts, &with_address());
             read(&text).assert_reaches_nobody();
             prop_assert_eq!(answered_by(&text), None);
         }

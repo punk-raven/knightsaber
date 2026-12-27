@@ -87,7 +87,7 @@ async fn the_summary_and_the_panel_say_what_is_done_and_what_is_missing(pool: Pg
         "Ticket #12: 1 done, 1 missing, 1 cannot be told",
         "- **Done** · Says: Export all rows as a file. `a.py:1`",
         "- **Missing** · Says: Add a button for it.",
-        "Review score 5/5",
+        "Review score 5 of 5",
     ] {
         assert!(shown.contains(expected), "no {expected} in {shown}");
     }
@@ -212,7 +212,7 @@ async fn an_issue_cannot_give_orders(pool: PgPool) {
     assert_eq!(review(&site, "aaa").await, "posted");
     let shown = summary(&site);
     assert!(shown.contains("Ticket #12: 1 cannot be told"), "{shown}");
-    for bad in ["@everyone", "<img", "evil.example"] {
+    for bad in ["@everyone", "<img src=x", "evil.example"] {
         assert!(!shown.contains(bad), "{bad} in {shown}");
     }
     let world = site.fake.world();

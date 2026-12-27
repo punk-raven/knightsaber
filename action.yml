@@ -1,8 +1,8 @@
 # GitHub Marketplace refuses the name of a GitHub user, and one is called knightsaber.
-name: knightsaber review
+name: knightsaber-ai
 description: Reviews pull requests with inline comments, one-click fixes and a summary
 branding:
-  icon: shield
+  icon: git-pull-request
   color: yellow
 
 # The key of a model provider comes from env, such as OPENROUTER_API_KEY. README.md lists them all.
@@ -23,7 +23,8 @@ runs:
       run: '"$GITHUB_ACTION_PATH/action/download.sh"'
     - name: Review the pull request
       shell: bash
-      run: '"$PROGRAM"'
+      # In place of the shell, so that it hears when GitHub cancels the run.
+      run: 'exec "$PROGRAM"'
       env:
         PROGRAM: ${{ steps.download.outputs.program }}
         GITHUB_TOKEN: ${{ inputs.github-token }}

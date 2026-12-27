@@ -3,7 +3,7 @@
 use knightsaber_core::finding::Severity;
 use knightsaber_scan::AdvisoryLink;
 
-use crate::look::{Look, Section};
+use crate::look::Look;
 use crate::markdown::{Fold, code, code_block, fill, one_line, safe, safe_line, shorten};
 use crate::record::{FindingKind, StoredFinding};
 
@@ -224,9 +224,9 @@ impl StoredFinding {
     }
 }
 
-pub(crate) fn prompt_to_fix(finding: &StoredFinding, look: &Look) -> String {
+pub(crate) fn prompt_to_fix(finding: &StoredFinding) -> String {
     let fold = Fold {
-        title: &look.title(Section::FixOne),
+        title: "Prompt to fix this issue",
         is_open: false,
     };
     fold.around(usize::MAX, |room| {
@@ -243,14 +243,13 @@ pub(crate) fn plain_prompt_to_fix(finding: &StoredFinding) -> String {
 pub(crate) fn prompt_to_fix_all<'a>(
     findings: impl Iterator<Item = &'a StoredFinding>,
     room: usize,
-    look: &Look,
 ) -> String {
     let entries: Vec<String> = findings.map(StoredFinding::prompt_entry).collect();
     if entries.is_empty() || room < MIN_PROMPT_BYTES {
         return String::new();
     }
     let fold = Fold {
-        title: &look.title(Section::FixAll),
+        title: "Prompt to fix all issues",
         is_open: false,
     };
     fold.around(room, |room| prompt(FIX_ALL, &entries, room))

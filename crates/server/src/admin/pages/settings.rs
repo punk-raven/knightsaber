@@ -605,7 +605,7 @@ impl<L: DataLoader> WebRenderSync<L> for StartForm {
 pub(in crate::admin) struct ProofAndRuleSettings {
     pub reading_usd: f64,
     pub proofs: ProofSettings,
-    /// Without a public address, GitHub cannot load any picture.
+    /// Without a public address, GitHub cannot load the previews.
     pub can_be_public: bool,
 }
 
