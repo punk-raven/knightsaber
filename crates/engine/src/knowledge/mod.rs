@@ -15,6 +15,7 @@ pub(crate) mod prompt;
 mod rule_file;
 mod scope;
 mod search;
+mod unwritten;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write;
@@ -46,6 +47,7 @@ pub use rule_file::{
 };
 pub use scope::{Matcher, Scope, is_valid as is_valid_glob};
 pub use search::{Place, Tally};
+pub use unwritten::{Area, KnownRule, USUAL_UNWRITTEN, Unwritten, UnwrittenRule};
 
 const PARALLEL_PARTS: usize = 4;
 const MAX_FOLDERS: usize = 120;

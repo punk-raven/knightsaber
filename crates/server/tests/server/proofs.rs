@@ -23,8 +23,9 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::admin::{form, sign_in, text};
-use crate::support::{WEBHOOK_SECRET, opened, serve_with, signed, webhook};
+use crate::support::{WEBHOOK_SECRET, found, opened, serve_with, signed, summary, webhook};
 
+mod automatic;
 mod own;
 
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -62,6 +63,12 @@ struct Run {
 struct Hub {
     head: String,
     is_fork: bool,
+    is_draft: bool,
+    author: Value,
+    /// The changed file and what changed in it.
+    change: (&'static str, &'static str),
+    /// Whether reviews get through, which most tests here do not care about.
+    reviews: bool,
     permission: &'static str,
     /// Whether the installation lets the App start workflows.
     may_start: bool,
@@ -90,6 +97,10 @@ impl Hub {
         Self {
             head: HEAD.into(),
             is_fork: false,
+            is_draft: false,
+            author: json!({"login": "dev", "type": "User"}),
+            change: ("server.mjs", "+total()"),
+            reviews: false,
             permission: "write",
             may_start: true,
             loses_answer: false,
@@ -128,7 +139,11 @@ impl Hub {
         let prompt = request["messages"].to_string();
         let schema = request["response_format"].to_string();
         self.prompts.push(prompt);
-        let content = if schema.contains("cannot_test") {
+        let content = if schema.contains("missing_tests") {
+            found(json!([]))
+        } else if schema.contains("walkthrough") {
+            summary()
+        } else if schema.contains("cannot_test") {
             self.plan.clone()
         } else if schema.contains("proofs") {
             let count = if self.plans_own { MAX_OWN } else { 0 };
@@ -201,7 +216,8 @@ impl Hub {
                 let head_repo = if self.is_fork { 10 } else { 9 };
                 ok(json!({
                     "title": "Show the unpaid total", "body": "The list shows the total.",
-                    "state": "open", "draft": false, "changed_files": 1,
+                    "state": "open", "draft": self.is_draft, "changed_files": 1,
+                    "user": self.author,
                     "head": {"sha": self.head, "ref": "total",
                              "repo": {"id": head_repo, "default_branch": "main"}},
                     "base": {"sha": BASE, "ref": "main",
@@ -209,8 +225,8 @@ impl Hub {
                 }))
             }
             ("GET", ["pulls", "7", "files"]) => ok(json!([{
-                "filename": "server.mjs", "status": "modified", "changes": 1, "sha": "f1",
-                "patch": "@@ -1 +1,2 @@\n line\n+total()",
+                "filename": self.change.0, "status": "modified", "changes": 1, "sha": "f1",
+                "patch": format!("@@ -1 +1,2 @@\n line\n{}", self.change.1),
             }])),
             ("GET", ["commits"]) => ok(json!([{"sha": self.default_commit}])),
             ("GET", ["commits", _, "check-runs"]) => ok(json!({"check_runs": [
@@ -224,7 +240,9 @@ impl Hub {
                     .collect())
             }
             ("GET", ["contents", file @ ..]) => {
-                assert_eq!(query, format!("ref={DEFAULT}"));
+                // A review reads the files with instructions from the branch by its name.
+                let is_review = self.reviews && query == "ref=main";
+                assert!(is_review || query == format!("ref={DEFAULT}"), "{query}");
                 match self.files.get(file.join("/").as_str()) {
                     Some(text) => text.clone().into_response(),
                     None => refuse(404),
@@ -295,6 +313,11 @@ impl Hub {
                 let run = &self.runs[id as usize - 1];
                 (self.runner)(&run.inputs, id).unwrap().into_response()
             }
+            ("POST" | "PATCH", ["check-runs", ..]) if self.reviews => ok(json!({"id": 1})),
+            ("GET", ["git", "blobs", _]) => "line\ntotal()\n".into_response(),
+            ("GET", ["pulls", "7", "comments" | "reviews"]) => ok(json!([])),
+            ("POST", ["pulls", "7", "reviews"]) => ok(json!({"id": 1})),
+            ("GET", ["tarball", _]) => refuse(404),
             // A push starts a review too, which has its own tests.
             ("POST", ["check-runs"]) => refuse(403),
             other => panic!("nobody expected {other:?}"),
@@ -609,10 +632,7 @@ async fn a_good_change_is_proven_and_shown(pool: PgPool) {
     let headers = from_github.headers_mut();
     headers.insert("sec-fetch-site", "cross-site".parse().unwrap());
     let answer = text(site.send(from_github).await).await;
-    assert!(
-        answer.contains("url=/proofs/1?item=c1&amp;side=new"),
-        "{answer}"
-    );
+    assert!(answer.contains(&format!("url={next}\"")), "{answer}");
     let body = "password=correct+horse+battery&next=%2Fproofs%2F1";
     let answer = site.send(form("/sign-in", "", "same-origin", body)).await;
     assert_eq!(answer.headers()[LOCATION], "/proofs/1");
@@ -621,6 +641,11 @@ async fn a_good_change_is_proven_and_shown(pool: PgPool) {
     assert_eq!(answer.headers()[LOCATION], "/");
 
     let cookie = sign_in(&site.router).await;
+    let signed_in = site.send(get(next, &cookie)).await;
+    assert_eq!(signed_in.headers()[LOCATION], format!("{link}#c1").as_str());
+    let evil = "/sign-in?next=https%3A%2F%2Fevil.test%2Fproofs%2F1";
+    let signed_in = site.send(get(evil, &cookie)).await;
+    assert_eq!(signed_in.headers()[LOCATION], "/");
     let moved = site.send(get(link, &cookie)).await;
     let full = "/agent-setup/proofs/results/1/full?item=c1&side=new&t=4";
     assert_eq!(moved.headers()[LOCATION], full);
@@ -834,10 +859,7 @@ async fn a_job_that_blacksmith_leaves_waiting_moves_to_github(pool: PgPool) {
     site.until("it waits", async || site.count("running").await == 1)
         .await;
     site.hub().new_run = ("completed", DEFAULT);
-    sqlx::query("UPDATE proofs SET dispatched_at = now() - interval '4 minutes'")
-        .execute(&site.pool)
-        .await
-        .unwrap();
+    age(&site, 4).await;
     let result = site.result().await;
     assert_eq!(result["items"][0]["verdict"], "proven");
     let hub = site.hub();
@@ -849,20 +871,133 @@ async fn a_job_that_blacksmith_leaves_waiting_moves_to_github(pool: PgPool) {
     assert_eq!(hub.runs[0].conclusion, Some("cancelled"));
 }
 
-#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn it_stops_after_thirty_minutes(pool: PgPool) {
-    let site = Site::start(pool, Mode::Live, Hub::new(runner(good))).await;
-    site.hub().new_run = ("in_progress", DEFAULT);
-    site.ask(1).await;
-    site.until("it runs", async || site.count("running").await == 1)
-        .await;
-    sqlx::query("UPDATE proofs SET deadline = now() - interval '4 minutes'")
+/// Moves the start of a running proof into the past, as if minutes had gone by. It waits until no
+/// worker holds the proof, which would write the old times back.
+async fn age(site: &Site, minutes: i32) {
+    site.until("no worker holds the proof", async || {
+        let aged = sqlx::query(
+            "UPDATE proofs SET dispatched_at = dispatched_at - make_interval(mins => $1),
+                               deadline = deadline - make_interval(mins => $1)
+             WHERE status = 'running' AND leased_until IS NULL",
+        )
+        .bind(minutes)
         .execute(&site.pool)
         .await
         .unwrap();
+        aged.rows_affected() == 1
+    })
+    .await;
+}
+
+async fn store_settings(pool: &PgPool, settings: Value) {
+    sqlx::query(
+        "INSERT INTO proof_settings (data) VALUES ($1)
+         ON CONFLICT (id) DO UPDATE SET data = excluded.data",
+    )
+    .bind(settings)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Waits until the server has looked at the run several times.
+async fn look_several_times(site: &Site) {
+    let claims = async || -> i32 {
+        sqlx::query_scalar("SELECT claim FROM proofs")
+            .fetch_one(&site.pool)
+            .await
+            .unwrap()
+    };
+    let before = claims().await;
+    site.until("it is looked at", async || claims().await > before + 3)
+        .await;
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_silent_run_is_given_up_at_the_time_limit(pool: PgPool) {
+    // Settings from before there was a time limit to choose mean 30 minutes.
+    for (settings, minutes) in [
+        (json!({"limit_usd": 2.0}), 30),
+        (json!({"limit_minutes": 10}), 10),
+        (json!({"limit_minutes": 120}), 120),
+    ] {
+        sqlx::raw_sql("DELETE FROM proofs; DELETE FROM proof_comments")
+            .execute(&pool)
+            .await
+            .unwrap();
+        store_settings(&pool, settings).await;
+        let site = Site::start(pool.clone(), Mode::Live, Hub::new(runner(good))).await;
+        site.hub().new_run = ("in_progress", DEFAULT);
+        site.ask(1).await;
+        site.until("it runs", async || site.count("running").await == 1)
+            .await;
+        assert_eq!(
+            site.hub().runs[0].inputs["minutes"],
+            minutes.to_string().as_str()
+        );
+        // The runner has 3 more minutes to upload what it saw.
+        age(&site, minutes + 2).await;
+        look_several_times(&site).await;
+        assert_eq!(site.count("running").await, 1, "{minutes}");
+        age(&site, 2).await;
+        let result = site.result().await;
+        let problem = result["problem"].as_str().unwrap();
+        assert!(problem.contains("stopped at its time limit"), "{problem}");
+        assert_eq!(site.hub().runs[0].conclusion, Some("cancelled"));
+    }
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_started_proof_keeps_its_time_limit(pool: PgPool) {
+    let site = Site::start(pool, Mode::Live, Hub::new(runner(good))).await;
+    site.hub().new_run = ("queued", DEFAULT);
+    let ci = "runs-on: blacksmith-2vcpu-ubuntu-2404-arm".to_owned();
+    site.hub().files.insert(".github/workflows/ci.yml", ci);
+    site.ask(1).await;
+    site.until("it waits", async || site.count("running").await == 1)
+        .await;
+    store_settings(&site.pool, json!({"limit_minutes": 120})).await;
+    // It moves to GitHub, where its second job gets the limit of the first.
+    site.hub().new_run = ("in_progress", DEFAULT);
+    age(&site, 4).await;
+    site.until("it moves", async || site.hub().runs.len() == 2)
+        .await;
+    site.until("it runs again", async || site.count("running").await == 1)
+        .await;
+    let minutes = site.hub().runs[1].inputs["minutes"].clone();
+    // A moment has passed since the first start.
+    assert!(minutes == "30" || minutes == "29", "{minutes}");
+    age(&site, 34).await;
     let result = site.result().await;
-    assert!(result["problem"].as_str().unwrap().contains("30 minutes"));
-    assert_eq!(site.hub().runs[0].conclusion, Some("cancelled"));
+    let problem = result["problem"].as_str().unwrap();
+    assert!(problem.contains("stopped at its time limit"), "{problem}");
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn waiting_for_a_runner_takes_nothing_from_the_time_limit(pool: PgPool) {
+    store_settings(&pool, json!({"limit_minutes": 10})).await;
+    let site = Site::start(pool, Mode::Live, Hub::new(runner(good))).await;
+    site.hub().new_run = ("queued", DEFAULT);
+    site.ask(1).await;
+    site.until("it waits", async || site.count("running").await == 1)
+        .await;
+    let deadline = async || -> time::OffsetDateTime {
+        sqlx::query_scalar("SELECT deadline FROM proofs")
+            .fetch_one(&site.pool)
+            .await
+            .unwrap()
+    };
+    let before = deadline().await;
+    look_several_times(&site).await;
+    assert!(deadline().await >= before + Duration::from_secs(20));
+    // Longer than the time limit, and still not too long for a runner to come.
+    age(&site, 14).await;
+    look_several_times(&site).await;
+    assert_eq!(site.count("running").await, 1);
+    age(&site, 2).await;
+    let result = site.result().await;
+    let problem = result["problem"].as_str().unwrap();
+    assert!(problem.contains("No runner was free"), "{problem}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -1034,23 +1169,43 @@ async fn settings_are_checked_and_kept(pool: PgPool) {
     let site = Site::start(pool, Mode::Silent, Hub::new(runner(good))).await;
     let cookie = sign_in(&site.router).await;
     let post = |body: &'static str| form("/settings/agent-setup", &cookie, "same-origin", body);
-    let refused = site
-        .send(post("runner=auto&proof_usd=1000&reading_usd=1"))
-        .await;
-    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let refused = site
-        .send(post("runner=my-laptop&proof_usd=1&reading_usd=1"))
-        .await;
-    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    for body in [
+        "runner=auto&proof_usd=1000&proof_minutes=30&reading_usd=1",
+        "runner=my-laptop&proof_usd=1&proof_minutes=30&reading_usd=1",
+        "runner=auto&proof_usd=1&proof_minutes=9&reading_usd=1",
+        "runner=auto&proof_usd=1&proof_minutes=121&reading_usd=1",
+        "runner=auto&proof_usd=1&proof_minutes=30.5&reading_usd=1",
+        "runner=auto&proof_usd=1&proof_minutes=-30&reading_usd=1",
+        "runner=auto&proof_usd=1&proof_minutes=&reading_usd=1",
+    ] {
+        let refused = site.send(post(body)).await;
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM proof_settings")
+        .fetch_one(&site.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+    for body in [
+        "runner=auto&proof_usd=1&proof_minutes=10&reading_usd=1",
+        "runner=auto&proof_usd=1&proof_minutes=120&reading_usd=1",
+    ] {
+        let saved = site.send(post(body)).await;
+        assert_eq!(saved.status(), StatusCode::SEE_OTHER, "{body}");
+    }
     let saved = site
-        .send(post("runner=blacksmith&proof_usd=3.5&reading_usd=1"))
+        .send(post(
+            "runner=blacksmith&proof_usd=3.5&proof_minutes=45&reading_usd=1",
+        ))
         .await;
     assert_eq!(saved.status(), StatusCode::SEE_OTHER);
     let stored: Value = sqlx::query_scalar("SELECT data FROM proof_settings")
         .fetch_one(&site.pool)
         .await
         .unwrap();
-    let expected = json!({"runner": "blacksmith", "public_previews": false, "limit_usd": 3.5});
+    let expected = json!({"runner": "blacksmith", "public_previews": false, "limit_usd": 3.5,
+                          "limit_minutes": 45,
+                          "automatic": {"is_on": false, "repos": [], "a_day": 10, "since": 0}});
     assert_eq!(stored, expected);
 }
 

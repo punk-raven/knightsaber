@@ -456,6 +456,9 @@
   font-size: 13px;
   color: var(--ink-2);
 }
+.tc-picker {
+  padding: 14px 0;
+}
 .tc-lines {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -540,6 +543,10 @@
 .tc-model .tc-end > form {
   display: flex;
   justify-content: flex-end;
+}
+
+.tc-model > td:first-child .pb-tag {
+  white-space: normal;
 }
 
 /* On a large screen the page stands still, and each column scrolls on its own. */
@@ -681,6 +688,12 @@
   }
   .tc-table .tc-model > td:first-child {
     padding: 0;
+  }
+  .tc-table .tc-promise > td:first-child {
+    flex-basis: 100%;
+  }
+  .tc-promise > .tc-end:empty {
+    display: none;
   }
   .tc-table tr.tc-model {
     padding-left: 51px;

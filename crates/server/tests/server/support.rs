@@ -10,7 +10,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use knightsaber_github::GitHubApp;
 use knightsaber_github::test_util::private_key;
 use knightsaber_llm::{CallStep, GatewayKind};
-use knightsaber_scan::Osv;
+use knightsaber_scan::{Osv, Programs};
 use knightsaber_server::{
     AllowedAccounts, App, EnvApp, EnvKeys, GitHubUrls, Limits, Mode, ModelChoice, Settings,
     SettingsStore, StepModels, TrustedProxies, Vault,
@@ -87,6 +87,7 @@ pub async fn serve_with(
         vault: Some(Vault::new(&SECRET_KEY.into()).unwrap()),
         // Nobody listens there, so no test can ask the real one by mistake.
         osv: Osv::at("http://127.0.0.1:9").unwrap(),
+        programs: Programs::new("/nowhere/opengrep", "/nowhere/trivy"),
         catalog_url: None,
         admin_password: PASSWORD.into(),
         trusted_proxies: TrustedProxies::parse("10.0.0.0/8").unwrap(),

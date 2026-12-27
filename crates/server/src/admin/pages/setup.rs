@@ -6,7 +6,7 @@ use knightsaber_ui::assets::Asset;
 use knightsaber_ui::components::{Button, ButtonColor, ButtonSize, ButtonType, ButtonVariant};
 use knightsaber_ui::icons::{CHECK, CLOCK, CROSS};
 use knightsaber_ui::layouts::{Brand, Document};
-use knightsaber_ui::parts::{AmountStepper, ButtonLink, TextField, TextKind, TileTone};
+use knightsaber_ui::parts::{AmountStepper, AmountUnit, ButtonLink, TextField, TextKind, TileTone};
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
@@ -31,6 +31,13 @@ pub(in crate::admin) static SETUP_JS: Asset = Asset::new(
     include_bytes!("../../../assets/setup.js"),
 );
 
+/// GitHub allows no picture in what it creates an App from, so people upload it themselves.
+pub(in crate::admin) static APP_PICTURE: Asset = Asset::new(
+    "/assets/app-picture.png",
+    "image/png",
+    include_bytes!("../../../assets/app-picture.png"),
+);
+
 /// More repositories of one account are only counted.
 const MAX_REPOS: usize = 30;
 const FEATURED: [GatewayKind; 6] = [
@@ -43,6 +50,10 @@ const FEATURED: [GatewayKind; 6] = [
 ];
 const WHERE_APPS_ARE: &str =
     "You find it on GitHub under Settings, Developer settings, GitHub Apps.";
+
+/// GitHub forgets what it should create when it asks for a passkey or password in between.
+const AFTER_CONFIRMING: &str = "If GitHub asks you to confirm it is you, come back here afterwards \
+    and press Create again. Do not fill in an empty form on GitHub.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::admin) enum Step {
@@ -504,6 +515,16 @@ impl<L: DataLoader> WebRenderSync<L> for NoSecretKey<'_> {
     }
 }
 
+/// What the App may do, with the names that GitHub has for it.
+const MAY: [(&str, &str); 3] = [
+    ("Read code", "Contents and Metadata: read"),
+    (
+        "Write comments on pull requests",
+        "Pull requests and Issues: read and write",
+    ),
+    ("Write checks on pull requests", "Checks: read and write"),
+];
+
 impl<L: DataLoader> WebRenderSync<L> for CreateForm {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let is_bad = matches!(self.state, AddressState::Bad(_));
@@ -586,15 +607,23 @@ impl<L: DataLoader> WebRenderSync<L> for CreateForm {
                 </div>
                 <section class="ob-box pb-cut" aria-labelledby="may-heading">
                     <h2 id="may-heading">"What the App may do"</h2>
+                    <p class="ob-hint">"GitHub does not show this when it creates the App."</p>
                     <ul>
-                        <li data-can>{StaticRaw(CHECK)} "Read code"</li>
-                        <li data-can>
-                            {StaticRaw(CHECK)}
-                            "Write comments and checks on pull requests"
-                        </li>
+                        {for (what, permissions) in MAY {
+                            html_sync! {
+                                <li data-can>
+                                    {StaticRaw(CHECK)}
+                                    <span>
+                                        {what} " "
+                                        <span class="ob-hint">{permissions}</span>
+                                    </span>
+                                </li>
+                            }.render(cx)?;
+                        }}
                         <li>{StaticRaw(CROSS)} "It cannot merge or push"</li>
                     </ul>
                 </section>
+                <p class="ob-hint">{AFTER_CONFIRMING}</p>
                 <div class="ob-act">
                     {send("Create GitHub App")}
                     {Link { href: &own, text: "I already have an App" }}
@@ -620,6 +649,7 @@ impl<L: DataLoader> WebRenderSync<L> for SendPage {
             }}
             <form method="post" action={self.action} data-send>
                 <input type="hidden" name="manifest" value={self.manifest} />
+                <p class="ob-hint">{AFTER_CONFIRMING}</p>
                 <div class="ob-act">
                     {send("Open GitHub")}
                     {Link { href: APP, text: "Cancel" }}
@@ -634,6 +664,8 @@ pub(in crate::admin) struct AppReady {
     pub name: String,
     pub owner: Option<String>,
     pub address: Option<PublicUrl>,
+    /// Where the App is changed on GitHub.
+    pub settings_url: Option<String>,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for AppReady {
@@ -657,10 +689,39 @@ impl<L: DataLoader> WebRenderSync<L> for AppReady {
                     }}
                 </dl>
             })}
+            {self.settings_url.as_deref().map(|settings_url| PictureHint { settings_url })}
             <div class="ob-act">
                 {go(REPOS, "Continue")}
                 {Link { href: "/setup/github?replace=ask", text: "Use another App" }}
             </div>
+        }
+        .render(cx)
+    }
+}
+
+struct PictureHint<'a> {
+    settings_url: &'a str,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for PictureHint<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let picture = APP_PICTURE.url();
+        html_sync! {
+            <section class="ob-box ob-picture pb-cut" aria-labelledby="picture-heading">
+                <img src={picture} alt="" width="56" height="56" />
+                <div>
+                    <h2 id="picture-heading">"Give the App a picture (optional)"</h2>
+                    <p class="ob-hint">
+                        "Download it, then upload it on GitHub under Display information."
+                    </p>
+                    <div>
+                        <a class="ob-link" href={picture} download="knightsaber.png">
+                            "Download picture"
+                        </a>
+                        {Link { href: self.settings_url, text: "Open App settings on GitHub" }}
+                    </div>
+                </div>
+            </section>
         }
         .render(cx)
     }
@@ -904,6 +965,7 @@ pub(in crate::admin) enum ReposPage {
         install_url: String,
         waiting: Waiting,
         address: Option<PublicUrl>,
+        settings_url: String,
     },
 }
 
@@ -1003,6 +1065,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                 install_url,
                 waiting,
                 address,
+                settings_url,
             } => {
                 let address = address.as_ref().map(PublicUrl::as_str);
                 let late = format!(
@@ -1032,6 +1095,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                             text: &late,
                         }.render(cx)?;
                     }}
+                    {PictureHint { settings_url: &settings_url }}
                     <div class="ob-act">
                         {if waiting == Waiting::Over {
                             go(PROVIDER, "Continue").render(cx)?;
@@ -1320,10 +1384,12 @@ impl<L: DataLoader> WebRenderSync<L> for StartPage {
                                 name: "daily_usd",
                                 label: "Spending limit per day",
                                 value: &page.daily_usd,
+                                unit: AmountUnit::Dollars,
                                 min: Limits::LOWEST_USD,
                                 max: Limits::HIGHEST_USD,
                                 autofocus: false,
                             }}
+                            <span aria-hidden="true">"USD"</span>
                         </span>
                     </div>
                 </div>

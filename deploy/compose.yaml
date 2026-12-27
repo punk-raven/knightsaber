@@ -4,7 +4,10 @@ name: knightsaber
 services:
   server:
     image: knightsaber
-    build: ..
+    build:
+      context: ..
+      args:
+        SCANNERS: ${SCANNERS:-no}
     restart: unless-stopped
     env_file: .env
     environment:
@@ -20,6 +23,8 @@ services:
       postgres:
         condition: service_healthy
     read_only: true
+    # The checks of code patterns and setup files put copies of changed files here for a moment.
+    tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     # Unfinished reviews are handed back within 10 seconds.

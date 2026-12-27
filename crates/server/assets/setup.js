@@ -12,7 +12,6 @@
     const input = field.querySelector('input');
     const text = document.getElementById('address-state');
     const checked = create.elements.checked;
-    const button = create.querySelector('button[type=submit]');
     let typing;
     let asked = 0;
 
@@ -21,9 +20,7 @@
       text.textContent = state === 'works' ? '' : message;
       // The server does not try again what has just been tried.
       checked.value = address;
-      input.toggleAttribute('aria-invalid', state === 'bad');
-      if (state === 'bad') input.setAttribute('aria-invalid', 'true');
-      button.disabled = state === 'bad';
+      input.removeAttribute('aria-invalid');
     };
 
     const check = async () => {
@@ -35,7 +32,8 @@
         const response = await fetch('/setup/github/address', { method: 'POST', body });
         if (!response.ok) return;
         const answer = await response.json();
-        if (number === asked) show(answer.state, answer.text, answer.address);
+        // What is wrong with an address is only said once somebody has sent it.
+        if (number === asked && answer.state !== 'bad') show(answer.state, answer.text, answer.address);
       } catch {
         // The form tries it as well.
       }
@@ -48,7 +46,6 @@
       typing = setTimeout(check, TYPING_MS);
     });
     if (field.dataset.state === 'unknown') check();
-    else button.disabled = field.dataset.state === 'bad';
 
     // Whoever names an organization means it.
     const name = create.elements.organization;

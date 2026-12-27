@@ -2,12 +2,14 @@
 
 use std::fmt;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use knightsaber_engine::Crew;
 use knightsaber_llm::{
-    Connection, GatewayConfig, GatewayKind, HttpClient, ModelClient, Price, own_address,
+    Budget, Connection, GatewayConfig, GatewayKind, HttpClient, ModelClient, Price, Retention,
+    own_address,
 };
 
 /// A model at one provider, written as `provider:model`.
@@ -84,11 +86,20 @@ impl VerifierArgs {
 impl ModelArgs {
     /// Reads the keys of the chosen providers from the environment.
     pub fn connect(&self) -> Result<Crew> {
+        self.crew(|model| model)
+    }
+
+    /// The same models for work that together may spend only this much.
+    pub fn connect_within(&self, budget: &Arc<impl Budget + 'static>) -> Result<Crew> {
+        self.crew(|model| model.with_budget(Arc::clone(budget) as Arc<dyn Budget>))
+    }
+
+    fn crew(&self, prepare: impl Fn(ModelClient) -> ModelClient) -> Result<Crew> {
         let http = HttpClient::new()?;
         Ok(Crew::new(
-            client(&http, "finder", &self.finder)?,
-            client(&http, "verifier", &self.verifier)?,
-            client(&http, "summarizer", &self.summarizer)?,
+            prepare(client(&http, "finder", &self.finder)?),
+            prepare(client(&http, "verifier", &self.verifier)?),
+            prepare(client(&http, "summarizer", &self.summarizer)?),
         ))
     }
 
@@ -137,6 +148,7 @@ fn gateways(
                 model: choice.model.clone(),
                 price: Price::of(&choice.model),
                 max_output_tokens: None,
+                retention: Retention::Any,
             })
         })
         .collect()

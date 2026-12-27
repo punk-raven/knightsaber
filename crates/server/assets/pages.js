@@ -63,6 +63,7 @@
       main.replaceChildren(...next.childNodes);
     }
     document.querySelector('.pb-mode')?.replaceWith(page.querySelector('.pb-mode'));
+    document.dispatchEvent(new Event('contentchange'));
     for (const id of open) {
       const fold = document.getElementById(id);
       if (fold) fold.open = true;

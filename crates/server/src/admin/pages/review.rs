@@ -16,6 +16,7 @@ use super::finding::{DroppedCard, FindingCard, MarkForm, MarkTarget, Shown, weig
 use super::list::{Notice, ResultBadge, RunAssets};
 use super::scans::{ScanBox, ScanSteps};
 use super::settings::provider_name;
+use super::tickets::TicketBox;
 use super::words::{self, Record, count, number};
 use super::{age, dollars, upper_first};
 use crate::queue::NewReview;
@@ -469,6 +470,7 @@ impl<L: DataLoader> WebRenderSync<L> for Overview<'_> {
                             </section>
                         }.render(cx)?;
                     }}
+                    {review.tickets.as_ref().map(|Json(check)| TicketBox { check, repo: &run.repo })}
                     {(!review.notes.is_empty()).then(|| html_sync! {
                         <section class="rv-box">
                             <h2>"Good to know"</h2>

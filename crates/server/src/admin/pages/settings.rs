@@ -8,23 +8,28 @@ use knightsaber_ui::components::{
 };
 use knightsaber_ui::icons;
 use knightsaber_ui::parts::{
-    ActionButton, AmountStepper, ButtonLink, Column, FramedTable, FullRow, PhoneLabel,
+    ActionButton, AmountStepper, AmountUnit, ButtonLink, Column, FramedTable, FullRow, PhoneLabel,
     SwitchButton, TextArea, ValueGroup, ValueOption, ValueSelect,
 };
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
+use super::agent_setup::ReposField;
 use super::columns::{
     Columns, DetailHead, Group, List, Row, Setting, Told, quiet_link, save_button,
 };
+use super::finding::tag;
 use super::github::GitHubSection;
-use super::provider_parts::{Meter, PriceText, SaveWithoutScript, UsedBy, tile};
+use super::provider_parts::{
+    ConfirmData, DataPromise, KeepsDataTag, Meter, PriceText, SaveWithoutScript, UsedBy, tile,
+};
 use super::{amount, dollars, link_button};
 use crate::admin::agent_setup::PROMPTS;
 use crate::admin::notice::NO_SECRET;
 use crate::admin::settings::{HIGHEST_PROOF_USD, LOWEST_PROOF_USD, Section};
-use crate::proofs::{ProofSettings, RunnerChoice};
+use crate::proofs::{AutomaticProofs, ProofSettings, RunnerChoice};
 use crate::providers::{KeySource, Model, Provider};
+use crate::repos::KnownRepo;
 use crate::scans::ScanSettings;
 use crate::settings::{AnswersMode, Limits, Mode, Settings};
 use crate::spending::{ModelSpending, ProviderSpending};
@@ -153,7 +158,13 @@ pub(in crate::admin) struct ReviewSettings {
     /// Whether GitHub does not tell the App about replies.
     pub misses_replies: bool,
     pub docs: DocChecks,
+    pub shows_callers: bool,
+    pub checks_ticket: bool,
     pub scans: ScanSettings,
+    /// Whether the program for code patterns is on this server.
+    pub has_opengrep: bool,
+    /// The same for setup files.
+    pub has_trivy: bool,
     /// The names in the field, one on each line. They can differ from what is saved.
     pub private_packages: String,
     pub has_bad_names: bool,
@@ -210,10 +221,41 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewSettings {
                     is_on: self.docs.comments,
                 }}
                 {Check {
+                    name: "callers",
+                    label: "Look at callers",
+                    about: "Shows the bug search who uses the changed code. Still being tested.",
+                    is_on: self.shows_callers,
+                }}
+                {Check {
+                    name: "ticket",
+                    label: "Check the ticket",
+                    about: "Compares the change with the linked GitHub issue. Costs one more model call.",
+                    is_on: self.checks_ticket,
+                }}
+                {Check {
                     name: "secrets",
                     label: "Check for secrets",
                     about: "Finds keys and passwords in new code. Nothing leaves this server.",
                     is_on: self.scans.secrets,
+                }}
+                {ProgramCheck {
+                    check: Check {
+                        name: "patterns",
+                        label: "Check code patterns",
+                        about: "Finds insecure code with Opengrep. Nothing leaves this server.",
+                        is_on: self.scans.patterns,
+                    },
+                    is_installed: self.has_opengrep,
+                }}
+                {ProgramCheck {
+                    check: Check {
+                        name: "setup",
+                        label: "Check setup files",
+                        about: "Finds insecure settings in Dockerfiles, Kubernetes and Terraform \
+                                with Trivy. Nothing leaves this server.",
+                        is_on: self.scans.setup,
+                    },
+                    is_installed: self.has_trivy,
                 }}
                 {Check {
                     name: "packages",
@@ -377,6 +419,35 @@ impl<L: DataLoader> WebRenderSync<L> for Check {
     }
 }
 
+/// A check that needs a program from elsewhere.
+struct ProgramCheck {
+    check: Check,
+    is_installed: bool,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for ProgramCheck {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self {
+            check,
+            is_installed,
+        } = self;
+        if is_installed {
+            check.render(cx)
+        } else if check.is_on {
+            // It can still be switched off.
+            let about = "Not installed, so it does not run. The README says how to add it.";
+            Check { about, ..check }.render(cx)
+        } else {
+            Setting {
+                name: check.label,
+                about: check.about,
+                control: tag("Not installed"),
+            }
+            .render(cx)
+        }
+    }
+}
+
 /// A switch that is saved as soon as it is pressed.
 struct SwitchForm {
     action: &'static str,
@@ -409,6 +480,7 @@ fn stepper<'a>(id: &'static str, label: &'static str, value: &'a str) -> AmountS
         name: id,
         label,
         value,
+        unit: AmountUnit::Dollars,
         min: Limits::LOWEST_USD,
         max: Limits::HIGHEST_USD,
         autofocus: false,
@@ -419,6 +491,8 @@ fn stepper<'a>(id: &'static str, label: &'static str, value: &'a str) -> AmountS
 pub(in crate::admin) struct AgentSettings {
     pub reading_usd: f64,
     pub proofs: ProofSettings,
+    /// The repositories to choose from.
+    pub known: Vec<KnownRepo>,
     /// Without a public address, GitHub cannot load any picture.
     pub can_be_public: bool,
 }
@@ -437,6 +511,8 @@ impl<L: DataLoader> WebRenderSync<L> for AgentSettings {
             runner,
             public_previews,
             limit_usd,
+            limit_minutes,
+            automatic,
         } = self.proofs;
         let options = [
             (RunnerChoice::Auto, "Automatic"),
@@ -453,6 +529,9 @@ impl<L: DataLoader> WebRenderSync<L> for AgentSettings {
             options: &options,
         }];
         let (proof_limit, reading_limit) = (amount(limit_usd), amount(self.reading_usd));
+        let minutes = limit_minutes.to_string();
+        let a_day = automatic.a_day.to_string();
+        let picked = automatic.repos.names(&self.known);
         html_sync! {
             {DetailHead { title: "Agent Setup", children: () }}
             <div>
@@ -464,6 +543,16 @@ impl<L: DataLoader> WebRenderSync<L> for AgentSettings {
                             min: LOWEST_PROOF_USD,
                             max: HIGHEST_PROOF_USD,
                             ..stepper("proof_usd", "Limit for one proof", &proof_limit)
+                        },
+                    }}
+                    {Setting {
+                        name: "Time limit",
+                        about: "Minutes for one proof",
+                        control: AmountStepper {
+                            unit: AmountUnit::Minutes,
+                            min: ProofSettings::LOWEST_MINUTES.into(),
+                            max: ProofSettings::HIGHEST_MINUTES.into(),
+                            ..stepper("proof_minutes", "Time limit for one proof", &minutes)
                         },
                     }}
                     {Setting {
@@ -499,6 +588,32 @@ impl<L: DataLoader> WebRenderSync<L> for AgentSettings {
                         is_on: public_previews,
                     },
                 }}
+                {Setting {
+                    name: "Start proofs by themselves",
+                    about: "After the review, when code that runs has changed. Each one costs money.",
+                    control: SwitchForm {
+                        action: "/settings/automatic-proofs",
+                        name: "automatic",
+                        label: "Start proofs by themselves",
+                        is_on: automatic.is_on,
+                    },
+                }}
+                <form method="post" action="/settings/automatic-proofs/scope" data-inplace="change">
+                    {Setting {
+                        name: "At most a day",
+                        about: "Proofs that start by themselves. /prove always works",
+                        control: AmountStepper {
+                            unit: AmountUnit::Count,
+                            min: 1.0,
+                            max: AutomaticProofs::HIGHEST_A_DAY.into(),
+                            ..stepper("a_day", "At most a day", &a_day)
+                        },
+                    }}
+                    <div class="tc-picker">
+                        {ReposField { known: &self.known, picked: &picked, invalid: false }}
+                    </div>
+                    {SaveWithoutScript}
+                </form>
             </div>
         }
         .render(cx)
@@ -559,6 +674,10 @@ pub(in crate::admin) struct ProviderList {
     pub open: Vec<GatewayKind>,
 }
 
+const ZERO_RETENTION_LIMITS: &str = "Everything else is not used, not even as a backup. Knightsaber \
+    cannot check a promise. Most leave out short-lived caches, what the law requires, and what is \
+    flagged as abuse.";
+
 /// The address of the list with the models of some providers.
 pub(in crate::admin) fn providers_page(open: &[GatewayKind]) -> String {
     let page = Section::Providers.page();
@@ -587,6 +706,19 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderList {
                 },
             }}
             {(!can_save_keys).then_some(PageAlert { text: NO_SECRET, is_error: false })}
+            {Setting {
+                name: "Zero data retention",
+                about: "Send code only to providers that promise not to keep it",
+                control: SwitchForm {
+                    action: "/settings/zero-retention",
+                    name: "is_on",
+                    label: "Zero data retention",
+                    is_on: settings.zero_retention.is_on,
+                },
+            }}
+            {settings.zero_retention.is_on.then(|| html_sync! {
+                <p class="tc-quiet">{ZERO_RETENTION_LIMITS}</p>
+            })}
             {if providers.is_empty() {
                 html_sync! { <p class="tc-quiet">"No provider yet. Add one to start reviewing."</p> }.render(cx)?;
             } else {
@@ -680,9 +812,15 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderRows<'_> {
                         </div>
                     </td>
                 </tr>
+                {(self.settings.zero_retention.is_on && provider.is_usable()).then(|| html_sync! {
+                    <tr class="tc-model tc-promise">
+                        <td colspan="4">{DataPromise(provider)}</td>
+                        <td class="tc-end">{ConfirmData { provider, back: Some(&here) }}</td>
+                    </tr>
+                })}
                 {if is_open {
                     for model in &provider.models {
-                        ModelRow { settings: self.settings, kind, model, here: &here }.render(cx)?;
+                        ModelRow { settings: self.settings, provider, model, here: &here }.render(cx)?;
                     }
                 }}
             </tbody>
@@ -736,7 +874,7 @@ impl<L: DataLoader> WebRenderSync<L> for ShowModels<'_> {
 
 struct ModelRow<'a> {
     settings: &'a Settings,
-    kind: GatewayKind,
+    provider: &'a Provider,
     model: &'a Model,
     here: &'a str,
 }
@@ -745,10 +883,11 @@ impl<L: DataLoader> WebRenderSync<L> for ModelRow<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let Self {
             settings,
-            kind,
+            provider,
             model,
             here,
         } = self;
+        let kind = provider.kind;
         let rates = model.price().map(|price| &price.rates);
         let action = format!("/settings/{}/model", kind.id());
         let label = format!("Use {}", model.name);
@@ -757,6 +896,7 @@ impl<L: DataLoader> WebRenderSync<L> for ModelRow<'_> {
                 <td>
                     {model.name.as_str()}
                     {if model.is_refused { RefusedTag.render(cx)?; }}
+                    {if provider.promise.leaves_out(&model.id) { KeepsDataTag.render(cx)?; }}
                     <small>{model.id.as_str()}</small>
                 </td>
                 <td colspan="2">{UsedBy::of(settings, kind, model)}</td>

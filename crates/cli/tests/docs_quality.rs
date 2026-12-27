@@ -15,7 +15,7 @@ use knightsaber_engine::{
     ChangedFile, Codebase, Crew, FinderMemory, PullRequest, ReviewOptions, SourceFile, review,
 };
 use knightsaber_llm::{
-    Connection, GatewayConfig, GatewayKind, HttpClient, ModelClient, Price, Usage,
+    Connection, GatewayConfig, GatewayKind, HttpClient, ModelClient, Price, Retention, Usage,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::method;
@@ -404,6 +404,7 @@ async fn stand_in() -> (MockServer, ModelClient) {
         model: "stand-in".into(),
         price: None,
         max_output_tokens: None,
+        retention: Retention::Any,
     };
     let client = ModelClient::new(HttpClient::new().unwrap(), vec![gateway]);
     (server, client)

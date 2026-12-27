@@ -45,7 +45,7 @@ const report = {
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const isLate = () => Date.now() > deadline;
+const isLate = () => Date.now() >= deadline;
 
 function must(command, ...parameters) {
   const done = spawnSync(command, parameters, { encoding: 'utf8' });
@@ -393,7 +393,7 @@ async function signIn(browser, settings) {
 
 async function trySide(browser, side, source) {
   const began = Date.now();
-  const result = { problem: null, seconds: 0, log: '' };
+  const result = { problem: null, late: false, seconds: 0, log: '' };
   report[side] = result;
   const settings = {
     viewport: SIZE, deviceScaleFactor: 1, locale: 'en-US', timezoneId: 'UTC',
@@ -412,6 +412,8 @@ async function trySide(browser, side, source) {
           result.problem = 'sign_in';
         }
       }
+      // The version was not ready in time, which says nothing about its code.
+      result.late = Boolean(result.problem) && isLate();
       result.seconds = Math.round((Date.now() - began) / 1000);
       if (!result.problem) {
         console.log(`${side}: started after ${result.seconds} s`);

@@ -27,6 +27,10 @@ pub enum FindingKind {
     VulnerablePackage,
     /// The package itself is malware.
     MaliciousPackage,
+    /// Code that is known to be insecure.
+    CodePattern,
+    /// An insecure setting in a file that says how something is built or deployed.
+    InsecureSetup,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

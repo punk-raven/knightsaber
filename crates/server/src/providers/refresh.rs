@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+use std::fmt::Display;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -8,6 +10,10 @@ use sqlx::types::Json;
 use super::Providers;
 
 const REFRESH_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// What fails is tried again after this time. Every further failure doubles it.
+const FIRST_RETRY: Duration = Duration::from_secs(10);
+/// Someone may be waiting for prices in the setup when the network comes back.
+const LONGEST_RETRY: Duration = Duration::from_secs(10 * 60);
 
 /// Keeps the lists of models and prices up to date.
 #[derive(Debug, Clone)]
@@ -17,54 +23,124 @@ pub(crate) struct Refresher {
     pub catalog_url: Option<String>,
 }
 
+/// What one daily update has done so far. Only the rest is tried again.
+#[derive(Debug, Default)]
+struct Round {
+    has_catalog: bool,
+    /// The providers whose lists need no other try.
+    done: HashSet<GatewayKind>,
+    is_retry: bool,
+}
+
+impl Round {
+    /// Only the first failure is a warning. The same ones after it would fill the log.
+    fn report(&self, error: &dyn Display, problem: &str) {
+        if self.is_retry {
+            tracing::debug!(%error, "{problem}");
+        } else {
+            tracing::warn!(%error, "{problem}, trying again soon");
+        }
+    }
+}
+
 impl Refresher {
     /// Runs until it is dropped, and begins at once.
     pub async fn run(&self) {
-        let mut round = tokio::time::interval(REFRESH_EVERY);
         loop {
-            round.tick().await;
-            if let Err(error) = self.refresh_all().await {
-                let error = format!("{error:#}");
-                tracing::error!(error, "could not update the lists of models");
-            }
+            self.finish_round(FIRST_RETRY).await;
+            tokio::time::sleep(REFRESH_EVERY).await;
         }
     }
 
-    async fn refresh_all(&self) -> Result<()> {
-        self.update_catalog().await?;
+    /// Tries until everything is up to date, with longer and longer breaks.
+    async fn finish_round(&self, first_retry: Duration) {
+        let mut round = Round::default();
+        let mut wait = first_retry;
+        loop {
+            match self.refresh(&mut round).await {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(error) => {
+                    round.report(
+                        &format!("{error:#}"),
+                        "could not update the lists of models",
+                    );
+                }
+            }
+            round.is_retry = true;
+            tokio::time::sleep(wait).await;
+            wait = longer(wait);
+        }
+        if round.is_retry {
+            tracing::info!("the prices and lists of models are up to date again");
+        }
+    }
+
+    /// Tells whether nothing is left to try again.
+    async fn refresh(&self, round: &mut Round) -> Result<bool> {
+        if !round.has_catalog && self.update_catalog(round).await? {
+            round.has_catalog = true;
+            // Lists from before it lack its prices.
+            round.done.clear();
+        }
         let connected = self.providers.list().await?;
-        let updates = connected
+        let open: Vec<_> = connected
             .iter()
             .filter_map(|provider| provider.connection.as_ref())
-            .map(|connection| async {
-                match self.providers.update(connection).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => {
-                        tracing::warn!(provider = %connection.kind, %error, "could not update the list of models");
-                    }
-                    Err(error) => {
-                        let error = format!("{error:#}");
-                        tracing::error!(error, "could not store a list of models");
-                    }
-                }
-            });
-        future::join_all(updates).await;
-        Ok(())
+            .filter(|connection| !round.done.contains(&connection.kind))
+            .collect();
+        let updates = open.iter().map(|connection| async {
+            let is_done = self.update_list(connection, round).await;
+            is_done.then_some(connection.kind)
+        });
+        let done = future::join_all(updates).await;
+        let is_done = done.iter().all(Option::is_some);
+        round.done.extend(done.into_iter().flatten());
+        Ok(is_done && round.has_catalog)
     }
 
-    /// Keeps the old copy when there is no new one.
-    async fn update_catalog(&self) -> sqlx::Result<()> {
-        let Some(url) = &self.catalog_url else {
-            return Ok(());
-        };
-        match self.providers.http.fetch_catalog(url).await {
-            Ok(catalog) => self.providers.save_catalog(&catalog).await,
+    /// Tells whether another try is needless, also because only a person can help.
+    async fn update_list(&self, connection: &Connection, round: &Round) -> bool {
+        let kind = connection.kind;
+        match self.providers.update(connection).await {
+            Ok(Ok(())) => true,
+            Ok(Err(error)) if error.is_transient() => {
+                let problem = format!("could not update the list of models of {kind}");
+                round.report(&error, &problem);
+                false
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(provider = %kind, %error, "could not update the list of models");
+                true
+            }
             Err(error) => {
-                tracing::warn!(%error, "could not update the prices, using the last ones");
-                Ok(())
+                let problem = format!("could not store the list of models of {kind}");
+                round.report(&format!("{error:#}"), &problem);
+                false
             }
         }
     }
+
+    /// Keeps the old copy when there is no new one, and tells whether that is all there is to do.
+    async fn update_catalog(&self, round: &Round) -> sqlx::Result<bool> {
+        let Some(url) = &self.catalog_url else {
+            return Ok(true);
+        };
+        match self.providers.http.fetch_catalog(url).await {
+            Ok(catalog) => {
+                self.providers.save_catalog(&catalog).await?;
+                Ok(true)
+            }
+            Err(error) => {
+                round.report(&error, "could not update the prices, using the last ones");
+                Ok(false)
+            }
+        }
+    }
+}
+
+fn longer(wait: Duration) -> Duration {
+    (wait * 2).min(LONGEST_RETRY)
 }
 
 impl Providers {
@@ -164,7 +240,7 @@ mod tests {
         };
         // The second time there is no catalog any more.
         for _ in 0..2 {
-            refresher.refresh_all().await.unwrap();
+            refresher.refresh(&mut Round::default()).await.unwrap();
             sqlx::query("DELETE FROM provider_models WHERE id = 'unknown'")
                 .execute(&pool)
                 .await
@@ -179,5 +255,77 @@ mod tests {
                 ("Coder", 0.4, 2.0)
             );
         }
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATIONS")]
+    async fn what_fails_is_soon_tried_again_until_it_works(pool: PgPool) {
+        let outside = MockServer::start().await;
+        let trouble = |place: &'static str, times| {
+            Mock::given(path(place))
+                .respond_with(ResponseTemplate::new(503))
+                .up_to_n_times(times)
+                .with_priority(1)
+        };
+        trouble("/api.json", 3).mount(&outside).await;
+        trouble("/models", 1).mount(&outside).await;
+        for (place, answer) in [
+            (
+                "/models",
+                json!({"object": "list", "data": [{"id": "coder"}]}),
+            ),
+            (
+                "/api.json",
+                json!({"mistral": {"models": {"coder": {
+                    "name": "Coder", "structured_output": true, "cost": {"input": 0.4, "output": 2},
+                }}}}),
+            ),
+        ] {
+            Mock::given(path(place))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .mount(&outside)
+                .await;
+        }
+        let url = outside.uri();
+        let env = EnvKeys::default().with(GatewayKind::Mistral, "key", Some(&url));
+        let providers = Providers::new(pool, HttpClient::new().unwrap(), env, None);
+        providers.take_over(&Settings::default()).await.unwrap();
+        let refresher = Refresher {
+            providers: providers.clone(),
+            catalog_url: Some(format!("{url}/api.json")),
+        };
+        let work = refresher.finish_round(Duration::from_millis(5));
+        let in_time = tokio::time::timeout(Duration::from_secs(20), work).await;
+        in_time.expect("it does not wait for the next day");
+        let found = providers.models(GatewayKind::Mistral).await.unwrap();
+        assert!(found[0].price().is_some(), "{found:?}");
+        // A price list that has arrived is not fetched again.
+        let asked = outside.received_requests().await.unwrap();
+        let prices = asked.iter().filter(|one| one.url.path() == "/api.json");
+        assert_eq!(prices.count(), 4);
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATIONS")]
+    async fn a_refused_key_waits_for_a_person(pool: PgPool) {
+        let outside = MockServer::start().await;
+        Mock::given(path("/models"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(1)
+            .mount(&outside)
+            .await;
+        let env = EnvKeys::default().with(GatewayKind::Mistral, "key", Some(&outside.uri()));
+        let providers = Providers::new(pool, HttpClient::new().unwrap(), env, None);
+        providers.take_over(&Settings::default()).await.unwrap();
+        let refresher = Refresher {
+            providers,
+            catalog_url: None,
+        };
+        assert!(refresher.refresh(&mut Round::default()).await.unwrap());
+    }
+
+    #[test]
+    fn the_breaks_grow_up_to_a_limit() {
+        let waits = std::iter::successors(Some(FIRST_RETRY), |wait| Some(longer(*wait)));
+        let seconds: Vec<_> = waits.take(8).map(|wait| wait.as_secs()).collect();
+        assert_eq!(seconds, [10, 20, 40, 80, 160, 320, 600, 600]);
     }
 }

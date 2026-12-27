@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 
-use super::prompt::{DOUBT, EXTRACT, JUDGE, SEARCH, WEIGH};
+use super::prompt::{CHECK_UNWRITTEN, DOUBT, EXTRACT, FIND_UNWRITTEN, JUDGE, SEARCH, WEIGH};
 use crate::crew::Crew;
 use crate::docs::prompt::{CHECK_COMMENTS, DOUBT_COMMENTS};
 use crate::prompts::DefaultPrompt;
@@ -23,6 +23,8 @@ pub(crate) enum Step {
     Judge,
     Doubt,
     Weigh,
+    FindUnwritten,
+    CheckUnwritten,
     CheckComments,
     DoubtComments,
 }
@@ -35,6 +37,8 @@ impl Step {
             Self::Judge => &JUDGE,
             Self::Doubt => &DOUBT,
             Self::Weigh => &WEIGH,
+            Self::FindUnwritten => &FIND_UNWRITTEN,
+            Self::CheckUnwritten => &CHECK_UNWRITTEN,
             Self::CheckComments => &CHECK_COMMENTS,
             Self::DoubtComments => &DOUBT_COMMENTS,
         }

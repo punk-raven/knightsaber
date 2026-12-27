@@ -1,0 +1,410 @@
+# Knightsaber's own rules for insecure code, under the MIT licence of this repository. They are
+# written from scratch: the rules of the Semgrep registry have a licence that forbids shipping them.
+#
+# ERROR becomes "Should fix" and WARNING becomes a suggestion. The title must say what is wrong in a
+# few words, and the message why it matters and what to write instead.
+rules:
+  # Python
+  - id: python-shell-with-input
+    languages: [python]
+    severity: ERROR
+    metadata: { title: A shell command is built from values }
+    message: >-
+      A value with characters such as ; or $( ) can run other commands. Pass a list of arguments and
+      leave out shell=True.
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.$CALL($COMMAND, ..., shell=True, ...)
+          - pattern: os.system($COMMAND)
+          - pattern: os.popen($COMMAND, ...)
+          - pattern: asyncio.create_subprocess_shell($COMMAND, ...)
+      - metavariable-pattern:
+          metavariable: $COMMAND
+          pattern-either:
+            - pattern: f"...{$VALUE}..."
+            - pattern: $A + $B
+            - pattern: $TEXT % $VALUE
+            - pattern: $TEXT.format(...)
+      - pattern-not: subprocess.$CALL("..." + "...", ...)
+  - id: python-eval
+    languages: [python]
+    severity: ERROR
+    metadata: { title: Text is run as code }
+    message: >-
+      Whoever controls this text controls the program. Use ast.literal_eval for plain values, or a
+      table of the allowed actions.
+    patterns:
+      - pattern-either:
+          - pattern: eval($CODE, ...)
+          - pattern: exec($CODE, ...)
+      - pattern-not: eval("...", ...)
+      - pattern-not: exec("...", ...)
+  - id: python-unsafe-pickle
+    languages: [python]
+    severity: WARNING
+    metadata: { title: Pickle can run code while it loads }
+    message: >-
+      Data that somebody else can change can run any code here. Use JSON, or check a signature
+      before loading.
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: dill.loads(...)
+      - pattern: marshal.loads(...)
+      - pattern: jsonpickle.decode(...)
+  - id: python-unsafe-yaml
+    languages: [python]
+    severity: ERROR
+    metadata: { title: YAML is loaded in a way that can run code }
+    message: YAML from outside can create any Python object here. Use yaml.safe_load.
+    pattern-either:
+      - pattern: yaml.unsafe_load(...)
+      - pattern: yaml.load(..., Loader=yaml.Loader, ...)
+      - pattern: yaml.load(..., Loader=yaml.UnsafeLoader, ...)
+      - pattern: yaml.load($TEXT, yaml.Loader)
+      - pattern: yaml.load($TEXT, yaml.UnsafeLoader)
+  - id: python-tls-check-off
+    languages: [python]
+    severity: ERROR
+    metadata: { title: The certificate of the server is not checked }
+    message: >-
+      Anyone on the way can read and change this connection. Leave the check on, and name your own
+      certificate authority if you need one.
+    pattern-either:
+      - pattern: requests.$CALL(..., verify=False, ...)
+      - pattern: httpx.$CALL(..., verify=False, ...)
+      - pattern: aiohttp.TCPConnector(..., ssl=False, ...)
+      - pattern: ssl._create_unverified_context(...)
+      - pattern: $CONTEXT.verify_mode = ssl.CERT_NONE
+  - id: python-sql-from-text
+    languages: [python]
+    severity: ERROR
+    metadata: { title: A database query is built from values }
+    message: >-
+      A value can change what the query does. Write placeholders in the query and pass the values
+      beside it.
+    patterns:
+      - pattern: $CURSOR.$RUN($QUERY, ...)
+      - metavariable-regex: { metavariable: $RUN, regex: ^(execute|executemany|executescript)$ }
+      - metavariable-pattern:
+          metavariable: $QUERY
+          patterns:
+            - pattern-either:
+                - pattern: f"...{$VALUE}..."
+                - pattern: $TEXT % $VALUE
+                - pattern: $TEXT.format(...)
+                - pattern: '"..." + $VALUE'
+            - pattern-regex: (?i)\b(select|insert|update|delete|drop|alter)\b
+  - id: python-weak-random
+    languages: [python]
+    severity: ERROR
+    metadata: { title: A secret value comes from a predictable generator }
+    message: The random module can be predicted. Use the secrets module for tokens and passwords.
+    patterns:
+      - pattern-either:
+          - pattern: $NAME = <... random.$CALL(...) ...>
+          - pattern: $OBJECT.$NAME = <... random.$CALL(...) ...>
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i)^(.*_)?(token|secret|password|passwd|otp|nonce|salt|session_id|api_key)$
+  - id: python-path-from-request
+    languages: [python]
+    severity: ERROR
+    mode: taint
+    metadata: { title: A request decides which file is opened }
+    message: >-
+      A value such as ../../etc/passwd leads out of the folder. Look the file up by an id, or check
+      that the resolved path is still inside the folder.
+    pattern-sources:
+      - pattern: request.args
+      - pattern: request.form
+      - pattern: request.values
+      - pattern: request.GET
+      - pattern: request.POST
+      - pattern: request.query_params
+    pattern-sanitizers:
+      - pattern: secure_filename(...)
+      - pattern: werkzeug.utils.secure_filename(...)
+      - pattern: os.path.basename(...)
+      - pattern: int(...)
+    pattern-sinks:
+      - patterns: [{ pattern: "open($PATH, ...)" }, { focus-metavariable: $PATH }]
+      - patterns: [{ pattern: "flask.send_file($PATH, ...)" }, { focus-metavariable: $PATH }]
+      - patterns: [{ pattern: "send_file($PATH, ...)" }, { focus-metavariable: $PATH }]
+      - patterns: [{ pattern: "FileResponse($PATH, ...)" }, { focus-metavariable: $PATH }]
+  - id: python-open-redirect
+    languages: [python]
+    severity: ERROR
+    mode: taint
+    metadata: { title: A request decides where people are sent }
+    message: >-
+      A link to this page can lead people to a false copy of it. Allow only paths of this site, or a
+      fixed list of addresses.
+    pattern-sources:
+      - pattern: request.args
+      - pattern: request.form
+      - pattern: request.values
+      - pattern: request.GET
+      - pattern: request.POST
+      - pattern: request.query_params
+    pattern-sanitizers:
+      - pattern: url_for(...)
+      - pattern: url_has_allowed_host_and_scheme(...)
+    pattern-sinks:
+      - patterns: [{ pattern: "redirect($URL, ...)" }, { focus-metavariable: $URL }]
+      - patterns: [{ pattern: "HttpResponseRedirect($URL, ...)" }, { focus-metavariable: $URL }]
+      - patterns: [{ pattern: "RedirectResponse($URL, ...)" }, { focus-metavariable: $URL }]
+  - id: python-jwt-not-checked
+    languages: [python]
+    severity: ERROR
+    metadata: { title: The signature of a token is not checked }
+    message: Anyone can write such a token. Decode it with the key and a fixed list of algorithms.
+    pattern-either:
+      - pattern: 'jwt.decode(..., options={..., "verify_signature": False, ...}, ...)'
+      - pattern: jwt.decode(..., verify=False, ...)
+  - id: python-debug-server
+    languages: [python]
+    severity: WARNING
+    metadata: { title: The debug mode of Flask is switched on }
+    message: >-
+      Its error page lets visitors run code. Switch it on only on your own machine, for example with
+      an environment variable.
+    patterns:
+      - pattern: $APP.run(..., debug=True, ...)
+      - pattern-inside: |
+          import flask
+          ...
+  - id: python-insecure-temp-file
+    languages: [python]
+    severity: WARNING
+    metadata: { title: Another program can take over this temporary file }
+    message: The name is known before the file exists. Use tempfile.NamedTemporaryFile or mkstemp.
+    pattern: tempfile.mktemp(...)
+  - id: python-unsafe-archive
+    languages: [python]
+    severity: WARNING
+    metadata: { title: An archive can write outside its folder }
+    message: A file in it can be called ../../x. Pass filter="data" to the extraction.
+    patterns:
+      - pattern-either:
+          - pattern: tarfile.open(...).extractall(...)
+          - patterns:
+              - pattern: $TAR.extractall(...)
+              - pattern-either:
+                  - pattern-inside: |
+                      $TAR = tarfile.open(...)
+                      ...
+                  - pattern-inside: |
+                      with tarfile.open(...) as $TAR:
+                        ...
+      - pattern-not: $TAR.extractall(..., filter=$FILTER, ...)
+
+  # JavaScript and TypeScript
+  - id: js-shell-with-input
+    languages: [javascript, typescript]
+    severity: ERROR
+    metadata: { title: A shell command is built from values }
+    message: >-
+      A value with characters such as ; or $( ) can run other commands. Use execFile or spawn with a
+      list of arguments.
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              import $MODULE from "child_process"
+              ...
+          - pattern-inside: |
+              import * as $MODULE from "child_process"
+              ...
+          - pattern-inside: |
+              import { ..., $IMPORTED, ... } from "child_process"
+              ...
+          - pattern-inside: |
+              import $MODULE from "node:child_process"
+              ...
+          - pattern-inside: |
+              import * as $MODULE from "node:child_process"
+              ...
+          - pattern-inside: |
+              import { ..., $IMPORTED, ... } from "node:child_process"
+              ...
+          - pattern-inside: |
+              $MODULE = require("child_process")
+              ...
+          - pattern-inside: |
+              $MODULE = require("node:child_process")
+              ...
+      - pattern-either:
+          - pattern: exec($COMMAND, ...)
+          - pattern: execSync($COMMAND, ...)
+          - pattern: $ANY.exec($COMMAND, ...)
+          - pattern: $ANY.execSync($COMMAND, ...)
+      - metavariable-pattern:
+          metavariable: $COMMAND
+          pattern-either:
+            - pattern: "`...${$VALUE}...`"
+            - pattern: '"..." + $VALUE'
+            - pattern: $VALUE + "..."
+  - id: js-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    metadata: { title: Text is run as code }
+    message: >-
+      Whoever controls this text controls the program. Use JSON.parse for data, or a table of the
+      allowed actions.
+    patterns:
+      - pattern-either:
+          - pattern: eval($CODE)
+          - pattern: new Function(..., $CODE)
+      - pattern-not: eval("...")
+      - pattern-not: new Function(..., "...")
+  - id: js-tls-check-off
+    languages: [javascript, typescript]
+    severity: ERROR
+    metadata: { title: The certificate of the server is not checked }
+    message: >-
+      Anyone on the way can read and change this connection. Leave the check on, and name your own
+      certificate authority if you need one.
+    pattern-either:
+      - pattern: "({..., rejectUnauthorized: false, ...})"
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
+      - pattern: process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = "0"
+  - id: js-sql-from-text
+    languages: [javascript, typescript]
+    severity: ERROR
+    metadata: { title: A database query is built from values }
+    message: >-
+      A value can change what the query does. Write placeholders in the query and pass the values
+      beside it.
+    patterns:
+      - pattern: $DB.$RUN($QUERY, ...)
+      - metavariable-regex:
+          metavariable: $RUN
+          regex: ^(query|execute|raw|unsafe|\$queryRawUnsafe|\$executeRawUnsafe)$
+      - metavariable-pattern:
+          metavariable: $QUERY
+          patterns:
+            - pattern-either:
+                - pattern: "`...${$VALUE}...`"
+                - pattern: '"..." + $VALUE'
+            - pattern-regex: (?i)\b(select\b[\s\S]+\bfrom|insert\s+into|update\b[\s\S]+\bset|delete\s+from)\b
+  - id: js-weak-random
+    languages: [javascript, typescript]
+    severity: ERROR
+    metadata: { title: A secret value comes from a predictable generator }
+    message: >-
+      Math.random can be predicted. Use crypto.randomUUID or crypto.getRandomValues for tokens and
+      passwords.
+    patterns:
+      - pattern-either:
+          - pattern: $NAME = <... Math.random() ...>
+          - pattern: $OBJECT.$NAME = <... Math.random() ...>
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i)^(.*_)?([a-z]*(token|secret|password)|otp|nonce|salt|session_?id|api_?key)$
+  - id: js-path-from-request
+    languages: [javascript, typescript]
+    severity: ERROR
+    mode: taint
+    metadata: { title: A request decides which file is opened }
+    message: >-
+      A value such as ../../etc/passwd leads out of the folder. Look the file up by an id, or check
+      that the resolved path is still inside the folder.
+    pattern-sources:
+      - pattern: req.query
+      - pattern: req.params
+      - pattern: req.body
+      - pattern: request.query
+      - pattern: request.params
+      - pattern: request.body
+    pattern-sanitizers:
+      - pattern: path.basename(...)
+      - pattern: basename(...)
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: fs.$CALL($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern: fs.promises.$CALL($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern: $RESPONSE.sendFile($PATH)
+          - focus-metavariable: $PATH
+  - id: js-open-redirect
+    languages: [javascript, typescript]
+    severity: ERROR
+    mode: taint
+    metadata: { title: A request decides where people are sent }
+    message: >-
+      A link to this page can lead people to a false copy of it. Allow only paths of this site, or a
+      fixed list of addresses.
+    pattern-sources:
+      - pattern: req.query
+      - pattern: req.body
+      - pattern: request.query
+      - pattern: request.body
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $RESPONSE.redirect($URL)
+              - pattern: $RESPONSE.redirect($STATUS, $URL)
+          - focus-metavariable: $URL
+  - id: js-html-from-request
+    languages: [javascript, typescript]
+    severity: ERROR
+    mode: taint
+    metadata: { title: A page shows text from the request as HTML }
+    message: >-
+      A link can put a script into the page, which then acts as the visitor. Escape the text, or use
+      a template that does.
+    pattern-sources:
+      - pattern: req.query
+      - pattern: req.params
+      - pattern: location.hash
+      - pattern: location.search
+      - pattern: window.location.hash
+      - pattern: window.location.search
+    pattern-sanitizers:
+      - pattern: DOMPurify.sanitize(...)
+      - pattern: encodeURIComponent(...)
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+    pattern-sinks:
+      - pattern: $ELEMENT.innerHTML = ...
+      - pattern: $ELEMENT.outerHTML = ...
+      - pattern: document.write(...)
+      - patterns:
+          - pattern: res.send($HTML)
+          - metavariable-pattern:
+              metavariable: $HTML
+              pattern-either:
+                - pattern: "`...${$VALUE}...`"
+                - pattern: $A + $B
+  - id: js-jwt-not-checked
+    languages: [javascript, typescript]
+    severity: ERROR
+    metadata: { title: Tokens without a signature are accepted }
+    message: Anyone can write such a token. Name only the algorithm that you sign with.
+    pattern-either:
+      - pattern: 'jwt.verify($TOKEN, $KEY, {..., algorithms: [..., "none", ...], ...}, ...)'
+      - pattern: 'jwtVerify($TOKEN, $KEY, {..., algorithms: [..., "none", ...], ...})'
+
+  # Compose files, which Trivy has no checks for
+  - id: compose-privileged
+    languages: [yaml]
+    severity: ERROR
+    paths: &compose
+      include: ["*compose*.yml", "*compose*.yaml"]
+    metadata: { title: A container has all rights on the machine }
+    message: Whoever breaks into it owns the machine. Remove privileged, and add single rights with cap_add.
+    pattern: "privileged: true"
+  - id: compose-docker-socket
+    languages: [yaml]
+    severity: ERROR
+    paths: *compose
+    metadata: { title: A container can control Docker }
+    message: >-
+      With the socket of Docker it can start any other container and own the machine. Leave it out, or
+      put a proxy in between that allows only what is needed.
+    pattern-regex: (?m)^\s*(?:-|source:)\s*["']?(?:/var)?/run/docker\.sock\b

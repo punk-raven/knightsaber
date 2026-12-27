@@ -10,12 +10,12 @@ use futures_util::{StreamExt, TryStreamExt, future, stream};
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_engine::knowledge::Repository;
 use knightsaber_engine::{
-    ChangedFile, Codebase, Crew, CustomPrompt, Earlier, FinderMemory, Fingerprint, NotReviewed,
-    PromptGap, PullRequest, Review, ReviewError, ReviewOptions, SkippedFile, SourceFile,
-    changed_lines, review,
+    ChangedFile, ChangedNames, Codebase, Crew, CustomPrompt, Earlier, FinderMemory, Fingerprint,
+    NotReviewed, PromptGap, PullRequest, Review, ReviewError, ReviewOptions, SkippedFile,
+    SourceFile, changed_lines, review,
 };
 use knightsaber_github::{
-    ArchiveError, BranchFile, GitHubError, PatchFile, PullRequestInfo, RepoClient,
+    ArchiveError, ArchivedFile, BranchFile, GitHubError, PatchFile, PullRequestInfo, RepoClient,
 };
 use knightsaber_llm::{CallStep, GatewayConfig, ModelClient, PromptId};
 
@@ -172,7 +172,10 @@ impl Reviewer {
         let (files, instructions, codebase, known) = future::try_join4(
             download(repo, listed, |file| is_reviewed(&file.diff.path)),
             repo.branch_file(&job.base_ref, INSTRUCTIONS_PATH, MAX_INSTRUCTIONS_BYTES),
-            async { Ok(fetch_codebase(repo, &job.head_sha, whole).await) },
+            async {
+                let callers = settings.shows_callers;
+                Ok(fetch_codebase(repo, &job.head_sha, whole, callers).await)
+            },
             async {
                 Ok(
                     knowledge_for_review(&self.knowledge, repo, job.installation_id, job.repo_id)
@@ -181,6 +184,19 @@ impl Reviewer {
             },
         )
         .await?;
+        let codebase = match codebase {
+            Err(ArchiveError::TooLarge) if settings.shows_callers => {
+                fetch_users(
+                    repo,
+                    &job.head_sha,
+                    files.clone(),
+                    skipped.clone(),
+                    &mut notes,
+                )
+                .await
+            }
+            other => other,
+        };
         let codebase = codebase.unwrap_or_else(|error| {
             let error = format!("{:#}", anyhow::Error::from(error));
             tracing::warn!(error, "reviewing without the rest of the repository");
@@ -236,6 +252,7 @@ impl Reviewer {
             already_reported,
             earlier,
             docs,
+            shows_callers: settings.shows_callers,
             doubt_must_fix: settings.is_on(CallStep::DoubtMustFix),
             summarize: settings.is_on(CallStep::Summarize),
             ..ReviewOptions::default()
@@ -320,6 +337,7 @@ fn crew(
         CallStep::JudgeRules,
         CallStep::DoubtBreaks,
         CallStep::DoubtMustFix,
+        CallStep::CheckTicket,
         CallStep::WeighRules,
         CallStep::CheckComments,
         CallStep::DoubtComments,
@@ -350,29 +368,67 @@ fn prompt_gap(gap: &PromptGap, names: &PromptNames) -> String {
 }
 
 /// Reads the code around the change, so that the review can look up definitions and callers.
-/// Changed rules can be about the `whole` repository, but a review does not fail for them.
+/// Changed rules can be about the `whole` repository, but a review does not fail for them. The files
+/// that are only read for `callers` go without a word when they do not fit.
 pub(crate) async fn fetch_codebase(
     repo: &RepoClient,
     commit: &str,
     whole: bool,
+    callers: bool,
 ) -> Result<Codebase, ArchiveError> {
     let mut files = Err(ArchiveError::TooLarge);
     if whole && let Ok(filter) = ReviewFilter::new(&[]) {
-        let is_wanted = move |path: &str| Codebase::reads(path) || Repository::reads(path, &filter);
+        let is_wanted = move |path: &str| {
+            Codebase::reads(path)
+                || Repository::reads(path, &filter)
+                || (callers && Codebase::reads_callers(path))
+        };
         files = repo.source_files(commit, CODEBASE_LIMITS, is_wanted).await;
     }
     if matches!(files, Err(ArchiveError::TooLarge)) {
-        let reading = repo.source_files(commit, CODEBASE_LIMITS, Codebase::reads);
-        files = reading.await;
+        let is_wanted = if callers {
+            Codebase::reads_callers
+        } else {
+            Codebase::reads
+        };
+        files = repo.source_files(commit, CODEBASE_LIMITS, is_wanted).await;
     }
-    let files = files?;
+    index(files?).await
+}
+
+/// Reads only the files of a large repository that can use what the change alters.
+async fn fetch_users(
+    repo: &RepoClient,
+    commit: &str,
+    files: Vec<ChangedFile>,
+    skipped: Vec<SkippedFile>,
+    notes: &mut Vec<String>,
+) -> Result<Codebase, ArchiveError> {
+    let changed = tokio::task::spawn_blocking(move || ChangedNames::of(&files, &skipped).filter());
+    let has_use = changed.await.map_err(|error| unreadable(&error))?;
+    let limits = CODEBASE_LIMITS;
+    let found = repo.files_with(commit, limits, Codebase::reads_callers, has_use);
+    let codebase = index(found.await?).await?;
+    notes.push(
+        "The repository is over the size limit, so only files that can use the changed code were \
+         read."
+            .to_owned(),
+    );
+    Ok(codebase)
+}
+
+async fn index(files: Vec<ArchivedFile>) -> Result<Codebase, ArchiveError> {
     let files = files.into_iter().map(|file| SourceFile {
         path: file.path,
         content: file.content,
     });
     tokio::task::spawn_blocking(|| Codebase::new(files))
         .await
-        .map_err(|error| ArchiveError::Unreadable(std::io::Error::other(without_message(&error))))
+        .map_err(|error| unreadable(&error))
+}
+
+fn unreadable(error: &tokio::task::JoinError) -> ArchiveError {
+    ArchiveError::Unreadable(std::io::Error::other(without_message(error)))
 }
 
 /// Finds the lines that changed since the last review, for each file that it covered. What a rebase

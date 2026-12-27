@@ -7,6 +7,7 @@ use knightsaber_core::diff::FileDiff;
 
 use crate::finding::ScanFinding;
 use crate::packages::{Osv, PackageReport, PrivateNames, check_packages};
+use crate::programs::ProgramReport;
 use crate::secrets::{SecretReport, search_secrets};
 use crate::texts::FileTexts;
 
@@ -61,6 +62,8 @@ pub enum History {
 pub struct ScanReport {
     pub secrets: Option<SecretReport>,
     pub packages: Option<PackageReport>,
+    pub patterns: Option<ProgramReport>,
+    pub setup: Option<ProgramReport>,
     /// Some changed files were not listed, so no scanner saw them.
     pub is_cut_off: bool,
 }
@@ -70,7 +73,15 @@ impl ScanReport {
     pub fn findings(&self) -> impl Iterator<Item = &ScanFinding> {
         let secrets = self.secrets.iter().flat_map(|report| &report.findings);
         let packages = self.packages.iter().flat_map(|report| &report.findings);
-        secrets.chain(packages)
+        let programs = self.programs().flat_map(|(_, report)| &report.findings);
+        secrets.chain(packages).chain(programs)
+    }
+
+    /// What each program looked for, and its report.
+    fn programs(&self) -> impl Iterator<Item = (&'static str, &ProgramReport)> {
+        let patterns = self.patterns.iter().map(|report| ("code patterns", report));
+        let setup = self.setup.iter().map(|report| ("setup problems", report));
+        patterns.chain(setup)
     }
 
     /// Whether the scanners that are on saw everything. Only then does no finding mean that there
@@ -80,13 +91,16 @@ impl ScanReport {
         !self.is_cut_off
             && self.secrets.as_ref().is_none_or(SecretReport::is_complete)
             && (self.packages.as_ref()).is_none_or(PackageReport::is_complete)
+            && self.programs().all(|(_, report)| report.is_complete())
     }
 
     /// Says in sentences what was not looked at. Paths are in it as they are, so escape them.
     #[must_use]
     pub fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
-        if self.is_cut_off && (self.secrets.is_some() || self.packages.is_some()) {
+        let is_any_on =
+            self.secrets.is_some() || self.packages.is_some() || self.programs().next().is_some();
+        if self.is_cut_off && is_any_on {
             notes.push(
                 "There are more changed files than GitHub lists. The others were not scanned."
                     .to_owned(),
@@ -94,6 +108,10 @@ impl ScanReport {
         }
         notes.extend(self.secrets.iter().flat_map(SecretReport::notes));
         notes.extend(self.packages.iter().flat_map(PackageReport::notes));
+        notes.extend(
+            self.programs()
+                .flat_map(|(what, report)| report.notes(what)),
+        );
         notes
     }
 }
@@ -134,6 +152,7 @@ pub async fn scan(
         secrets,
         packages,
         is_cut_off,
+        ..ScanReport::default()
     }
 }
 

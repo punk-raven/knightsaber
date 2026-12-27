@@ -63,7 +63,8 @@ pub(in crate::admin) fn ask_delete(prompt: &CustomPrompt, place: Place) -> Quest
     let page = custom_page(prompt.id);
     Question {
         title: format!("Delete {}?", words::name(&prompt.name)),
-        text: "It no longer runs in reviews. Its findings, costs and logs stay.",
+        text: "It no longer runs in reviews. Its findings, costs and logs stay.".into(),
+        is_danger: true,
         button: "Delete",
         action: place.at(&format!("{page}/delete")),
         back: place.at(&page),
@@ -76,7 +77,8 @@ pub(in crate::admin) fn ask_reset(settings: &Settings, step: CallStep, place: Pl
     let page = step_page(step);
     Question {
         title: format!("Reset {}?", steps::name(step)),
-        text: "Your text is deleted and the default is used again. The models stay.",
+        text: "Your text is deleted and the default is used again. The models stay.".into(),
+        is_danger: true,
         button: "Reset",
         action: place.at(&format!("{page}/default")),
         back: place.at(&page),
@@ -96,7 +98,9 @@ pub(in crate::admin) fn ask_common(settings: &Settings, step: CallStep, place: P
             "This repository then uses the version for all repositories, which was edited."
         } else {
             "This repository then uses the version for all repositories."
-        },
+        }
+        .into(),
+        is_danger: true,
         button: USE_DEFAULT,
         action: place.at(&format!("{page}/common")),
         back: place.at(&page),

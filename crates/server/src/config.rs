@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,24 @@ use secrecy::{ExposeSecret, SecretString};
 use crate::vault::Vault;
 
 const MIN_PASSWORD_CHARS: usize = 16;
+/// What every list of common passwords is made of.
+const COMMON_WORDS: [&str; 12] = [
+    "password",
+    "administrator",
+    "admin",
+    "knightsaber",
+    "reviewer",
+    "changeme",
+    "letmein",
+    "welcome",
+    "qwerty",
+    "asdf",
+    "secret",
+    "example",
+];
+/// How many characters have to be left without common words, repetitions and rows like "1234".
+const MIN_FRESH_CHARS: usize = 8;
+const MIN_DIFFERENT_CHARS: usize = 5;
 /// Where the image looks for the key when no other place is named.
 const MOUNTED_KEY: &str = "/run/secrets/github-app.pem";
 
@@ -74,6 +93,12 @@ pub struct Config {
     /// The name of the same secret from before the project was renamed.
     #[arg(long, env, hide = true, hide_env_values = true)]
     pub punkbit_secret_key: Option<SecretString>,
+    /// The program that checks code patterns. It does not have to be there.
+    #[arg(long, env, default_value = "/usr/local/bin/opengrep")]
+    pub opengrep_path: PathBuf,
+    /// The program that checks setup files. It does not have to be there.
+    #[arg(long, env, default_value = "/usr/local/bin/trivy")]
+    pub trivy_path: PathBuf,
     /// The list of prices for providers that do not tell theirs. Leave it empty to do without.
     #[arg(long, env, default_value = CATALOG_URL)]
     pub price_catalog_url: String,
@@ -150,8 +175,32 @@ impl Config {
             self.admin_password.expose_secret().chars().count() >= MIN_PASSWORD_CHARS,
             "ADMIN_PASSWORD needs at least {MIN_PASSWORD_CHARS} characters"
         );
+        ensure!(
+            !is_easy_to_guess(self.admin_password.expose_secret()),
+            "ADMIN_PASSWORD is too easy to guess. Use a random one, such as the output of: openssl \
+             rand -hex 16"
+        );
         Ok(())
     }
+}
+
+/// Finds only what a guesser tries first. The panel is open to the internet, and nothing but this
+/// password protects it.
+fn is_easy_to_guess(password: &str) -> bool {
+    let mut rest = password.to_lowercase();
+    for word in COMMON_WORDS {
+        rest = rest.replace(word, "");
+    }
+    let mut before = None;
+    let fresh: Vec<char> = rest
+        .chars()
+        .filter(|&character| {
+            let last = before.replace(u32::from(character));
+            last.is_none_or(|last| last.abs_diff(u32::from(character)) > 1)
+        })
+        .collect();
+    let different: HashSet<&char> = fresh.iter().collect();
+    fresh.len() < MIN_FRESH_CHARS || different.len() < MIN_DIFFERENT_CHARS
 }
 
 #[cfg(test)]
@@ -162,6 +211,29 @@ mod tests {
     #[test]
     fn arguments_are_well_formed() {
         Config::command().debug_assert();
+    }
+
+    #[test]
+    fn passwords_that_are_guessed_first_are_refused() {
+        for easy in [
+            "aaaaaaaaaaaaaaaa",
+            "1234567890123456",
+            "abcdefghijklmnop",
+            "password12345678",
+            "passwordpassword",
+            "Knightsaber-Admin-2026",
+            "xzxzxzxzxzxzxzxz",
+        ] {
+            assert!(is_easy_to_guess(easy), "{easy}");
+        }
+        for good in [
+            "correct horse battery",
+            // What deploy/setup.sh and openssl make.
+            "3f9c0b7a51e2d84c66b1a09f",
+            "Vq7mZt2LxR9pKc4w",
+        ] {
+            assert!(!is_easy_to_guess(good), "{good}");
+        }
     }
 
     fn vault(secret: &str, old: &str) -> Result<Option<Vault>> {

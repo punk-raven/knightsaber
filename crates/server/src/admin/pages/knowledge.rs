@@ -16,18 +16,18 @@ use super::agent_setup::{
     guard, mark,
 };
 use super::columns::{
-    Bulk, DetailHead, Filter, Group, Question, Row, SmallBox, save_button, tag_of,
+    Bulk, DetailHead, Filter, Group, Question, Row, SmallBox, quiet_link, save_button, tag_of,
 };
 use super::prompts::StepDetail;
 use super::provider_parts::quiet_button;
-use super::{age, upper_first, words};
+use super::{age, dollars, upper_first, words};
 use crate::admin::agent_setup::{KNOWLEDGE, Place as Seen, Repos, number_or_nothing, step_page};
 use crate::admin::notice::Refusal;
 use crate::answers::Suggestion;
 use crate::draft::{Invalid, Refused};
 use crate::knowledge::{
-    Decision, MAX_TEXT_CHARS, OwnKind, OwnKnowledge, Paused, Reading, ReadingStatus, Reason,
-    StoredRule, allowable_files,
+    Decision, MAX_TEXT_CHARS, OwnKind, OwnKnowledge, Paused, Reading, ReadingStatus, Readings,
+    Reason, StoredRule, SuggestedRule, allowable_files,
 };
 use crate::repos::KnownRepo;
 use crate::settings::names;
@@ -102,8 +102,11 @@ pub(in crate::admin) struct Entries {
     pub own: Vec<OwnKnowledge>,
     /// What people gave as a reason in several pull requests.
     pub suggestions: Vec<Suggestion>,
-    pub newest: Option<Reading>,
-    pub complete: Option<Reading>,
+    /// What the code follows although nobody wrote it down.
+    pub unwritten: Vec<SuggestedRule>,
+    pub readings: Readings,
+    /// The readings that looked for unwritten rules.
+    pub searches: Readings,
 }
 
 /// Where a rule from a file belongs.
@@ -192,44 +195,43 @@ pub(in crate::admin) enum Chosen {
     Rule(i64),
     Own(i64),
     Suggested(i64),
+    Unwritten(i64),
     New,
     LeftOut,
 }
 
 impl Chosen {
     pub fn page(self, place: Spot) -> String {
+        place.page(&self.below())
+    }
+
+    /// The address below the tab.
+    fn below(self) -> String {
         match self {
-            Self::Rule(id) => place.page(&format!("/rules/{id}")),
-            Self::Own(id) => place.page(&format!("/own/{id}")),
-            Self::Suggested(id) => place.page(&suggested_page(id)),
-            Self::New => place.page("/new"),
-            Self::LeftOut => place.page("/left-out"),
+            Self::Rule(id) => format!("/rules/{id}"),
+            Self::Own(id) => format!("/own/{id}"),
+            Self::Suggested(id) => format!("/suggested/{id}"),
+            Self::Unwritten(id) => format!("/unwritten/{id}"),
+            Self::New => "/new".to_owned(),
+            Self::LeftOut => "/left-out".to_owned(),
         }
     }
 }
 
-fn suggested_page(id: i64) -> String {
-    format!("/suggested/{id}")
-}
-
 impl Entries {
     pub fn is_reading(&self) -> bool {
-        let newest = self.newest.as_ref();
-        newest.is_some_and(|reading| {
-            matches!(
-                reading.status,
-                ReadingStatus::Queued | ReadingStatus::Running
-            )
-        })
+        self.readings.is_running() || self.searches.is_running()
     }
 
     /// Whether nobody can be in the middle of deciding something.
     pub fn has_questions(&self) -> bool {
-        !self.suggestions.is_empty() || self.rules.iter().any(|rule| standing(rule).is_open())
+        !self.suggestions.is_empty()
+            || !self.unwritten.is_empty()
+            || self.rules.iter().any(|rule| standing(rule).is_open())
     }
 
     pub fn left_out(&self) -> &[LeftOut] {
-        let complete = self.complete.as_ref();
+        let complete = self.readings.complete.as_ref();
         complete.map_or(&[], |reading| &reading.left_out.0)
     }
 
@@ -243,7 +245,10 @@ impl Entries {
         };
         let suggested = || {
             let first = self.suggestions.first();
-            first.map(|suggestion| Chosen::Suggested(suggestion.id))
+            let unwritten = || self.unwritten.first();
+            first
+                .map(|suggestion| Chosen::Suggested(suggestion.id))
+                .or_else(|| unwritten().map(|own| Chosen::Unwritten(own.id)))
         };
         let open = || {
             let mut open = Standing::ALL[..3].iter();
@@ -284,7 +289,7 @@ impl Entries {
             filter("All", None, Show::All),
             filter(
                 "Needs an answer",
-                Some(open.count() + elsewhere + self.suggestions.len()),
+                Some(open.count() + elsewhere + self.suggestions.len() + self.unwritten.len()),
                 Show::Ask,
             ),
             filter("In use", Some(used), Show::Used),
@@ -346,8 +351,20 @@ impl Entries {
             is_current: chosen == Some(Chosen::Suggested(suggestion.id)),
             ..Row::default()
         });
+        let unwritten = self.unwritten.iter().map(|own| {
+            let this = Chosen::Unwritten(own.id);
+            let Json(rule) = &own.rule;
+            let places = rule.following as usize + rule.exceptions.len() + rule.unclear as usize;
+            Row {
+                href: this.page(place),
+                name: words::name(&CodeText(&rule.text).plain()).into_owned(),
+                about: format!("{} · {} of {places} places", own.repo, rule.following),
+                is_current: chosen == Some(this),
+                ..Row::default()
+            }
+        });
         let open = open.chain([
-            group("Suggested", suggested.collect()),
+            group("Suggested", suggested.chain(unwritten).collect()),
             group("Rules from files", elsewhere.collect()),
         ]);
         match show {
@@ -374,20 +391,30 @@ impl Entries {
         }
         let now = OffsetDateTime::now_utc();
         let mut status = String::new();
-        if self.is_reading()
-            && let Some(reading) = &self.newest
-        {
-            let state = match reading.status {
-                ReadingStatus::Running => "Reading now, asked for",
-                _ => "Waiting to be read, asked for",
-            };
-            let _ = write!(
-                status,
-                "{state} {}. This can take a few minutes. ",
-                age(now - reading.created_at)
-            );
+        let under_way = [
+            (&self.readings, "Reading now", "Waiting to be read"),
+            (
+                &self.searches,
+                "Looking for unwritten rules",
+                "Waiting to look for unwritten rules",
+            ),
+        ];
+        for (readings, running, queued) in under_way {
+            if readings.is_running()
+                && let Some(reading) = &readings.newest
+            {
+                let state = match reading.status {
+                    ReadingStatus::Running => running,
+                    _ => queued,
+                };
+                let _ = write!(
+                    status,
+                    "{state}, asked for {}. This can take a few minutes. ",
+                    age(now - reading.created_at)
+                );
+            }
         }
-        match &self.complete {
+        match &self.readings.complete {
             Some(reading) => {
                 let ended = reading.finished_at.unwrap_or(reading.created_at);
                 let files = u32::try_from(reading.files.len()).unwrap_or(u32::MAX);
@@ -398,18 +425,25 @@ impl Entries {
                     count(files, "file")
                 );
             }
-            None if !self.is_reading() => status.push_str("The rule files were not read yet."),
+            None if !self.readings.is_running() => {
+                status.push_str("The rule files were not read yet.")
+            }
             None => {}
         }
-        if let Some(notice) = self.newest.as_ref().and_then(notice) {
+        if let Some(notice) = self.readings.newest.as_ref().and_then(notice) {
             let _ = write!(status, " {notice}");
         }
-        status
+        if let Some(result) = self.searches.newest.as_ref().and_then(search_result) {
+            let _ = write!(status, " {result}");
+        }
+        status.trim().to_owned()
     }
 
     /// The version of the files that was read.
     fn commit(&self) -> &str {
-        let readings = [&self.complete, &self.newest].into_iter().flatten();
+        let readings = [&self.readings.complete, &self.readings.newest]
+            .into_iter()
+            .flatten();
         let commits = readings.filter_map(|reading| reading.commit_sha.as_deref());
         commits.into_iter().next().unwrap_or("HEAD")
     }
@@ -579,6 +613,33 @@ fn notice(reading: &Reading) -> Option<String> {
     Some(text)
 }
 
+/// What came of the last search for unwritten rules.
+fn search_result(reading: &Reading) -> Option<String> {
+    let error = reading.error.as_deref().unwrap_or_default();
+    let ended = reading.finished_at.unwrap_or(reading.created_at);
+    let when = age(OffsetDateTime::now_utc() - ended);
+    let found = match u32::try_from(reading.rule_count.unwrap_or_default()) {
+        Ok(1..) if reading.rule_count == Some(1) => "1 suggestion".to_owned(),
+        Ok(number @ 1..) => format!("{number} suggestions"),
+        _ => "nothing new that the code clearly follows".to_owned(),
+    };
+    Some(match reading.status {
+        ReadingStatus::Queued if !error.is_empty() => {
+            format!("The last try failed and is repeated soon: {error}")
+        }
+        ReadingStatus::Queued | ReadingStatus::Running => return None,
+        ReadingStatus::Done => format!("Looked for unwritten rules {when}: {found}."),
+        ReadingStatus::Partial => format!(
+            "Looked for unwritten rules {when}, but only in part: {found}. {}",
+            upper_first(error)
+        ),
+        ReadingStatus::Failed => format!("Unwritten rules could not be looked for: {error}"),
+        ReadingStatus::Cancelled => {
+            "The last search for unwritten rules was cancelled, so it suggests nothing.".to_owned()
+        }
+    })
+}
+
 /// Every question can be answered with yes or no. The suggested answer comes first.
 fn answers(evidence: &Evidence) -> Vec<AnswerButton> {
     let button = |label: &str, value| AnswerButton {
@@ -614,6 +675,46 @@ fn why_not_used(kind: &Kind, reason: Option<Reason>) -> String {
     }
 }
 
+/// Where a search for unwritten rules begins, below the tab.
+pub(in crate::admin) const SEARCH: &str = "/search";
+
+/// Before a repository is searched for unwritten rules. The usual price is missing when nobody knows
+/// what the models cost.
+pub(in crate::admin) fn ask_search(
+    repo: &KnownRepo,
+    place: Spot,
+    usual_usd: Option<f64>,
+    limit_usd: f64,
+) -> Question {
+    let limit = dollars(limit_usd);
+    let price = match usual_usd {
+        Some(usual) if usual < limit_usd => {
+            format!(
+                "It costs about {} and never more than {limit}.",
+                dollars(usual)
+            )
+        }
+        _ => format!("It costs at most {limit}."),
+    };
+    let about = AboutRepo {
+        repo: repo.repo_id,
+        place,
+    };
+    Question {
+        title: format!("Find unwritten rules in {}?", repo.repo),
+        text: format!(
+            "A model looks for rules that the code follows but nobody wrote down. You then decide \
+             about each one. {price}"
+        )
+        .into(),
+        is_danger: false,
+        button: "Find rules",
+        action: format!("{KNOWLEDGE}{SEARCH}"),
+        back: place.page(""),
+        fields: about.fields().to_vec(),
+    }
+}
+
 /// Starts or cancels a reading, and adds knowledge.
 pub(in crate::admin) struct Actions {
     /// The repository whose rules can be read.
@@ -633,7 +734,9 @@ impl<L: DataLoader> WebRenderSync<L> for Actions {
         let action = format!("{KNOWLEDGE}/{action}");
         html_sync! {
             {if let Some(repo) = self.repo {
+                let search = self.place.page(SEARCH);
                 html_sync! {
+                    {(!self.is_reading).then(|| quiet_link(&search, "Find unwritten rules"))}
                     <form method="post" action={action}>
                         {AboutRepo { repo, place: self.place }}
                         {quiet_button(label)}
@@ -654,12 +757,22 @@ struct AboutRepo {
 
 impl<L: DataLoader> WebRenderSync<L> for AboutRepo {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let seen_from = self.place.repo.map(|repo| repo.to_string());
         html_sync! {
-            <input type="hidden" name="repo" value={self.repo} />
-            <input type="hidden" name="place" value={seen_from.unwrap_or_default()} />
+            {for (name, value) in self.fields() {
+                html_sync! { <input type="hidden" name={name} value={value} /> }.render(cx)?;
+            }}
         }
         .render(cx)
+    }
+}
+
+impl AboutRepo {
+    fn fields(&self) -> [(&'static str, String); 2] {
+        let seen_from = self.place.repo.map(|repo| repo.to_string());
+        [
+            ("repo", self.repo.to_string()),
+            ("place", seen_from.unwrap_or_default()),
+        ]
     }
 }
 
@@ -977,15 +1090,49 @@ pub(in crate::admin) struct OwnForm {
 impl OwnForm {
     /// Starts with what people said. As background it can only make reviews quieter.
     pub fn suggested(suggestion: &Suggestion, known: &[KnownRepo]) -> Self {
-        let mut known = known.iter();
-        let repo = known.find(|repo| repo.repo_id == suggestion.repo_id);
-        let repo = repo.map_or(&suggestion.repo, |repo| &repo.repo);
         Self {
             kind: OwnKind::Background,
             title: short_title(&suggestion.text),
             text: suggestion.text.clone(),
-            repos: vec![repo.clone()],
+            repos: vec![name_now(suggestion.repo_id, &suggestion.repo, known)],
             ..Self::default()
+        }
+    }
+
+    /// Starts with what the code follows, for the files that it was counted in.
+    pub fn unwritten(own: &SuggestedRule, known: &[KnownRepo]) -> Self {
+        let Json(rule) = &own.rule;
+        Self {
+            kind: OwnKind::Rule,
+            title: short_title(&rule.text),
+            text: rule.text.clone(),
+            repos: vec![name_now(own.repo_id, &own.repo, known)],
+            patterns: rule.globs.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+/// A repository can have another name since a suggestion was made.
+fn name_now(repo_id: i64, before: &str, known: &[KnownRepo]) -> String {
+    let mut known = known.iter();
+    let repo = known.find(|repo| repo.repo_id == repo_id);
+    repo.map_or(before, |repo| &repo.repo).to_owned()
+}
+
+/// What a new entry is made from, unless the admin writes it.
+pub(in crate::admin) enum Origin {
+    /// What people said.
+    Lesson(Suggestion),
+    /// What the code follows.
+    Unwritten(SuggestedRule),
+}
+
+impl Origin {
+    fn chosen(&self) -> Chosen {
+        match self {
+            Self::Lesson(suggestion) => Chosen::Suggested(suggestion.id),
+            Self::Unwritten(own) => Chosen::Unwritten(own.id),
         }
     }
 }
@@ -994,8 +1141,7 @@ impl OwnForm {
 pub(in crate::admin) struct OwnDetail {
     /// Missing for a new one.
     pub stored: Option<OwnKnowledge>,
-    /// What a new one is made from, if that is what people said.
-    pub suggestion: Option<Suggestion>,
+    pub origin: Option<Origin>,
     pub repos: Repos,
     pub form: OwnForm,
     pub place: Spot,
@@ -1005,7 +1151,8 @@ pub(in crate::admin) struct OwnDetail {
 pub(in crate::admin) fn ask_delete(own: &OwnKnowledge, place: Spot) -> Question {
     Question {
         title: format!("Delete {}?", words::name(&own.title)),
-        text: "Reviews no longer know it. Findings that name it stay.",
+        text: "Reviews no longer know it. Findings that name it stay.".into(),
+        is_danger: true,
         button: "Delete",
         action: place.page(&format!("/own/{}/delete", own.id)),
         back: Chosen::Own(own.id).page(place),
@@ -1017,19 +1164,19 @@ impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let Self {
             stored,
-            suggestion,
+            origin,
             repos,
             form,
             place,
         } = self;
         let id = stored.as_ref().map(|own| own.id);
-        let suggested = suggestion.as_ref().map(|own| Chosen::Suggested(own.id));
+        let suggested = origin.as_ref().map(Origin::chosen);
         let chosen = id.map(Chosen::Own).or(suggested).unwrap_or(Chosen::New);
         let page = chosen.page(place);
         let delete = id.map(|id| place.page(&format!("/own/{id}/delete")));
         let overview = place.page("");
         let cancel = if id.is_some() { &page } else { &overview };
-        let title = match (&stored, &suggestion) {
+        let title = match (&stored, &origin) {
             (Some(own), _) => words::name(&own.title),
             (None, Some(_)) => "Suggested".into(),
             (None, None) => "Add knowledge".into(),
@@ -1045,7 +1192,7 @@ impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
                 children: stored.as_ref().map(|own| StateOfOwn { own, place }),
             }}
             {stored.as_ref().map(|own| Reach { repos: &own.repos, place: place.seen() })}
-            {suggestion.as_ref().map(|suggestion| From { suggestion })}
+            {origin.as_ref().map(|origin| From { origin })}
             {Problem { refusal, theirs: form.theirs.as_deref() }}
             <form class="tc-form" method="post" action={target} data-guard={guard(refusal.is_some())}>
                 <input type="hidden" name="seen" value={form.seen.as_str()} />
@@ -1088,8 +1235,8 @@ impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
                     picked: &form.patterns,
                     invalid: is_wrong(|reason| matches!(reason, Invalid::BadPattern(_) | Invalid::TooManyPatterns)),
                 }}
-                {if let Some(suggestion) = &suggestion {
-                    SuggestionEnd { dismiss: &place.page(&format!("{}/dismiss", suggested_page(suggestion.id))) }.render(cx)?;
+                {if let Some(suggested) = suggested {
+                    SuggestionEnd { dismiss: &place.page(&format!("{}/dismiss", suggested.below())) }.render(cx)?;
                 } else {
                     FormEnd { cancel, last: delete.as_deref().map(|delete| ("Delete", delete)) }.render(cx)?;
                 }}
@@ -1111,12 +1258,15 @@ impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
 
 /// Where a suggestion comes from.
 struct From<'a> {
-    suggestion: &'a Suggestion,
+    origin: &'a Origin,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for From<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Suggestion { repo, numbers, .. } = self.suggestion;
+        let Suggestion { repo, numbers, .. } = match self.origin {
+            Origin::Lesson(suggestion) => suggestion,
+            Origin::Unwritten(own) => return Counted { own }.render(cx),
+        };
         html_sync! {
             <p class="tc-quiet">
                 "People gave this reason in several pull requests:"
@@ -1128,6 +1278,37 @@ impl<L: DataLoader> WebRenderSync<L> for From<'_> {
                 }}
                 ". Reviews use it only after you add it."
             </p>
+        }
+        .render(cx)
+    }
+}
+
+/// What the code says about a rule that nobody wrote down.
+struct Counted<'a> {
+    own: &'a SuggestedRule,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for Counted<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let SuggestedRule {
+            repo,
+            rule: Json(rule),
+            commit_sha,
+            ..
+        } = self.own;
+        let linker = Linker {
+            repo,
+            commit: commit_sha,
+        };
+        let exceptions = linker.links(&rule.exceptions);
+        let more = rule.exceptions.len() - exceptions.len();
+        html_sync! {
+            <p>{CodeText(&rule.text)}</p>
+            <p class="tc-quiet">
+                "Nobody wrote this down. " {rule.describe()} " Reviews use it only after you add it."
+            </p>
+            {Places { title: "Follow it, for example", tone: "good", links: &linker.links(&rule.examples), more: 0 }}
+            {Places { title: "Do not follow it", tone: "bad", links: &exceptions, more }}
         }
         .render(cx)
     }

@@ -15,6 +15,7 @@ use crate::gateway::{Connection, GatewayConfig, GatewayKind};
 use crate::listing::retry_after;
 use crate::price::Price;
 use crate::provider::{Answer, Rejection, Reply, Unread};
+use crate::retention::{Retention, says_no};
 use crate::schema::strict_schema;
 use crate::share::Share;
 
@@ -264,6 +265,9 @@ impl ModelClient {
     ) -> Result<Completion<T>, LlmError> {
         let kind = gateway.connection.kind;
         tally.ask(kind, &gateway.model);
+        if !gateway.retention.fits(kind) {
+            return Err(gateway.cannot_promise("nothing was sent"));
+        }
         // Some providers refuse a request that asks for more than the model can write.
         let most = gateway.max_output_tokens.unwrap_or(u32::MAX);
         let prompt = Prompt {
@@ -271,7 +275,9 @@ impl ModelClient {
             ..*prompt
         };
         let schema = strict_schema::<T>();
-        let body = kind.provider().body(&gateway.model, &prompt, schema);
+        let body = kind
+            .provider()
+            .body(&gateway.model, &prompt, schema, &gateway.retention);
         let mut attempt = 1;
         loop {
             let error = match self
@@ -366,9 +372,18 @@ impl ModelClient {
             headers: &headers,
             text: &text,
         };
-        provider
+        let mut answer = provider
             .read(&reply)
-            .map_err(|unread| gateway.explain(unread))
+            .map_err(|unread| gateway.explain(unread))?;
+        if let (Retention::Zero(_), Some(header)) =
+            (&gateway.retention, provider.zero_retention.header)
+            && says_no(&headers, header)
+        {
+            // The answer still has to be paid.
+            let error = gateway.cannot_promise("the account does not have zero data retention");
+            answer.text = Err(Unread::Failed(error));
+        }
+        Ok(answer)
     }
 }
 
@@ -378,8 +393,22 @@ impl GatewayConfig {
             Unread::Failed(error) => error,
             Unread::Rejected(rejection) => {
                 let Connection { kind, api_key, .. } = &self.connection;
-                rejection.into_error(*kind, &self.model, api_key.as_ref())
+                match rejection.into_error(*kind, &self.model, api_key.as_ref()) {
+                    // The model can still be there for calls that demand less.
+                    LlmError::ModelUnavailable { message, .. } if self.retention.is_asked() => {
+                        self.cannot_promise(&message)
+                    }
+                    error => error,
+                }
             }
+        }
+    }
+
+    fn cannot_promise(&self, message: &str) -> LlmError {
+        LlmError::NoZeroRetention {
+            gateway: self.connection.kind,
+            model: self.model.clone(),
+            message: message.to_owned(),
         }
     }
 }

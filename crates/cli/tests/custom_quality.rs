@@ -24,7 +24,7 @@ use knightsaber_engine::{
 };
 use knightsaber_llm::{
     Budget, CallStep, Connection, Cost, GatewayConfig, GatewayKind, HttpClient, LlmError,
-    ModelClient, Pending, PlannedCall, Price, PromptId, ReservationId,
+    ModelClient, Pending, PlannedCall, Price, PromptId, ReservationId, Retention,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::method;
@@ -764,6 +764,7 @@ fn client(base_url: String, api_key: String, model: &str) -> ModelClient {
         model: model.into(),
         price: Some(Price::of(MODEL).unwrap()),
         max_output_tokens: None,
+        retention: Retention::Any,
     };
     ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
 }

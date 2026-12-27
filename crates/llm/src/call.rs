@@ -72,6 +72,8 @@ pub enum CallStep {
     /// Names facts about the findings that would stop a merge.
     DoubtMustFix,
     Summarize,
+    /// Compares the change with what the linked issues ask for.
+    CheckTicket,
     /// Takes rule files apart into rules.
     ExtractRules,
     /// Proposes where to look for a rule in the code.
@@ -80,6 +82,10 @@ pub enum CallStep {
     JudgeRules,
     /// Looks again at the places that are said to break a rule.
     DoubtBreaks,
+    /// Proposes rules that the code keeps to although nobody wrote them down.
+    FindUnwritten,
+    /// Tries to reject them.
+    CheckUnwritten,
     /// Tries to reject what a changed rule is said to get wrong about the code.
     WeighRules,
     /// Compares comments with the code next to them.
@@ -106,10 +112,13 @@ named!(CallStep {
     Sort = "sort",
     DoubtMustFix = "doubt_must_fix",
     Summarize = "summarize",
+    CheckTicket = "check_ticket",
     ExtractRules = "extract_rules",
     SearchRules = "search_rules",
     JudgeRules = "judge_rules",
     DoubtBreaks = "doubt_breaks",
+    FindUnwritten = "find_unwritten",
+    CheckUnwritten = "check_unwritten",
     WeighRules = "weigh_rules",
     CheckComments = "check_comments",
     DoubtComments = "doubt_comments",

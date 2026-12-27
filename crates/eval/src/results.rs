@@ -27,6 +27,12 @@ pub struct Settings {
     pub max_findings: usize,
     #[serde(default)]
     pub instructions: String,
+    /// Whether the finder saw who uses what a change alters.
+    #[serde(default)]
+    pub shows_callers: bool,
+    /// Whether large repositories were read only as far as the server does.
+    #[serde(default)]
+    pub as_server: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

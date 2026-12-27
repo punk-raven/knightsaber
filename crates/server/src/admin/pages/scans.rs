@@ -61,13 +61,14 @@ fn state(state: ScanState) -> &'static str {
         ScanState::Complete => "complete",
         ScanState::Partial => "partial",
         ScanState::Failed => "failed",
+        ScanState::NotInstalled => "not-installed",
     }
 }
 
 /// The scanners that ran.
 fn ran(scans: Option<&Scans>) -> impl Iterator<Item = (Scanner, &Scan)> {
     let all = scans.into_iter().flat_map(Scans::each);
-    all.filter(|(_, scan)| scan.state != ScanState::Off)
+    all.filter(|(_, scan)| !matches!(scan.state, ScanState::Off | ScanState::NotInstalled))
 }
 
 /// The rows of the timeline for the scanners of an attempt.

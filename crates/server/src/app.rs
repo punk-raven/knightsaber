@@ -5,11 +5,13 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use axum::Router;
 use axum::extract::{RawQuery, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::middleware::map_response;
+use axum::response::Response;
 use axum::routing::get;
 use knightsaber_github::GitHubApp;
 use knightsaber_llm::HttpClient;
-use knightsaber_scan::Osv;
+use knightsaber_scan::{Osv, Programs};
 use secrecy::{ExposeSecret, SecretString};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -56,6 +58,8 @@ pub struct App {
     pub vault: Option<Vault>,
     /// Knows the security holes of packages.
     pub osv: Osv,
+    /// Checks code and setup files, as far as they are installed.
+    pub programs: Programs,
     /// Where the list of prices is.
     pub catalog_url: Option<String>,
     pub admin_password: SecretString,
@@ -107,7 +111,7 @@ impl App {
             accounts: Arc::clone(&accounts),
             review_bots: self.review_bots,
             knowledge: knowledge.clone(),
-            scanners: Scanners::new(self.pool.clone(), self.osv),
+            scanners: Scanners::new(self.pool.clone(), self.osv, self.programs),
             memory: Reviewer::shared_memory(),
         });
         let dispatcher = Dispatcher::new(
@@ -160,9 +164,18 @@ impl App {
                 },
                 &self.admin_password,
                 self.trusted_proxies,
-            ));
+            ))
+            .layer(map_response(keep_out_of_searches));
         Ok((router, dispatcher))
     }
+}
+
+/// No page or picture of this server belongs into a search engine.
+async fn keep_out_of_searches(mut response: Response) -> Response {
+    let name = HeaderName::from_static("x-robots-tag");
+    let value = HeaderValue::from_static("noindex, nofollow");
+    response.headers_mut().insert(name, value);
+    response
 }
 
 /// Reports a server that takes webhooks but no longer reviews anything as unhealthy too.
@@ -227,6 +240,7 @@ pub async fn run(config: Config) -> Result<()> {
         env_keys,
         vault,
         osv: Osv::new()?,
+        programs: Programs::new(config.opengrep_path, config.trivy_path),
         catalog_url,
         admin_password: config.admin_password,
         trusted_proxies,

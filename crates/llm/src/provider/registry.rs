@@ -6,6 +6,7 @@ use super::rejection::{Meaning, Rule, Sign};
 use super::{Format, Provider, chat, responses};
 use crate::gateway::{GatewayGroup, GatewayKind};
 use crate::listing::{Endpoint, List, Paging, Shape};
+use crate::retention::{RetentionControl, ZeroRetention};
 
 impl Provider {
     pub fn of(kind: GatewayKind) -> &'static Self {
@@ -38,6 +39,19 @@ const fn models(shape: Shape) -> List {
         endpoint: Endpoint::Base("/models"),
         paging: Paging::None,
         shape,
+    }
+}
+
+const fn zero_retention(
+    control: RetentionControl,
+    note: &'static str,
+    source: Option<&'static str>,
+) -> ZeroRetention {
+    ZeroRetention {
+        control,
+        note,
+        source,
+        header: None,
     }
 }
 
@@ -77,6 +91,11 @@ static OPEN_AI: Provider = Provider {
         shape: Shape::Names,
     }],
     catalog_id: Some("openai"),
+    zero_retention: zero_retention(
+        RetentionControl::ByAccount,
+        "OpenAI has to approve it for your organization or project.",
+        Some("https://developers.openai.com/api/docs/guides/your-data"),
+    ),
 };
 
 static ANTHROPIC: Provider = Provider {
@@ -111,6 +130,11 @@ static ANTHROPIC: Provider = Provider {
         shape: Shape::Claude,
     }],
     catalog_id: Some("anthropic"),
+    zero_retention: zero_retention(
+        RetentionControl::ByAccount,
+        "Anthropic has to switch it on for your organization. Some models, such as Opus 5.6, also need a special approval.",
+        Some("https://platform.claude.com/docs/en/manage-claude/api-and-data-retention"),
+    ),
 };
 
 static GEMINI: Provider = Provider {
@@ -150,6 +174,11 @@ static GEMINI: Provider = Provider {
         shape: Shape::Gemini,
     }],
     catalog_id: Some("google"),
+    zero_retention: zero_retention(
+        RetentionControl::ByAccount,
+        "Google has to approve it for your project. Paid keys alone still log prompts for a while.",
+        Some("https://aistudio.google.com/docs/zdr"),
+    ),
 };
 
 static MISTRAL: Provider = Provider {
@@ -171,6 +200,11 @@ static MISTRAL: Provider = Provider {
     key_check: None,
     lists: &[models(Shape::Mistral)],
     catalog_id: Some("mistral"),
+    zero_retention: zero_retention(
+        RetentionControl::ByAccount,
+        "Mistral switches it on when you ask its support.",
+        Some("https://docs.mistral.ai/admin/monitor-comply/zero-data-retention"),
+    ),
 };
 
 static XAI: Provider = Provider {
@@ -194,6 +228,12 @@ static XAI: Provider = Provider {
     key_check: Some(Endpoint::Base("/api-key")),
     lists: &[models(Shape::Xai)],
     catalog_id: Some("xai"),
+    zero_retention: ZeroRetention {
+        control: RetentionControl::ByAccount,
+        note: "An admin of your team can switch it on in the xAI console.",
+        source: Some("https://docs.grok.com/developers/faq/security"),
+        header: Some("x-zero-data-retention"),
+    },
 };
 
 static DEEP_SEEK: Provider = Provider {
@@ -215,6 +255,13 @@ static DEEP_SEEK: Provider = Provider {
     key_check: Some(Endpoint::Base("/user/balance")),
     lists: &[models(Shape::DeepSeek)],
     catalog_id: Some("deepseek"),
+    zero_retention: zero_retention(
+        RetentionControl::Unavailable,
+        "The documents of DeepSeek do not mention it.",
+        Some(
+            "https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html",
+        ),
+    ),
 };
 
 static OPEN_ROUTER: Provider = Provider {
@@ -248,6 +295,11 @@ static OPEN_ROUTER: Provider = Provider {
         shape: Shape::OpenRouter,
     }],
     catalog_id: Some("openrouter"),
+    zero_retention: zero_retention(
+        RetentionControl::PerCall,
+        "Calls only go to companies on its list that keep nothing, not even to look for abuse.",
+        Some("https://openrouter.ai/docs/guides/features/zdr.md"),
+    ),
 };
 
 fn for_open_router(body: &mut Map<String, Value>) {
@@ -274,6 +326,11 @@ static MESH_API: Provider = Provider {
     key_check: Some(Endpoint::Base("/balance")),
     lists: &[models(Shape::MeshApi)],
     catalog_id: None,
+    zero_retention: zero_retention(
+        RetentionControl::Unavailable,
+        "MeshAPI only speaks for itself, not for the companies that it passes your code on to.",
+        Some("https://meshapi.ai/security"),
+    ),
 };
 
 fn for_mesh_api(body: &mut Map<String, Value>) {
@@ -299,6 +356,11 @@ static GROQ: Provider = Provider {
     key_check: None,
     lists: &[models(Shape::Groq)],
     catalog_id: Some("groq"),
+    zero_retention: zero_retention(
+        RetentionControl::ByAccount,
+        "Switch it on in Groq under Data Controls.",
+        Some("https://console.groq.com/docs/your-data"),
+    ),
 };
 
 static VERCEL: Provider = Provider {
@@ -312,11 +374,19 @@ static VERCEL: Provider = Provider {
     key_header: None,
     headers: &[],
     format: Format::Chat(chat::PLAIN),
-    rules: &[],
+    rules: &[rule(
+        Sign::Code(&["no_zdr_providers_available"]),
+        Meaning::NoZeroRetention,
+    )],
     // Its list can be read without a key.
     key_check: Some(Endpoint::Base("/credits")),
     lists: &[models(Shape::Vercel)],
     catalog_id: Some("vercel"),
+    zero_retention: zero_retention(
+        RetentionControl::PerCall,
+        "Vercel picks companies that promised it. It needs a paid plan or credits there.",
+        Some("https://vercel.com/docs/ai-gateway/security-and-compliance/zdr"),
+    ),
 };
 
 static TOGETHER: Provider = Provider {
@@ -337,6 +407,11 @@ static TOGETHER: Provider = Provider {
     key_check: Some(Endpoint::Host("/v3/whoami")),
     lists: &[models(Shape::Together)],
     catalog_id: Some("togetherai"),
+    zero_retention: zero_retention(
+        RetentionControl::ByAccount,
+        "It is on when Prompt storage is off in your organization.",
+        Some("https://docs.together.ai/docs/administration/zero-data-retention.md"),
+    ),
 };
 
 static FIREWORKS: Provider = Provider {
@@ -362,6 +437,11 @@ static FIREWORKS: Provider = Provider {
         shape: Shape::Fireworks,
     }],
     catalog_id: Some("fireworks-ai"),
+    zero_retention: zero_retention(
+        RetentionControl::ByDefault,
+        "Fireworks stores no prompts for open models, unless the law or abuse requires it.",
+        Some("https://docs.fireworks.ai/guides/security_compliance/data_handling.md"),
+    ),
 };
 
 fn for_fireworks(body: &mut Map<String, Value>) {
@@ -395,6 +475,11 @@ static DEEP_INFRA: Provider = Provider {
         },
     ],
     catalog_id: Some("deepinfra"),
+    zero_retention: zero_retention(
+        RetentionControl::ByDefault,
+        "DeepInfra does not store prompts.",
+        Some("https://docs.deepinfra.com/account/data-privacy.md"),
+    ),
 };
 
 static CEREBRAS: Provider = Provider {
@@ -423,6 +508,11 @@ static CEREBRAS: Provider = Provider {
         },
     ],
     catalog_id: Some("cerebras"),
+    zero_retention: zero_retention(
+        RetentionControl::ByDefault,
+        "Cerebras says that it does not keep prompts and answers.",
+        Some("https://www.cerebras.ai/privacy-policy"),
+    ),
 };
 
 static OWN_SERVER: Provider = Provider {
@@ -444,6 +534,11 @@ static OWN_SERVER: Provider = Provider {
     key_check: None,
     lists: &[models(Shape::OwnServer)],
     catalog_id: None,
+    zero_retention: zero_retention(
+        RetentionControl::ByAccount,
+        "Only you know what your server keeps, and whether it passes your code on.",
+        None,
+    ),
 };
 
 #[cfg(test)]

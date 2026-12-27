@@ -1,15 +1,15 @@
 //! What the list of providers, the page of one, and the steps to add one have in common.
 
-use knightsaber_llm::{CallProblem, GatewayKind};
+use knightsaber_llm::{CallProblem, GatewayKind, RetentionControl};
 use knightsaber_ui::components::{
-    Badge, BadgeVariant, Button, ButtonColor, ButtonType, ButtonVariant, Progress,
+    Badge, BadgeVariant, Button, ButtonColor, ButtonSize, ButtonType, ButtonVariant, Progress,
 };
-use knightsaber_ui::parts::{Dot, LetterTile, TileTone};
+use knightsaber_ui::parts::{ActionButton, Dot, LetterTile, TileTone};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::price;
 use crate::admin::notice::{Done, Refusal};
-use crate::providers::{KeySource, Model, Provider};
+use crate::providers::{KeySource, Model, Promise, Provider};
 use crate::settings::Settings;
 
 /// Tells what came of a form, and stays where the reader is looking.
@@ -100,6 +100,106 @@ impl<L: DataLoader> WebRenderSync<L> for State {
         .render(cx)
     }
 }
+
+/// What a provider promises about the data that it is sent, and what that rests on.
+pub(super) struct DataPromise<'a>(pub &'a Provider);
+
+impl DataPromise<'_> {
+    fn state(&self) -> (BadgeVariant, &'static str) {
+        let control = self.0.kind.zero_retention().control;
+        match (&self.0.promise, control) {
+            (Promise::NotNeeded, RetentionControl::PerCall) => {
+                (BadgeVariant::Secondary, "Can be asked for")
+            }
+            (Promise::NotNeeded, RetentionControl::ByAccount) => {
+                (BadgeVariant::Secondary, "Depends on your account")
+            }
+            (Promise::NotNeeded, RetentionControl::Unavailable) => {
+                (BadgeVariant::Secondary, "Not offered")
+            }
+            (Promise::Documented, _) | (Promise::NotNeeded, RetentionControl::ByDefault) => {
+                (BadgeVariant::Success, "By default, say its docs")
+            }
+            (Promise::PerCall(_), _) => (BadgeVariant::Success, "Asked for on every call"),
+            (Promise::Confirmed, _) => (BadgeVariant::Secondary, "Confirmed by you, not checked"),
+            (Promise::NotConfirmed, _) => (BadgeVariant::Warning, "Not confirmed, not used"),
+            (Promise::NoList, _) => (BadgeVariant::Destructive, "No answer, not used"),
+            (Promise::Denied, _) => (
+                BadgeVariant::Destructive,
+                "Your account keeps data, not used",
+            ),
+            (Promise::NotOffered, _) => (BadgeVariant::Destructive, "Not offered, not used"),
+        }
+    }
+}
+
+impl<L: DataLoader> WebRenderSync<L> for DataPromise<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let (variant, text) = self.state();
+        let facts = self.0.kind.zero_retention();
+        html_sync! {
+            {Badge { variant, children: Some(text), ..Badge::default() }}
+            <p class="pb-promise">
+                {facts.note}
+                {if let Some(source) = facts.source {
+                    html_sync! {
+                        " "
+                        <a class="pb-link" href={source} target="_blank" rel="noreferrer">
+                            "Source"
+                            <span class="pb-sr">" for " {self.0.kind.name()}</span>
+                        </a>
+                    }.render(cx)?;
+                }}
+            </p>
+        }
+        .render(cx)
+    }
+}
+
+/// Lets the operator say that the account has zero data retention, where nobody else can know it.
+pub(super) struct ConfirmData<'a> {
+    pub provider: &'a Provider,
+    /// The page to come back to. Missing for the page of the provider.
+    pub back: Option<&'a str>,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for ConfirmData<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let (value, text) = match self.provider.promise {
+            Promise::NotConfirmed => ("true", "My account has it"),
+            Promise::Confirmed | Promise::Denied => ("false", "Take back"),
+            _ => return Ok(()),
+        };
+        let kind = self.provider.kind;
+        let action = format!("/settings/{}/retention", kind.id());
+        html_sync! {
+            <form method="post" action={action} data-inplace>
+                {if let Some(back) = self.back {
+                    html_sync! { <input type="hidden" name="back" value={back} /> }.render(cx)?;
+                }}
+                {ActionButton {
+                    size: Some(ButtonSize::Sm),
+                    ..ActionButton::new("has_it", value, html_sync! {
+                        {text}
+                        <span class="pb-sr">", " {kind.name()}</span>
+                    })
+                }}
+            </form>
+        }
+        .render(cx)
+    }
+}
+
+/// For a model that cannot be called while zero data retention is on.
+pub(super) struct KeepsDataTag;
+
+impl<L: DataLoader> WebRenderSync<L> for KeepsDataTag {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        html_sync! { " " <span class="pb-tag" data-tone="must">{NO_ROUTE}</span> }.render(cx)
+    }
+}
+
+pub(super) const NO_ROUTE: &str = "No zero retention";
 
 /// What was spent of a limit, with a bar.
 pub(super) struct Meter {

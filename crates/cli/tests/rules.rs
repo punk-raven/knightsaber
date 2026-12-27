@@ -1,28 +1,18 @@
 #![expect(clippy::unwrap_used, reason = "a failed unwrap fails the test")]
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+mod common;
 
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use common::git;
+use knightsaber::budget::RunBudget;
 use knightsaber::rules;
-use knightsaber_llm::{Connection, GatewayConfig, GatewayKind, HttpClient, ModelClient};
+use knightsaber_llm::{Connection, GatewayConfig, GatewayKind, HttpClient, ModelClient, Retention};
 use serde_json::{Value, json};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
-
-fn git(repo: &Path, args: &[&str]) {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(repo).args([
-        "-c",
-        "user.name=dev",
-        "-c",
-        "user.email=dev@acme.test",
-        "-c",
-        "commit.gpgsign=false",
-    ]);
-    let output = command.args(args).output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-}
 
 fn checkout(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let repo = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -102,6 +92,7 @@ async fn model(cost: f64) -> (MockServer, ModelClient) {
         model: "verifier".into(),
         price: None,
         max_output_tokens: None,
+        retention: Retention::Any,
     };
     let client = ModelClient::new(HttpClient::new().unwrap(), vec![gateway]);
     (server, client)
@@ -120,7 +111,9 @@ const FILES: [(&str, &str); 3] = [
 async fn the_rules_of_a_checkout_are_printed_with_their_evidence() {
     let repo = checkout("rules", &FILES);
     let (_server, client) = model(0.01).await;
-    let text = rules::read(&repo, client, 1.0).await.unwrap();
+    let budget = Arc::new(RunBudget::new(1.0));
+    let reading = rules::read(&repo, client, budget).await.unwrap();
+    let text = reading.to_string();
     println!("{text}");
     for part in [
         "Rule files: 1, at commit ",
@@ -138,7 +131,9 @@ async fn the_rules_of_a_checkout_are_printed_with_their_evidence() {
 async fn the_cost_limit_leaves_a_part_that_says_so() {
     let repo = checkout("rules-limit", &FILES);
     let (server, client) = model(0.9).await;
-    let text = rules::read(&repo, client, 1.0).await.unwrap();
+    let budget = Arc::new(RunBudget::new(1.0));
+    let reading = rules::read(&repo, client, budget).await.unwrap();
+    let text = reading.to_string();
     assert!(text.contains("This is only a part: "), "{text}");
     assert!(text.contains("Could not be checked."), "{text}");
     assert_eq!(server.received_requests().await.unwrap().len(), 1);

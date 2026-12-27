@@ -496,6 +496,11 @@ async fn a_wrong_setting_is_named_when_the_program_starts(pool: PgPool) {
         ("REVIEW_BOTS", Some("perhaps"), "review-bots"),
         ("ADMIN_PASSWORD", None, "admin-password"),
         ("ADMIN_PASSWORD", Some("pass-word"), "ADMIN_PASSWORD"),
+        (
+            "ADMIN_PASSWORD",
+            Some("password12345678"),
+            "too easy to guess",
+        ),
     ];
     let mut problems = Vec::new();
     for (name, value, expected) in cases {

@@ -10,6 +10,7 @@ mod gateway;
 mod listing;
 mod price;
 mod provider;
+mod retention;
 mod schema;
 mod share;
 
@@ -24,5 +25,6 @@ pub use error::{LimitPeriod, LlmError};
 pub use gateway::{Connection, GatewayConfig, GatewayGroup, GatewayKind};
 pub use listing::ListedModel;
 pub use price::{Price, Rates, Tier};
+pub use retention::{Assurance, Retention, RetentionControl, ZeroRetention, ZeroRoute, ZeroRoutes};
 pub use schema::strict_schema;
 pub use share::{Share, UsedUp};

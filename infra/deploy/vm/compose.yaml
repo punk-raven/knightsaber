@@ -39,6 +39,8 @@ services:
     pull_policy: never
     user: "65532:65532"
     mem_limit: 2g
+    # The checks of code patterns and setup files put copies of changed files here for a moment.
+    tmpfs: [/tmp]
     # It hands unfinished reviews back to the queue before it stops.
     stop_grace_period: 20s
     env_file:

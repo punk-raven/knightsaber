@@ -21,6 +21,7 @@
     const template = root.querySelector('template');
     let active = 0;
 
+    if (input.role === 'combobox') return;
     input.removeAttribute('list');
     // From here on only the chips are sent.
     input.removeAttribute('name');
@@ -156,7 +157,9 @@
   function step(input, by) {
     const min = Number(input.min || 0);
     const max = Number(input.max || Infinity);
-    input.value = Math.min(max, Math.max(min, Number(input.value) + by)).toFixed(2);
+    const value = Math.min(max, Math.max(min, Number(input.value) + by));
+    // Only money has cents.
+    input.value = input.step === 'any' ? value.toFixed(2) : String(Math.round(value));
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
   }
@@ -233,6 +236,8 @@
   }
 
   roots('folder-search').forEach(folderSearch);
+  // A page can take over the content of another one without being loaded again.
+  document.addEventListener('contentchange', () => roots('folder-search').forEach(folderSearch));
   roots('prompt-editor').forEach(promptEditor);
   document.querySelectorAll('[data-flash]').forEach(flash);
 })();

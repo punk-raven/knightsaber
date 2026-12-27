@@ -134,12 +134,9 @@ impl RepoClient {
             is_open: pull.state == "open",
             is_draft: pull.draft,
             changed_files: pull.changed_files,
-            author: pull.user.map(|user| Author {
-                is_bot: user.is_bot(),
-                login: user.login,
-                is_known_member: ["OWNER", "MEMBER", "COLLABORATOR"]
-                    .contains(&pull.author_association.as_str()),
-            }),
+            author: pull
+                .user
+                .map(|user| user.into_author(&pull.author_association)),
         })
     }
 
@@ -524,6 +521,14 @@ pub(crate) struct Account {
 }
 
 impl Account {
+    pub fn into_author(self, association: &str) -> Author {
+        Author {
+            is_bot: self.is_bot(),
+            login: self.login,
+            is_known_member: ["OWNER", "MEMBER", "COLLABORATOR"].contains(&association),
+        }
+    }
+
     pub fn is_bot(&self) -> bool {
         self.kind == "Bot"
     }

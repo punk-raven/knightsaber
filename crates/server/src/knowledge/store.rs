@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use knightsaber_engine::knowledge::{Claim, Evidence, Kind, LeftOut, Part, RuleFiles};
+use knightsaber_llm::CallStep;
 use sha2::{Digest, Sha256};
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
@@ -28,6 +29,30 @@ pub(crate) enum ReadingStatus {
     Cancelled,
 }
 
+/// What a reading looks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub(crate) enum ReadingKind {
+    Written,
+    /// Rules that the code keeps to although nobody wrote them down.
+    Unwritten,
+}
+
+impl ReadingKind {
+    /// The steps that ask a model.
+    pub const fn steps(self) -> &'static [CallStep] {
+        match self {
+            Self::Written => &[
+                CallStep::ExtractRules,
+                CallStep::SearchRules,
+                CallStep::JudgeRules,
+                CallStep::DoubtBreaks,
+            ],
+            Self::Unwritten => &[CallStep::FindUnwritten, CallStep::CheckUnwritten],
+        }
+    }
+}
+
 /// A reading held by one worker. `claim` stops a worker that lost its lease from changing it.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(super) struct ReadingJob {
@@ -37,6 +62,7 @@ pub(super) struct ReadingJob {
     pub installation_id: i64,
     pub repo_id: i64,
     pub repo: String,
+    pub kind: ReadingKind,
     pub limit_usd: f64,
 }
 
@@ -50,6 +76,28 @@ pub(crate) struct Reading {
     pub error: Option<String>,
     pub created_at: OffsetDateTime,
     pub finished_at: Option<OffsetDateTime>,
+    /// How many rules it read, compared or suggests.
+    pub rule_count: Option<i32>,
+}
+
+/// The readings of one kind that a page shows.
+#[derive(Debug, Default)]
+pub(crate) struct Readings {
+    pub newest: Option<Reading>,
+    /// The newest one that has a result.
+    pub complete: Option<Reading>,
+}
+
+impl Readings {
+    pub fn is_running(&self) -> bool {
+        let newest = self.newest.as_ref();
+        newest.is_some_and(|reading| {
+            matches!(
+                reading.status,
+                ReadingStatus::Queued | ReadingStatus::Running
+            )
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
@@ -177,21 +225,27 @@ impl KnowledgeStore {
     }
 
     /// Queues a reading unless one is under way. Returns false for an unknown repository.
-    pub async fn request(&self, repo_id: i64, limit_usd: f64) -> sqlx::Result<bool> {
+    pub async fn request(
+        &self,
+        repo_id: i64,
+        kind: ReadingKind,
+        limit_usd: f64,
+    ) -> sqlx::Result<bool> {
         let is_known: bool = sqlx::query_scalar(
             "WITH known AS (
                  SELECT installation_id, repo_id, repo FROM sweeps
                  WHERE repo_id = $1 AND repo IS NOT NULL
                    AND repo_id NOT IN (SELECT repo_id FROM missing_repos)
              ), added AS (
-                 INSERT INTO rule_readings (installation_id, repo_id, repo, limit_usd)
-                 SELECT installation_id, repo_id, repo, $2 FROM known
+                 INSERT INTO rule_readings (installation_id, repo_id, repo, limit_usd, kind)
+                 SELECT installation_id, repo_id, repo, $2, $3 FROM known
                  ON CONFLICT (repo_id) WHERE status IN ('queued', 'running') DO NOTHING
              )
              SELECT EXISTS (SELECT FROM known)",
         )
         .bind(repo_id)
         .bind(limit_usd)
+        .bind(kind)
         .fetch_one(&self.pool)
         .await?;
         self.added.notify_one();
@@ -229,7 +283,7 @@ impl KnowledgeStore {
                  FOR UPDATE SKIP LOCKED
                  LIMIT 1
              )
-             RETURNING id, claim, attempts, installation_id, repo_id, repo, limit_usd",
+             RETURNING id, claim, attempts, installation_id, repo_id, repo, kind, limit_usd",
         )
         .bind(lease.as_secs_f64())
         .fetch_optional(&self.pool)
@@ -507,22 +561,24 @@ impl KnowledgeStore {
         Ok(())
     }
 
-    /// Returns the newest reading of a repository, and the newest one that has a result.
-    pub async fn readings(&self, repo_id: i64) -> sqlx::Result<(Option<Reading>, Option<Reading>)> {
-        const COLUMNS: &str = "status, commit_sha, files, left_out, error, created_at, finished_at";
+    pub async fn readings(&self, repo_id: i64, kind: ReadingKind) -> sqlx::Result<Readings> {
+        const COLUMNS: &str = "status, commit_sha, files, left_out, error, created_at, finished_at,
+                               rule_count";
         let read = async |condition: &str| -> sqlx::Result<Option<Reading>> {
             let query = format!(
-                "SELECT {COLUMNS} FROM rule_readings WHERE repo_id = $1 {condition}
+                "SELECT {COLUMNS} FROM rule_readings WHERE repo_id = $1 AND kind = $2 {condition}
                  ORDER BY id DESC LIMIT 1"
             );
             sqlx::query_as(sqlx::AssertSqlSafe(query))
                 .bind(repo_id)
+                .bind(kind)
                 .fetch_optional(&self.pool)
                 .await
         };
-        let newest = read("").await?;
-        let complete = read("AND status IN ('done', 'partial')").await?;
-        Ok((newest, complete))
+        Ok(Readings {
+            newest: read("").await?,
+            complete: read("AND status IN ('done', 'partial')").await?,
+        })
     }
 
     pub async fn rules(&self, repo_id: i64) -> sqlx::Result<Vec<StoredRule>> {
@@ -704,11 +760,11 @@ impl KnowledgeStore {
              WHERE finished_at < now() - make_interval(days => $1)
                AND EXISTS (
                  SELECT FROM rule_readings AS newer
-                 WHERE newer.repo_id = old.repo_id AND newer.id > old.id
+                 WHERE newer.repo_id = old.repo_id AND newer.kind = old.kind AND newer.id > old.id
                )
                AND (old.status NOT IN ('done', 'partial') OR EXISTS (
                  SELECT FROM rule_readings AS newer
-                 WHERE newer.repo_id = old.repo_id AND newer.id > old.id
+                 WHERE newer.repo_id = old.repo_id AND newer.kind = old.kind AND newer.id > old.id
                    AND newer.status IN ('done', 'partial')
                ))",
         )
@@ -725,7 +781,7 @@ const MOVE_RULE: &str = "UPDATE rules
      WHERE id = $1";
 
 /// Locks the reading, so that it cannot be cancelled halfway through a change.
-async fn holds(connection: &mut PgConnection, job: &ReadingJob) -> sqlx::Result<bool> {
+pub(super) async fn holds(connection: &mut PgConnection, job: &ReadingJob) -> sqlx::Result<bool> {
     let held: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM rule_readings WHERE id = $1 AND claim = $2 AND status = 'running' FOR UPDATE",
     )

@@ -13,7 +13,7 @@ use knightsaber_engine::knowledge::{
 use knightsaber_engine::{Crew, SourceFile};
 use knightsaber_llm::{
     Budget, CallId, CallLog, CallProblem, CallRecord, CallStep, Connection, Cost, GatewayConfig,
-    GatewayKind, HttpClient, LlmError, ModelClient, Pending, PlannedCall, ReservationId,
+    GatewayKind, HttpClient, LlmError, ModelClient, Pending, PlannedCall, ReservationId, Retention,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::method;
@@ -90,6 +90,7 @@ async fn model(answers: Answers) -> (MockServer, ModelClient) {
         model: "verifier".into(),
         price: None,
         max_output_tokens: None,
+        retention: Retention::Any,
     };
     let client = ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
         .with_retry_delay(Duration::from_millis(1));

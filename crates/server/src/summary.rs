@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use knightsaber_core::finding::Category;
+use knightsaber_engine::ticket::CheckedTicket;
 use knightsaber_engine::{ChangeType, Fingerprint, NotReviewed, Review, Summary, WalkthroughGroup};
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,7 @@ use crate::publish::MAX_BODY_BYTES;
 use crate::record::{FindingKind, StoredFinding};
 use crate::scans::Scans;
 use crate::score::Assessment;
+use crate::tickets::{self, TicketCheck};
 
 pub(crate) const SUMMARY_MARKER: &str = "\n\n<!-- ai-review-summary -->";
 const MAX_OVERVIEW_BYTES: usize = 2_000;
@@ -49,6 +51,9 @@ pub(crate) struct Report {
     /// How the scanners ended. Missing in summaries from before there were any.
     #[serde(default)]
     scans: Option<Scans>,
+    /// How the change compares with the issues that it closes.
+    #[serde(default)]
+    tickets: Vec<CheckedTicket>,
     is_cut_short: bool,
     /// Findings that were left out because there were too many, or because they came up late.
     over_limit: usize,
@@ -81,6 +86,7 @@ impl Report {
             prompt_gaps: Vec::new(),
             unanswered: Vec::new(),
             scans: None,
+            tickets: Vec::new(),
             is_cut_short: review.is_cut_short,
             over_limit: review.over_limit() + review.late(),
         }
@@ -102,6 +108,14 @@ impl Report {
         Self {
             scans: Some(scans),
             over_limit: self.over_limit + over_limit,
+            ..self
+        }
+    }
+
+    /// Replaces what an earlier review said about the issues.
+    pub fn with_tickets(self, check: Option<TicketCheck>) -> Self {
+        Self {
+            tickets: check.map(|check| check.tickets).unwrap_or_default(),
             ..self
         }
     }
@@ -188,6 +202,11 @@ impl Report {
             about += &fold(&look.title(Section::LookFirst), false, &|room| {
                 fill(&focus, room)
             });
+        }
+        for ticket in &self.tickets {
+            let title = look.ticket_title(&tickets::headline(ticket));
+            let items = tickets::list_items(ticket);
+            about += &fold(&title, false, &|room| fill(&items, room));
         }
         if !minor.is_empty() {
             let title = look.counted_title(Section::Minor, minor.len());
@@ -430,6 +449,7 @@ mod tests {
             prompt_gaps: Vec::new(),
             unanswered: Vec::new(),
             scans: None,
+            tickets: Vec::new(),
             is_cut_short: false,
             over_limit: 0,
         }

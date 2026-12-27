@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use regex::{Regex, RegexBuilder};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::excerpt::{Excerpt, around};
@@ -16,13 +17,15 @@ const MAX_PATTERNS: usize = 6;
 const MAX_PATTERN_CHARS: usize = 300;
 const MAX_COMPILED_BYTES: usize = 1024 * 1024;
 /// A longer line is minified or generated, and would only cost time.
-const MAX_LINE_CHARS: usize = 1_000;
+pub(super) const MAX_LINE_CHARS: usize = 1_000;
 /// A pattern that finds more than this says nothing about one rule.
 const MAX_MATCHES: usize = 2_000;
 const MAX_TIME: Duration = Duration::from_secs(5);
 
 /// A line of code, counted from 1.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 pub struct Place {
     pub path: String,
     pub line: u32,
@@ -154,7 +157,7 @@ fn stride(count: usize) -> usize {
     (count / 3 + 1..=count).find(is_coprime).unwrap_or(1)
 }
 
-fn is_comment(line: &str) -> bool {
+pub(super) fn is_comment(line: &str) -> bool {
     let line = line.trim_start();
     ["#", "//", "/*", "* ", "--", "\"\"\"", "<!--"]
         .iter()
@@ -163,7 +166,7 @@ fn is_comment(line: &str) -> bool {
         && !line.starts_with("#[")
 }
 
-fn is_import(line: &str) -> bool {
+pub(super) fn is_import(line: &str) -> bool {
     let line = line.trim_start();
     let is_python = line.starts_with("from ") && line.contains(" import ");
     is_python
@@ -238,7 +241,7 @@ struct Search<'a> {
     error: Option<SearchError>,
 }
 
-fn compile(pattern: &str) -> Result<Regex, SearchError> {
+pub(super) fn compile(pattern: &str) -> Result<Regex, SearchError> {
     if pattern.trim().is_empty() || pattern.len() > MAX_PATTERN_CHARS {
         return Err(SearchError::Invalid);
     }

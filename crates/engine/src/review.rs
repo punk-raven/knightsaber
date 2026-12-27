@@ -16,15 +16,19 @@ use thiserror::Error;
 
 use crate::again::Earlier;
 use crate::batch::{Batch, BatchPlan, NotReviewed, plan};
+use crate::code_map::{Callers, old_file};
 use crate::crew::Crew;
 use crate::custom::{self, CustomPrompt, PromptGap};
 use crate::docs::{self, DocChecks};
 use crate::knowledge::{Background, Claimed, RuleBook, RulesInUse, is_limit};
 use crate::memory::FinderMemory;
 use crate::must_fix::doubt_must_fix;
-use crate::prompt::{AGAIN_FOR_REVIEW, REVIEW, SUMMARY, add_background, rule_list, user_prompt};
+use crate::prompt::{
+    AGAIN_FOR_REVIEW, CALLERS_FOR_REVIEW, REVIEW, SUMMARY, add_background, rule_list, user_prompt,
+};
+use crate::prompts::Prompts;
 use crate::redact::{HIDDEN, hide_tokens, show_line};
-use crate::related::{Codebase, is_test};
+use crate::related::{Codebase, SourceFile, is_test};
 use crate::settled::Settled;
 use crate::triage::{Sorted, Triage, sort, triage};
 use crate::verify::{Impact, Ruling, Shown, Verdict, Verdicts, verify};
@@ -49,12 +53,16 @@ pub struct ChangedFile {
 pub struct SkippedFile {
     pub path: String,
     pub is_deleted: bool,
+    /// The code that is no longer there, when the file was deleted.
+    pub old: Option<SourceFile>,
 }
 
 impl From<FileDiff> for SkippedFile {
     fn from(diff: FileDiff) -> Self {
+        let is_deleted = diff.status == FileStatus::Deleted;
         Self {
-            is_deleted: diff.status == FileStatus::Deleted,
+            old: is_deleted.then(|| old_file(&diff)).flatten(),
+            is_deleted,
             path: diff.path,
         }
     }
@@ -84,6 +92,9 @@ pub struct ReviewOptions {
     pub summary_chars: usize,
     /// Code from outside the change that each call may add.
     pub related_chars: usize,
+    /// Whether the finder also sees who uses what the change alters. It then gets fewer definitions,
+    /// not more code.
+    pub shows_callers: bool,
     /// Most comments on a large change. Smaller changes get fewer, and what must stop the merge is
     /// never left out.
     pub max_findings: usize,
@@ -120,6 +131,7 @@ impl Default for ReviewOptions {
             max_batches: 50,
             summary_chars: 160_000,
             related_chars: 8_000,
+            shows_callers: false,
             max_findings: 5,
             max_minor: 10,
             already_reported: HashSet::new(),
@@ -504,9 +516,19 @@ async fn review_batches(
     options: &ReviewOptions,
     pull_request: &PullRequest,
 ) -> Result<BatchReview, LlmError> {
+    let callers = if options.shows_callers {
+        Callers::look_up(pull_request).await
+    } else {
+        Callers::default()
+    };
+    let task = Task {
+        options,
+        pull_request,
+        callers: &callers,
+    };
     let calls: Vec<_> = (1..)
         .zip(plan.batches)
-        .map(|(part, batch)| review_batch(finder, crew, options, pull_request, part, batch))
+        .map(|(part, batch)| review_batch(finder, crew, task, part, batch))
         .collect();
     let reviews = stream::iter(calls)
         .buffered(PARALLEL_BATCHES)
@@ -851,15 +873,28 @@ impl BatchReview {
     }
 }
 
+/// What every part of the change is reviewed with.
+#[derive(Clone, Copy)]
+struct Task<'a> {
+    options: &'a ReviewOptions,
+    pull_request: &'a PullRequest,
+    /// Empty unless the options ask for them.
+    callers: &'a Callers,
+}
+
 /// Collects candidates freely, then keeps only those a second model lets through.
 async fn review_batch(
     finder: Finder<'_>,
     crew: &Crew,
-    options: &ReviewOptions,
-    pull_request: &PullRequest,
+    task: Task<'_>,
     part: u32,
     batch: Batch<'_>,
 ) -> Result<BatchReview, LlmError> {
+    let Task {
+        options,
+        pull_request,
+        callers,
+    } = task;
     let mut review = BatchReview::default();
     let changed_files = file_list(pull_request);
     let mut waiting = vec![(batch, None)];
@@ -872,8 +907,7 @@ async fn review_batch(
                 let purpose = Purpose::of(CallStep::Find).in_part(part);
                 let found = searcher.find(
                     purpose.after(asked_again),
-                    options,
-                    pull_request,
+                    task,
                     &batch,
                     &rules,
                     &changed_files,
@@ -948,9 +982,11 @@ async fn review_batch(
             .untested
             .extend(untested.map(|missing| (missing, found_by)));
         let related = |findings: &[Finding]| {
-            pull_request
-                .codebase
-                .around(findings, &batch.text, options.related_chars)
+            let mut related = callers.list_about(findings, &batch, options.related_chars / 2);
+            let room = options.related_chars - related.len();
+            let around = pull_request.codebase.around(findings, &batch.text, room);
+            related.push_str(&around);
+            related
         };
         check(
             crew,
@@ -971,36 +1007,93 @@ async fn review_batch(
     Ok(review)
 }
 
+/// What a finder is asked about one part of the change.
+#[derive(Debug, Clone)]
+pub struct FinderRequest {
+    pub system: String,
+    pub user: String,
+}
+
+/// What the finder would be asked, without calling a model.
+#[must_use]
+pub fn finder_requests(
+    prompts: &Prompts,
+    options: &ReviewOptions,
+    pull_request: &PullRequest,
+) -> Vec<FinderRequest> {
+    let callers = if options.shows_callers {
+        Callers::find(pull_request)
+    } else {
+        Callers::default()
+    };
+    let task = Task {
+        options,
+        pull_request,
+        callers: &callers,
+    };
+    let changed_files = file_list(pull_request);
+    let plan = plan_new_files(options, pull_request).unwrap_or_default();
+    let requests = plan.batches.iter().map(|batch| {
+        let rules = options.rules.for_files(batch.paths());
+        finder_request(prompts, task, batch, &rules, &changed_files)
+    });
+    requests.collect()
+}
+
+fn finder_request(
+    prompts: &Prompts,
+    task: Task<'_>,
+    batch: &Batch<'_>,
+    rules: &RulesInUse<'_>,
+    changed_files: &str,
+) -> FinderRequest {
+    let Task {
+        options,
+        pull_request,
+        callers,
+    } = task;
+    let room = (options.related_chars / 2).saturating_sub(CALLERS_FOR_REVIEW.len());
+    let mut callers = callers.list_for(batch, room);
+    if !callers.is_empty() {
+        callers.insert_str(0, CALLERS_FOR_REVIEW);
+    }
+    let related = pull_request.codebase.used_by(
+        batch.files.iter().map(|file| &file.diff),
+        &batch.text,
+        options.related_chars - callers.len(),
+    );
+    let mut user = user_prompt(pull_request, &options.instructions, &batch.text, &related);
+    user.push_str(&callers);
+    if !rules.is_empty() {
+        user.push_str(&rule_list(rules));
+    }
+    let _ = write!(user, "\nAll files of the pull request:\n{changed_files}");
+    let mut system = prompts.system_with_rules(&REVIEW, !rules.is_empty());
+    let background = options.background.list_for(batch.paths());
+    add_background(&mut system, &mut user, CallStep::Find, &background);
+    let new_places = options.earlier.new_places(batch.paths());
+    if !new_places.is_empty() {
+        system.push_str(AGAIN_FOR_REVIEW);
+        let _ = write!(user, "\nChanged since the last review:\n{new_places}");
+    }
+    FinderRequest {
+        system,
+        user: hide_tokens(&user).into_owned(),
+    }
+}
+
 impl Searcher<'_> {
     async fn find(
         self,
         purpose: Purpose,
-        options: &ReviewOptions,
-        pull_request: &PullRequest,
+        task: Task<'_>,
         batch: &Batch<'_>,
         rules: &RulesInUse<'_>,
         changed_files: &str,
     ) -> Result<Completion<Candidates>, LlmError> {
-        let related = pull_request.codebase.used_by(
-            batch.files.iter().map(|file| &file.diff),
-            &batch.text,
-            options.related_chars,
-        );
-        let mut user = user_prompt(pull_request, &options.instructions, &batch.text, &related);
-        if !rules.is_empty() {
-            user.push_str(&rule_list(rules));
-        }
-        let _ = write!(user, "\nAll files of the pull request:\n{changed_files}");
         let Self { crew, memory } = self;
-        let mut system = crew.prompts.system_with_rules(&REVIEW, !rules.is_empty());
-        let background = options.background.list_for(batch.paths());
-        add_background(&mut system, &mut user, CallStep::Find, &background);
-        let new_places = options.earlier.new_places(batch.paths());
-        if !new_places.is_empty() {
-            system.push_str(AGAIN_FOR_REVIEW);
-            let _ = write!(user, "\nChanged since the last review:\n{new_places}");
-        }
-        let user = hide_tokens(&user);
+        let FinderRequest { system, user } =
+            finder_request(&crew.prompts, task, batch, rules, changed_files);
         if let Some(answer) = memory.recall(&system, &user) {
             return Ok(answer);
         }

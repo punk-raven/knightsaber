@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 /// More than most functions have, and little enough to show many of them.
-const MAX_LINES: usize = 40;
+pub(super) const MAX_LINES: usize = 40;
 const LINES_BEFORE: usize = 12;
 const MAX_HEADERS: usize = 3;
 
@@ -110,6 +110,39 @@ pub(crate) fn block_at(lines: &[&str], at: usize) -> Range<usize> {
         end -= 1;
     }
     start..end
+}
+
+/// The whole function around a line, or the block itself when it stands in none.
+pub(super) fn function_at(lines: &[&str], at: usize) -> Range<usize> {
+    let mut outermost = at;
+    let mut above = at;
+    while let Some(parent) = parent_of(lines, above) {
+        if !holds_functions(lines[parent]) {
+            outermost = parent;
+        }
+        above = parent;
+    }
+    let block = block_at(lines, outermost);
+    // The head of a function can end on a line of its own, which closes it like a body.
+    block.start.min(at)..block.end.max(at + 1)
+}
+
+/// Whether the block below this line is made of functions, like a class.
+fn holds_functions(line: &str) -> bool {
+    const KINDS: [&str; 8] = [
+        "class",
+        "impl",
+        "mod",
+        "module",
+        "namespace",
+        "trait",
+        "interface",
+        "object",
+    ];
+    let mut words = line.split(|own: char| !own.is_alphanumeric() && own != '_');
+    // Words like `export default abstract` or `pub` come before it.
+    let kind = words.by_ref().filter(|word| !word.is_empty()).take(4);
+    kind.into_iter().any(|word| KINDS.contains(&word))
 }
 
 /// Decorators, attributes and comments belong to what follows them.

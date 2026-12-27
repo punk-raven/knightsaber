@@ -1,5 +1,7 @@
 //! Pages with a list on the left and what was chosen from it on the right.
 
+use std::borrow::Cow;
+
 use knightsaber_ui::assets::Asset;
 use knightsaber_ui::components::{
     Badge, BadgeVariant, Button, ButtonColor, ButtonType, ButtonVariant,
@@ -424,10 +426,12 @@ impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for Setting<'_, C> {
     }
 }
 
-/// A question before something is lost.
+/// A question before something is lost or costs money.
 pub(in crate::admin) struct Question {
     pub title: String,
-    pub text: &'static str,
+    pub text: Cow<'static, str>,
+    /// Something is lost.
+    pub is_danger: bool,
     /// The button that does it.
     pub button: &'static str,
     pub action: String,
@@ -443,6 +447,7 @@ impl<L: DataLoader> WebRenderSync<L> for Question {
         let Self {
             title,
             text,
+            is_danger,
             button,
             action,
             back,
@@ -450,10 +455,10 @@ impl<L: DataLoader> WebRenderSync<L> for Question {
         } = self;
         Overlay {
             labelled_by: QUESTION_TITLE,
-            is_danger: true,
+            is_danger,
             children: html_sync! {
                 <header class="pb-dialog-head"><h2 id={QUESTION_TITLE}>{title}</h2></header>
-                <div class="pb-dialog-body"><p class="pb-lead">{text}</p></div>
+                <div class="pb-dialog-body"><p class="pb-lead">{&*text}</p></div>
                 <form class="pb-dialog-foot" method="post" action={action}>
                     {for (name, value) in fields {
                         html_sync! { <input type="hidden" name={name} value={value} /> }.render(cx)?;
@@ -462,7 +467,7 @@ impl<L: DataLoader> WebRenderSync<L> for Question {
                     <span data-close>{quiet_link(&back, "Cancel")}</span>
                     {Button {
                         button_type: ButtonType::Submit,
-                        color: Some(ButtonColor::Destructive),
+                        color: is_danger.then_some(ButtonColor::Destructive),
                         variant: Some(ButtonVariant::Solid),
                         children: Some(button),
                         ..Button::default()

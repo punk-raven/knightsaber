@@ -39,6 +39,7 @@ impl StepGroup {
                 CallStep::Sort,
                 CallStep::DoubtMustFix,
                 CallStep::Summarize,
+                CallStep::CheckTicket,
                 CallStep::WeighRules,
                 CallStep::CheckComments,
                 CallStep::DoubtComments,
@@ -49,6 +50,8 @@ impl StepGroup {
                 CallStep::SearchRules,
                 CallStep::JudgeRules,
                 CallStep::DoubtBreaks,
+                CallStep::FindUnwritten,
+                CallStep::CheckUnwritten,
             ],
             Self::Proofs => &[
                 CallStep::PlanProof,
@@ -72,10 +75,13 @@ pub(crate) fn name(step: CallStep) -> &'static str {
         CallStep::Sort => "Sort",
         CallStep::DoubtMustFix => "Check Must fix again",
         CallStep::Summarize => "Summarize",
+        CallStep::CheckTicket => "Check the ticket",
         CallStep::ExtractRules => "Read rules",
         CallStep::SearchRules => "Search the code",
         CallStep::JudgeRules => "Check rules",
         CallStep::DoubtBreaks => "Check broken rules again",
+        CallStep::FindUnwritten => "Find unwritten rules",
+        CallStep::CheckUnwritten => "Check unwritten rules",
         CallStep::WeighRules => "Check changed rules",
         CallStep::CheckComments => "Check comments",
         CallStep::DoubtComments => "Check comments again",
@@ -95,10 +101,13 @@ pub(crate) fn does(step: CallStep) -> &'static str {
         CallStep::Sort => "Picks what deserves a comment",
         CallStep::DoubtMustFix => "Checks what would stop a merge once more",
         CallStep::Summarize => "Says what changed and what to look at first",
+        CallStep::CheckTicket => "Compares the change with the linked GitHub issue",
         CallStep::ExtractRules => "Turns your rule files into single rules",
         CallStep::SearchRules => "Finds the code that each rule is about",
         CallStep::JudgeRules => "Compares each rule with the code",
         CallStep::DoubtBreaks => "Looks again at code that seems to break a rule",
+        CallStep::FindUnwritten => "Looks for rules that the code follows but nobody wrote down",
+        CallStep::CheckUnwritten => "Tries to reject each of these rules",
         CallStep::WeighRules => "Checks that changed rules match the code",
         CallStep::CheckComments => "Checks that comments and texts match the code",
         CallStep::DoubtComments => "Tries to disprove each wrong comment",
@@ -122,6 +131,9 @@ pub(crate) fn switching(step: CallStep) -> Switching {
             Switching::Allowed("Off. More findings are called Must fix than have to be.")
         }
         CallStep::Summarize => Switching::Allowed("Off. The comment does not say what changed."),
+        CallStep::CheckTicket => {
+            Switching::Allowed("Off. The change is not compared with the linked issue.")
+        }
         CallStep::WeighRules => {
             Switching::Allowed("Off. Changed rules are not compared with the code.")
         }
@@ -135,6 +147,9 @@ pub(crate) fn switching(step: CallStep) -> Switching {
         }
         CallStep::DoubtBreaks => {
             Switching::Never("Always on. Without it good code would count as broken.")
+        }
+        CallStep::FindUnwritten | CallStep::CheckUnwritten => {
+            Switching::Never("Runs only when you look for unwritten rules.")
         }
         CallStep::PlanProof => Switching::Never("Always on. Without it there is nothing to try."),
         CallStep::RepairProof => {
@@ -176,6 +191,9 @@ pub(crate) fn input(step: CallStep) -> &'static str {
              code it calls, and your knowledge with how to use it"
         }
         CallStep::Summarize => "the title and description and the changed code",
+        CallStep::CheckTicket => {
+            "the title and text of the linked issues, the title and description, the changed lines"
+        }
         CallStep::WeighRules => "the changed rules that seem wrong and their code",
         CallStep::CheckComments => "the changed comments and texts with their code",
         CallStep::DoubtComments => "the comments that seem wrong and their code",
@@ -183,6 +201,10 @@ pub(crate) fn input(step: CallStep) -> &'static str {
         CallStep::SearchRules => "the rules and the names in the code",
         CallStep::JudgeRules => "the rules and the code that was found for them",
         CallStep::DoubtBreaks => "the rules that seem broken and their code",
+        CallStep::FindUnwritten => "a part of the code without its comments, and the known rules",
+        CallStep::CheckUnwritten => {
+            "the rules that were found, places in the code, the known rules and your rule files"
+        }
         CallStep::PlanProof => "your PROOF.md, the title and description, the changed code",
         CallStep::RepairProof => "the steps that got stuck and what the page showed",
         CallStep::DoubtProof => "what was claimed and what the browser showed",

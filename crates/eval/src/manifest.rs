@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use knightsaber::git;
@@ -19,6 +19,15 @@ pub struct Manifest {
 #[serde(deny_unknown_fields)]
 pub struct Case {
     pub id: String,
+    /// Folder of the repository below the one of the run, when the cases come from several.
+    #[serde(default)]
+    pub repo: PathBuf,
+    /// Where the change can be read, when it is public.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// When the change was made, to tell whether a model can know it.
+    #[serde(default)]
+    pub date: Option<String>,
     pub base: String,
     pub head: String,
     /// Set when the commit message gives the bug away, so the reviewer gets no title or description.
@@ -39,6 +48,22 @@ pub struct Bug {
     pub fix: String,
     pub category: BugCategory,
     pub confidence: Confidence,
+    /// Set when the bug cannot be seen without code outside the change.
+    #[serde(default)]
+    pub outside: Option<Outside>,
+}
+
+/// The code that a change breaks without touching its file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Outside {
+    pub path: String,
+    /// Numbered as in the head version of the file.
+    pub line: u32,
+    /// Why the change alone does not show the bug.
+    pub why: String,
+    /// Where the fix can be read.
+    pub fix_url: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -97,6 +122,7 @@ impl Case {
     /// Loads only what a reviewer would have seen when the change was made.
     pub async fn load(&self, repo: &Path) -> Result<PullRequest> {
         let filter = ReviewFilter::new(&[])?;
+        let repo = &repo.join(&self.repo);
         let mut pull_request = git::load(repo, &self.base, &self.head, &filter).await?;
         if self.hide_message {
             pull_request.title.clear();
@@ -106,12 +132,18 @@ impl Case {
     }
 
     async fn check(&self, repo: &Path, problems: &mut Vec<String>) -> Result<()> {
-        ensure_ancestor(repo, &self.base, &self.head).await?;
         let pull_request = self.load(repo).await?;
+        let repo = &repo.join(&self.repo);
+        ensure_ancestor(repo, &self.base, &self.head).await?;
         ensure!(!pull_request.files.is_empty(), "there is nothing to review");
         for (number, bug) in (1..).zip(&self.bugs) {
             let place = bug.place_in(&pull_request);
             if let Err(error) = place.and(ensure_ancestor(repo, &self.head, &bug.fix).await) {
+                problems.push(format!("{} bug {number}: {error:#}", self.id));
+            }
+            if let Some(outside) = &bug.outside
+                && let Err(error) = outside.check(repo, self, &bug.fix).await
+            {
                 problems.push(format!("{} bug {number}: {error:#}", self.id));
             }
         }
@@ -150,6 +182,38 @@ impl Bug {
         );
         Ok(())
     }
+}
+
+impl Outside {
+    async fn check(&self, repo: &Path, case: &Case, fix: &str) -> Result<()> {
+        let (base, head) = (&case.base, &case.head);
+        let changed = changed_paths(repo, &format!("{base}...{head}")).await?;
+        ensure!(
+            !changed.contains(&self.path),
+            "the change itself touches {}",
+            self.path
+        );
+        let fixed = changed_paths(repo, &format!("{fix}^..{fix}")).await?;
+        ensure!(
+            fixed.contains(&self.path),
+            "the fix does not touch {}",
+            self.path
+        );
+        let text = git::run(repo, &["show", &format!("{head}:{}", self.path)]).await?;
+        let count = String::from_utf8_lossy(&text).lines().count();
+        ensure!(
+            (1..=count).contains(&usize::try_from(self.line)?),
+            "{} has only {count} lines",
+            self.path
+        );
+        Ok(())
+    }
+}
+
+async fn changed_paths(repo: &Path, range: &str) -> Result<HashSet<String>> {
+    let listing = git::run(repo, &["diff", "--name-only", "-z", "--no-renames", range]).await?;
+    let listing = String::from_utf8_lossy(&listing);
+    Ok(listing.split('\0').map(str::to_owned).collect())
 }
 
 async fn ensure_ancestor(repo: &Path, older: &str, newer: &str) -> Result<()> {

@@ -8,13 +8,37 @@ use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use knightsaber_core::placement::Placement;
 use knightsaber_engine::{
-    Candidates, Crew, FinderMemory, PlacedFinding, PullRequest, Review, ReviewError, ReviewOptions,
-    recheck, review,
+    Candidates, ChangedNames, Crew, FinderMemory, PlacedFinding, Prompts, PullRequest, Review,
+    ReviewError, ReviewOptions, finder_requests, recheck, review,
 };
 
-use crate::manifest::{Case, Manifest};
+use crate::manifest::{Case, Manifest, Outside};
 use crate::prices::StepPrices;
 use crate::results::{CaseResult, Outcome, RunDir, SavedDropped, SavedFinding, SavedReview};
+
+/// The most code of a repository that the server holds for one review.
+const SERVER_CODE_BYTES: usize = 32 << 20;
+
+/// How cases are loaded.
+#[derive(Debug, Clone, Copy)]
+pub struct Source<'a> {
+    pub repo: &'a Path,
+    /// Whether to read no more of a large repository than the server does.
+    pub as_server: bool,
+}
+
+impl Source<'_> {
+    async fn load(self, case: &Case, options: &ReviewOptions) -> Result<PullRequest> {
+        let mut pull_request = case.load(self.repo).await?;
+        if self.as_server {
+            let changed = ChangedNames::of(&pull_request.files, &pull_request.skipped).filter();
+            let has_use = |path: &str, text: &str| options.shows_callers && changed(path, text);
+            let codebase = std::mem::take(&mut pull_request.codebase);
+            pull_request.codebase = codebase.within(SERVER_CODE_BYTES, has_use);
+        }
+        Ok(pull_request)
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -94,7 +118,7 @@ pub struct Setup<'a> {
 }
 
 pub async fn run(
-    repo: &Path,
+    source: Source<'_>,
     manifest: &Manifest,
     setup: Setup<'_>,
     options: &ReviewOptions,
@@ -124,7 +148,7 @@ pub async fn run(
             if next.is_none()
                 && let Some((case, earlier_usd)) = waiting.next()
             {
-                let pull_request = case.load(repo).await?;
+                let pull_request = source.load(case, options).await?;
                 next = Some(Job {
                     reserved_usd: Preview::of(case, &pull_request, options).reserve(limits),
                     case,
@@ -248,10 +272,33 @@ pub struct Preview {
     pub files_left_out: usize,
     /// Bugs the reviewer cannot find because their file does not fit.
     pub bugs_left_out: usize,
+    /// Everything the finder is told, over all its calls.
+    pub finder_chars: usize,
+    /// The code that was read to look things up.
+    pub codebase_bytes: usize,
+    /// Bugs that need code outside the change.
+    pub needs_outside: usize,
+    /// Of those, the ones whose outside line the finder gets to see.
+    pub outside_shown: usize,
+}
+
+/// Whether a request shows a line of a file that is not part of the change.
+fn shows(request: &str, outside: &Outside) -> bool {
+    let header = format!("=== {} (", outside.path);
+    let number = format!(" {:>6} | ", outside.line);
+    let mut is_in_file = false;
+    request.lines().any(|line| {
+        if line.starts_with("===") {
+            is_in_file = line.starts_with(&header);
+        }
+        is_in_file && line.starts_with(&number)
+    })
 }
 
 impl Preview {
     fn of(case: &Case, pull_request: &PullRequest, options: &ReviewOptions) -> Self {
+        let requests = finder_requests(&Prompts::default(), options, pull_request);
+        let outside = || case.bugs.iter().filter_map(|bug| bug.outside.as_ref());
         let plan = knightsaber_engine::plan(
             &pull_request.files,
             options.batch_chars,
@@ -275,6 +322,15 @@ impl Preview {
                 .iter()
                 .filter(|bug| plan.not_reviewed.iter().any(|file| file.path == bug.path))
                 .count(),
+            finder_chars: requests
+                .iter()
+                .map(|request| request.system.len() + request.user.len())
+                .sum(),
+            codebase_bytes: pull_request.codebase.size(),
+            needs_outside: outside().count(),
+            outside_shown: outside()
+                .filter(|outside| requests.iter().any(|request| shows(&request.user, outside)))
+                .count(),
         }
     }
 
@@ -287,27 +343,36 @@ impl fmt::Display for Preview {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "{} files={} calls={} code_chars={} files_left_out={} bugs_left_out={}",
+            "{} files={} calls={} code_chars={} files_left_out={} bugs_left_out={} finder_chars={} \
+             codebase_bytes={} needs_outside={} outside_shown={}",
             self.case,
             self.files,
             self.calls,
             self.code_chars,
             self.files_left_out,
-            self.bugs_left_out
+            self.bugs_left_out,
+            self.finder_chars,
+            self.codebase_bytes,
+            self.needs_outside,
+            self.outside_shown
         )
     }
 }
 
 /// Plans every case without calling a model.
 pub async fn preview(
-    repo: &Path,
+    source: Source<'_>,
     manifest: &Manifest,
     options: &ReviewOptions,
     max_cases: usize,
 ) -> Result<Vec<Preview>> {
     let mut previews = Vec::new();
     for case in manifest.cases.iter().take(max_cases) {
-        previews.push(Preview::of(case, &case.load(repo).await?, options));
+        previews.push(Preview::of(
+            case,
+            &source.load(case, options).await?,
+            options,
+        ));
     }
     Ok(previews)
 }

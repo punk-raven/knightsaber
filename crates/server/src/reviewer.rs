@@ -2,13 +2,14 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Result;
+use futures_util::future::OptionFuture;
 use knightsaber_core::diff::FileDiff;
 use knightsaber_engine::{FinderMemory, Review, ReviewError};
 use knightsaber_github::{
     ArchiveLimits, Author, CheckConclusion, CheckRunId, CommentId, GitHubError, InstallationId,
     PullRequestInfo, RepoClient, RepoName, ReviewComment,
 };
-use knightsaber_llm::{HttpClient, LimitPeriod, LlmError};
+use knightsaber_llm::{CallStep, HttpClient, LimitPeriod, LlmError};
 use sqlx::PgPool;
 use sqlx::types::Json;
 use time::{OffsetDateTime, Time};
@@ -30,6 +31,7 @@ use crate::scans::{Scanners, Scans, Subject};
 use crate::settings::{MissingModel, Mode, Settings, SettingsStore};
 use crate::spending::Spending;
 use crate::summary::{Links, Report, SUMMARY_MARKER};
+use crate::tickets::{self, TicketCheck};
 use models::Change;
 
 mod models;
@@ -332,7 +334,7 @@ impl Reviewer {
         found: &FinderMemory,
     ) -> Result<Option<ReviewStatus>> {
         let history = self.queue.history(job.pull(), ReviewStatus::Saved).await?;
-        match self.review(job, repo, settings, history, found).await? {
+        match Box::pin(self.review(job, repo, settings, history, found)).await? {
             Reviewed::Done(..) => Ok(Some(ReviewStatus::Saved)),
             Reviewed::Unchanged(..) => Ok(Some(ReviewStatus::Skipped)),
             Reviewed::Ended(status) => Ok(Some(status)),
@@ -354,10 +356,10 @@ impl Reviewer {
         let history = self.queue.history(job.pull(), ReviewStatus::Posted).await?;
         let draft = match self.queue.draft(job).await? {
             Some(draft) => draft,
-            None => match self.review(job, repo, settings, history, found).await? {
+            None => match Box::pin(self.review(job, repo, settings, history, found)).await? {
                 Reviewed::Done(draft) => *draft,
-                Reviewed::Unchanged(open, scans) => {
-                    self.refresh_summary(job, repo, &open, scans).await?;
+                Reviewed::Unchanged(unchanged) => {
+                    self.refresh_summary(job, repo, *unchanged).await?;
                     return Ok(ReviewStatus::Skipped);
                 }
                 Reviewed::Ended(status) => return Ok(status),
@@ -444,6 +446,15 @@ impl Reviewer {
             start,
         };
         let changed_files = info.changed_files;
+        let asked = settings.is_on(CallStep::CheckTicket).then(|| {
+            let (title, description) = (info.title.clone(), info.description.clone());
+            tickets::Subject {
+                title,
+                description,
+                files: &all_files,
+                is_cut_off: unlisted > 0,
+            }
+        });
         let change = Change::new(info, listed, unlisted, history)?;
         let unread_files = change.skipped.len();
         // The scanners never wait for a model, and what they found counts whatever the models say.
@@ -460,12 +471,23 @@ impl Reviewer {
             (scans, placed)
         };
         let answer = self.ask_models(job, repo, settings, &crew, change, found);
-        let ((scans, placed), answer) = tokio::join!(scan, answer);
+        let tickets = OptionFuture::from(
+            asked.map(|subject| tickets::check(&self.pool, job, repo, &crew, subject)),
+        );
+        // Together they are too large for the stack of a thread.
+        let ((scans, placed), answer, tickets) =
+            tokio::join!(Box::pin(scan), Box::pin(answer), Box::pin(tickets));
+        let tickets = tickets.flatten();
         let answer = answer?;
         if answer.review.is_none() && !placed.has_new {
             let mut open = placed.open;
             open.extend(answer.findings);
-            return Ok(Reviewed::Unchanged(open, scans));
+            let unchanged = Unchanged {
+                open,
+                scans,
+                tickets,
+            };
+            return Ok(Reviewed::Unchanged(Box::new(unchanged)));
         }
         let (mut review, report) = match answer.review {
             Some(review) => {
@@ -495,7 +517,9 @@ impl Reviewer {
                 },
             ),
         };
-        let report = report.with_scans(scans, placed.over_limit());
+        let report = report
+            .with_scans(scans, placed.over_limit())
+            .with_tickets(tickets);
         let mut findings = placed.open;
         findings.extend(answer.findings);
         let mut dropped = placed.dropped;
@@ -557,9 +581,13 @@ impl Reviewer {
         &self,
         job: &Job,
         repo: &RepoClient,
-        open: &[StoredFinding],
-        scans: Scans,
+        unchanged: Unchanged,
     ) -> Result<()> {
+        let Unchanged {
+            open,
+            scans,
+            tickets,
+        } = unchanged;
         let pull = job.pull();
         if let Some(SummaryComment {
             comment_id,
@@ -567,9 +595,9 @@ impl Reviewer {
             ..
         }) = self.queue.summary_comment(pull).await?
         {
-            let report = report.with_scans(scans, 0);
+            let report = report.with_scans(scans, 0).with_tickets(tickets);
             self.queue
-                .remember_summary_comment(pull, CommentId(comment_id), &report, open)
+                .remember_summary_comment(pull, CommentId(comment_id), &report, &open)
                 .await?;
             self.write_summary(pull, repo, None).await?;
         }
@@ -696,9 +724,17 @@ async fn post_findings(
 
 enum Reviewed {
     Done(Box<Draft>),
-    /// Nothing new has to be reviewed. These findings are still open.
-    Unchanged(Vec<StoredFinding>, Scans),
+    /// Nothing new has to be reviewed.
+    Unchanged(Box<Unchanged>),
     Ended(ReviewStatus),
+}
+
+/// What the summary says anew although there is nothing new to review.
+struct Unchanged {
+    /// The findings that are still open.
+    open: Vec<StoredFinding>,
+    scans: Scans,
+    tickets: Option<TicketCheck>,
 }
 
 fn check_id(job: &Job) -> String {
@@ -758,13 +794,24 @@ const EDITED_PROMPT: CheckResult = (
     "The model gave no usable answer. The prompt for this step was edited, which can be the reason. An admin can reset it under Agent Setup. This does not block the pull request.",
 );
 
+const KEEPS_DATA: CheckResult = (
+    CheckConclusion::Neutral,
+    "Not reviewed",
+    "This server only sends code to providers that promise not to keep it, and none of the chosen models can promise that. An admin can change this under Settings > Providers. This does not block the pull request.",
+);
+
 fn failed_check(error: &anyhow::Error) -> CheckResult {
+    let missing = error.downcast_ref::<MissingModel>();
+    if missing.is_some_and(MissingModel::is_about_data) {
+        return KEEPS_DATA;
+    }
     if error.is::<EditedPrompts>() {
         return EDITED_PROMPT;
     }
     match model_error(error) {
         Some(LlmError::OutOfCredit { .. }) => NO_CREDIT,
         Some(LlmError::ReviewLimit { .. }) => OVER_REVIEW_LIMIT,
+        Some(LlmError::NoZeroRetention { .. }) => KEEPS_DATA,
         _ => check_result(None),
     }
 }
@@ -812,7 +859,10 @@ pub(crate) fn retry_wait(error: &anyhow::Error, attempts: i32) -> Option<Duratio
     }
     let past = usize::try_from(attempts).ok()?.checked_sub(1)?;
     let usual = Duration::from_secs(*RETRY_WAITS.get(past)?);
-    if error.is::<MissingModel>() || error.is::<AccountNotAllowed>() {
+    if let Some(missing) = error.downcast_ref::<MissingModel>() {
+        return missing.can_recover().then_some(usual);
+    }
+    if error.is::<AccountNotAllowed>() {
         return None;
     }
     if error.is::<EditedPrompts>() {

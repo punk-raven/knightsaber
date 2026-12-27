@@ -1,6 +1,7 @@
 mod again;
 pub mod answer;
 mod batch;
+mod code_map;
 mod crew;
 mod custom;
 mod docs;
@@ -14,12 +15,14 @@ mod related;
 mod render;
 mod review;
 mod settled;
+pub mod ticket;
 mod triage;
 mod verify;
 mod vet;
 
 pub use again::{Earlier, EarlierFinding, Fate, changed_lines};
 pub use batch::{BatchPlan, NotReviewed, plan};
+pub use code_map::ChangedNames;
 pub use crew::{Crew, Role};
 pub use custom::{
     CUSTOM_PLACE, CustomPrompt, MAX_PROMPT_FINDINGS, MAX_PROMPT_PARTS, MAX_PROMPT_USD, PromptGap,
@@ -33,9 +36,9 @@ pub use redact::hide_tokens;
 pub use related::{Codebase, SourceFile, is_test};
 pub use render::render_file;
 pub use review::{
-    Candidates, ChangeType, ChangedFile, DropCause, DroppedFinding, Harm, MissingTest,
-    PlacedFinding, PullRequest, Review, ReviewError, ReviewOptions, SkippedFile, StepUsage,
-    Summary, WalkthroughGroup, recheck, review,
+    Candidates, ChangeType, ChangedFile, DropCause, DroppedFinding, FinderRequest, Harm,
+    MissingTest, PlacedFinding, PullRequest, Review, ReviewError, ReviewOptions, SkippedFile,
+    StepUsage, Summary, WalkthroughGroup, finder_requests, recheck, review,
 };
 pub use settled::Settled;
 pub use verify::{Impact, Ruling};

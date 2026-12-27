@@ -27,7 +27,7 @@ use axum::http::header::{
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{from_fn, from_fn_with_state, map_response};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
@@ -178,6 +178,10 @@ pub(crate) fn router(
         .route("/settings/{provider}/refresh", post(providers::refresh))
         .route("/settings/{provider}/limits", post(providers::save_limits))
         .route("/settings/{provider}/switch", post(providers::switch))
+        .route(
+            "/settings/{provider}/retention",
+            post(providers::confirm_retention),
+        )
         .route("/settings/{provider}/model", post(providers::switch_model))
         .route("/settings/{provider}/price", post(providers::save_price))
         .route(
@@ -222,6 +226,7 @@ pub(crate) fn router(
         &pages::list::RUNS_JS,
         &pages::setup::SETUP_CSS,
         &pages::setup::SETUP_JS,
+        &pages::setup::APP_PICTURE,
     ];
     let assets = assets::ALL
         .into_iter()
@@ -299,8 +304,18 @@ struct SignInQuery {
     next: Option<String>,
 }
 
-async fn show_sign_in(Query(query): Query<SignInQuery>) -> Result<Response, PageError> {
+/// Whoever is signed in goes on at once. A link in a comment comes this way, see
+/// [`session::require_session`].
+async fn show_sign_in(
+    State(admin): State<Admin>,
+    headers: HeaderMap,
+    Query(query): Query<SignInQuery>,
+) -> Result<Response, PageError> {
     let next = query.next.as_deref().and_then(ProofLink::read);
+    if admin.sessions.is_valid(&headers).await? {
+        let page = next.map_or_else(|| "/".to_owned(), |next| next.to_string());
+        return Ok(Redirect::to(&page).into_response());
+    }
     Ok(Html(pages::sign_in::html(None, next.as_ref())?).into_response())
 }
 

@@ -7,7 +7,7 @@ use knightsaber_core::diff::FileDiff;
 use knightsaber_core::finding::{Finding, Severity};
 use knightsaber_core::placement::place;
 use knightsaber_engine::{DropCause, FindingCalls, Fingerprint, PlacedFinding, ReviewOptions};
-use knightsaber_scan::{QuietReason, QuietSecret, ScanFinding};
+use knightsaber_scan::{FindingKind as Kind, QuietReason, QuietSecret, ScanFinding};
 
 use super::{Scanned, Scanner};
 use crate::record::{FindingKind, StoredDrop, StoredFinding};
@@ -101,6 +101,14 @@ impl Scanned {
                     QuietReason::IgnoreComment => {
                         "A comment beside it asks scanners to ignore it. The author of the pull request can write one, so have a look."
                     }
+                    QuietReason::Sample
+                        if matches!(
+                            finding.kind,
+                            Kind::CodePattern | Kind::InsecureSetup
+                        ) =>
+                    {
+                        "It is in a test or an example, where this mostly does no harm."
+                    }
                     QuietReason::Sample => {
                         "It is in a test, an example or a document, where such values are mostly made up."
                     }
@@ -175,8 +183,6 @@ fn dropped(found: ScanFinding, cause: Option<DropCause>, reason: &str) -> Stored
 
 #[cfg(test)]
 mod tests {
-    use knightsaber_scan::FindingKind as Kind;
-
     use super::*;
     use crate::scans::Scans;
 

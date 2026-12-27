@@ -5,14 +5,14 @@ use std::time::Duration;
 
 use axum::extract::multipart::{Multipart, MultipartRejection};
 use axum::extract::{Form, Json, Query, Request, State};
-use axum::http::header::{HOST, ORIGIN};
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::header::{HOST, ORIGIN, SET_COOKIE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use knightsaber_github::Manifest;
 use knightsaber_llm::{CallStep, GatewayKind, Price};
 use secrecy::{ExposeSecret, SecretString};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use time::OffsetDateTime;
 
@@ -23,6 +23,7 @@ use super::pages::setup::{
     ReplacePage, ReposPage, SendPage, SetupPage, StartPage, Step, Waiting,
 };
 use super::providers::KeyForm;
+use super::session::cookie_value;
 use super::settings::{Section, dollars};
 use super::{Admin, FormTarget, PageError};
 use crate::accounts::is_account_name;
@@ -57,6 +58,9 @@ const MAX_APP_NAME: usize = 34;
 const MAX_CODE: usize = 200;
 const MAX_KEY_BYTES: usize = 16 * 1024;
 const MAX_TEXT_BYTES: usize = 512;
+/// Keeps what was entered for the App, because the way through GitHub can end without one.
+const DRAFT_COOKIE: &str = "__Host-setup-app";
+const DRAFT_SECONDS: u32 = 24 * 60 * 60;
 /// Room for the key file and what a form adds around it.
 pub(super) const MAX_OWN_BYTES: usize = 64 * 1024;
 
@@ -120,8 +124,8 @@ pub(super) async fn show_app(
             .app_page(admin.empty_form(&headers), StatusCode::OK)
             .await;
     };
-    let name = app.identity.as_ref().map(|app| app.name.clone());
-    let name = name.unwrap_or_default();
+    let identity = app.identity.as_ref();
+    let name = identity.map(|app| app.name.clone()).unwrap_or_default();
     match query.replace.as_deref() {
         Some("yes") => {
             admin
@@ -132,8 +136,9 @@ pub(super) async fn show_app(
         None => {
             let ready = AppReady {
                 name,
-                owner: app.identity.as_ref().and_then(|app| app.owner.clone()),
+                owner: identity.and_then(|app| app.owner.clone()),
                 address: admin.github.address(),
+                settings_url: identity.map(|app| admin.github.settings_url(app)),
             };
             admin.setup_page(Step::App, ready).await
         }
@@ -156,12 +161,45 @@ pub(super) struct AppForm {
     replaces: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Owner {
     #[default]
     Organization,
     Me,
+}
+
+/// What was last sent to GitHub, for whoever comes back without an App.
+#[derive(Default, Deserialize, Serialize)]
+struct Draft {
+    owner: Owner,
+    organization: String,
+    address: String,
+}
+
+impl Draft {
+    fn read(headers: &HeaderMap) -> Self {
+        let draft = cookie_value(headers, DRAFT_COOKIE);
+        let draft = draft.and_then(|text| serde_urlencoded::from_str(text).ok());
+        let mut draft: Self = draft.unwrap_or_default();
+        // The browser could have been given anything.
+        if !is_account_name(&draft.organization) {
+            draft.organization.clear();
+        }
+        if public_address(&draft.address).is_err() {
+            draft.address.clear();
+        }
+        draft
+    }
+
+    fn cookie(&self) -> Option<HeaderValue> {
+        let text = serde_urlencoded::to_string(self).ok()?;
+        let cookie = format!(
+            "{DRAFT_COOKIE}={text}; Path=/; Max-Age={DRAFT_SECONDS}; Secure; HttpOnly; \
+             SameSite=Strict"
+        );
+        cookie.parse().ok()
+    }
 }
 
 /// Leads to GitHub, which creates the App from what the browser sends there.
@@ -219,7 +257,7 @@ pub(super) async fn create_app(
         address: address.as_str(),
         webhook_path: WEBHOOK_PATH,
         redirect_url: &format!("{here}{CREATED}"),
-        setup_url: &format!("{}{REPOS}", address.as_str()),
+        setup_url: &format!("{here}{REPOS}"),
     };
     let web = github.urls().web();
     let account = match form.owner {
@@ -234,6 +272,14 @@ pub(super) async fn create_app(
     if let Some(target) = FormTarget::new(web) {
         response.extensions_mut().insert(target);
     }
+    let draft = Draft {
+        owner: shown.owner,
+        organization: shown.organization,
+        address: address.as_str().to_owned(),
+    };
+    if let Some(cookie) = draft.cookie() {
+        response.headers_mut().append(SET_COOKIE, cookie);
+    }
     Ok(response)
 }
 
@@ -245,16 +291,11 @@ fn browser_origin(headers: &HeaderMap) -> Option<String> {
     is_web.then(|| url.origin().ascii_serialization())
 }
 
-/// What to suggest as the address of this server: the one in the browser.
+/// What to suggest as the address of this server: the one in the browser, if GitHub could reach it.
 fn suggested_address(headers: &HeaderMap) -> String {
     let host = headers.get(HOST).and_then(|host| host.to_str().ok());
-    let Some(host) = host.filter(|host| !host.is_empty()) else {
-        return String::new();
-    };
-    let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
-    // The panel works without https only on the machine itself.
-    let is_local = ["localhost", "127.0.0.1", "[::1]"].contains(&name);
-    format!("{}://{host}", if is_local { "http" } else { "https" })
+    let address = host.and_then(|host| public_address(&format!("https://{host}")).ok());
+    address.map_or_else(String::new, |address| address.as_str().to_owned())
 }
 
 #[derive(Deserialize)]
@@ -507,6 +548,7 @@ pub(super) async fn show_repos(State(admin): State<Admin>) -> Result<Response, P
         install_url,
         waiting,
         address: github.address(),
+        settings_url: github.settings_url(&overview.identity),
     };
     admin.show_step(Step::Repos, progress, refresh, page).await
 }
@@ -747,22 +789,24 @@ impl Admin {
 
     fn empty_form(&self, headers: &HeaderMap) -> CreateForm {
         let env_address = self.github.env_address();
-        let known = env_address.cloned().or_else(|| self.github.address());
-        let address = known.as_ref().map(PublicUrl::as_str).map(str::to_owned);
-        let address = address.unwrap_or_else(|| suggested_address(headers));
-        let state = match public_address(&address) {
-            Err(problem) if env_address.is_none() && !address.is_empty() => {
-                AddressState::Bad(problem)
-            }
-            _ => AddressState::Unknown,
+        let Draft {
+            owner,
+            organization,
+            address: last,
+        } = Draft::read(headers);
+        let address = match (env_address, self.github.address()) {
+            (Some(address), _) => address.as_str().to_owned(),
+            _ if !last.is_empty() => last,
+            (None, Some(address)) => address.as_str().to_owned(),
+            (None, None) => suggested_address(headers),
         };
         CreateForm {
-            owner: Owner::Organization,
-            organization: String::new(),
+            owner,
+            organization,
             has_bad_name: false,
             address,
             is_fixed: env_address.is_some(),
-            state,
+            state: AddressState::Unknown,
             replaces: self.github.saved_client_id().unwrap_or_default(),
         }
     }
@@ -800,9 +844,13 @@ impl Admin {
         settings: &Settings,
         providers: &[Provider],
     ) -> Result<Models, PageError> {
+        let mut offered = self.providers.models(kind).await?;
+        if let Some(provider) = providers.iter().find(|provider| provider.kind == kind) {
+            offered.retain(|model| !provider.promise.leaves_out(&model.id));
+        }
         Ok(Models {
             open: open_roles(settings, providers),
-            suggestion: suggest(kind, &self.providers.models(kind).await?),
+            suggestion: suggest(kind, &offered),
         })
     }
 
@@ -941,7 +989,15 @@ mod tests {
             suggested("reviews.example.com"),
             "https://reviews.example.com"
         );
-        assert_eq!(suggested("localhost:8080"), "http://localhost:8080");
+        for private in [
+            "localhost:8080",
+            "127.0.0.1:8080",
+            "[::1]:8080",
+            "10.0.0.7",
+            "",
+        ] {
+            assert_eq!(suggested(private), "", "{private}");
+        }
         assert_eq!(suggested_address(&HeaderMap::new()), "");
     }
 }

@@ -92,7 +92,7 @@ fn is_public(name: &Name, code: &[Arc<SourceFile>]) -> bool {
 }
 
 /// The words that can be part of a name, without their usual endings.
-fn words(rule: &str) -> Vec<String> {
+pub(super) fn words(rule: &str) -> Vec<String> {
     let mut words = Vec::new();
     for word in rule.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
         let word = word.to_ascii_lowercase();

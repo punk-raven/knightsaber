@@ -15,6 +15,7 @@ use crate::calls::Work;
 use crate::queue::NewReview;
 use crate::record::{StoredDrop, StoredFinding};
 use crate::scans::Scans;
+use crate::tickets::TicketCheck;
 
 #[cfg(test)]
 mod tests;
@@ -32,14 +33,15 @@ const RUNS: &str = "
                 WHEN status = 'queued' THEN 'queued' END AS pause,
            error, notes, findings, NULL::integer AS rule_count, spent_usd,
            NULLIF(input_tokens, 0) AS input_tokens, NULLIF(output_tokens, 0) AS output_tokens,
-           created_at
+           created_at, false AS is_search
     FROM reviews
     UNION ALL
     SELECT NULL, id, repo_id, repo, NULL, NULL, NULL,
            CASE status WHEN 'queued' THEN 'running' WHEN 'cancelled' THEN 'skipped'
                        ELSE status::text END,
            CASE WHEN status IN ('cancelled', 'queued') THEN status::text END,
-           error, '{}', '[]', rule_count, spent_usd, NULL, NULL, created_at
+           error, '{}', '[]', rule_count, spent_usd, NULL, NULL, created_at,
+           kind = 'unwritten'
     FROM rule_readings";
 
 /// The place of a run in the list, newest first.
@@ -183,7 +185,9 @@ pub(crate) struct Run {
     pub still_open: i64,
     /// How many of the new findings a person has marked.
     pub marked: i64,
-    /// How many rules a reading read or compared with the code.
+    /// A reading that looks for unwritten rules.
+    pub is_search: bool,
+    /// How many rules a reading read or compared with the code, or suggests.
     pub rule_count: Option<i32>,
     #[sqlx(flatten)]
     pub spent: Spent,
@@ -337,6 +341,8 @@ pub(crate) struct ReviewDetails {
     pub gateways: Vec<String>,
     /// Missing when the scanners did not run.
     pub scans: Option<Json<Scans>>,
+    /// Missing when the change was not compared with an issue.
+    pub tickets: Option<Json<TicketCheck>>,
 }
 
 impl ReviewDetails {
@@ -560,7 +566,7 @@ impl Runs {
         let review: Option<ReviewDetails> = sqlx::query_as(
             "SELECT id, claim, finished_at IS NOT NULL AS is_finished, installation_id, repo_id,
                     head_sha, head_ref, base_ref, summary, findings, dropped, notes,
-                    gateways, scans
+                    gateways, scans, tickets
              FROM reviews WHERE id = $1",
         )
         .bind(id)
@@ -627,6 +633,7 @@ impl Runs {
             ")
              SELECT run.review_id, run.reading_id, run.repo, run.number, run.title, run.author,
                     run.result, run.pause, run.error, run.notes, run.rule_count, run.created_at,
+                    run.is_search,
                     found.*,
                     calls, turns, thinking_tokens, hides_thinking, worked_ms,
                     run.spent_usd AS cost_usd,

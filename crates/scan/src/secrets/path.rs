@@ -51,6 +51,15 @@ impl FileKind {
     }
 }
 
+/// Whether insecure code in this file does no harm. Unlike for secrets, a template or a page counts
+/// as real, because it is used.
+pub(crate) fn is_test_or_example(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let mut words = lower.split(['/', '.', '-', '_']);
+    words.any(|word| !word.starts_with("template") && is_sample_name(word))
+        || is_camel_case_test(path)
+}
+
 fn is_sample_name(part: &str) -> bool {
     const SAMPLES: &[&str] = &[
         "test",
@@ -143,6 +152,11 @@ mod tests {
         ] {
             assert!(!FileKind::of(real).is_sample, "{real}");
         }
+        for real in ["app/templates/page.py", "deploy/templates/web.yaml"] {
+            assert!(!is_test_or_example(real), "{real}");
+        }
+        assert!(is_test_or_example("tests/Dockerfile"));
+        assert!(is_test_or_example("deploy/docker-compose.e2e.yml"));
         assert!(FileKind::of("web/app.min.js").is_generated);
         assert!(FileKind::of("web/package-lock.json").is_lockfile);
     }

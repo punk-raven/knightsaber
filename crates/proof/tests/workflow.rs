@@ -35,6 +35,16 @@ fn only_a_person_or_the_app_can_start_it() {
     assert_eq!(triggers, ["  workflow_dispatch:"]);
 }
 
+/// Repositories have their own copy of the file, so the server can only change the limit this way.
+#[test]
+fn the_server_sets_the_time_limit() {
+    let limits: Vec<_> = lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("timeout-minutes:"))
+        .collect();
+    assert_eq!(limits, ["timeout-minutes: ${{ fromJSON(inputs.minutes) }}"]);
+}
+
 #[test]
 fn it_holds_nothing_worth_stealing() {
     let text: Vec<_> = lines().map(str::trim).collect();

@@ -632,7 +632,7 @@ impl Answerer {
             .acquire_many_owned(REVIEW_MIB)
             .await?;
         let (codebase, Known { rules, background }, known) = tokio::join!(
-            fetch_codebase(repo, &case.pull.head_sha, false),
+            fetch_codebase(repo, &case.pull.head_sha, false, false),
             knowledge_for_review(
                 &self.reviewer.knowledge,
                 repo,

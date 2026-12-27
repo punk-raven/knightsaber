@@ -33,11 +33,14 @@ impl Role {
             | CallStep::SearchRules
             | CallStep::JudgeRules
             | CallStep::DoubtBreaks
+            | CallStep::FindUnwritten
+            | CallStep::CheckUnwritten
             | CallStep::WeighRules
             | CallStep::DoubtMustFix
             | CallStep::CheckComments
             | CallStep::DoubtComments
             | CallStep::DoubtProof
+            | CallStep::CheckTicket
             | CallStep::AnswerComment
             | CallStep::DoubtAnswer => Self::Verifier,
             CallStep::Summarize => Self::Summarizer,

@@ -52,6 +52,11 @@ const OWN: &str = r#"
     INSERT INTO lessons (repo_id, installation_id, repo, text)
     SELECT repo, 5, 'acme/web', 'Be kind.' FROM unnest(ARRAY[8, 9]) AS repo;
     INSERT INTO lesson_sources SELECT id, 7 FROM lessons;
+    INSERT INTO unwritten_rules (repo_id, installation_id, repo, rule, commit_sha)
+    SELECT repo, 5, 'acme/web', '{"text": "Be kind.", "area": "access", "globs": [],
+                                  "keeps": "kind", "following": 9, "unclear": 0, "examples": [],
+                                  "exceptions": []}', 'aaa'
+    FROM unnest(ARRAY[8, 9]) AS repo;
     CREATE TEMP TABLE places AS SELECT * FROM (VALUES
         ('Api', '[{"id": 8, "name": "acme/api"}]'::jsonb),
         ('Web', '[{"id": 9, "name": "acme/web"}]'),
@@ -67,7 +72,7 @@ const OWN: &str = r#"
     INSERT INTO own_proof_results (own_proof_id, repo_id, result)
     SELECT id, repo, '{"repo": "acme/web", "number": 7, "verdict": "proven", "reason": "Seen."}'
     FROM own_proofs, unnest(ARRAY[8, 9]) AS repo WHERE name = 'Both'"#;
-const TABLES: i64 = 16;
+const TABLES: i64 = 17;
 
 async fn number(pool: &PgPool, query: &'static str) -> i64 {
     sqlx::query_scalar(query).fetch_one(pool).await.unwrap()
@@ -98,6 +103,7 @@ async fn kept(pool: &PgPool, repo: i64) -> i64 {
                  WHERE repo_id = $1)
               + (SELECT count(*) FROM finding_decisions WHERE repo_id = $1)
               + (SELECT count(*) FROM lessons WHERE repo_id = $1)
+              + (SELECT count(*) FROM unwritten_rules WHERE repo_id = $1)
               + (SELECT count(*) FROM lesson_sources JOIN lessons AS l ON l.id = lesson_id
                  WHERE repo_id = $1)",
     )

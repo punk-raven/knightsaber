@@ -8,6 +8,7 @@ use axum::extract::{ConnectInfo, Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use knightsaber_engine::knowledge::USUAL_UNWRITTEN;
 use serde::Deserialize;
 
 use super::agent_setup::{
@@ -19,15 +20,15 @@ use super::pages::agent_setup::{Explained, SetupPage, Tab, step_rows};
 use super::pages::columns::{Group, List, Question, Told};
 use super::pages::dollars;
 use super::pages::knowledge::{
-    Actions, Chosen, Entries, KnowledgeDetail, OwnDetail, OwnForm, RuleDetail, Show, Spot,
-    ask_delete, show_value,
+    Actions, Chosen, Entries, KnowledgeDetail, Origin, OwnDetail, OwnForm, RuleDetail, Show, Spot,
+    ask_delete, ask_search, show_value,
 };
 use super::pages::prompts::StepDetail;
 use super::settings::done;
 use super::{Admin, PageError, agent_setup};
 use crate::draft::{Invalid, Refused};
 use crate::knowledge::{
-    Answer, Bulk, KNOWLEDGE as ENTRY, KnowledgeDraft, OwnKind, OwnKnowledge, Reason,
+    Answer, Bulk, KNOWLEDGE as ENTRY, KnowledgeDraft, OwnKind, OwnKnowledge, ReadingKind, Reason,
 };
 use crate::repos::{ChosenRepos, KnownRepo};
 use crate::steps::StepGroup;
@@ -38,6 +39,10 @@ pub(super) fn routes() -> Router<Admin> {
         .route("/agent-setup/knowledge/rules/{id}", get(show_rule))
         .route("/agent-setup/knowledge/left-out", get(show_left_out))
         .route("/agent-setup/knowledge/read", post(read))
+        .route(
+            "/agent-setup/knowledge/search",
+            get(ask_to_search).post(search),
+        )
         .route("/agent-setup/knowledge/cancel", post(cancel))
         .route("/agent-setup/knowledge/answer", post(answer))
         .route("/agent-setup/knowledge/confirm", post(confirm))
@@ -53,6 +58,14 @@ pub(super) fn routes() -> Router<Admin> {
         .route(
             "/agent-setup/knowledge/suggested/{id}/dismiss",
             post(dismiss),
+        )
+        .route(
+            "/agent-setup/knowledge/unwritten/{id}",
+            get(show_unwritten).post(add_unwritten),
+        )
+        .route(
+            "/agent-setup/knowledge/unwritten/{id}/dismiss",
+            post(dismiss_unwritten),
         )
         .route("/agent-setup/knowledge/own/{id}/switch", post(switch_own))
         .route(
@@ -152,13 +165,28 @@ async fn show_left_out(
 
 async fn read(
     State(admin): State<Admin>,
-    Form(RepoForm { repo, place }): Form<RepoForm>,
+    Form(form): Form<RepoForm>,
 ) -> Result<Response, PageError> {
-    let settings = admin.settings.load().await?;
-    if !admin.knowledge.request(repo, settings.reading_usd).await? {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    }
-    Ok(back_to(place, Show::All, None))
+    admin.request(form, ReadingKind::Written).await
+}
+
+/// Says what a search costs before it begins.
+async fn ask_to_search(
+    State(admin): State<Admin>,
+    Query(spot): Query<Spot>,
+) -> Result<Response, PageError> {
+    let view = View {
+        asks_search: true,
+        ..View::default()
+    };
+    admin.knowledge_page(spot, view).await
+}
+
+async fn search(
+    State(admin): State<Admin>,
+    Form(form): Form<RepoForm>,
+) -> Result<Response, PageError> {
+    admin.request(form, ReadingKind::Unwritten).await
 }
 
 async fn cancel(
@@ -280,6 +308,39 @@ async fn dismiss(
 ) -> Result<Response, PageError> {
     admin.lessons.settle(id).await?;
     tracing::info!(id, "suggestion dismissed");
+    Ok(done(&spot.page(""), Done::Dismissed))
+}
+
+async fn show_unwritten(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(spot): Query<Spot>,
+) -> Result<Response, PageError> {
+    let view = View {
+        chosen: Some(Chosen::Unwritten(id)),
+        ..View::default()
+    };
+    admin.knowledge_page(spot, view).await
+}
+
+async fn add_unwritten(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(spot): Query<Spot>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Result<Response, PageError> {
+    admin
+        .add_knowledge(Chosen::Unwritten(id), spot, &Fields(fields))
+        .await
+}
+
+async fn dismiss_unwritten(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(spot): Query<Spot>,
+) -> Result<Response, PageError> {
+    admin.knowledge.settle_suggested(id).await?;
+    tracing::info!(id, "unwritten rule dismissed");
     Ok(done(&spot.page(""), Done::Dismissed))
 }
 
@@ -410,11 +471,39 @@ struct View {
     /// Missing to show what is stored.
     form: Option<OwnForm>,
     asks_delete: bool,
+    asks_search: bool,
     has_conflict: bool,
     told: Told,
 }
 
 impl Admin {
+    /// Queues a reading for the limit that is set.
+    async fn request(&self, form: RepoForm, kind: ReadingKind) -> Result<Response, PageError> {
+        let RepoForm { repo, place } = form;
+        let limit_usd = self.settings.load().await?.reading_usd;
+        if !self.knowledge.request(repo, kind, limit_usd).await? {
+            return Ok(StatusCode::NOT_FOUND.into_response());
+        }
+        Ok(back_to(place, Show::All, None))
+    }
+
+    async fn search_question(&self, repo: &KnownRepo, spot: Spot) -> Result<Question, PageError> {
+        let settings = self.settings.load_for(repo.repo_id).await?;
+        let providers = self.providers.list().await?;
+        let steps = ReadingKind::Unwritten.steps().iter();
+        // The first model answers, unless its provider is down.
+        let prices = steps.zip(&USUAL_UNWRITTEN).map(|(step, usual)| {
+            let first = settings
+                .gateways(*step, &providers)
+                .ok()?
+                .into_iter()
+                .next();
+            Some(first?.price?.cost_of(usual))
+        });
+        let usual_usd = prices.sum::<Option<f64>>();
+        Ok(ask_search(repo, spot, usual_usd, settings.reading_usd))
+    }
+
     /// Adds an entry from the form of a new one or of a suggestion.
     async fn add_knowledge(
         &self,
@@ -427,8 +516,10 @@ impl Admin {
             Err(reason) => Refusal::Invalid(reason),
             Ok(draft) => match self.knowledge.add_own(&draft).await? {
                 Ok((id, is_on)) => {
-                    if let Chosen::Suggested(suggestion) = from {
-                        self.lessons.settle(suggestion).await?;
+                    match from {
+                        Chosen::Suggested(id) => self.lessons.settle(id).await?,
+                        Chosen::Unwritten(id) => self.knowledge.settle_suggested(id).await?,
+                        _ => {}
                     }
                     tracing::info!(id, is_on, "knowledge added");
                     let told = if is_on {
@@ -466,8 +557,10 @@ impl Admin {
     async fn entries(&self, repos: &Repos) -> Result<Entries, PageError> {
         let own = self.knowledge.own_entries(repos.place.repo).await?;
         let mut suggestions = self.lessons.suggestions().await?;
+        let mut unwritten = self.knowledge.suggested_rules().await?;
         if let Some(repo) = repos.place.repo {
             suggestions.retain(|suggestion| suggestion.repo_id == repo);
+            unwritten.retain(|own| own.repo_id == repo);
         }
         // With only one repository, there is nothing to choose.
         let only = match &repos.known[..] {
@@ -478,11 +571,11 @@ impl Admin {
             return Ok(Entries {
                 own,
                 suggestions,
+                unwritten,
                 questions: self.knowledge.questions().await?,
                 ..Entries::default()
             });
         };
-        let (newest, complete) = self.knowledge.readings(repo).await?;
         let mut rules = self.knowledge.rules(repo).await?;
         // The most consequential ones first.
         rules.sort_by_key(|rule| (rule.paused.is_none(), rule.claim.topic));
@@ -492,8 +585,12 @@ impl Admin {
             rules,
             own,
             suggestions,
-            newest,
-            complete,
+            unwritten,
+            readings: self.knowledge.readings(repo, ReadingKind::Written).await?,
+            searches: self
+                .knowledge
+                .readings(repo, ReadingKind::Unwritten)
+                .await?,
         })
     }
 
@@ -506,6 +603,9 @@ impl Admin {
         let repo = known.find(|repo| Some(repo.repo_id) == entries.repo);
         let chosen = view.chosen.or_else(|| entries.first(spot.show));
         let mut question = None;
+        if let Some(repo) = repo.filter(|_| view.asks_search && !entries.is_reading()) {
+            question = Some(self.search_question(repo, spot).await?);
+        }
         let detail = match (chosen, repo) {
             (Some(Chosen::Rule(id)), Some(repo)) => {
                 let rule = entries.rules.iter().position(|rule| rule.id == id);
@@ -526,7 +626,7 @@ impl Admin {
                 KnowledgeDetail::Own(OwnDetail {
                     repos: repos.clone(),
                     stored: Some(stored),
-                    suggestion: None,
+                    origin: None,
                     form,
                     place: spot,
                 })
@@ -541,13 +641,27 @@ impl Admin {
                     stored: None,
                     repos: repos.clone(),
                     form: form.unwrap_or_else(|| OwnForm::suggested(suggestion, &repos.known)),
-                    suggestion: Some(suggestion.clone()),
+                    origin: Some(Origin::Lesson(suggestion.clone())),
+                    place: spot,
+                })
+            }
+            (Some(Chosen::Unwritten(id)), _) => {
+                let mut all = entries.unwritten.iter();
+                let Some(own) = all.find(|own| own.id == id) else {
+                    return Ok(Redirect::to(&spot.page("")).into_response());
+                };
+                let form = view.form;
+                KnowledgeDetail::Own(OwnDetail {
+                    stored: None,
+                    repos: repos.clone(),
+                    form: form.unwrap_or_else(|| OwnForm::unwritten(own, &repos.known)),
+                    origin: Some(Origin::Unwritten(own.clone())),
                     place: spot,
                 })
             }
             (Some(Chosen::New), _) => KnowledgeDetail::Own(OwnDetail {
                 stored: None,
-                suggestion: None,
+                origin: None,
                 repos: repos.clone(),
                 form: view.form.unwrap_or_default(),
                 place: spot,
@@ -607,7 +721,7 @@ impl Admin {
         has_repo: bool,
         entries: &Entries,
     ) -> Result<KnowledgeDetail, PageError> {
-        let complete = entries.complete.as_ref();
+        let complete = entries.readings.complete.as_ref();
         if complete.is_some_and(|reading| reading.files.is_empty() && reading.left_out.0.is_empty())
         {
             return Ok(KnowledgeDetail::NoFiles);
@@ -629,6 +743,11 @@ impl Admin {
                 format!(
                     "Reading finds the rules in files like AGENTS.md, CLAUDE.md and CONTRIBUTING.md and compares each one with the code. You then decide which ones reviews use. One reading costs at most {limit}."
                 ),
+            )
+        } else if entries.searches.is_running() {
+            (
+                "Looking for unwritten rules",
+                "Rules that the code clearly follows appear in the list.".to_owned(),
             )
         } else if entries.is_reading() {
             (
@@ -717,7 +836,7 @@ impl Admin {
                 repo: entries.repo,
                 place: spot,
                 is_reading: entries.is_reading(),
-                was_read: entries.complete.is_some(),
+                was_read: entries.readings.complete.is_some(),
             },
             list_id: "knowledge",
             list: List {

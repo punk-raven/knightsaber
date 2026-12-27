@@ -292,6 +292,22 @@
 .ob-box [data-can] svg {
   color: var(--green);
 }
+.ob-picture {
+  display: flex;
+  gap: 14px;
+}
+.ob-picture img {
+  flex: none;
+  width: 56px;
+  height: 56px;
+}
+.ob-picture div > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  margin-top: 4px;
+  font-size: 13px;
+}
 .ob-notice {
   display: grid;
   gap: 6px;
@@ -375,6 +391,12 @@ ul.ob-todo {
 }
 .ob-rows [data-button] {
   flex: none;
+}
+.ob-usd {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-2);
 }
 .ob-buttons {
   display: flex;
@@ -461,6 +483,9 @@ ul.ob-todo {
   }
   .ob-field [type='file'] {
     padding-block: 8px;
+  }
+  .ob-box li .ob-hint {
+    display: block;
   }
   .ob-rows > :has(.ob-buttons, dd code) {
     flex-wrap: wrap;

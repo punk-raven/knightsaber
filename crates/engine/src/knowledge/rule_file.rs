@@ -2,6 +2,7 @@
 //! changed.
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
@@ -10,6 +11,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::names::words;
 use super::scope::{Scope, is_valid};
 use crate::redact::{Syntax, show_lines};
 use crate::related::SourceFile;
@@ -198,6 +200,31 @@ impl RuleFiles {
     pub fn blocks(&self) -> impl Iterator<Item = &str> {
         let blocks = self.files.iter().flat_map(|file| &file.blocks);
         blocks.map(|block| block.id.as_str())
+    }
+
+    /// Shows the paragraphs that share the most words with a text, as many as fit.
+    pub(super) fn about(&self, text: &str, max_chars: usize) -> String {
+        let words = words(text);
+        let mut paragraphs = Vec::new();
+        for file in &self.files {
+            for block in &file.blocks {
+                let own = file.lines[block.lines.clone()].join("\n");
+                let lower = own.to_lowercase();
+                let shared = words.iter().filter(|word| lower.contains(*word)).count();
+                paragraphs.push((Reverse(shared), own));
+            }
+        }
+        paragraphs.sort_by_key(|(shared, _)| *shared);
+        let mut left = max_chars;
+        let shown = paragraphs.into_iter().filter_map(|(_, own)| {
+            left = left.checked_sub(own.len() + 1)?;
+            Some(own)
+        });
+        let shown: Vec<String> = shown.collect();
+        if shown.is_empty() {
+            return "nothing".to_owned();
+        }
+        shown.join("\n")
     }
 
     /// The file and lines where the source of a rule stands now, first in the file it came from.

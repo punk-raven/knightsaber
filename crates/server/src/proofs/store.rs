@@ -9,9 +9,10 @@ use knightsaber_proof::{AppSettings, Plan, ProofResult};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use sqlx::types::Json;
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime};
 use tokio::sync::Notify;
 
+use super::automatic::AutomaticProofs;
 use super::runner::RunnerChoice;
 use super::secret;
 
@@ -84,8 +85,24 @@ pub(crate) struct Proof {
     pub spent_usd: f64,
     pub preview_token: String,
     pub was_posted: bool,
+    /// It started by itself.
+    pub is_automatic: bool,
+    /// The day whose limit it counts for.
+    pub counts_on: Option<Date>,
     pub created_at: OffsetDateTime,
     pub finished_at: Option<OffsetDateTime>,
+}
+
+impl Proof {
+    /// It should have started by itself, and could not.
+    pub fn never_ran(&self) -> bool {
+        let has_shown_something = self.run_id.is_some()
+            || self
+                .result
+                .as_ref()
+                .is_some_and(|result| !result.items.is_empty());
+        self.is_automatic && self.status == ProofStatus::Done && !has_shown_something
+    }
 }
 
 /// One line in the list of proofs.
@@ -97,10 +114,12 @@ pub(crate) struct ProofRow {
     pub title: String,
     pub status: ProofStatus,
     pub result: Option<Json<ProofResult>>,
+    pub is_automatic: bool,
+    pub never_ran: bool,
     pub created_at: OffsetDateTime,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct ProofSettings {
     pub runner: RunnerChoice,
@@ -108,6 +127,16 @@ pub(crate) struct ProofSettings {
     pub public_previews: bool,
     /// What the model calls of one proof may cost.
     pub limit_usd: f64,
+    /// For all runs of one proof together. A proof that has started keeps the limit it had.
+    pub limit_minutes: u32,
+    pub automatic: AutomaticProofs,
+}
+
+impl ProofSettings {
+    /// The runner program keeps 5 minutes for itself, so this leaves the app as many.
+    pub const LOWEST_MINUTES: u32 = 10;
+    /// Somebody waits for a proof. GitHub's own runners end a job after 6 hours.
+    pub const HIGHEST_MINUTES: u32 = 120;
 }
 
 impl Default for ProofSettings {
@@ -116,6 +145,8 @@ impl Default for ProofSettings {
             runner: RunnerChoice::Auto,
             public_previews: false,
             limit_usd: 2.0,
+            limit_minutes: 30,
+            automatic: AutomaticProofs::default(),
         }
     }
 }
@@ -163,7 +194,8 @@ impl ProofStore {
         self.changed.notified().await;
     }
 
-    /// Starts over with the new commit when a proof of an older one is still going on.
+    /// Starts over with the new commit when a proof of an older one is still going on. One that
+    /// started by itself only ends, and the new commit has to wait for its review like any other.
     pub async fn pushed(&self, repo_id: i64, number: i64, head_sha: &str) -> Result<()> {
         let replaced = sqlx::query(
             "WITH old AS (
@@ -175,7 +207,7 @@ impl ProofStore {
              INSERT INTO proofs
                  (installation_id, repo_id, repo, number, commenter, preview_token)
              SELECT installation_id, repo_id, repo, number, commenter, $4
-             FROM old ORDER BY id DESC LIMIT 1",
+             FROM old WHERE NOT is_automatic ORDER BY id DESC LIMIT 1",
         )
         .bind(repo_id)
         .bind(number)
@@ -419,7 +451,9 @@ impl ProofStore {
         limit: i64,
     ) -> sqlx::Result<Vec<ProofRow>> {
         sqlx::query_as(
-            "SELECT id, repo, number, title, status, result, created_at
+            "SELECT id, repo, number, title, status, result, is_automatic, created_at,
+                    is_automatic AND status = 'done' AND run_id IS NULL
+                        AND jsonb_array_length(COALESCE(result -> 'items', '[]')) = 0 AS never_ran
              FROM proofs
              WHERE ($1::int8 IS NULL OR id < $1) AND head_sha <> ''
                AND ($3::int8 IS NULL OR repo_id = $3)

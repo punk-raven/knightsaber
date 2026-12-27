@@ -76,7 +76,7 @@ async fn saving_a_step_as_it_is_changes_nothing(pool: PgPool) {
     let panel = Panel::open(pool).await;
     let before = panel.settings().load().await.unwrap();
     let steps = steps(&panel).await;
-    assert_eq!(steps.len(), 17);
+    assert_eq!(steps.len(), 20);
     for step in steps {
         // Browsers send these line ends.
         let form = panel.step_form(&step, "model=&backup=none").await;
