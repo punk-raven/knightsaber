@@ -28,6 +28,7 @@ fn items() -> Vec<Item> {
         title: format!("Shows {text}"),
         steps,
         checks: vec![Check::Text { text: text.into() }],
+        own: None,
     };
     vec![
         item("c1", Kind::Claim, vec![open.clone()], "Total: $450.00"),
@@ -205,6 +206,25 @@ fn a_broken_change_is_never_proven() {
 }
 
 #[test]
+fn a_failure_says_which_number_was_there_instead() {
+    let old = vec![seen(false, "Invoices", 1); 2];
+    let reason = |new: Vec<Value>| {
+        let result = result(&report((old.clone(), new), works()));
+        assert_eq!(result.items[0].verdict, Verdict::Failed);
+        result.items[0].reason.clone()
+    };
+    let missing = "\"Total: $450.00\" is not there, in 3 of 3 tries.";
+    let wrong = seen(false, "Invoices\nTotal: $650.00\nInvoice 1", 1);
+    assert_eq!(
+        reason(vec![wrong.clone(); 3]),
+        format!("{missing} The page shows \"Total: $650.00\" instead.")
+    );
+    let other = seen(false, "Total: $651.00", 1);
+    assert_eq!(reason(vec![wrong.clone(), wrong, other]), missing);
+    assert_eq!(reason(vec![seen(false, "Invoices", 1); 3]), missing);
+}
+
+#[test]
 fn a_claim_needs_an_old_version_without_it() {
     let held = seen(true, "Total: $450.00", 1);
     let missing = seen(false, "Invoices", 1);
@@ -221,6 +241,75 @@ fn a_claim_needs_an_old_version_without_it() {
         let (claim, ..) = verdicts(&report((old, vec![held.clone()]), works()));
         assert_eq!(claim, Verdict::NotChecked, "{shown}");
     }
+}
+
+#[test]
+fn an_own_proof_has_to_hold_in_the_new_version_whatever_the_old_one_did() {
+    let holds = seen(true, "Northwind", 2);
+    let missing = seen(false, "Invoices", 2);
+    for (old, new, expected) in [
+        (vec![holds.clone()], vec![holds.clone()], Verdict::Proven),
+        (
+            vec![missing.clone(); 2],
+            vec![holds.clone()],
+            Verdict::Proven,
+        ),
+        (
+            vec![holds.clone()],
+            vec![missing.clone(); 3],
+            Verdict::Regression,
+        ),
+        // It was like that before the change.
+        (
+            vec![missing.clone(); 2],
+            vec![missing.clone(); 3],
+            Verdict::AlreadyBroken,
+        ),
+        (
+            vec![holds.clone()],
+            vec![missing.clone(), holds.clone(), holds.clone()],
+            Verdict::NotChecked,
+        ),
+        (
+            vec![stuck(1, "not_found"); 2],
+            vec![stuck(1, "not_found"); 3],
+            Verdict::NotChecked,
+        ),
+        (vec![holds.clone()], vec![], Verdict::NotChecked),
+        (vec![], vec![], Verdict::NotChecked),
+        // The page does not show what the runner says.
+        (
+            vec![holds.clone()],
+            vec![seen(true, "Invoices", 2)],
+            Verdict::NotChecked,
+        ),
+    ] {
+        let shown = format!("{old:?} {new:?}");
+        let mut items = items();
+        items[1].kind = Kind::Own;
+        let mut evidence = files(&report(appears(), (old, new)));
+        evidence.retain(|(name, _)| !name.contains("start") && !name.starts_with("c1"));
+        let evidence = Evidence::read(pack(&evidence), self::expected(&items)).unwrap();
+        assert_eq!(judge(&items, &evidence)[1].verdict, expected, "{shown}");
+    }
+}
+
+#[test]
+fn a_failed_own_proof_says_which_number_was_there_instead() {
+    let held = vec![seen(true, "Total: $450.00", 1)];
+    let wrong = vec![seen(false, "Total: $650.00", 1); 3];
+    let mut items = items();
+    items[0].kind = Kind::Own;
+    let mut evidence = files(&report((held, wrong), works()));
+    evidence.retain(|(name, _)| !name.contains("start"));
+    let evidence = Evidence::read(pack(&evidence), expected(&items)).unwrap();
+    let own = &judge(&items, &evidence)[0];
+    assert_eq!(own.verdict, Verdict::Regression);
+    assert_eq!(
+        own.reason,
+        "It worked before. Now: \"Total: $450.00\" is not there, in 3 of 3 tries. The page shows \
+         \"Total: $650.00\" instead."
+    );
 }
 
 #[test]
@@ -424,11 +513,14 @@ fn the_preview_is_a_small_moving_picture() {
     options.set_color_output(gif::ColorOutput::RGBA);
     let mut frames = options.read_info(Cursor::new(&gif)).unwrap();
     assert_eq!((frames.width(), frames.height()), (1000, 612));
-    let mut length = 0;
+    let (mut length, mut whole_pages) = (0, 0);
     while let Some(frame) = frames.read_next_frame().unwrap() {
         length += frame.delay;
+        whole_pages += usize::from(frame.height > 300);
     }
     assert_eq!(length, 700);
+    // Each one makes the file much larger, and GitHub does not wait for a large one.
+    assert!(whole_pages <= 5, "{whole_pages}");
     clip.end = b"<svg/>";
     assert!(preview(&clip).is_none());
 }

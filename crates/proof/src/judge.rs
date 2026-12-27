@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::clean::{clean_line, mentions, shows};
+use crate::clean::{clean_line, mentions, shows, with_other_numbers};
 use crate::evidence::Evidence;
 use crate::plan::Gap;
 use crate::script::{Check, Item, Kind, Role};
@@ -16,7 +16,8 @@ const MISSES: usize = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
-    /// A claim that holds in the new version and did not in the old one.
+    /// A claim that holds in the new version and did not in the old one, or an own proof that
+    /// holds in the new one.
     Proven,
     /// A claim that does not hold.
     Failed,
@@ -114,11 +115,17 @@ impl ProofResult {
     #[must_use]
     pub fn outcome(&self) -> Outcome {
         let Counts {
-            proven,
             failed,
             worse,
             not_checked,
+            ..
         } = self.counts();
+        // An own proof says nothing about what the pull request says.
+        let is_proven = |one: &Judged| one.verdict == Verdict::Proven;
+        let has_claim = self
+            .items
+            .iter()
+            .any(|one| one.item.kind == Kind::Claim && is_proven(one));
         let has_working_flow = self.items.iter().any(|one| one.verdict == Verdict::Same);
         if worse > 0 {
             Outcome::Regression
@@ -127,7 +134,7 @@ impl ProofResult {
         } else if self.problem.is_none()
             && !self.out_of_time
             && not_checked == 0
-            && proven > 0
+            && has_claim
             && has_working_flow
         {
             Outcome::Matches
@@ -204,6 +211,7 @@ fn does_not_start(problem: Problem) -> Option<Judged> {
         title: title.into(),
         steps: Vec::new(),
         checks: Vec::new(),
+        own: None,
     };
     Some(Judged {
         verdict: Verdict::Regression,
@@ -238,6 +246,7 @@ fn judge_item(item: &Item, evidence: &Evidence) -> Judged {
     let (verdict, reason) = match item.kind {
         Kind::Claim => judge_claim(item, &old, &new),
         Kind::Flow => judge_flow(item, &old, &new),
+        Kind::Own => judge_own(item, &old, &new),
     };
     let has_pictures = [Side::Old, Side::New]
         .into_iter()
@@ -250,8 +259,14 @@ fn judge_item(item: &Item, evidence: &Evidence) -> Judged {
     } else {
         (verdict, reason)
     };
+    let reason = match shown_instead(&new, evidence.attempts(&item.id, Side::New)) {
+        Some(line) if matches!(verdict, Verdict::Failed | Verdict::Regression) => {
+            format!("{reason} The page shows \"{line}\" instead.")
+        }
+        _ => reason,
+    };
     let missed_a_step = match item.kind {
-        Kind::Claim => new.last(),
+        Kind::Claim | Kind::Own => new.last(),
         Kind::Flow => old.last(),
     };
     Judged {
@@ -265,6 +280,18 @@ fn judge_item(item: &Item, evidence: &Evidence) -> Judged {
         new_times: evidence.shown(&item.id, Side::New).and_then(times),
         item: item.clone(),
     }
+}
+
+/// What stood in the place of a missing text, when every try has shown the same.
+fn shown_instead(seen: &[Seen<'_>], attempts: &[Attempt]) -> Option<String> {
+    let mut lines = seen.iter().zip(attempts).map(|(seen, attempt)| match seen {
+        Seen::Fails(Check::Text { text }) => with_other_numbers(&attempt.text, text),
+        _ => None,
+    });
+    let line = lines.next()??;
+    lines
+        .all(|other| other == Some(line))
+        .then(|| clean_line(line, 160))
 }
 
 fn judge_claim(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, String) {
@@ -304,6 +331,18 @@ fn judge_claim(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, Str
         return open("It held in some tries and not in others.");
     }
     open("The new version did not give a clear answer.")
+}
+
+/// An own proof says how the app has to be, so only the new version decides whether it holds. The old
+/// one decides whether a failure counts against the pull request.
+fn judge_own(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, String) {
+    let is_met = !new.is_empty() && new.iter().all(|seen| *seen == Seen::Holds);
+    if is_met && !old.is_empty() {
+        let shown = item.checks.iter().map(ToString::to_string);
+        let shown = shown.collect::<Vec<_>>().join(". ");
+        return (Verdict::Proven, format!("{shown}."));
+    }
+    judge_flow(item, old, new)
 }
 
 fn judge_flow(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, String) {
@@ -357,7 +396,7 @@ fn in_words(item: &Item, seen: Option<&Seen<'_>>) -> String {
     let words = match seen {
         None => "-".to_owned(),
         Some(Seen::Holds) => match item.kind {
-            Kind::Claim => item
+            Kind::Claim | Kind::Own => item
                 .checks
                 .first()
                 .map(ToString::to_string)

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -11,12 +12,24 @@ use sqlx::{PgExecutor, PgPool};
 
 use crate::prompts::OwnPrompts;
 use crate::providers::Provider;
+use crate::scans::ScanSettings;
 use crate::steps::{self, Switching};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     /// Reviews are stored and nothing appears on the pull request.
+    Silent,
+    Live,
+}
+
+/// What becomes of replies to findings. They are never more live than the reviews.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswersMode {
+    Off,
+    /// The panel shows the answers. Nothing is posted, and nothing changes.
+    #[default]
     Silent,
     Live,
 }
@@ -293,6 +306,11 @@ pub struct Settings {
     /// The most that one reading of the rules of a repository may cost, in US dollars.
     #[serde(default = "default_reading_usd")]
     pub reading_usd: f64,
+    #[serde(default)]
+    pub answers: AnswersMode,
+    /// The most that all answers of one pull request may cost in a day, in US dollars.
+    #[serde(default = "default_answers_usd")]
+    pub answers_usd: f64,
     /// Which texts of a pull request are compared with the code.
     #[serde(default)]
     pub docs: DocChecks,
@@ -306,6 +324,9 @@ pub struct Settings {
     /// Steps that are left out. The checks in `docs` are switched there.
     #[serde(default, deserialize_with = "known_steps")]
     pub off: BTreeSet<CallStep>,
+    /// What is looked for without a model.
+    #[serde(default)]
+    pub scans: ScanSettings,
     /// Stored next to the settings, but always read together with them.
     #[serde(skip)]
     pub(crate) prompts: OwnPrompts,
@@ -332,6 +353,10 @@ const fn default_reading_usd() -> f64 {
     1.0
 }
 
+const fn default_answers_usd() -> f64 {
+    0.5
+}
+
 impl Default for Settings {
     /// The only place that names the models a new server starts with.
     fn default() -> Self {
@@ -346,12 +371,15 @@ impl Default for Settings {
             mode: Mode::Silent,
             limits: Limits::default(),
             reading_usd: default_reading_usd(),
+            answers: AnswersMode::default(),
+            answers_usd: default_answers_usd(),
             docs: DocChecks::default(),
             finder: only(GatewayKind::OpenRouter, "openai/gpt-6.2-sol"),
             verifier: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),
             summarizer: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),
             models: BTreeMap::new(),
             off: BTreeSet::new(),
+            scans: ScanSettings::default(),
             prompts: OwnPrompts::default(),
         }
     }
@@ -385,8 +413,14 @@ impl Settings {
         match step {
             CallStep::WeighRules => self.docs.rules,
             CallStep::CheckComments | CallStep::DoubtComments => self.docs.comments,
+            CallStep::AnswerComment | CallStep::DoubtAnswer => self.answers != AnswersMode::Off,
             _ => !self.off.contains(&step),
         }
+    }
+
+    /// Whether replies are answered on GitHub.
+    pub(crate) fn answers_live(&self) -> bool {
+        self.mode == Mode::Live && self.answers == AnswersMode::Live
     }
 
     /// Does nothing for a step that is always on.
@@ -405,11 +439,18 @@ impl Settings {
     }
 
     /// Everything that is on and needs a model, under its name for people.
-    fn users(&self) -> impl Iterator<Item = (&str, &StepModels)> {
+    fn users(&self) -> impl Iterator<Item = (Cow<'_, str>, &StepModels)> {
         let steps = steps::all().filter(|step| self.is_on(*step));
-        let steps = steps.map(|step| (steps::name(step), self.models(step)));
-        let custom = self.prompts.custom.iter().filter(|prompt| prompt.is_on);
-        steps.chain(custom.map(|prompt| (prompt.name.as_str(), &prompt.models)))
+        let steps = steps.map(|step| (steps::name(step).into(), self.models(step)));
+        let custom = self.prompts.active();
+        let custom = custom.map(|prompt| (prompt.name.as_str().into(), &prompt.models));
+        let versions = self.prompts.versions.iter().filter(|version| version.is_on);
+        let versions = versions.map(|version| {
+            let repo = version.repo.as_deref().unwrap_or("a repository");
+            let name = format!("{} for {repo}", steps::name(version.step));
+            (name.into(), &version.models)
+        });
+        steps.chain(custom).chain(versions)
     }
 
     /// Names what uses a model of this provider, or this one of its models.
@@ -418,7 +459,7 @@ impl Settings {
             choice.provider == provider && model.is_none_or(|model| choice.model == model)
         };
         let users = self.users().filter(|(_, own)| own.choices().any(uses));
-        users.map(|(name, _)| name.to_owned()).collect()
+        users.map(|(name, _)| name.into_owned()).collect()
     }
 
     pub(crate) fn used_models(&self, provider: GatewayKind) -> impl Iterator<Item = &str> {
@@ -449,8 +490,8 @@ impl Settings {
             };
             let mut known = missing.iter_mut();
             match known.find(|known| known.first == models.first && known.reason == reason) {
-                Some(known) => known.users.push(name.to_owned()),
-                None => missing.push(MissingModel::of(name, models, reason)),
+                Some(known) => known.users.push(name.into_owned()),
+                None => missing.push(MissingModel::of(&name, models, reason)),
             }
         }
         missing
@@ -501,8 +542,15 @@ impl SettingsStore {
         Self { pool }
     }
 
+    /// The common settings, with what single repositories have besides.
     pub async fn load(&self) -> sqlx::Result<Settings> {
-        load(&self.pool).await
+        load(&self.pool, None).await
+    }
+
+    /// What counts for one repository. Everything that works for one begins with this.
+    pub(crate) async fn load_for(&self, repo_id: i64) -> sqlx::Result<Settings> {
+        let settings = load(&self.pool, Some(repo_id)).await?;
+        Ok(settings.in_repo(repo_id))
     }
 
     pub async fn save(&self, settings: &Settings) -> sqlx::Result<()> {
@@ -524,7 +572,7 @@ impl SettingsStore {
         sqlx::query("LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE")
             .execute(&mut *transaction)
             .await?;
-        let settings = load(&mut *transaction).await?;
+        let settings = load(&mut *transaction, None).await?;
         Ok((transaction, settings))
     }
 
@@ -533,24 +581,32 @@ impl SettingsStore {
     }
 }
 
-/// Reads everything in one statement, so that a review never sees half of a change.
-async fn load(database: impl PgExecutor<'_>) -> sqlx::Result<Settings> {
+/// Reads everything in one statement, so that a review never sees half of a change. With a repository,
+/// what is only for others is left out.
+async fn load(database: impl PgExecutor<'_>, repo_id: Option<i64>) -> sqlx::Result<Settings> {
     type Rows = Json<Vec<Value>>;
-    let (stored, steps, custom): (Option<Json<Value>>, Rows, Rows) = sqlx::query_as(
-        "SELECT (SELECT data FROM settings),
+    let (stored, steps, custom, versions): (Option<Json<Value>>, Rows, Rows, Rows) =
+        sqlx::query_as(
+            "SELECT (SELECT data FROM settings),
                     COALESCE((SELECT jsonb_agg(to_jsonb(p)) FROM step_prompts AS p), '[]'),
                     COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id)
-                              FROM custom_prompts AS p), '[]')",
-    )
-    .fetch_one(database)
-    .await?;
+                              FROM custom_prompts AS p
+                              WHERE $1::int8 IS NULL OR is_for(p.repos, $1)), '[]'),
+                    COALESCE((SELECT jsonb_agg(to_jsonb(p) || jsonb_build_object('repo', s.repo)
+                                               ORDER BY s.repo, p.repo_id)
+                              FROM repo_prompts AS p LEFT JOIN sweeps AS s USING (repo_id)
+                              WHERE $1::int8 IS NULL OR p.repo_id = $1), '[]')",
+        )
+        .bind(repo_id)
+        .fetch_one(database)
+        .await?;
     let settings = stored.map(|Json(data)| serde_json::from_value(data));
     let settings = settings.unwrap_or_else(|| Ok(Settings::default()));
     let mut settings = settings.unwrap_or_else(|error| {
         tracing::error!(%error, "stored settings are unreadable, using the defaults");
         Settings::default()
     });
-    settings.prompts = OwnPrompts::read(steps.0, custom.0);
+    settings.prompts = OwnPrompts::read(steps.0, custom.0, versions.0);
     Ok(settings)
 }
 
@@ -718,6 +774,7 @@ mod tests {
         }
         for step in [
             CallStep::Verify,
+            CallStep::DoubtMustFix,
             CallStep::ExtractRules,
             CallStep::SearchRules,
             CallStep::JudgeRules,
@@ -779,7 +836,7 @@ mod tests {
         let reason = "cannot run: OpenRouter has no API key";
         let expected = [
             format!("Find, Sort and 2 more {reason}"),
-            format!("Verify, Summarize and 8 more {reason}"),
+            format!("Verify, Check Must fix again and 11 more {reason}"),
         ];
         assert_eq!(missing(&settings), expected);
         for step in [CallStep::Summarize, CallStep::CheckComments, CallStep::Find] {
@@ -789,7 +846,7 @@ mod tests {
         assert!(!settings.is_on(CallStep::DoubtComments));
         assert_eq!(
             missing(&settings)[1],
-            format!("Verify, Check changed rules and 5 more {reason}")
+            format!("Verify, Check Must fix again and 8 more {reason}")
         );
         let users = settings.users_of(GatewayKind::OpenRouter, Some("openai/gpt-6.2-sol"));
         assert_eq!(names(&users[..3]), "Find, Sort and Plan the proof");

@@ -1,13 +1,14 @@
-//! Decides which findings of earlier pushes still belong in the summary.
+//! Decides which findings of earlier pushes still belong in the summary, and which of them must not
+//! be told again.
 
 use std::collections::HashMap;
 
 use knightsaber_core::diff::FileStatus;
 use knightsaber_core::finding::Finding;
-use knightsaber_engine::{ChangedFile, Fingerprint, is_test};
+use knightsaber_engine::{ChangedFile, EarlierFinding, Fate, Fingerprint, is_test};
 use sha2::{Digest, Sha256};
 
-use crate::record::{FindingKind, StoredFinding};
+use crate::record::{FindingKind, StoredDrop, StoredFinding};
 
 /// The first lines are enough to recognize a place, and a model can name a whole file.
 const MAX_LINES: usize = 50;
@@ -83,6 +84,28 @@ pub(crate) fn add_repeated(
             ..earlier
         });
     }
+}
+
+/// Lists what a new finding must not repeat.
+pub(crate) fn already_known<'a>(
+    open: impl Iterator<Item = &'a StoredFinding>,
+    left_out: Vec<StoredDrop>,
+) -> Vec<EarlierFinding> {
+    let open = open.map(|finding| EarlierFinding {
+        path: finding.path.clone(),
+        line: finding.start_line,
+        title: finding.title.clone(),
+        text: finding.explanation.clone(),
+        fate: Fate::Open,
+    });
+    let left_out = left_out.into_iter().map(|dropped| EarlierFinding {
+        path: dropped.path,
+        line: dropped.start_line,
+        title: dropped.title,
+        text: dropped.reason,
+        fate: Fate::LeftOut,
+    });
+    open.chain(left_out).collect()
 }
 
 /// A test in another file answers the call for one, and the code it is about stays the same.

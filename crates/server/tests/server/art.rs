@@ -14,7 +14,14 @@ fn get(url: &str) -> Request<Body> {
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn anyone_can_load_the_pictures_and_nothing_else(pool: PgPool) {
     let server = TestServer::start(pool, Mode::Silent).await;
-    for name in ["must-fix", "api-contract", "score-1"] {
+    for name in [
+        "must-fix",
+        "api-contract",
+        "score-1",
+        "answer-wrong",
+        "finding-must-fix-security",
+        "finding-suggestion-api-contract",
+    ] {
         let response = server.send(get(&format!("/art/v1/{name}.svg"))).await;
         assert_eq!(response.status(), StatusCode::OK, "{name}");
         for (header, value) in [
@@ -80,7 +87,7 @@ async fn another_look_keeps_the_comments_that_are_already_there(pool: PgPool) {
     assert_eq!(world.reviews.len(), 1, "a finding was posted again");
     assert_eq!(world.summaries.len(), 1, "the summary was not found again");
     let summary = &world.summaries[0].1;
-    let score = r#"<img src="https://reviews.example.com/art/v1/score-3.svg" alt="Review score 3 of 5, moderate merge risk">"#;
+    let score = r#"<img src="https://reviews.example.com/art/v1/score-4.svg" alt="Review score 4 of 5, low merge risk">"#;
     assert!(summary.contains(score), "{summary}");
     // The link shows that the older comment was recognized.
     assert!(summary.contains("[Wrong total](https://"), "{summary}");

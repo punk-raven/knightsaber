@@ -4,7 +4,8 @@ use knightsaber_core::finding::RuleId;
 
 use super::scope::{Matcher, Scope};
 
-/// Rules that go with one request. Beyond this, the least consequential ones are left out.
+/// Rules from files that go with one request. Beyond this, the least consequential ones are left
+/// out. The own rules of an admin always go along, because whoever stores them limits them.
 const MAX_CHARS: usize = 6_000;
 
 /// A rule that the owner of the repository confirmed.
@@ -17,6 +18,8 @@ pub struct ConfirmedRule {
     pub scope: Scope,
     /// Files that may break it.
     pub allowed: Vec<String>,
+    /// An admin wrote it in the panel. `source` is its title then.
+    pub is_own: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +57,9 @@ impl RuleBook {
         let mut left = MAX_CHARS;
         let applies = |entry: &&Entry| paths.clone().any(|path| entry.covers(path));
         let fits = |entry: &&Entry| {
+            if entry.rule.is_own {
+                return true;
+            }
             let fits = entry.rule.text.len() <= left;
             left = left.saturating_sub(entry.rule.text.len());
             fits
@@ -113,6 +119,7 @@ mod tests {
                 ..Scope::default()
             },
             allowed: vec!["api/old.py".into()],
+            is_own: false,
         }
     }
 
@@ -142,5 +149,21 @@ mod tests {
         let long = "x".repeat(MAX_CHARS / 2 + 1);
         let book = RuleBook::new((1..4).map(|id| rule(id, "**", &long)).collect());
         assert_eq!(ids(&book, &["a.py"]), [1]);
+    }
+
+    #[test]
+    fn own_rules_take_no_room_from_the_others() {
+        let long = "x".repeat(MAX_CHARS);
+        let own = |id| ConfirmedRule {
+            is_own: true,
+            ..rule(id, "**", &long)
+        };
+        let book = RuleBook::new(vec![
+            own(1),
+            own(2),
+            rule(3, "**", &long),
+            rule(4, "**", "a"),
+        ]);
+        assert_eq!(ids(&book, &["a.py"]), [1, 2, 3]);
     }
 }

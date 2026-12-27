@@ -8,7 +8,7 @@ use std::ops::Range;
 use futures_util::future::join_all;
 use knightsaber_core::diff::{FileDiff, LineKind};
 use knightsaber_core::finding::{Category, Finding, Severity};
-use knightsaber_llm::{CallId, LlmError};
+use knightsaber_llm::{CallId, CallStep, LlmError};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio::sync::Semaphore;
@@ -16,7 +16,7 @@ use tokio::sync::Semaphore;
 use super::before::{after, before};
 use super::language::Language;
 use super::notes::{Note, worth_asking};
-use super::{Drop, Found, TOO_MANY};
+use super::{Drop, EDITED_PROMPT, Found, TOO_MANY};
 use crate::crew::Crew;
 use crate::knowledge::{Asker, PARALLEL_CALLS, Step, blocking, tidy};
 use crate::redact::show_line;
@@ -164,6 +164,7 @@ pub(super) async fn check(crew: &Crew, files: &[&ChangedFile], codebase: &Codeba
                 found.usage += answer.usage;
                 found.gateways.insert(answer.gateway);
                 let texts: Vec<_> = texts_of(group).collect();
+                let (named, claimed) = (answer.output.mismatches.len(), claims.len());
                 for mismatch in answer.output.mismatches {
                     let text = mismatch.text.checked_sub(1).and_then(|at| texts.get(at));
                     match text.and_then(|(part, note)| claim(part, note, &mismatch, answer.call)) {
@@ -171,10 +172,16 @@ pub(super) async fn check(crew: &Crew, files: &[&ChangedFile], codebase: &Codeba
                         None => found.ungrounded += 1,
                     }
                 }
+                let is_made_up = named > 0 && claims.len() == claimed;
+                if is_made_up && crew.prompts.is_edited(CallStep::CheckComments) {
+                    for part in group {
+                        found.leave_out(&part.path, EDITED_PROMPT);
+                    }
+                }
             }
             Err(error) => {
                 let paths = group.iter().map(|part| part.path.as_str());
-                found.fail(paths, &error);
+                found.fail(paths, &error, crew, &[CallStep::CheckComments]);
             }
         }
     }
@@ -456,12 +463,21 @@ async fn doubt(
     let answer = match asker.ask::<Doubts>(Step::DoubtComments, &user).await {
         Ok(answer) => answer,
         Err(error) => {
-            found.fail(claims.iter().map(|claim| claim.part.path.as_str()), &error);
+            let paths = claims.iter().map(|claim| claim.part.path.as_str());
+            found.fail(paths, &error, asker.crew, &[CallStep::DoubtComments]);
             return;
         }
     };
     found.usage += answer.usage;
     found.gateways.insert(answer.gateway);
+    let doubted = 1..=claims.len();
+    let mut doubts = answer.output.claims.iter();
+    let is_answered = doubts.any(|doubt| doubted.contains(&doubt.claim));
+    if !is_answered && asker.crew.prompts.is_edited(CallStep::DoubtComments) {
+        for claim in &claims {
+            found.leave_out(&claim.part.path, EDITED_PROMPT);
+        }
+    }
     let visible = squash(&format!("{code}\n{related}"));
     let mut kept: Vec<Claim<'_>> = Vec::new();
     let mut kept_numbers = BTreeSet::new();

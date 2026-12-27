@@ -6,11 +6,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::crew::Crew;
-use crate::custom::CustomPrompt;
+use crate::custom::{CustomPrompt, custom_wish};
 use crate::knowledge::RuleBook;
-use crate::prompt::{ASKED_FOR_VERIFY, VERIFY, describe};
+use crate::prompt::{ASKED_FOR_VERIFY, VERIFY, add_background, describe};
 use crate::redact::{Syntax, hide_tokens, show_line, show_text};
-use crate::vet::squash;
+use crate::vet::{is_shown, squash};
 
 const MAX_OUTPUT_TOKENS: u32 = 32_000;
 
@@ -46,18 +46,14 @@ pub struct Verdict {
 }
 
 impl Verdict {
-    /// A refutation that quotes no code that was shown is only an opinion.
-    fn demand_proof(&mut self, shown: &str) {
-        let mut lines = self
-            .proof
-            .lines()
-            .map(squash)
-            .filter(|line| !line.is_empty())
-            .peekable();
-        let is_proven = lines.peek().is_some() && lines.all(|line| shown.contains(&line));
+    /// A refutation that quotes no code that was shown is only an opinion. Tells whether it quotes
+    /// some.
+    fn demand_proof(&mut self, shown: &str) -> bool {
+        let is_proven = is_shown(&self.proof, shown);
         if self.ruling == Ruling::Refuted && !is_proven {
             self.ruling = Ruling::Unclear;
         }
+        is_proven
     }
 
     /// A small problem is only worth reporting when it is certain.
@@ -89,6 +85,24 @@ pub struct Shown<'a> {
     pub code: &'a str,
     pub related: &'a str,
     pub changed_files: &'a str,
+    /// What an admin wrote down about the files, a line for each entry.
+    pub background: &'a str,
+}
+
+/// Writes down the findings, numbered from 1. Returns whether one breaks a confirmed rule.
+pub fn list_findings(user: &mut String, findings: &[Finding], rules: &RuleBook) -> bool {
+    let mut names_rules = false;
+    for (number, finding) in (1..).zip(findings) {
+        let _ = writeln!(
+            user,
+            "\n{number}. {}:{}-{}",
+            show_line(&finding.path),
+            finding.start_line,
+            finding.end_line,
+        );
+        names_rules |= describe(user, finding, rules);
+    }
+    names_rules
 }
 
 /// Asks a second model to refute the findings, which are numbered from 1. It is told what the custom
@@ -105,30 +119,25 @@ pub async fn verify(
         code,
         related,
         changed_files,
+        background,
     } = shown;
     let mut user = format!(
         "All files of the pull request:\n{changed_files}\nCode:\n{code}\nRelated code:\n{related}\nFindings:\n"
     );
-    let mut names_rules = false;
-    for (number, finding) in (1..).zip(findings) {
-        let _ = writeln!(
-            user,
-            "\n{number}. {}:{}-{}",
-            show_line(&finding.path),
-            finding.start_line,
-            finding.end_line,
-        );
-        names_rules |= describe(&mut user, finding, rules);
-    }
+    let names_rules = list_findings(&mut user, findings, rules);
     let mut system = crew.prompts.system_with_rules(&VERIFY, names_rules);
     if let Some(prompt) = asked_by {
         system.push_str(ASKED_FOR_VERIFY);
         let _ = write!(
             user,
             "\nWhat the team asked for:\n{}\n",
-            show_text(&prompt.text, Syntax::Text)
+            show_text(
+                custom_wish(&prompt.text).unwrap_or(&prompt.text),
+                Syntax::Text
+            )
         );
     }
+    add_background(&mut system, &mut user, CallStep::Verify, background);
     let mut answer = crew
         .model(CallStep::Verify)
         .complete::<Verdicts>(&Prompt {
@@ -138,9 +147,15 @@ pub async fn verify(
             max_output_tokens: MAX_OUTPUT_TOKENS,
         })
         .await?;
-    let shown = squash(&format!("{changed_files}\n{code}\n{related}"));
+    let shown = squash(&format!("{changed_files}\n{code}\n{related}\n{background}"));
+    let mut proven = 0;
     for verdict in &mut answer.output.verdicts {
-        verdict.demand_proof(&shown);
+        proven += usize::from(verdict.demand_proof(&shown));
+    }
+    if proven == 0 && crew.prompts.is_edited(CallStep::Verify) {
+        // Without a single proof, the prompt no longer asks for what makes a verdict count. No
+        // finding may be lost to that.
+        answer.output = Verdicts::default();
     }
     Ok(answer)
 }

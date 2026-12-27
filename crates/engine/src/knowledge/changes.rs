@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
-use knightsaber_llm::{CallId, GatewayKind, LlmError, Usage};
+use knightsaber_llm::{CallId, CallStep, GatewayKind, LlmError, Usage};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -253,6 +253,13 @@ impl Repository {
         };
         result.usage += answer.usage;
         result.gateways.insert(answer.gateway);
+        let weighed = 1..=broken.len();
+        let mut weights = answer.output.rules.iter();
+        if asker.crew.prompts.is_edited(CallStep::WeighRules)
+            && !weights.any(|weight| weighed.contains(&weight.rule))
+        {
+            return Err(LlmError::SchemaNotFollowed);
+        }
         // Where each number ended up among the rules that are reported.
         let mut kept: HashMap<usize, usize> = HashMap::new();
         for (number, mut own) in (1..).zip(broken) {

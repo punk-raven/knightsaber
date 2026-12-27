@@ -108,6 +108,29 @@
     }
   });
 
+  // Shows an answer that was tried as soon as it is there. What someone types stays.
+  const TRY_MS = 1500;
+  async function showTried() {
+    const waiting = document.querySelectorAll('.rv-tried[data-waiting]');
+    if (!waiting.length) {
+      return;
+    }
+    try {
+      const page = await read(location.pathname + location.search);
+      for (const part of waiting) {
+        const next = page.getElementById(part.id);
+        if (next && !next.matches('[data-waiting]')) {
+          part.replaceChildren(...next.childNodes);
+          part.removeAttribute('data-waiting');
+        }
+      }
+    } catch {
+      // The next look may work.
+    }
+    setTimeout(showTried, TRY_MS);
+  }
+  setTimeout(showTried, TRY_MS);
+
   // On a narrow screen, the open tab may be outside of the row.
   const tab = document.querySelector('.rv-tabs [aria-current]');
   if (tab) {

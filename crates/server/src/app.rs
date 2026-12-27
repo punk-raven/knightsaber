@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use knightsaber_github::GitHubApp;
 use knightsaber_llm::HttpClient;
+use knightsaber_scan::Osv;
 use secrecy::{ExposeSecret, SecretString};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -18,17 +19,20 @@ use tokio_util::sync::CancellationToken;
 
 use crate::accounts::AllowedAccounts;
 use crate::admin::{Stores, TrustedProxies};
+use crate::answers::Answers;
 use crate::catch_up::SearchLimits;
 use crate::config::{Config, EnvAppValues};
 use crate::dispatcher::{Dispatcher, Pulse};
 use crate::github_app::{AddressCheck, EnvApp, GitHubLink, GitHubUrls};
 use crate::knowledge::KnowledgeStore;
 use crate::look::PublicUrl;
+use crate::panics::without_message;
 use crate::proofs::ProofStore;
 use crate::providers::{EnvKeys, Providers, Refresher};
 use crate::queue::Queue;
 use crate::requests::Requests;
 use crate::reviewer::Reviewer;
+use crate::scans::Scanners;
 use crate::settings::SettingsStore;
 use crate::spending::Spending;
 use crate::vault::Vault;
@@ -50,6 +54,8 @@ pub struct App {
     /// Encrypts the keys that are saved in the panel, and the GitHub App. Without it, none can be
     /// saved.
     pub vault: Option<Vault>,
+    /// Knows the security holes of packages.
+    pub osv: Osv,
     /// Where the list of prices is.
     pub catalog_url: Option<String>,
     pub admin_password: SecretString,
@@ -75,6 +81,7 @@ impl App {
         let requests = Requests::new(self.pool.clone());
         let knowledge = KnowledgeStore::new(self.pool.clone());
         let proofs = ProofStore::new(self.pool.clone());
+        let answers = Answers::new(self.pool.clone());
         let accounts = Arc::new(self.accounts);
         let http = HttpClient::new()?;
         let github = GitHubLink::load(
@@ -88,23 +95,26 @@ impl App {
         .await?;
         let providers = Providers::new(self.pool.clone(), http.clone(), self.env_keys, self.vault);
         providers.take_over(&settings.load().await?).await?;
+        let reviewer = Arc::new(Reviewer {
+            pool: self.pool.clone(),
+            queue: queue.clone(),
+            settings: settings.clone(),
+            providers: providers.clone(),
+            github: github.clone(),
+            http,
+            interrupt: CancellationToken::new(),
+            spending: spending.clone(),
+            accounts: Arc::clone(&accounts),
+            review_bots: self.review_bots,
+            knowledge: knowledge.clone(),
+            scanners: Scanners::new(self.pool.clone(), self.osv),
+            memory: Reviewer::shared_memory(),
+        });
         let dispatcher = Dispatcher::new(
-            Reviewer {
-                pool: self.pool.clone(),
-                queue: queue.clone(),
-                settings: settings.clone(),
-                providers: providers.clone(),
-                github: github.clone(),
-                http,
-                interrupt: CancellationToken::new(),
-                spending: spending.clone(),
-                accounts: Arc::clone(&accounts),
-                review_bots: self.review_bots,
-                knowledge: knowledge.clone(),
-                memory: Reviewer::shared_memory(),
-            },
+            Arc::clone(&reviewer),
             requests.clone(),
             proofs.clone(),
+            answers.clone(),
             SearchLimits {
                 retention_days: self.review_retention_days,
                 first_start_reviews: self.first_start_reviews,
@@ -124,7 +134,16 @@ impl App {
                     github.check().clone(),
                 )),
             )
-            .merge(Webhook::new(github.clone(), queue.clone(), requests, proofs.clone()).router())
+            .merge(
+                Webhook::new(
+                    github.clone(),
+                    queue.clone(),
+                    requests,
+                    proofs.clone(),
+                    answers.clone(),
+                )
+                .router(),
+            )
             .merge(art::router())
             .merge(admin::router(
                 self.pool,
@@ -136,6 +155,8 @@ impl App {
                     knowledge,
                     providers,
                     proofs,
+                    answers,
+                    reviewer,
                 },
                 &self.admin_password,
                 self.trusted_proxies,
@@ -205,6 +226,7 @@ pub async fn run(config: Config) -> Result<()> {
         github_urls,
         env_keys,
         vault,
+        osv: Osv::new()?,
         catalog_url,
         admin_password: config.admin_password,
         trusted_proxies,
@@ -230,16 +252,18 @@ pub async fn run(config: Config) -> Result<()> {
     let mut server = tokio::spawn(server);
     tokio::select! {
         () = stop_signal() => {}
-        ended = &mut server => ended?.context("the web server stopped")?,
+        ended = &mut server => {
+            ended.map_err(|error| without_message(&error))?.context("the web server stopped")?;
+        }
         ended = &mut reviews => {
-            ended?;
+            ended.map_err(|error| without_message(&error))?;
             bail!("the review loop stopped");
         }
     }
     stop.cancel();
-    reviews.await?;
+    reviews.await.map_err(|error| without_message(&error))?;
     if let Ok(ended) = tokio::time::timeout(CONNECTION_GRACE, server).await {
-        ended??;
+        ended.map_err(|error| without_message(&error))??;
     }
     Ok(())
 }

@@ -15,11 +15,15 @@ use flate2::write::GzEncoder;
 use futures_util::stream;
 use knightsaber_core::diff::{FileDiff, FileStatus};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use tokio::net::TcpListener;
 use tokio::task::AbortHandle;
 
 use crate::support::{finding, summary, triage};
 
+/// Who writes what the App posts.
+pub const APP_LOGIN: &str = "knightsaber-acme[bot]";
 const MAX_BODY_CHARS: usize = 65_536;
 
 #[derive(Clone)]
@@ -53,23 +57,41 @@ pub struct Pull {
     pub association: String,
 }
 
+/// A single commit of a pull request.
+#[derive(Debug, Clone)]
+pub struct Commit {
+    pub sha: String,
+    /// What it changed, as in the list of a pull request.
+    pub files: Vec<Value>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Check {
     pub head_sha: String,
     pub status: String,
     pub title: String,
+    pub text: String,
     external_id: Value,
 }
 
 #[derive(Default)]
 pub struct World {
     pub pulls: HashMap<i64, Pull>,
+    /// By pull request, the oldest first. GitHub cannot compare one that is not here.
+    pub commits: HashMap<i64, Vec<Commit>>,
     pub checks: Vec<Check>,
     /// Pull request number and body.
     pub summaries: Vec<(i64, String)>,
     /// Pull request number and the request that created the review.
     pub reviews: Vec<(i64, Value)>,
     pub inline: Vec<Value>,
+    /// Replies below the inline comments, of people and of the App.
+    pub replies: Vec<Value>,
+    /// What the model says to a reply, and what its second look says.
+    pub answer: Value,
+    pub doubt: Value,
+    /// Everything that the model was sent to answer a reply.
+    pub answer_prompts: Vec<String>,
     pub findings: Value,
     pub missing_tests: Value,
     /// Which findings break which rule. Only reported when the finder was given rules.
@@ -78,6 +100,11 @@ pub struct World {
     pub verdicts: Value,
     /// Where the comparison of all findings puts each of them.
     pub triage: Value,
+    /// How it compares them with those of earlier reviews. Only answered when there were any.
+    pub compared: Value,
+    /// What the last look names about the findings that would stop the merge, and what it was sent.
+    pub facts: Value,
+    pub fact_prompts: Vec<String>,
     pub summary: Value,
     /// The rules that the model takes from rule files, and how it judges the places in the code.
     pub rules: Value,
@@ -108,6 +135,7 @@ pub struct World {
     /// What the quota headers say is left of 5,000 requests.
     pub quota_left: Option<u64>,
     pub prompts: Vec<String>,
+    pub sort_prompts: Vec<String>,
     /// What a custom prompt with the model `custom` finds, and everything that it was sent.
     pub custom_findings: Value,
     pub custom_prompts: Vec<String>,
@@ -119,6 +147,8 @@ pub struct World {
     pub account: String,
     pub reported_cost: Option<f64>,
     pub requests: usize,
+    /// The path of every request.
+    pub asked: Vec<String>,
     /// Makes about one request in twelve go wrong, in turns.
     pub is_flaky: bool,
     revoked: BTreeSet<String>,
@@ -136,7 +166,7 @@ pub fn app(client_id: &str, name: &str) -> Value {
             "checks": "write", "contents": "read", "issues": "write", "metadata": "read",
             "pull_requests": "write",
         },
-        "events": ["issue_comment", "pull_request"],
+        "events": ["issue_comment", "pull_request", "pull_request_review_comment"],
     })
 }
 
@@ -164,6 +194,20 @@ impl World {
             times,
             trouble,
         });
+    }
+
+    /// Adds a reply to an inline comment and returns its number.
+    pub fn reply(&mut self, number: i64, first: i64, login: &str, body: &str) -> i64 {
+        let id = 1_000 + i64::try_from(self.replies.len()).unwrap();
+        let time = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+        self.replies.push(json!({
+            "id": id, "in_reply_to_id": first, "body": body, "created_at": time,
+            "user": {
+                "login": login, "type": if login.ends_with("[bot]") { "Bot" } else { "User" },
+            },
+            "pull_request_url": pull_url(number),
+        }));
+        id
     }
 
     /// Ends everything that [`Self::go_wrong`] started.
@@ -249,6 +293,12 @@ impl World {
             // A second try numbers the rules anew, and finds nothing better here.
             let is_first = !prompt.contains("Tried before");
             json!({"rules": if is_first { self.searches.clone() } else { json!([]) }})
+        } else if schema.contains("same_lesson_as") {
+            self.answer_prompts.push(request["messages"].to_string());
+            self.answer.clone()
+        } else if schema.contains("\"holds\"") {
+            self.answer_prompts.push(request["messages"].to_string());
+            self.doubt.clone()
         } else if schema.contains("\"mismatches\"") {
             json!({"mismatches": self.mismatches})
         } else if schema.contains("\"misleads\"") {
@@ -283,10 +333,18 @@ impl World {
             json!({"rules": self.rules})
         } else if request["model"] == "summarizer" {
             self.summary.clone()
+        } else if schema.contains("set_off_by") {
+            self.fact_prompts.push(prompt.to_owned());
+            json!({"facts": self.facts})
         } else if request["model"] == "verifier" {
             json!({"verdicts": self.verdicts})
         } else if schema.contains("ranking") {
-            self.triage.clone()
+            self.sort_prompts.push(prompt.to_owned());
+            let mut triage = self.triage.clone();
+            if schema.contains("because_of_change") {
+                triage["compared"] = self.compared.clone();
+            }
+            triage
         } else {
             self.prompts.push(prompt.to_owned());
             let mut found = json!({"findings": self.findings, "missing_tests": self.missing_tests});
@@ -363,7 +421,7 @@ impl World {
             axum::Json(json!(items)).into_response()
         };
         let created = |id: usize| axum::Json(json!({"id": id})).into_response();
-        let bot = json!({"type": "Bot"});
+        let bot = json!({"type": "Bot", "login": APP_LOGIN});
         match (verb.as_str(), parts.as_slice()) {
             ("GET", ["pulls"]) => {
                 let mut pulls: Vec<_> = self.pulls.iter().filter(|(_, pull)| pull.is_open).collect();
@@ -404,6 +462,9 @@ impl World {
                     .get(&file)
                     .map_or_else(not_found, |text| text.clone().into_response())
             }
+            ("GET", ["pulls", "comments"]) => {
+                page(self.replies.iter().rev().cloned().collect())
+            }
             ("GET", ["pulls", number]) => match self.pulls.get(&id(number)) {
                 Some(pull) => axum::Json(json!({
                     "title": "Add totals", "body": null, "draft": pull.is_draft,
@@ -420,7 +481,29 @@ impl World {
                 None => not_found(),
             },
             // What an older commit changed is not kept here.
-            ("GET", ["compare", ..]) => not_found(),
+            ("GET", ["compare", range]) => {
+                let is_asked = |number: &&i64| range.ends_with(&format!("...{}", self.pulls[number].head));
+                let Some(number) = self.commits.keys().find(is_asked) else {
+                    return not_found();
+                };
+                let commits = &self.commits[number];
+                let listed: Vec<Value> = commits
+                    .iter()
+                    .map(|commit| json!({"sha": commit.sha, "parents": [{"sha": "parent"}]}))
+                    .collect();
+                axum::Json(json!({
+                    "merge_base_commit": {"sha": "base"}, "total_commits": commits.len(),
+                    "commits": listed,
+                }))
+                .into_response()
+            }
+            ("GET", ["commits", sha]) => {
+                let mut commits = self.commits.values().flatten();
+                match commits.find(|commit| commit.sha == *sha) {
+                    Some(commit) => axum::Json(json!({"files": commit.files})).into_response(),
+                    None => not_found(),
+                }
+            }
             ("GET", ["pulls", number, "files"]) => page(self.pulls[&id(number)].files.clone()),
             ("GET", ["git", "blobs", sha]) if self.tree.values().any(|text| blob_sha(text) == *sha) => {
                 let mut texts = self.tree.values();
@@ -441,6 +524,7 @@ impl World {
                     head_sha: body["head_sha"].as_str().unwrap().into(),
                     status: "in_progress".into(),
                     title: String::new(),
+                    text: String::new(),
                     external_id: body["external_id"].clone(),
                 });
                 created(self.checks.len())
@@ -449,6 +533,7 @@ impl World {
                 let check = &mut self.checks[id(number) as usize - 1];
                 check.status = body["status"].as_str().unwrap().into();
                 check.title = body["output"]["title"].as_str().unwrap().into();
+                check.text = body["output"]["summary"].as_str().unwrap().into();
                 created(1)
             }
             ("GET", ["commits", sha, "check-runs"]) => {
@@ -525,14 +610,29 @@ impl World {
                 let posted = (1..).zip(posted).map(|(index, comment)| {
                     json!({
                         "id": index, "body": comment["body"], "line": comment["line"], "user": bot,
-                        "html_url": comment_url(index),
+                        "html_url": comment_url(index), "created_at": "2026-01-01T00:00:00Z",
                     })
                 });
-                page(posted.collect())
+                let url = pull_url(id(number));
+                let replies = self.replies.iter().filter(|reply| reply["pull_request_url"] == url);
+                page(posted.chain(replies.cloned()).collect())
+            }
+            ("POST", ["pulls", number, "comments", first, "replies"]) => {
+                let is_first = self.replies.iter().all(|reply| reply["id"] != id(first));
+                if !is_first {
+                    return refusal(422, "in_reply_to must be a top-level comment");
+                }
+                let text = body["body"].as_str().unwrap();
+                let reply = self.reply(id(number), id(first), APP_LOGIN, text);
+                axum::Json(json!({"id": reply})).into_response()
             }
             _ => panic!("GitHub has no {verb} {path}"),
         }
     }
+}
+
+fn pull_url(number: i64) -> String {
+    format!("https://api.github.com/repos/acme/web/pulls/{number}")
 }
 
 /// Where GitHub shows an inline comment, counted from 1.
@@ -587,11 +687,15 @@ impl Fake {
             rule_breaks: json!([]),
             verdicts: json!([]),
             triage: triage(&["comment"; 20]),
+            compared: json!([]),
+            facts: json!([]),
             summary: summary(),
             rules: json!([]),
             searches: json!([]),
             judgement: json!([]),
             mismatches: json!([]),
+            answer: said("question", "stands", "The code still does it."),
+            doubt: json!({"proof": "", "reason": "", "verdict": "unclear"}),
             repos: vec![(9, "acme/web")],
             account: "acme".into(),
             installation_id: 5,
@@ -631,6 +735,7 @@ async fn handle(State(world): State<Arc<Mutex<World>>>, request: Request) -> Res
     let (trouble, answer) = {
         let mut world = world.lock().unwrap();
         world.requests += 1;
+        world.asked.push(path.to_owned());
         if world.revoked.contains(key) {
             return refusal(401, "Bad credentials");
         }
@@ -668,6 +773,14 @@ async fn handle(State(world): State<Arc<Mutex<World>>>, request: Request) -> Res
         }
         _ => answer,
     }
+}
+
+/// What the model says to a reply, without a proof.
+pub fn said(kind: &str, ruling: &str, reply: &str) -> Value {
+    json!({
+        "kind": kind, "wish": "", "ruling": ruling, "proof": "", "reply": reply,
+        "lesson": null, "same_lesson_as": null,
+    })
 }
 
 /// A new file with one line, and the finding a model could report about it.

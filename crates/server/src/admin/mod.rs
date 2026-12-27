@@ -1,5 +1,6 @@
 //! The signed-in panel for choosing models and the review mode, and for reading reviews.
 
+mod agent_setup;
 mod github;
 mod guard;
 mod home;
@@ -16,6 +17,7 @@ mod settings;
 mod setup;
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Form, Query, State};
@@ -31,6 +33,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use sqlx::PgPool;
 
+use crate::answers::{Answers, Lessons};
 use crate::diffs::Diffs;
 use crate::folders::Folders;
 use crate::github_app::GitHubLink;
@@ -38,6 +41,7 @@ use crate::knowledge::KnowledgeStore;
 use crate::proofs::ProofStore;
 use crate::providers::Providers;
 use crate::queue::Queue;
+use crate::reviewer::Reviewer;
 use crate::runs::Runs;
 use crate::settings::SettingsStore;
 use crate::spending::Spending;
@@ -52,7 +56,7 @@ const MAX_FORM_BYTES: usize = 16 * 1024;
 /// The names of many models can be ticked at once.
 const MAX_LIST_BYTES: usize = 128 * 1024;
 /// The text of a prompt, of which every character can take up twelve bytes in a form.
-const MAX_PROMPT_BYTES: usize = 160 * 1024;
+const MAX_PROMPT_BYTES: usize = 256 * 1024;
 const PAGE_POLICY: &str = "default-src 'none'; style-src 'self'; script-src 'self'; \
     connect-src 'self'; font-src 'self'; img-src 'self' data:; media-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
@@ -66,6 +70,9 @@ struct Admin {
     spending: Spending,
     knowledge: KnowledgeStore,
     proofs: ProofStore,
+    answers: Answers,
+    lessons: Lessons,
+    reviewer: Arc<Reviewer>,
     providers: Providers,
     runs: Runs,
     sessions: Sessions,
@@ -81,6 +88,9 @@ pub(crate) struct Stores {
     pub spending: Spending,
     pub knowledge: KnowledgeStore,
     pub proofs: ProofStore,
+    pub answers: Answers,
+    /// Writes the summary on GitHub again after a decision.
+    pub reviewer: Arc<Reviewer>,
     pub providers: Providers,
 }
 
@@ -98,6 +108,8 @@ pub(crate) fn router(
         spending,
         knowledge,
         proofs,
+        answers,
+        reviewer,
         providers,
     } = stores;
     let previews = proofs::previews(proofs.clone(), settings.clone());
@@ -110,6 +122,9 @@ pub(crate) fn router(
         spending,
         knowledge,
         proofs,
+        answers,
+        lessons: Lessons::new(pool.clone()),
+        reviewer,
         providers,
         runs: Runs::new(pool),
         sessions: sessions.clone(),
@@ -139,10 +154,6 @@ pub(crate) fn router(
     let routes = Router::new()
         .merge(setup)
         .route("/", get(home::show))
-        .route("/settings", get(settings::show))
-        .route("/settings/mode", post(settings::save_mode))
-        .route("/settings/limits", post(settings::save_limits))
-        .route("/settings/checks", post(settings::switch_check))
         .route("/settings/github/add", get(github::show_add))
         .route("/settings/github/allow", post(github::allow))
         .route("/settings/github/stop", post(github::stop_allowing))
@@ -173,7 +184,11 @@ pub(crate) fn router(
             "/settings/{provider}/remove",
             get(providers::ask_remove).post(providers::remove),
         )
+        .merge(settings::routes())
+        .merge(agent_setup::routes())
         .merge(prompts::routes())
+        .merge(proofs::routes())
+        .merge(knowledge::routes())
         .route("/reviews", get(reviews::show_list))
         .route("/reviews/open", get(reviews::open))
         .route("/reviews/{id}", get(reviews::show_overview))
@@ -182,19 +197,16 @@ pub(crate) fn router(
         .route("/reviews/{id}/log", get(reviews::show_log))
         .route("/reviews/{id}/marks", get(reviews::show_marks))
         .route("/reviews/{id}/again", post(reviews::again))
+        .route(
+            "/reviews/{id}/findings/{index}/try",
+            post(reviews::try_answer),
+        )
+        .route("/reviews/{id}/reopen", post(reviews::bring_back))
         .route("/reviews/{id}/diff/{file}/lines", get(reviews::show_lines))
         .route("/reviews/{id}/diff/{file}/{part}", get(reviews::show_part))
         .route("/marks", post(reviews::save_mark))
         .route("/logs", get(logs::show_list))
         .route("/logs/{kind}/{id}", get(logs::show_run))
-        .route("/proofs", get(proofs::list).post(proofs::save_settings))
-        .route("/proofs/{id}", get(proofs::show))
-        .route("/proofs/{id}/files/{name}", get(proofs::file))
-        .route("/knowledge", get(knowledge::show))
-        .route("/knowledge/read", post(knowledge::read))
-        .route("/knowledge/cancel", post(knowledge::cancel))
-        .route("/knowledge/answer", post(knowledge::answer))
-        .route("/knowledge/confirm", post(knowledge::confirm))
         .layer(from_fn_with_state(sessions, require_session))
         .route("/sign-in", get(show_sign_in).post(sign_in))
         .route("/sign-out", post(sign_out))
@@ -205,6 +217,7 @@ pub(crate) fn router(
         .merge(previews);
     let own = [
         &pages::SCRIPT,
+        &pages::columns::COLUMNS_CSS,
         &pages::list::RUNS_CSS,
         &pages::list::RUNS_JS,
         &pages::setup::SETUP_CSS,

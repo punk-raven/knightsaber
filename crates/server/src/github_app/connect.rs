@@ -11,6 +11,7 @@ use sqlx::PgConnection;
 
 use super::{GitHubLink, Identity, WEBHOOK_PATH, public_address};
 use crate::look::PublicUrl;
+use crate::panics::without_message;
 use crate::vault::AppSecret;
 
 /// GitHub hands out the keys of a new App for one hour.
@@ -129,7 +130,9 @@ impl GitHubLink {
     ) -> Result<Arrival> {
         let link = self.clone();
         let work = tokio::spawn(async move { link.finish(&session, &state, &code).await });
-        work.await.context("connecting the App crashed")?
+        work.await
+            .map_err(|error| without_message(&error))
+            .context("connecting the App stopped")?
     }
 
     async fn finish(&self, session: &[u8], state: &str, code: &str) -> Result<Arrival> {

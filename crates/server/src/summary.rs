@@ -7,11 +7,13 @@ use knightsaber_core::finding::Category;
 use knightsaber_engine::{ChangeType, Fingerprint, NotReviewed, Review, Summary, WalkthroughGroup};
 use serde::{Deserialize, Serialize};
 
+use crate::answers::Decisions;
 use crate::finding_text::{MAX_LINE_BYTES, prompt_to_fix_all};
 use crate::look::{Look, Section};
 use crate::markdown::{Fold, all_fit, code, fill, safe_line, shorten};
 use crate::publish::MAX_BODY_BYTES;
 use crate::record::{FindingKind, StoredFinding};
+use crate::scans::Scans;
 use crate::score::Assessment;
 
 pub(crate) const SUMMARY_MARKER: &str = "\n\n<!-- ai-review-summary -->";
@@ -20,6 +22,7 @@ const MAX_SENTENCE_BYTES: usize = 1_000;
 const MAX_LISTED_FILES: usize = 20;
 const MAX_FILES_PER_GROUP: usize = 6;
 const MAX_NAMED_UNCHECKED: usize = 5;
+const MAX_SCAN_NOTES: usize = 6;
 
 /// Addresses of the inline comments on GitHub.
 pub(crate) type Links = HashMap<Fingerprint, String>;
@@ -40,8 +43,14 @@ pub(crate) struct Report {
     /// What custom prompts did not look at, one sentence each.
     #[serde(default)]
     prompt_gaps: Vec<String>,
+    /// What the review went without because a step gave no usable answer, one text each.
+    #[serde(default)]
+    unanswered: Vec<String>,
+    /// How the scanners ended. Missing in summaries from before there were any.
+    #[serde(default)]
+    scans: Option<Scans>,
     is_cut_short: bool,
-    /// Findings that were left out because there were too many.
+    /// Findings that were left out because there were too many, or because they came up late.
     over_limit: usize,
 }
 
@@ -70,8 +79,10 @@ impl Report {
             not_reviewed: review.not_reviewed.iter().map(LeftOut::from).collect(),
             unchecked: review.unchecked.iter().map(LeftOut::from).collect(),
             prompt_gaps: Vec::new(),
+            unanswered: Vec::new(),
+            scans: None,
             is_cut_short: review.is_cut_short,
-            over_limit: review.over_limit(),
+            over_limit: review.over_limit() + review.late(),
         }
     }
 
@@ -82,13 +93,48 @@ impl Report {
         }
     }
 
+    pub fn with_unanswered(self, unanswered: Vec<String>) -> Self {
+        Self { unanswered, ..self }
+    }
+
+    /// Adds how the scanners ended, and how many of their findings had no room.
+    pub fn with_scans(self, scans: Scans, over_limit: usize) -> Self {
+        Self {
+            scans: Some(scans),
+            over_limit: self.over_limit + over_limit,
+            ..self
+        }
+    }
+
+    /// The same for a newer commit that has nothing new for the models.
+    pub fn at(self, head_sha: &str, files: usize, unread_files: usize) -> Self {
+        Self {
+            head_sha: head_sha.to_owned(),
+            files,
+            unread_files,
+            over_limit: 0,
+            ..self
+        }
+    }
+
     fn is_complete(&self) -> bool {
         self.not_reviewed.is_empty() && !self.is_cut_short
     }
 
     /// Writes the comment about all findings that are open now.
-    pub fn render(&self, findings: &[StoredFinding], links: &Links, look: &Look) -> String {
-        let opening = self.opening(&Assessment::new(findings, self.is_complete()), look);
+    pub fn render(
+        &self,
+        findings: &[StoredFinding],
+        decisions: &Decisions,
+        links: &Links,
+        look: &Look,
+    ) -> String {
+        let counted = || findings.iter().filter(|finding| !decisions.ends(finding));
+        // What was set aside is still true.
+        let assessment = Assessment::new(counted(), self.is_complete());
+        let (set_aside, findings): (Vec<_>, Vec<_>) =
+            counted().partition(|finding| decisions.of(finding).is_some());
+        let opening = self.opening(&assessment, set_aside.len(), look);
         let closing = self.closing();
         let heading = if findings.is_empty() {
             ""
@@ -103,7 +149,7 @@ impl Report {
             text
         };
 
-        let mut sorted: Vec<&StoredFinding> = findings.iter().collect();
+        let mut sorted = findings;
         sorted.sort_by_key(|finding| std::cmp::Reverse(finding.severity));
         let (minor, main): (Vec<_>, Vec<_>) = sorted
             .into_iter()
@@ -147,26 +193,43 @@ impl Report {
             let title = look.counted_title(Section::Minor, minor.len());
             by_type += &fold(&title, false, &|room| list(&minor, links, room, look));
         }
+        if !set_aside.is_empty() {
+            let title = look.counted_title(Section::SetAside, set_aside.len());
+            let items = set_aside.iter().map(|finding| {
+                let by = decisions.of(finding).map(|own| own.decided_by.as_str());
+                finding.set_aside_item(links.get(&finding.fingerprint), by.unwrap_or_default())
+            });
+            let items = Vec::from_iter(items);
+            by_type += &fold(&title, false, &|room| fill(&items, room));
+        }
         by_type += &prompt_to_fix_all(main.into_iter().chain(minor), room, look);
         format!("{opening}{about}{not_reviewed}{by_type}{closing}")
     }
 
-    fn opening(&self, assessment: &Assessment, look: &Look) -> String {
+    fn opening(&self, assessment: &Assessment, set_aside: usize, look: &Look) -> String {
         let overview = safe_line(&self.summary.overview, MAX_OVERVIEW_BYTES);
+        let note = match set_aside {
+            0 => String::new(),
+            1 => " 1 was set aside and still counts for the score.".to_owned(),
+            count => format!(" {count} were set aside and still count for the score."),
+        };
         format!(
-            "{}\n\n**{assessment}**\n\n{overview}",
+            "{}\n\n**{assessment}**{note}\n\n{overview}",
             look.score(assessment)
         )
     }
 
     fn closing(&self) -> String {
         let mut closing = String::new();
-        if self.over_limit > 0 {
-            let _ = write!(
-                closing,
-                "\n\n{} less important findings were left out.",
-                self.over_limit
-            );
+        match self.over_limit {
+            0 => {}
+            1 => closing.push_str("\n\n1 less important finding was left out."),
+            count => {
+                let _ = write!(
+                    closing,
+                    "\n\n{count} less important findings were left out."
+                );
+            }
         }
         if !self.unchecked.is_empty() {
             let named = self.unchecked.iter().take(MAX_NAMED_UNCHECKED).map(|file| {
@@ -185,8 +248,19 @@ impl Report {
             }
             closing.push('.');
         }
-        for gap in &self.prompt_gaps {
+        for gap in self.unanswered.iter().chain(&self.prompt_gaps) {
             let _ = write!(closing, "\n\n{}", safe_line(gap, MAX_LINE_BYTES));
+        }
+        if let Some(scans) = &self.scans {
+            let _ = write!(closing, "\n\n**Security checks:** {scans}");
+            let notes = scans.notes();
+            for note in notes.iter().take(MAX_SCAN_NOTES) {
+                let _ = write!(closing, "\n- {}", safe_line(note, MAX_SENTENCE_BYTES));
+            }
+            let hidden = notes.len().saturating_sub(MAX_SCAN_NOTES);
+            if hidden > 0 {
+                let _ = write!(closing, "\n- {hidden} more notes");
+            }
         }
         closing.push_str("\n\n<sub>");
         if let Some(change) = self.summary.change_type {
@@ -354,6 +428,8 @@ mod tests {
             not_reviewed: Vec::new(),
             unchecked: Vec::new(),
             prompt_gaps: Vec::new(),
+            unanswered: Vec::new(),
+            scans: None,
             is_cut_short: false,
             over_limit: 0,
         }
@@ -370,7 +446,7 @@ mod tests {
     fn texts_that_were_not_compared_are_named_and_cost_no_points() {
         let mut unchecked = report();
         unchecked.unchecked = (0..7).map(|n| left_out(&format!("{n}.py"))).collect();
-        let text = unchecked.render(&[], &Links::new(), &Look::Emoji);
+        let text = unchecked.render(&[], &Decisions::default(), &Links::new(), &Look::Emoji);
         let line = "Rules or comments not compared with the code: `0.py` (the change is too large)";
         assert!(
             text.contains(line) && text.contains("and 2 more files."),
@@ -381,6 +457,28 @@ mod tests {
         let mut stored = serde_json::to_value(report()).unwrap();
         stored.as_object_mut().unwrap().remove("unchecked");
         assert!(serde_json::from_value::<Report>(stored).is_ok());
+    }
+
+    #[test]
+    fn the_scanners_say_how_they_ended_and_their_notes_cannot_leave_their_place() {
+        let quiet = report().render(&[], &Decisions::default(), &Links::new(), &Look::Emoji);
+        assert!(!quiet.contains("Security checks"), "it is from before");
+        let scans = json!({
+            "claim": 1,
+            "secrets": {"state": "partial", "found": 0, "offset_ms": 0, "duration_ms": 1,
+                        "notes": ["@all [x](https://evil.example)\n\n# <b>a.py was not searched."]},
+            "packages": {"state": "off", "found": 0, "offset_ms": 0, "duration_ms": 0,
+                         "notes": []},
+        });
+        let scans: Scans = serde_json::from_value(scans).unwrap();
+        let report = report().with_scans(scans, 2);
+        let text = report.render(&[], &Decisions::default(), &Links::new(), &Look::Emoji);
+        let line = "Secret check: not everything looked at. Package check: off.";
+        assert!(text.contains(line), "{text}");
+        assert!(text.contains("2 less important findings were left out."));
+        let gone = ["@all", "](https", "\n\n# ", "<b>"];
+        assert!(!gone.iter().any(|bad| text.contains(bad)), "{text}");
+        assert!(report.is_complete(), "it costs no points");
     }
 
     fn kept(fingerprint: &str, category: Category, kind: FindingKind) -> StoredFinding {
@@ -414,7 +512,7 @@ mod tests {
     #[test]
     fn every_kind_of_finding_has_its_place() {
         let links = Links::from([(Fingerprint::from("b".to_owned()), URL.to_owned())]);
-        let body = report().render(&all_kinds(), &links, &Look::Emoji);
+        let body = report().render(&all_kinds(), &Decisions::default(), &links, &Look::Emoji);
         let shown = read_whole(&body);
         let folds = [
             "Walkthrough",
@@ -454,7 +552,7 @@ mod tests {
     #[test]
     fn pictures_change_the_look_and_nothing_that_is_said() {
         let links = Links::from([(Fingerprint::from("b".to_owned()), URL.to_owned())]);
-        let body = report().render(&all_kinds(), &links, &pictures());
+        let body = report().render(&all_kinds(), &Decisions::default(), &links, &pictures());
         let shown = read_whole(&body);
         let folds = [
             "Walkthrough",
@@ -497,14 +595,15 @@ mod tests {
         let emoji = ["●", "🟠", "🔴", "🏛", "💬", "🧹", "🤖", "###"];
         assert!(!emoji.iter().any(|emoji| body.contains(emoji)), "{body}");
 
-        let plain = report().render(&all_kinds(), &links, &Look::Emoji);
+        let plain = report().render(&all_kinds(), &Decisions::default(), &links, &Look::Emoji);
         assert_eq!(shown.blocks, read_whole(&plain).blocks);
         assert!(!plain.contains("<img"));
     }
 
     #[test]
     fn a_review_without_findings_reads_well() {
-        let shown = read_whole(&report().render(&[], &Links::new(), &Look::Emoji));
+        let shown =
+            read_whole(&report().render(&[], &Decisions::default(), &Links::new(), &Look::Emoji));
         assert_eq!(shown.folds, ["Walkthrough", "Look at first"]);
         assert!(shown.text.contains("Review score 5/5"));
         assert!(shown.text.contains("No problems found."));
@@ -515,7 +614,7 @@ mod tests {
     fn an_incomplete_review_says_so_and_never_scores_high() {
         let mut partial = report();
         partial.not_reviewed = (0..23).map(|n| left_out(&format!("{n}.py"))).collect();
-        let body = partial.render(&[], &Links::new(), &Look::Emoji);
+        let body = partial.render(&[], &Decisions::default(), &Links::new(), &Look::Emoji);
         let shown = read_whole(&body);
         assert!(shown.folds.contains(&"⚠️ Not reviewed (23)".to_owned()));
         assert!(body.contains("- `19.py`: the change is too large\n- 3 more files"));
@@ -523,7 +622,7 @@ mod tests {
 
         let mut unpaid = report();
         unpaid.is_cut_short = true;
-        let body = unpaid.render(&[], &Links::new(), &Look::Emoji);
+        let body = unpaid.render(&[], &Decisions::default(), &Links::new(), &Look::Emoji);
         assert!(body.contains("Review score 3/5") && body.contains("not complete"));
     }
 
@@ -533,7 +632,7 @@ mod tests {
         let mut saved = serde_json::to_value(report()).unwrap();
         saved["summary"] = old;
         let report: Report = serde_json::from_value(saved).unwrap();
-        let body = report.render(&[], &Links::new(), &Look::Emoji);
+        let body = report.render(&[], &Decisions::default(), &Links::new(), &Look::Emoji);
         assert!(body.contains("\n- One &#124; part\n- Two\n"), "{body}");
         assert!(body.contains("<sub>Reviewed commit"));
         assert_eq!(read_whole(&body).table_rows, 0);
@@ -547,7 +646,7 @@ mod tests {
             group("", &["c/mod.rs"], ""),
             group("Many", &["1", "2", "3", "4", "5", "6", "7", "8"], ""),
         ];
-        let body = report.render(&[], &Links::new(), &Look::Emoji);
+        let body = report.render(&[], &Decisions::default(), &Links::new(), &Look::Emoji);
         assert!(body.contains("| **One**<br>`a/mod.rs`, `b.rs` |"), "{body}");
         assert!(body.contains("\n| `c/mod.rs` |"));
         assert!(body.contains("`5`, `6` and 2 more |"));
@@ -571,7 +670,7 @@ mod tests {
                 ..finding
             });
             let findings: Vec<_> = findings.collect();
-            let body = report.render(&findings, &Links::new(), &look);
+            let body = report.render(&findings, &Decisions::default(), &Links::new(), &look);
             read_whole(&body).assert_reaches_nobody();
             assert!(body.contains("did not fit here"));
             assert!(
@@ -612,7 +711,7 @@ mod tests {
             let findings: Vec<_> = findings.collect();
             let ids = findings.iter().map(|finding| finding.fingerprint.clone());
             let links = ids.map(|id| (id, URL.to_owned())).collect();
-            let body = report.render(&findings, &links, &look);
+            let body = report.render(&findings, &Decisions::default(), &links, &look);
             let shown = read_whole(&body);
             shown.assert_reaches_nobody();
             prop_assert_eq!(shown.folds.len(), 7, "{:?}", body);

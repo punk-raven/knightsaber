@@ -64,6 +64,10 @@ pub(super) async fn show_run(
         let text = "This log does not exist, or it was deleted because of its age.";
         return Ok((StatusCode::NOT_FOUND, text).into_response());
     };
+    let scans = match work {
+        Work::Review(id) => admin.runs.scans(id).await?,
+        Work::Reading(_) => None,
+    };
     let settings = admin.settings.load().await?;
     Page {
         nav: Nav::Logs,
@@ -72,6 +76,7 @@ pub(super) async fn show_run(
         content: LogDetail {
             run,
             calls,
+            scans,
             picked: step,
         },
     }

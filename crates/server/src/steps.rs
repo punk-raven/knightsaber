@@ -7,6 +7,7 @@ use knightsaber_llm::CallStep;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StepGroup {
     Reviews,
+    Answers,
     Knowledge,
     Proofs,
 }
@@ -21,14 +22,12 @@ pub(crate) enum Switching {
 }
 
 impl StepGroup {
-    pub const ALL: [Self; 3] = [Self::Reviews, Self::Knowledge, Self::Proofs];
+    pub const ALL: [Self; 4] = [Self::Reviews, Self::Answers, Self::Knowledge, Self::Proofs];
 
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Reviews => "Reviews",
-            Self::Knowledge => "Knowledge base",
-            Self::Proofs => "Proofs",
-        }
+    pub fn of(step: CallStep) -> Self {
+        let mut groups = Self::ALL.into_iter();
+        let group = groups.find(|group| group.steps().contains(&step));
+        group.unwrap_or(Self::Reviews)
     }
 
     /// Its steps in the order in which they are usually asked.
@@ -38,11 +37,13 @@ impl StepGroup {
                 CallStep::Find,
                 CallStep::Verify,
                 CallStep::Sort,
+                CallStep::DoubtMustFix,
                 CallStep::Summarize,
                 CallStep::WeighRules,
                 CallStep::CheckComments,
                 CallStep::DoubtComments,
             ],
+            Self::Answers => &[CallStep::AnswerComment, CallStep::DoubtAnswer],
             Self::Knowledge => &[
                 CallStep::ExtractRules,
                 CallStep::SearchRules,
@@ -69,6 +70,7 @@ pub(crate) fn name(step: CallStep) -> &'static str {
         CallStep::Find => "Find",
         CallStep::Verify => "Verify",
         CallStep::Sort => "Sort",
+        CallStep::DoubtMustFix => "Check Must fix again",
         CallStep::Summarize => "Summarize",
         CallStep::ExtractRules => "Read rules",
         CallStep::SearchRules => "Search the code",
@@ -81,6 +83,8 @@ pub(crate) fn name(step: CallStep) -> &'static str {
         CallStep::RepairProof => "Fix the steps of a test",
         CallStep::DoubtProof => "Check the proof again",
         CallStep::Custom => "Custom prompt",
+        CallStep::AnswerComment => "Answer comments",
+        CallStep::DoubtAnswer => "Check the answer again",
     }
 }
 
@@ -89,6 +93,7 @@ pub(crate) fn does(step: CallStep) -> &'static str {
         CallStep::Find => "Lists every possible bug",
         CallStep::Verify => "Tries to disprove each finding",
         CallStep::Sort => "Picks what deserves a comment",
+        CallStep::DoubtMustFix => "Checks what would stop a merge once more",
         CallStep::Summarize => "Says what changed and what to look at first",
         CallStep::ExtractRules => "Turns your rule files into single rules",
         CallStep::SearchRules => "Finds the code that each rule is about",
@@ -101,6 +106,8 @@ pub(crate) fn does(step: CallStep) -> &'static str {
         CallStep::RepairProof => "Mends steps that did not work and tries again",
         CallStep::DoubtProof => "Looks at the pictures and doubts each result",
         CallStep::Custom => "Looks for what you ask",
+        CallStep::AnswerComment => "Answers replies to findings",
+        CallStep::DoubtAnswer => "Tries to disprove that a finding was wrong or is fixed",
     }
 }
 
@@ -111,6 +118,9 @@ pub(crate) fn switching(step: CallStep) -> Switching {
             Switching::Never("Always on. Without it wrong findings would be reported.")
         }
         CallStep::Sort => Switching::Never("Always on. It decides which findings are reported."),
+        CallStep::DoubtMustFix => {
+            Switching::Allowed("Off. More findings are called Must fix than have to be.")
+        }
         CallStep::Summarize => Switching::Allowed("Off. The comment does not say what changed."),
         CallStep::WeighRules => {
             Switching::Allowed("Off. Changed rules are not compared with the code.")
@@ -134,6 +144,9 @@ pub(crate) fn switching(step: CallStep) -> Switching {
             Switching::Never("Always on. Without it a proof could be wrong unnoticed.")
         }
         CallStep::Custom => Switching::Never(""),
+        CallStep::AnswerComment | CallStep::DoubtAnswer => {
+            Switching::Never("Goes on and off with Answers in Settings.")
+        }
     }
 }
 
@@ -148,10 +161,20 @@ pub(crate) fn default_prompt(step: CallStep) -> Option<&'static DefaultPrompt> {
 pub(crate) fn input(step: CallStep) -> &'static str {
     match step {
         CallStep::Find => {
-            "the title and description, the changed code, code it calls, your confirmed rules"
+            "the title and description, the changed code, code it calls, your rules and knowledge \
+             with how to use them, and which lines are new since the last review"
         }
-        CallStep::Verify => "the findings and the code around them",
-        CallStep::Sort => "the checked findings and the changed files",
+        CallStep::Verify => {
+            "the findings, the code around them, and your rules and knowledge with how to use them"
+        }
+        CallStep::Sort => {
+            "the checked findings, the rules they break, the changed files, and what earlier reviews \
+             found with how to compare it"
+        }
+        CallStep::DoubtMustFix => {
+            "the findings that would stop the merge, the title and description, the changed code, \
+             code it calls, and your knowledge with how to use it"
+        }
         CallStep::Summarize => "the title and description and the changed code",
         CallStep::WeighRules => "the changed rules that seem wrong and their code",
         CallStep::CheckComments => "the changed comments and texts with their code",
@@ -163,8 +186,14 @@ pub(crate) fn input(step: CallStep) -> &'static str {
         CallStep::PlanProof => "your PROOF.md, the title and description, the changed code",
         CallStep::RepairProof => "the steps that got stuck and what the page showed",
         CallStep::DoubtProof => "what was claimed and what the browser showed",
+        CallStep::AnswerComment => {
+            "the finding, the replies below it, the code as it is now, and your rules and knowledge"
+        }
+        CallStep::DoubtAnswer => {
+            "the finding, the claim about it and the code, but not the replies"
+        }
         CallStep::Custom => {
-            "the title and description, the names of all changed files, the changed code in these files"
+            "the title and description, the changed code in these files, the names of all others"
         }
     }
 }

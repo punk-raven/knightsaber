@@ -9,15 +9,17 @@ use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use sqlx::types::Json;
 use time::OffsetDateTime;
 
+use super::answers::{Conversations, Decided};
 use super::calls::{CallRow, CallSum, CallsTable, call_name};
 use super::files::FilesTab;
 use super::finding::{DroppedCard, FindingCard, MarkForm, MarkTarget, Shown, weight};
 use super::list::{Notice, ResultBadge, RunAssets};
+use super::scans::{ScanBox, ScanSteps};
 use super::settings::provider_name;
 use super::words::{self, Record, count, number};
 use super::{age, dollars, upper_first};
 use crate::queue::NewReview;
-use crate::record::StoredList;
+use crate::record::{StoredDrop, StoredList};
 use crate::runs::{Call, ReviewPage, RunResult, Sibling, Weight};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
@@ -58,6 +60,8 @@ pub(in crate::admin) struct ReviewView {
     siblings: Vec<Sibling>,
     /// What is new first, then by weight.
     pub(super) shown: Vec<Shown>,
+    /// What people wrote about the findings, for the pages that show it.
+    pub conversations: Conversations,
 }
 
 impl ReviewView {
@@ -105,6 +109,7 @@ impl ReviewView {
             page,
             siblings,
             shown,
+            conversations: Conversations::default(),
         }
     }
 
@@ -123,6 +128,12 @@ impl ReviewView {
             head_sha: review.head_sha.clone(),
             base_ref: review.base_ref.clone(),
         }
+    }
+
+    /// Whether a scanner that is on left something out.
+    fn missed_something(&self) -> bool {
+        let scans = self.page.review.scans();
+        scans.is_some_and(|scans| !scans.notes().is_empty())
     }
 
     /// Like `1 of 3`, for all findings on the page.
@@ -482,6 +493,10 @@ impl<L: DataLoader> WebRenderSync<L> for Overview<'_> {
                             }}
                         </dl>
                     </section>
+                    {ScanBox {
+                        scans: review.scans(),
+                        is_running: run.result == RunResult::Running,
+                    }}
                     {if let Some(text) = left_out(&view.page) {
                         let href = format!("{}#left-out", Tab::Findings.path(view.id()));
                         html_sync! {
@@ -512,7 +527,12 @@ fn facts(view: &ReviewView) -> Vec<(String, String)> {
             .map(|(weight, count)| format!("{count} {}", words::weight(weight).to_lowercase()))
             .collect();
         let findings = if findings.is_empty() {
-            "None".to_owned()
+            let none = if run.still_open > 0 {
+                "None new"
+            } else {
+                "None"
+            };
+            none.to_owned()
         } else {
             findings.join(", ")
         };
@@ -563,19 +583,38 @@ fn left_out(page: &ReviewPage) -> Option<String> {
     let causes = [
         (DropCause::Verifier, "the second check could not confirm"),
         (DropCause::Repeat, "another finding already covers"),
+        (DropCause::Answered, "somebody has already decided about"),
+        (
+            DropCause::TooSmall,
+            "the comparison found too small to matter",
+        ),
         (
             DropCause::OverLimit,
             "the limit of a review had no room for",
         ),
+        (
+            DropCause::Known,
+            "an earlier review already told or left out",
+        ),
+        (
+            DropCause::Late,
+            "came up late, in code that did not change since the last review",
+        ),
     ];
     let dropped = &page.review.dropped;
-    let parts = causes.into_iter().filter_map(|(cause, why)| {
-        let same = |of: Option<DropCause>| of.unwrap_or(DropCause::Verifier) == cause;
-        let dropped = dropped.iter().filter(|dropped| same(dropped.cause)).count();
+    let sentence = |matches: &dyn Fn(&StoredDrop) -> bool, why| {
+        let dropped = dropped.iter().filter(|dropped| matches(dropped)).count();
         let problems = count(dropped as i64, "possible problem", "possible problems");
         (dropped > 0).then(|| format!("{problems} that {why}."))
+    };
+    let parts = causes.into_iter().filter_map(|(cause, why)| {
+        let same =
+            |of: &StoredDrop| !of.is_excused() && of.cause.unwrap_or(DropCause::Verifier) == cause;
+        sentence(&same, why)
     });
-    let parts: Vec<_> = parts.collect();
+    let why = "the secret check found in a test, in an example or beside an ignore comment";
+    let excused = sentence(&StoredDrop::is_excused, why);
+    let parts: Vec<_> = parts.chain(excused).collect();
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
@@ -601,6 +640,9 @@ impl<L: DataLoader> WebRenderSync<L> for Findings<'_> {
                     RunResult::Running => "The findings appear here when the review is done.",
                     RunResult::Failed => "This run failed before it had a result.",
                     RunResult::Skipped => "Nothing was reviewed in this run.",
+                    RunResult::Done | RunResult::Partial if view.missed_something() => {
+                        "This review found no problems, but the security checks did not look at everything. The overview says what is missing."
+                    }
                     RunResult::Done | RunResult::Partial => "This review found no problems.",
                 };
                 html_sync! { <p class="rv-empty pb-cut">{text}</p> }.render(cx)?;
@@ -637,6 +679,10 @@ impl<L: DataLoader> WebRenderSync<L> for Findings<'_> {
                     </div>
                 }.render(cx)?;
             }}
+            {only.is_none().then(|| Decided {
+                conversations: &view.conversations,
+                review: view.id(),
+            })}
             {(!dropped.is_empty() && only.is_none()).then(|| html_sync! {
                 <section class="pb-section" id="left-out" aria-labelledby="left-out-heading">
                     <h2 class="pb-heading" id="left-out-heading">"Left out"</h2>
@@ -741,6 +787,7 @@ impl<L: DataLoader> WebRenderSync<L> for Log<'_> {
                 {tile("Turns", &turns)}
                 {tile("Cost", &cost)}
             </dl>
+            {ScanSteps(page.review.scans())}
             {match record {
                 Record::Calls => html_sync! {
                     <div class="rv-log pb-cut">{CallsTable { rows, sum: Some(total(page)) }}</div>

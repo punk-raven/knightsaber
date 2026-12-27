@@ -1,6 +1,7 @@
 //! Learns the written rules of a repository: finds the files that hold them, takes them apart into
 //! single rules, and measures how the code keeps to each of them.
 
+mod background;
 mod book;
 mod call;
 mod changes;
@@ -37,6 +38,7 @@ pub(crate) use extract::tidy;
 use extract::{Extracted, Section, chunks, extract};
 use look::Code;
 
+pub use background::{Background, Fact};
 pub use book::{ConfirmedRule, RuleBook};
 pub use claim::{CheckedClaim, Claim, Evidence, Kind, Outcome, Topic};
 pub use rule_file::{

@@ -1,7 +1,7 @@
 use std::io::IsTerminal;
 
 use clap::Parser;
-use knightsaber_server::{Config, check_health, run};
+use knightsaber_server::{Config, check_health, hide_panic_messages, run};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 
@@ -15,6 +15,7 @@ async fn main() -> anyhow::Result<()> {
                 .from_env_lossy(),
         )
         .init();
+    hide_panic_messages();
     let config = Config::parse();
     if config.health {
         return check_health(config.listen_addr).await;

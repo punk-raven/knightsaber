@@ -44,7 +44,10 @@ pub(crate) struct Assessment {
 }
 
 impl Assessment {
-    pub fn new(findings: &[StoredFinding], is_complete: bool) -> Self {
+    pub fn new<'a>(
+        findings: impl IntoIterator<Item = &'a StoredFinding>,
+        is_complete: bool,
+    ) -> Self {
         let mut assessment = Self {
             is_complete,
             ..Self::default()

@@ -16,9 +16,10 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use knightsaber_core::finding::{Finding, Severity};
-use knightsaber_llm::{GatewayKind, LlmError, Usage, UsedUp};
+use knightsaber_llm::{CallStep, GatewayKind, LlmError, Usage, UsedUp};
 use serde::{Deserialize, Serialize};
 
+use self::language::Language;
 use crate::batch::NotReviewed;
 use crate::crew::Crew;
 use crate::knowledge::{is_document, is_limit, is_rule_file};
@@ -38,6 +39,19 @@ const NO_MONEY: &str = "the spending limit was reached";
 const NO_TIME: &str = "it took too long";
 const NO_MODEL: &str = "its model cannot be used";
 const NO_ANSWER: &str = "the model gave no usable answer";
+const EDITED_PROMPT: &str = "the model gave no usable answer, and its prompt was edited";
+
+/// Whether nothing but a comment or a docstring stands on a line, which is counted from 1.
+pub(crate) fn is_only_comment(path: &str, content: &str, line: u32) -> bool {
+    let at = line.saturating_sub(1) as usize;
+    if let Some(language) = Language::of(path) {
+        let mut comments = language.comments(content).into_iter();
+        return comments.any(|comment| comment.is_alone && comment.lines.contains(&at));
+    }
+    let text = content.lines().nth(at).unwrap_or_default().trim_start();
+    let marks = ["//", "/*", "*", "#", "--", "<!--", ";", "\"\"\"", "'''"];
+    marks.iter().any(|mark| text.starts_with(mark))
+}
 
 /// Which texts of a pull request are compared with the code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,13 +118,21 @@ impl Found {
         self.stopped.extend(paths.map(str::to_owned));
     }
 
-    fn fail<'a>(&mut self, paths: impl Iterator<Item = &'a str>, error: &LlmError) {
+    /// `steps` are those that may have been asked.
+    fn fail<'a>(
+        &mut self,
+        paths: impl Iterator<Item = &'a str>,
+        error: &LlmError,
+        crew: &Crew,
+        steps: &[CallStep],
+    ) {
         if is_limit(error) {
             self.stop(paths);
             return;
         }
         let reason = match error {
             LlmError::NoGateway => NO_MODEL,
+            error if crew.prompts.may_any_explain(steps, error) => EDITED_PROMPT,
             _ => NO_ANSWER,
         };
         tracing::warn!(%error, "going on without comparing some texts with the code");
@@ -120,18 +142,15 @@ impl Found {
     }
 
     fn drop(&mut self, finding: Finding, calls: FindingCalls, why: Drop) {
-        let (cause, reason) = match why {
-            Drop::Rejected(reason) => (DropCause::Verifier, reason),
-            Drop::Repeat(reason) => (DropCause::Repeat, reason),
-            Drop::OverLimit => (DropCause::OverLimit, String::new()),
+        let (cause, ruling, reason) = match why {
+            Drop::Rejected(reason) => (DropCause::Verifier, Ruling::Refuted, reason),
+            Drop::Repeat(reason) => (DropCause::Repeat, Ruling::Confirmed, reason),
+            Drop::OverLimit => (DropCause::OverLimit, Ruling::Unclear, String::new()),
         };
-        let checked = checked(finding, calls);
-        let ruling = match cause {
-            DropCause::Verifier => Ruling::Refuted,
-            DropCause::Repeat => Ruling::Confirmed,
-            DropCause::OverLimit => Ruling::Unclear,
+        let checked = Checked {
+            ruling,
+            ..checked(finding, calls)
         };
-        let checked = Checked { ruling, ..checked };
         self.dropped.push(checked.drop(cause, &reason));
     }
 
@@ -158,7 +177,12 @@ pub(crate) fn checked(finding: Finding, calls: FindingCalls) -> Checked {
         finding,
         ruling: Ruling::Confirmed,
         impact,
+        is_checked: true,
+        check_reason: None,
         prompt: None,
+        is_from_docs: true,
+        must_stop: false,
+        label_reason: None,
         calls,
     }
 }

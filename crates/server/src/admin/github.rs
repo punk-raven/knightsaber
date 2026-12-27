@@ -11,12 +11,11 @@ use time::OffsetDateTime;
 use super::notice::{Done, Refusal};
 use super::pages::github::{AccountRow, AccountState, AddAccountPage, AppRow, GitHubSection};
 use super::pages::{Nav, Page};
-use super::settings::done;
+use super::settings::{Section, done};
 use super::{Admin, PageError};
 use crate::accounts::is_account_name;
 use crate::settings::Mode;
 
-const PAGE: &str = "/settings";
 /// How old an answer of GitHub may be before it is asked again.
 const RECENT: Duration = Duration::from_secs(60);
 
@@ -40,7 +39,7 @@ pub(super) async fn allow(
     }
     admin.github.allow(name).await?;
     tracing::info!(account = name, "account allowed");
-    Ok(done(PAGE, Done::AccountAllowed))
+    Ok(done(Section::GitHub.page(), Done::AccountAllowed))
 }
 
 pub(super) async fn stop_allowing(
@@ -49,7 +48,7 @@ pub(super) async fn stop_allowing(
 ) -> Result<Response, PageError> {
     admin.github.stop_allowing(account.trim()).await?;
     tracing::info!(account, "account no longer allowed");
-    Ok(done(PAGE, Done::AccountStopped))
+    Ok(done(Section::GitHub.page(), Done::AccountStopped))
 }
 
 impl Admin {
@@ -82,6 +81,12 @@ impl Admin {
         .respond()
     }
 
+    /// Whether GitHub does not tell the App about replies, as far as is known.
+    pub(super) async fn misses_replies(&self) -> bool {
+        let overview = self.github.last_overview(RECENT).await;
+        overview.is_some_and(|overview| overview.misses_replies)
+    }
+
     pub(super) async fn github_section(&self) -> GitHubSection {
         let github = &self.github;
         let allowed = github.accounts();
@@ -90,6 +95,7 @@ impl Admin {
                 app: None,
                 unreadable: github.unreadable().map(|app| app.name),
                 accounts: Vec::new(),
+                misses_replies: false,
             };
         };
         let overview = github.last_overview(RECENT).await;
@@ -145,6 +151,7 @@ impl Admin {
             }),
             unreadable: None,
             accounts,
+            misses_replies: overview.is_some_and(|overview| overview.misses_replies),
         }
     }
 }

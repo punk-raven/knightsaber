@@ -74,6 +74,73 @@ pictures! {
     ProofFailed = "proof-failed",
     ProofRegression = "proof-regression",
     ProofNotChecked = "proof-not-checked",
+    AnswerExplained = "answer-explained",
+    AnswerWrong = "answer-wrong",
+    AnswerStill = "answer-still",
+    AnswerUnchanged = "answer-unchanged",
+    AnswerFixed = "answer-fixed",
+    AnswerAside = "answer-aside",
+}
+
+/// A picture with the severity and the category of a finding, which begins its comment.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FindingLine {
+    pub path: &'static str,
+    svg: &'static [u8],
+}
+
+macro_rules! finding_lines {
+    ($($category:ident = $name:literal,)+) => {
+        impl FindingLine {
+            const ALL: &[Self] = &[
+                $(finding_line!("must-fix", $name),
+                finding_line!("should-fix", $name),
+                finding_line!("suggestion", $name),)+
+            ];
+
+            pub const fn new(severity: Severity, category: Category) -> Self {
+                match (severity, category) {
+                    $((Severity::MustFix, Category::$category) => finding_line!("must-fix", $name),
+                    (Severity::ShouldFix, Category::$category) => {
+                        finding_line!("should-fix", $name)
+                    }
+                    (Severity::Suggestion, Category::$category) => {
+                        finding_line!("suggestion", $name)
+                    })+
+                }
+            }
+        }
+    };
+}
+
+macro_rules! finding_line {
+    ($severity:literal, $category:literal) => {
+        Self {
+            path: concat!(folder!(), "finding-", $severity, "-", $category, ".svg"),
+            svg: include_bytes!(concat!(
+                "../assets/art/finding-",
+                $severity,
+                "-",
+                $category,
+                ".svg"
+            )),
+        }
+    };
+}
+
+finding_lines! {
+    FunctionalCorrectness = "functional-correctness",
+    Security = "security",
+    AccessAndPrivacy = "access-and-privacy",
+    DataIntegrity = "data-integrity",
+    Concurrency = "concurrency",
+    Reliability = "reliability",
+    Performance = "performance",
+    Architecture = "architecture",
+    ApiContract = "api-contract",
+    Maintainability = "maintainability",
+    Tests = "tests",
+    Documentation = "documentation",
 }
 
 impl From<Severity> for Picture {
@@ -109,14 +176,16 @@ impl From<Category> for Picture {
 pub(crate) fn router() -> Router {
     // Otherwise the panel would answer and ask for the password.
     let unknown = Router::new().route("/art/{*path}", any(StatusCode::NOT_FOUND));
-    Picture::ALL.iter().fold(unknown, |router, picture| {
+    let pictures = Picture::ALL.iter();
+    let pictures = pictures.map(|picture| (picture.path(), picture.svg()));
+    let lines = FindingLine::ALL.iter().map(|line| (line.path, line.svg));
+    pictures.chain(lines).fold(unknown, |router, (path, svg)| {
         let headers = [
             (CONTENT_TYPE, "image/svg+xml"),
             (CACHE_CONTROL, LASTING),
             (X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox"),
         ];
-        let svg = picture.svg();
-        router.route(picture.path(), get(move || async move { (headers, svg) }))
+        router.route(path, get(move || async move { (headers, svg) }))
     })
 }

@@ -6,10 +6,11 @@
   const TYPING_MS = 250;
   const STEPPING_MS = 500;
 
-  // Otherwise a reload would tell again what was done.
+  // What a page tells only once. Otherwise a reload would tell it again.
+  const ONCE = ['done', 'refused', 'conflict'];
   function clean(url) {
     const address = new URL(url, location.href);
-    address.searchParams.delete('done');
+    for (const once of ONCE) address.searchParams.delete(once);
     return address;
   }
 
@@ -20,7 +21,7 @@
     if (note) hiding = setTimeout(() => note.remove(), NOTE_MS);
   }
 
-  if (new URL(location.href).searchParams.has('done')) {
+  if (ONCE.some((once) => new URL(location.href).searchParams.has(once))) {
     history.replaceState(null, '', clean(location.href));
   }
   settle();
@@ -42,20 +43,32 @@
         ));
 
   // Takes over the content of another page, and keeps the focus, the position and what is open.
-  function show(html) {
+  // Only some parts of it when the others may hold text that is not saved yet.
+  function show(html, onlyParts) {
     const page = new DOMParser().parseFromString(html, 'text/html');
     const [main, next] = [document, page].map((each) => each.querySelector('.pb-main'));
     if (!main || !next) return false;
+    const columns = ['list', 'detail'].map((id) => [id, document.getElementById(id)?.scrollTop]);
     const focused = document.activeElement;
     const open = [...main.querySelectorAll('details[open][id]')].map(({ id }) => id);
     const top = window.scrollY;
-    main.replaceChildren(...next.childNodes);
+    if (onlyParts) {
+      for (const part of main.querySelectorAll('[data-swap]')) {
+        const changed = page.getElementById(part.id);
+        if (changed) part.replaceChildren(...changed.childNodes);
+      }
+      main.querySelector('.pb-note')?.remove();
+      main.append(...next.querySelectorAll('.pb-note'));
+    } else {
+      main.replaceChildren(...next.childNodes);
+    }
     document.querySelector('.pb-mode')?.replaceWith(page.querySelector('.pb-mode'));
     for (const id of open) {
       const fold = document.getElementById(id);
       if (fold) fold.open = true;
     }
     window.scrollTo({ top, behavior: 'instant' });
+    for (const [id, offset] of columns) document.getElementById(id)?.scrollTo(0, offset ?? 0);
     const wanted = main.querySelector('[autofocus]');
     const dialog = main.querySelector('[role=dialog]');
     const before =
@@ -85,7 +98,7 @@
   let newest = 0;
   let waiting = null;
 
-  function send(url, options) {
+  function send(url, options, onlyParts) {
     newest += 1;
     const number = newest;
     sending = sending.then(async () => {
@@ -97,13 +110,16 @@
         }
         const html = await response.text();
         if (number !== newest || waiting) return;
-        if (!show(html)) {
+        if (!show(html, onlyParts)) {
           // The session has ended.
           location.assign(response.url);
           return;
         }
         if (response.redirected || !options?.method) {
-          history.replaceState(null, '', clean(response.url));
+          const address = clean(response.url);
+          // The page may have been opened at one of its parts.
+          address.hash ||= location.hash;
+          history.replaceState(null, '', address);
         }
       } catch {
         complain('Not saved. Try again.');
@@ -115,7 +131,8 @@
   function submit(form, submitter, options) {
     const body = new URLSearchParams(new FormData(form));
     if (submitter?.name) body.set(submitter.name, submitter.value);
-    return send(form.action, { method: 'POST', body, ...options });
+    const onlyParts = form.dataset.inplace === 'parts';
+    return send(form.action, { method: 'POST', body, ...options }, onlyParts);
   }
 
   // Sends what was changed last at once.
@@ -164,7 +181,7 @@
   });
 
   document.addEventListener('click', (event) => {
-    const link = event.target.closest('a[data-inplace]');
+    const link = event.target.closest('a[data-inplace], div[data-inplace] a');
     if (!link || event.metaKey || event.ctrlKey || event.shiftKey) return;
     event.preventDefault();
     send(link.href);
@@ -173,6 +190,40 @@
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || event.defaultPrevented) return;
     document.querySelector('[role=dialog] [data-close] a')?.click();
+  });
+
+  // Lists next to what was chosen from them ----------------------------------------------------
+
+  // Each entry is a page of its own, and on the next page the list stands where it stood.
+  const lists = [...document.querySelectorAll('[data-list]')].map((list) => ({
+    list,
+    key: `list-${list.dataset.list}`,
+  }));
+  const filters = () => document.querySelector('.tc-filters');
+  for (const { list, key } of lists) {
+    const [top, left] = (sessionStorage.getItem(key) ?? '0 0').split(' ');
+    list.scrollTop = top;
+    filters()?.scrollTo(left, 0);
+    const isPhone = getComputedStyle(list).overflowY !== 'auto';
+    const current = list.querySelector('[data-current]');
+    if (!isPhone) current?.scrollIntoView({ block: 'nearest' });
+    const pressed = list.querySelector('.tc-filters [aria-current]');
+    if (pressed) {
+      const [box, row] = [pressed, filters()].map((each) => each.getBoundingClientRect());
+      if (box.left < row.left || box.right > row.right) {
+        filters().scrollLeft += box.left - row.left - (row.width - box.width) / 2;
+      }
+    }
+  }
+  window.addEventListener('pagehide', () => {
+    for (const { list, key } of lists) {
+      sessionStorage.setItem(key, `${list.scrollTop} ${filters()?.scrollLeft ?? 0}`);
+    }
+  });
+
+  // Goes there as soon as something else is chosen.
+  document.addEventListener('change', (event) => {
+    event.target.closest('form[data-auto]')?.requestSubmit();
   });
 
   // Lists that follow what is typed -------------------------------------------------------------
@@ -224,6 +275,10 @@
     } else if (event.target.matches('.pb-picks input')) {
       const chosen = document.querySelectorAll('.pb-picks input:checked').length;
       document.getElementById('chosen-count').textContent = `${chosen} chosen`;
+    } else if (event.target.matches('[data-scope=prompt-editor] textarea')) {
+      const warning = event.target.form.querySelector('[data-unless]');
+      const text = event.target.value.toLowerCase().replace(/\s+/g, ' ');
+      warning.hidden = warning.dataset.unless.split('|').some((phrase) => text.includes(phrase));
     }
   });
   document.addEventListener('submit', (event) => {
@@ -276,7 +331,7 @@
       }
     };
     form.addEventListener('change', (event) => {
-      if (event.target.dataset.noun === 'repository') load();
+      if (event.target.dataset.noun === 'repository' || event.target.name === 'repos') load();
     });
     load();
   }

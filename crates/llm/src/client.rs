@@ -149,6 +149,19 @@ pub struct Completion<T> {
     pub call: Option<CallId>,
 }
 
+impl<T> Completion<T> {
+    /// The same call with its answer in another form.
+    pub fn map<U>(self, change: impl FnOnce(T) -> U) -> Completion<U> {
+        Completion {
+            output: change(self.output),
+            usage: self.usage,
+            gateway: self.gateway,
+            model: self.model,
+            call: self.call,
+        }
+    }
+}
+
 impl ModelClient {
     #[must_use]
     pub fn new(http: HttpClient, gateways: Vec<GatewayConfig>) -> Self {

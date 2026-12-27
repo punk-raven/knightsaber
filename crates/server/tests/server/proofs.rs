@@ -25,10 +25,14 @@ use zip::{CompressionMethod, ZipWriter};
 use crate::admin::{form, sign_in, text};
 use crate::support::{WEBHOOK_SECRET, opened, serve_with, signed, webhook};
 
+mod own;
+
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const BASE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const DEFAULT: &str = "dddddddddddddddddddddddddddddddddddddddd";
 const ORIGIN: &str = "https://reviews.example.com";
+/// How many own proofs run together.
+const MAX_OWN: usize = 5;
 const GUIDE: &str = include_str!("../../../../examples/proof-shop/.knightsaber/PROOF.md");
 const TOTAL: &str = "Unpaid total: $450.00";
 
@@ -72,6 +76,8 @@ struct Hub {
     comments: Vec<(i64, String)>,
     plan: Value,
     repaired: Value,
+    /// Whether the model finds steps for the own proofs of the team.
+    plans_own: bool,
     /// Whether the second look agrees.
     agrees: bool,
     prompts: Vec<String>,
@@ -101,6 +107,7 @@ impl Hub {
             comments: Vec::new(),
             plan: plan(),
             repaired: json!([]),
+            plans_own: true,
             agrees: true,
             prompts: Vec::new(),
             writes: Vec::new(),
@@ -123,6 +130,12 @@ impl Hub {
         self.prompts.push(prompt);
         let content = if schema.contains("cannot_test") {
             self.plan.clone()
+        } else if schema.contains("proofs") {
+            let count = if self.plans_own { MAX_OWN } else { 0 };
+            let own = (1..=count).map(|number| {
+                json!({"number": number, "steps": search("north"), "checks": [check("Northwind")]})
+            });
+            json!({"proofs": own.collect::<Value>()})
         } else if schema.contains("is_right") {
             json!({"seen": "The page shows the total.", "reason": "Another number.",
                    "is_right": self.agrees})
@@ -381,9 +394,9 @@ impl Site {
 
     async fn show_previews(&self) {
         let cookie = sign_in(&self.router).await;
-        let body = "runner=auto&limit_usd=2.00&public_previews=on";
+        let body = "previews=true";
         let saved = self
-            .send(form("/proofs", &cookie, "same-origin", body))
+            .send(form("/settings/previews", &cookie, "same-origin", body))
             .await;
         assert_eq!(saved.status(), StatusCode::SEE_OTHER);
     }
@@ -577,7 +590,12 @@ async fn a_good_change_is_proven_and_shown(pool: PgPool) {
         let answer = site.send(get(hidden, "")).await;
         assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{hidden}");
     }
-    for private in ["/proofs", "/proofs/1/files/c1-new.webm"] {
+    for private in [
+        "/proofs",
+        "/proofs/1/files/c1-new.webm",
+        "/agent-setup/proofs",
+        "/agent-setup/proofs/results",
+    ] {
         let answer = site.send(get(private, "")).await;
         assert_eq!(answer.headers()[LOCATION], "/sign-in");
     }
@@ -603,7 +621,10 @@ async fn a_good_change_is_proven_and_shown(pool: PgPool) {
     assert_eq!(answer.headers()[LOCATION], "/");
 
     let cookie = sign_in(&site.router).await;
-    let page = text(site.send(get(link, &cookie)).await).await;
+    let moved = site.send(get(link, &cookie)).await;
+    let full = "/agent-setup/proofs/results/1/full?item=c1&side=new&t=4";
+    assert_eq!(moved.headers()[LOCATION], full);
+    let page = text(site.send(get(full, &cookie)).await).await;
     assert!(page.contains("c1-new.webm#t=4"), "{page}");
     let mut part = get("/proofs/1/files/c1-new.webm", &cookie);
     part.headers_mut()
@@ -614,7 +635,7 @@ async fn a_good_change_is_proven_and_shown(pool: PgPool) {
     let part = to_bytes(part.into_body(), 100).await.unwrap();
     assert_eq!(&part[..], &VIDEO[..4]);
     assert!(
-        text(site.send(get("/proofs", &cookie)).await)
+        text(site.send(get("/agent-setup/proofs/results", &cookie)).await)
             .await
             .contains("Matches")
     );
@@ -676,8 +697,12 @@ async fn a_regression_is_shown_first_and_silent_mode_posts_nothing(pool: PgPool)
         .await;
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);
     let cookie = sign_in(&site.router).await;
-    let page = text(site.send(get("/proofs/1", &cookie)).await).await;
-    assert!(page.contains("Something got worse"), "{page}");
+    let page = text(
+        site.send(get("/agent-setup/proofs/results/1/full", &cookie))
+            .await,
+    )
+    .await;
+    assert!(page.contains("Got worse"), "{page}");
     let gif = site.send(get("/proofs/1/files/after.gif", &cookie)).await;
     assert_eq!(gif.status(), StatusCode::OK);
 }
@@ -980,7 +1005,11 @@ async fn text_from_the_pull_request_stays_text(pool: PgPool) {
     let comment = site.last_comment();
     crate_reads_as_text(&comment);
     let cookie = sign_in(&site.router).await;
-    let page = text(site.send(get("/proofs/1", &cookie)).await).await;
+    let page = text(
+        site.send(get("/agent-setup/proofs/results/1/full", &cookie))
+            .await,
+    )
+    .await;
     assert!(!page.contains("<img src=x"), "{page}");
 }
 
@@ -1004,12 +1033,18 @@ fn crate_reads_as_text(comment: &str) {
 async fn settings_are_checked_and_kept(pool: PgPool) {
     let site = Site::start(pool, Mode::Silent, Hub::new(runner(good))).await;
     let cookie = sign_in(&site.router).await;
-    let post = |body: &'static str| form("/proofs", &cookie, "same-origin", body);
-    let refused = site.send(post("runner=auto&limit_usd=1000")).await;
+    let post = |body: &'static str| form("/settings/agent-setup", &cookie, "same-origin", body);
+    let refused = site
+        .send(post("runner=auto&proof_usd=1000&reading_usd=1"))
+        .await;
     assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let refused = site.send(post("runner=my-laptop&limit_usd=1")).await;
+    let refused = site
+        .send(post("runner=my-laptop&proof_usd=1&reading_usd=1"))
+        .await;
     assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let saved = site.send(post("runner=blacksmith&limit_usd=3.5")).await;
+    let saved = site
+        .send(post("runner=blacksmith&proof_usd=3.5&reading_usd=1"))
+        .await;
     assert_eq!(saved.status(), StatusCode::SEE_OTHER);
     let stored: Value = sqlx::query_scalar("SELECT data FROM proof_settings")
         .fetch_one(&site.pool)

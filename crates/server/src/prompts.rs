@@ -1,31 +1,41 @@
 //! What an admin has changed about the prompts of the steps, and the prompts they wrote themselves.
 
-use std::collections::{BTreeMap, HashMap};
-use std::fmt;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::{self, Write};
 
-use knightsaber_engine::knowledge::{Matcher, Scope, is_valid_glob};
-use knightsaber_engine::{MAX_PROMPT_FINDINGS, MAX_PROMPT_PARTS, MAX_PROMPT_USD, Prompts};
+use knightsaber_engine::knowledge::Matcher;
+use knightsaber_engine::{
+    CUSTOM_PLACE, MAX_PROMPT_FINDINGS, MAX_PROMPT_PARTS, MAX_PROMPT_USD, Prompts, ReviewError,
+    custom_wish,
+};
 use knightsaber_llm::{CallStep, PromptId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::types::Json;
+use sqlx::{PgConnection, PgTransaction};
 
+use crate::draft::{self, Invalid, Refused, Thing, name_taken, state};
+use crate::repos::{ChosenRepos, KnownRepo, count_beside};
 use crate::settings::{Settings, SettingsStore, StepModels, store};
-use crate::steps;
+use crate::steps::{self, Switching};
 
-/// How many custom prompts can be on at once. Each of them costs something in every review.
+/// How many custom prompts can be on at once for a repository. Each of them costs something in every review.
 pub(crate) const MAX_ON: usize = 10;
 pub(crate) const MAX_CUSTOM: usize = 50;
-pub(crate) const MAX_TEXT_CHARS: usize = 8_000;
-pub(crate) const MAX_NAME_CHARS: usize = 60;
-const MAX_PATTERNS: usize = 20;
-const MAX_REPOS: usize = 50;
+pub(crate) const MAX_TEXT_CHARS: usize = 16_000;
+
+pub(crate) const PROMPT: Thing = Thing {
+    one: "prompt",
+    many: "prompts",
+    most: MAX_CUSTOM,
+    most_on: MAX_ON,
+};
 
 /// The limits of custom prompts, for the page.
 pub(crate) fn limits() -> String {
     format!(
-        "At most {MAX_ON} can be on. In one review, each reads up to {MAX_PROMPT_PARTS} parts of \
+        "At most {MAX_ON} can be on for a repository. In one review, each reads up to {MAX_PROMPT_PARTS} parts of \
          the change, reports up to {MAX_PROMPT_FINDINGS} findings and costs up to \
          ${MAX_PROMPT_USD:.0}."
     )
@@ -37,13 +47,31 @@ pub(crate) struct OwnPrompts {
     pub steps: BTreeMap<CallStep, StepText>,
     /// In the order in which they were created.
     pub custom: Vec<CustomPrompt>,
+    /// Those that repositories have for themselves.
+    pub versions: Vec<RepoVersion>,
+    /// The steps whose prompt is only for the repository that these prompts were chosen for.
+    pub of_repo: BTreeSet<CallStep>,
+}
+
+/// The prompt that a repository has for a step instead of the common one, with all that belongs to it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RepoVersion {
+    pub repo_id: i64,
+    /// Missing when Knightsaber has not seen its name yet.
+    pub repo: Option<String>,
+    pub step: CallStep,
+    /// Missing while it uses the default.
+    pub text: Option<StepText>,
+    pub models: StepModels,
+    pub is_on: bool,
 }
 
 /// The text of a step that an admin has edited.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StepText {
+    /// All that the model is told.
     pub text: String,
-    /// The default that it was made from.
+    /// The SHA-256 of the default that it was made from.
     pub base: String,
 }
 
@@ -55,31 +83,53 @@ pub(crate) struct CustomPrompt {
     pub text: String,
     pub models: StepModels,
     pub is_on: bool,
-    /// Empty for all.
-    pub repos: Vec<RepoRef>,
+    pub repos: ChosenRepos,
     /// Empty for all files.
     pub patterns: Vec<String>,
-}
-
-/// A repository with the name it had when it was chosen.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct RepoRef {
-    pub id: i64,
-    pub name: String,
 }
 
 /// The names of the custom prompts of one review.
 pub(crate) type PromptNames = HashMap<PromptId, String>;
 
+/// Which prompts a review or a reading uses, for its log.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PromptsUsed {
+    pub names: PromptNames,
+    /// The steps with a prompt that is only for this repository.
+    pub of_repo: BTreeSet<CallStep>,
+}
+
 impl OwnPrompts {
     /// Skips what cannot be read, so that the rest still works.
-    pub fn read(steps: Vec<Value>, custom: Vec<Value>) -> Self {
+    pub fn read(steps: Vec<Value>, custom: Vec<Value>, versions: Vec<Value>) -> Self {
         #[derive(Deserialize)]
         struct StepRow {
             step: String,
             #[serde(flatten)]
             text: StepText,
         }
+        #[derive(Deserialize)]
+        struct VersionRow {
+            repo_id: i64,
+            repo: Option<String>,
+            step: String,
+            text: Option<String>,
+            base: Option<String>,
+            models: StepModels,
+            is_on: bool,
+        }
+        let versions = versions.into_iter().filter_map(|row| {
+            let row: VersionRow = readable(row)?;
+            let text = row.text.zip(row.base);
+            Some(RepoVersion {
+                repo_id: row.repo_id,
+                repo: row.repo,
+                step: row.step.parse().ok()?,
+                text: text.map(|(text, base)| StepText { text, base }),
+                models: row.models,
+                is_on: row.is_on,
+            })
+        });
         let steps = steps.into_iter().filter_map(|row| {
             let row: StepRow = readable(row)?;
             Some((row.step.parse().ok()?, row.text))
@@ -87,10 +137,12 @@ impl OwnPrompts {
         Self {
             steps: steps.collect(),
             custom: custom.into_iter().filter_map(readable).collect(),
+            versions: versions.collect(),
+            of_repo: BTreeSet::new(),
         }
     }
 
-    /// The texts for the engine, which adds the parts that always stay.
+    /// The texts for the engine.
     pub fn texts(&self) -> Prompts {
         let texts = self.steps.iter();
         texts.map(|(step, own)| (*step, own.text.clone())).collect()
@@ -100,16 +152,25 @@ impl OwnPrompts {
         self.custom.iter().find(|prompt| prompt.id == id)
     }
 
-    /// Lists those that look at the changes of a repository.
-    pub fn active_in(&self, repo_id: i64) -> impl Iterator<Item = &CustomPrompt> {
-        self.custom.iter().filter(move |prompt| {
-            let mut repos = prompt.repos.iter();
-            prompt.is_on && (prompt.repos.is_empty() || repos.any(|repo| repo.id == repo_id))
-        })
+    /// The prompt that a repository has for itself.
+    pub fn version(&self, repo_id: i64, step: CallStep) -> Option<&RepoVersion> {
+        let mut versions = self.versions.iter();
+        versions.find(|version| version.repo_id == repo_id && version.step == step)
     }
 
-    fn count_on(&self) -> usize {
-        self.custom.iter().filter(|prompt| prompt.is_on).count()
+    /// Those that are on.
+    pub fn active(&self) -> impl Iterator<Item = &CustomPrompt> {
+        self.custom.iter().filter(|prompt| prompt.is_on)
+    }
+
+    pub fn used(&self) -> PromptsUsed {
+        let names = self.active();
+        PromptsUsed {
+            names: names
+                .map(|prompt| (PromptId(prompt.id), prompt.name.clone()))
+                .collect(),
+            of_repo: self.of_repo.clone(),
+        }
     }
 }
 
@@ -123,19 +184,9 @@ fn readable<T: for<'de> Deserialize<'de>>(row: Value) -> Option<T> {
 
 impl CustomPrompt {
     pub fn files(&self) -> Option<Matcher> {
-        let scope = Scope {
-            globs: self.patterns.clone(),
-            ..Scope::default()
-        };
-        scope
-            .matcher()
-            .inspect_err(
-                |error| tracing::error!(%error, id = self.id, "a prompt has a wrong pattern"),
-            )
-            .ok()
+        draft::matcher(&self.patterns)
     }
 
-    /// Names one state of what the form can change, so that a form that shows an older one is noticed.
     pub fn state(&self) -> String {
         state(&(
             &self.name,
@@ -147,128 +198,121 @@ impl CustomPrompt {
     }
 }
 
-fn state(shown: &impl Serialize) -> String {
-    let shown = serde_json::to_vec(shown).unwrap_or_default();
-    let mut state = hex::encode(Sha256::digest(shown));
-    state.truncate(16);
-    state
+fn default_text(step: CallStep) -> &'static str {
+    steps::default_prompt(step).map_or("", |prompt| prompt.text)
 }
 
-fn default_text(step: CallStep) -> String {
-    let default = steps::default_prompt(step);
-    default.map(|prompt| prompt.guidance()).unwrap_or_default()
+/// Names the default of a step, to notice when this version comes with another one.
+fn default_base(step: CallStep) -> String {
+    hex::encode(Sha256::digest(default_text(step)))
+}
+
+/// Says in an error that the edited prompt of a step can be why it happened.
+#[derive(Debug)]
+pub(crate) struct EditedPrompts(Vec<&'static str>);
+
+impl fmt::Display for EditedPrompts {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0[..] {
+            [one] => write!(formatter, "The prompt {one} was edited"),
+            many => write!(formatter, "These prompts were edited: {}", many.join(", ")),
+        }
+    }
+}
+
+/// Turns the error of a model into one for a job. `steps` are those that may have failed.
+pub(crate) fn explained(
+    prompts: &Prompts,
+    steps: &[CallStep],
+    error: impl Into<ReviewError>,
+) -> anyhow::Error {
+    let error = error.into();
+    let steps = steps.iter().copied();
+    let edited: Vec<&str> = match &error {
+        ReviewError::EditedPrompt(step) => vec![steps::name(*step)],
+        ReviewError::Model(error) => steps
+            .filter(|step| prompts.may_explain(*step, error))
+            .map(steps::name)
+            .collect(),
+        ReviewError::NothingToReview => Vec::new(),
+    };
+    if edited.is_empty() {
+        return error.into();
+    }
+    anyhow::Error::from(error).context(EditedPrompts(edited))
+}
+
+/// Says what a review went without, because a step gave no usable answer.
+pub(crate) fn without(step: CallStep, prompts: &Prompts) -> String {
+    let missing = match step {
+        CallStep::Verify => "Findings were not checked",
+        CallStep::Sort => "The findings were not sorted",
+        CallStep::DoubtMustFix => "Not every \"Must fix\" label was checked again",
+        _ => "There is no summary",
+    };
+    let mut text = format!("{missing}, because the model gave no usable answer.");
+    if prompts.is_edited(step) {
+        let _ = write!(text, " The prompt {} was edited.", steps::name(step));
+    }
+    text
 }
 
 impl Settings {
-    /// The part of the prompt of a step that can be edited, as it is now.
+    /// What counts in one repository. Its own version of a prompt wins as a whole over the common
+    /// one. This is the only place that decides it, and the result is never saved.
+    #[must_use]
+    pub(crate) fn in_repo(mut self, repo_id: i64) -> Self {
+        let versions = std::mem::take(&mut self.prompts.versions);
+        for version in versions.into_iter().filter(|own| own.repo_id == repo_id) {
+            let step = version.step;
+            self.switch(step, version.is_on);
+            self.models.insert(step, version.models);
+            match version.text {
+                Some(text) => self.prompts.steps.insert(step, text),
+                None => self.prompts.steps.remove(&step),
+            };
+            self.prompts.of_repo.insert(step);
+        }
+        self.prompts
+            .custom
+            .retain(|prompt| prompt.repos.includes(repo_id));
+        self
+    }
+
+    /// The version of a prompt for one repository, or the common one without a repository.
+    pub(crate) fn version_state(&self, repo_id: Option<i64>, step: CallStep) -> String {
+        match repo_id {
+            None => self.step_state(step),
+            Some(repo_id) => {
+                let version = self.prompts.version(repo_id, step);
+                state(&version.map(|version| (&version.text, &version.models)))
+            }
+        }
+    }
+
+    /// The prompt of a step as it is now.
     pub(crate) fn step_text(&self, step: CallStep) -> String {
         match self.prompts.steps.get(&step) {
             Some(own) => own.text.clone(),
-            None => default_text(step),
+            None => default_text(step).to_owned(),
         }
     }
 
     /// Like [`CustomPrompt::state`], for the prompt of a step.
-    pub(crate) fn step_state(&self, step: CallStep) -> String {
+    fn step_state(&self, step: CallStep) -> String {
         state(&(self.prompts.steps.get(&step), self.models(step)))
     }
 
     /// Whether this version comes with another text than the one that was edited.
     pub(crate) fn has_new_default(&self, step: CallStep) -> bool {
         let own = self.prompts.steps.get(&step);
-        own.is_some_and(|own| own.base != default_text(step))
+        own.is_some_and(|own| own.base != default_base(step))
     }
 }
 
-/// Why nothing was changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Refused {
-    /// Someone else has saved it since the form was opened.
-    Changed,
-    Gone,
-    NameTaken,
-    TooMany,
-    TooManyOn,
-}
-
-impl fmt::Display for Refused {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Changed => formatter.write_str(
-                "Someone else changed this prompt since you opened it. Your text is still here. \
-                 Save again to replace theirs.",
-            ),
-            Self::Gone => formatter.write_str(
-                "Someone else deleted this prompt. Your text is still here. Save it as a new one.",
-            ),
-            Self::NameTaken => formatter.write_str("Another prompt has this name already."),
-            Self::TooMany => write!(
-                formatter,
-                "There are {MAX_CUSTOM} prompts already. Delete one first."
-            ),
-            Self::TooManyOn => write!(
-                formatter,
-                "At most {MAX_ON} prompts can be on. Switch one off first."
-            ),
-        }
-    }
-}
-
-/// Why a form cannot be saved as it is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum InvalidPrompt {
-    NoName,
-    LongName,
-    NoText,
-    LongText(usize),
-    UnknownRepo(String),
-    TooManyRepos,
-    BadPattern(String),
-    TooManyPatterns,
-}
-
-impl fmt::Display for InvalidPrompt {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoName => formatter.write_str("Enter a name."),
-            Self::LongName => write!(
-                formatter,
-                "The name can have at most {MAX_NAME_CHARS} characters."
-            ),
-            Self::NoText => formatter.write_str("Write what the model should do."),
-            Self::LongText(chars) => write!(
-                formatter,
-                "The text has {chars} characters. At most {MAX_TEXT_CHARS} are allowed."
-            ),
-            Self::UnknownRepo(name) => {
-                write!(formatter, "Knightsaber is not installed on {name}.")
-            }
-            Self::TooManyRepos => write!(
-                formatter,
-                "Choose at most {MAX_REPOS} repositories, or none for all."
-            ),
-            Self::BadPattern(pattern) => {
-                write!(formatter, "{pattern} is not a folder or file pattern.")
-            }
-            Self::TooManyPatterns => {
-                write!(
-                    formatter,
-                    "Choose at most {MAX_PATTERNS} folders or patterns."
-                )
-            }
-        }
-    }
-}
-
-/// Reads a text from a form. Browsers send other line ends than they show.
-pub(crate) fn read_text(text: &str) -> Result<String, InvalidPrompt> {
-    let text = text.replace("\r\n", "\n").replace('\0', "");
-    let text = text.trim();
-    match text.chars().count() {
-        0 => Err(InvalidPrompt::NoText),
-        chars if chars > MAX_TEXT_CHARS => Err(InvalidPrompt::LongText(chars)),
-        _ => Ok(text.to_owned()),
-    }
+/// Reads the text of a prompt from a form.
+pub(crate) fn read_text(text: &str) -> Result<String, Invalid> {
+    draft::read_text(text, MAX_TEXT_CHARS, "Write what the model should do.")
 }
 
 /// What the form of a custom prompt says, once it is known to make sense.
@@ -277,61 +321,34 @@ pub(crate) struct Draft {
     name: String,
     text: String,
     models: StepModels,
-    repos: Vec<RepoRef>,
+    repos: ChosenRepos,
     patterns: Vec<String>,
 }
 
 impl Draft {
-    /// `known` are the repositories that can be chosen by name.
+    pub fn repos(&self) -> &ChosenRepos {
+        &self.repos
+    }
+
     pub fn read(
         name: &str,
         text: &str,
         models: StepModels,
-        repos: &[String],
+        repos: ChosenRepos,
         patterns: &[String],
-        known: &[RepoRef],
-    ) -> Result<Self, InvalidPrompt> {
-        let name: Vec<&str> = name.split_whitespace().collect();
-        let mut name = name.join(" ");
-        name.retain(|character| !character.is_control());
-        if name.is_empty() {
-            return Err(InvalidPrompt::NoName);
-        }
-        if name.chars().count() > MAX_NAME_CHARS {
-            return Err(InvalidPrompt::LongName);
-        }
-        let mut chosen: Vec<RepoRef> = Vec::new();
-        for wanted in repos.iter().map(|repo| repo.trim()) {
-            if wanted.is_empty() || chosen.iter().any(|repo| repo.name == wanted) {
-                continue;
-            }
-            let mut known = known.iter();
-            let repo = known.find(|repo| repo.name.eq_ignore_ascii_case(wanted));
-            let repo = repo.ok_or_else(|| InvalidPrompt::UnknownRepo(wanted.to_owned()))?;
-            chosen.push(repo.clone());
-        }
-        if chosen.len() > MAX_REPOS {
-            return Err(InvalidPrompt::TooManyRepos);
-        }
-        let mut globs = Vec::new();
-        for pattern in patterns.iter().filter(|pattern| !pattern.trim().is_empty()) {
-            let pattern = pattern.trim().to_owned();
-            if !is_valid_glob(&pattern) {
-                return Err(InvalidPrompt::BadPattern(pattern));
-            }
-            if !globs.contains(&pattern) {
-                globs.push(pattern);
-            }
-        }
-        if globs.len() > MAX_PATTERNS {
-            return Err(InvalidPrompt::TooManyPatterns);
+    ) -> Result<Self, Invalid> {
+        let name = draft::read_name(name)?;
+        let patterns = draft::read_patterns(patterns)?;
+        let text = read_text(text)?;
+        if text.contains(CUSTOM_PLACE) || custom_wish(&text).is_some_and(str::is_empty) {
+            return Err(Invalid::NoWish);
         }
         Ok(Self {
             name,
-            text: read_text(text)?,
+            text,
             models,
-            repos: chosen,
-            patterns: globs,
+            repos,
+            patterns,
         })
     }
 }
@@ -355,44 +372,51 @@ pub(crate) enum DefaultChoice {
     Keep,
 }
 
-/// `seen` is the state that the form was made from.
+/// `seen` is the state that the form was made from. With a `repo`, it is about the version of that
+/// repository, and else about the common one.
 impl SettingsStore {
     pub(crate) async fn save_step(
         &self,
         step: CallStep,
+        repo: Option<&KnownRepo>,
         seen: &str,
         edit: StepEdit,
     ) -> sqlx::Result<Result<(), Refused>> {
         let (mut transaction, mut settings) = self.lock().await?;
-        if settings.step_state(step) != seen {
+        if settings.version_state(repo.map(|repo| repo.repo_id), step) != seen {
             return Ok(Err(Refused::Changed));
         }
-        match edit.models {
-            Some(models) if edit.is_shared => settings.share_models(step, models),
-            Some(models) if *settings.models(step) != models => {
-                settings.models.insert(step, models);
+        let common = settings.prompts.steps.get(&step);
+        let Some(repo) = repo else {
+            let text = edited(edit.text, step, common);
+            match edit.models {
+                Some(models) if edit.is_shared => settings.share_models(step, models),
+                Some(models) if *settings.models(step) != models => {
+                    settings.models.insert(step, models);
+                }
+                _ => {}
             }
-            _ => {}
-        }
-        store(&mut *transaction, &settings).await?;
-        let default = default_text(step);
-        if edit.text == default {
-            sqlx::query("DELETE FROM step_prompts WHERE step = $1")
-                .bind(step.name())
-                .execute(&mut *transaction)
-                .await?;
-        } else {
-            // An edit of an edit still comes from the default that the first one was made from.
-            sqlx::query(
-                "INSERT INTO step_prompts (step, text, base) VALUES ($1, $2, $3)
-                 ON CONFLICT (step) DO UPDATE SET text = excluded.text, updated_at = now()",
-            )
-            .bind(step.name())
-            .bind(edit.text)
-            .bind(default)
-            .execute(&mut *transaction)
-            .await?;
-        }
+            store(&mut *transaction, &settings).await?;
+            store_common(&mut transaction, step, text).await?;
+            transaction.commit().await?;
+            return Ok(Ok(()));
+        };
+        let version = settings.prompts.version(repo.repo_id, step);
+        // A new one is made from what counted until now.
+        let before = version.map_or(common, |version| version.text.as_ref());
+        let version = RepoVersion {
+            repo_id: repo.repo_id,
+            repo: None,
+            step,
+            text: edited(edit.text, step, before),
+            models: match (edit.models, version) {
+                (Some(models), _) => models,
+                (None, Some(version)) => version.models.clone(),
+                (None, None) => settings.models(step).clone(),
+            },
+            is_on: version.map_or(settings.is_on(step), |version| version.is_on),
+        };
+        store_version(&mut transaction, repo.installation_id, &version).await?;
         transaction.commit().await?;
         Ok(Ok(()))
     }
@@ -400,39 +424,81 @@ impl SettingsStore {
     pub(crate) async fn choose_default(
         &self,
         step: CallStep,
+        repo: Option<&KnownRepo>,
         seen: &str,
         choice: DefaultChoice,
     ) -> sqlx::Result<Result<(), Refused>> {
         let (mut transaction, settings) = self.lock().await?;
-        if settings.step_state(step) != seen {
+        if settings.version_state(repo.map(|repo| repo.repo_id), step) != seen {
             return Ok(Err(Refused::Changed));
         }
-        match choice {
-            DefaultChoice::Take => {
-                sqlx::query("DELETE FROM step_prompts WHERE step = $1").bind(step.name())
-            }
-            DefaultChoice::Keep => {
-                sqlx::query("UPDATE step_prompts SET base = $2, updated_at = now() WHERE step = $1")
-                    .bind(step.name())
-                    .bind(default_text(step))
-            }
+        let chosen = |own: Option<&StepText>| match choice {
+            DefaultChoice::Take => None,
+            DefaultChoice::Keep => own.map(|own| StepText {
+                text: own.text.clone(),
+                base: default_base(step),
+            }),
+        };
+        if let Some(repo) = repo {
+            let Some(version) = settings.prompts.version(repo.repo_id, step) else {
+                return Ok(Err(Refused::Changed));
+            };
+            let version = RepoVersion {
+                text: chosen(version.text.as_ref()),
+                ..version.clone()
+            };
+            store_version(&mut transaction, repo.installation_id, &version).await?;
+        } else {
+            let text = chosen(settings.prompts.steps.get(&step));
+            store_common(&mut transaction, step, text).await?;
         }
-        .execute(&mut *transaction)
-        .await?;
         transaction.commit().await?;
         Ok(Ok(()))
     }
 
-    /// Stores a new prompt and says whether it is on. It is off when too many are on already.
-    pub(crate) async fn add_custom(&self, draft: &Draft) -> sqlx::Result<Result<bool, Refused>> {
+    /// Switches the version of a repository. A step that is always on stays on.
+    pub(crate) async fn switch_version(
+        &self,
+        step: CallStep,
+        repo_id: i64,
+        is_on: bool,
+    ) -> sqlx::Result<()> {
+        if matches!(steps::switching(step), Switching::Never(_)) {
+            return Ok(());
+        }
+        sqlx::query("UPDATE repo_prompts SET is_on = $3 WHERE repo_id = $1 AND step = $2")
+            .bind(repo_id)
+            .bind(step.name())
+            .bind(is_on)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    /// Lets the common version count again.
+    pub(crate) async fn delete_version(&self, step: CallStep, repo_id: i64) -> sqlx::Result<()> {
+        sqlx::query("DELETE FROM repo_prompts WHERE repo_id = $1 AND step = $2")
+            .bind(repo_id)
+            .bind(step.name())
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    /// Stores a new prompt and returns its number and whether it is on. It is off when too many are
+    /// on already.
+    pub(crate) async fn add_custom(
+        &self,
+        draft: &Draft,
+    ) -> sqlx::Result<Result<(i64, bool), Refused>> {
         let (mut transaction, settings) = self.lock().await?;
         if settings.prompts.custom.len() >= MAX_CUSTOM {
             return Ok(Err(Refused::TooMany));
         }
-        let is_on = settings.prompts.count_on() < MAX_ON;
-        let added = sqlx::query(
+        let is_on = has_room(&mut transaction, &draft.repos, None).await?;
+        let added = sqlx::query_scalar(
             "INSERT INTO custom_prompts (name, text, models, repos, patterns, is_on)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
         )
         .bind(&draft.name)
         .bind(&draft.text)
@@ -440,13 +506,14 @@ impl SettingsStore {
         .bind(Json(&draft.repos))
         .bind(&draft.patterns)
         .bind(is_on)
-        .execute(&mut *transaction)
+        .fetch_one(&mut *transaction)
         .await;
-        if let Some(taken) = name_taken(added)? {
-            return Ok(Err(taken));
-        }
+        let id = match name_taken(added)? {
+            Ok(id) => id,
+            Err(taken) => return Ok(Err(taken)),
+        };
         transaction.commit().await?;
-        Ok(Ok(is_on))
+        Ok(Ok((id, is_on)))
     }
 
     pub(crate) async fn save_custom(
@@ -462,6 +529,10 @@ impl SettingsStore {
         if stored.state() != seen {
             return Ok(Err(Refused::Changed));
         }
+        // It can come to a repository where too many are on already.
+        if stored.is_on && !has_room(&mut transaction, &draft.repos, Some(id)).await? {
+            return Ok(Err(Refused::TooManyOn));
+        }
         let saved = sqlx::query(
             "UPDATE custom_prompts
              SET name = $2, text = $3, models = $4, repos = $5, patterns = $6, updated_at = now()
@@ -475,7 +546,7 @@ impl SettingsStore {
         .bind(&draft.patterns)
         .execute(&mut *transaction)
         .await;
-        if let Some(taken) = name_taken(saved)? {
+        if let Err(taken) = name_taken(saved)? {
             return Ok(Err(taken));
         }
         transaction.commit().await?;
@@ -488,9 +559,13 @@ impl SettingsStore {
         is_on: bool,
     ) -> sqlx::Result<Result<(), Refused>> {
         let (mut transaction, settings) = self.lock().await?;
-        let prompts = &settings.prompts;
-        let was_on = prompts.custom(id).is_some_and(|prompt| prompt.is_on);
-        if is_on && !was_on && prompts.count_on() >= MAX_ON {
+        let Some(stored) = settings.prompts.custom(id) else {
+            return Ok(Err(Refused::Gone));
+        };
+        if is_on && stored.repos.are_gone() {
+            return Ok(Err(Refused::ReposGone));
+        }
+        if is_on && !has_room(&mut transaction, &stored.repos, Some(id)).await? {
             return Ok(Err(Refused::TooManyOn));
         }
         sqlx::query("UPDATE custom_prompts SET is_on = $2 WHERE id = $1")
@@ -511,12 +586,67 @@ impl SettingsStore {
     }
 }
 
-fn name_taken<T>(result: sqlx::Result<T>) -> sqlx::Result<Option<Refused>> {
-    match result {
-        Ok(_) => Ok(None),
-        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-            Ok(Some(Refused::NameTaken))
-        }
-        Err(error) => Err(error),
+/// Whether one more custom prompt can be on, besides the `except`ed one.
+async fn has_room(
+    transaction: &mut PgTransaction<'_>,
+    repos: &ChosenRepos,
+    except: Option<i64>,
+) -> sqlx::Result<bool> {
+    let on = count_beside(transaction, "custom_prompts", "is_on", repos, except).await?;
+    Ok(on < MAX_ON)
+}
+
+/// What to keep of a text from the form. Nothing when it is the default. An edit of an edit still
+/// comes from the default that the first one was made from.
+fn edited(text: String, step: CallStep, before: Option<&StepText>) -> Option<StepText> {
+    if text == default_text(step) {
+        return None;
     }
+    let base = before.map_or_else(|| default_base(step), |before| before.base.clone());
+    Some(StepText { text, base })
+}
+
+async fn store_common(
+    connection: &mut PgConnection,
+    step: CallStep,
+    text: Option<StepText>,
+) -> sqlx::Result<()> {
+    let query = match text {
+        None => sqlx::query("DELETE FROM step_prompts WHERE step = $1").bind(step.name()),
+        Some(StepText { text, base }) => sqlx::query(
+            "INSERT INTO step_prompts (step, text, base) VALUES ($1, $2, $3)
+             ON CONFLICT (step) DO UPDATE
+             SET text = excluded.text, base = excluded.base, updated_at = now()",
+        )
+        .bind(step.name())
+        .bind(text)
+        .bind(base),
+    };
+    query.execute(connection).await?;
+    Ok(())
+}
+
+async fn store_version(
+    connection: &mut PgConnection,
+    installation_id: i64,
+    version: &RepoVersion,
+) -> sqlx::Result<()> {
+    let text = version.text.as_ref();
+    sqlx::query(
+        "INSERT INTO repo_prompts (repo_id, installation_id, step, text, base, models, is_on)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (repo_id, step) DO UPDATE
+         SET text = excluded.text, base = excluded.base, models = excluded.models,
+             is_on = excluded.is_on, updated_at = now()",
+    )
+    .bind(version.repo_id)
+    .bind(installation_id)
+    .bind(version.step.name())
+    .bind(text.map(|own| &own.text))
+    .bind(text.map(|own| &own.base))
+    .bind(Json(&version.models))
+    .bind(version.is_on)
+    .execute(connection)
+    .await?;
+    Ok(())
 }

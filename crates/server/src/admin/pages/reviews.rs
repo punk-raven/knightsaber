@@ -292,6 +292,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewRow<'_> {
                     {TableCell {
                         class: Some("is-action"),
                         children: (run.result != RunResult::Running).then(|| ButtonLink {
+                            id: None,
                             href: &path,
                             size: Some(ButtonSize::Sm),
                             color: Some(ButtonColor::Primary),
@@ -320,7 +321,7 @@ impl<L: DataLoader> WebRenderSync<L> for FindingCounts<'_> {
             return html_sync! { <span class="rv-reason">{CodeText(reason)}</span> }.render(cx);
         }
         let mut weights = weights(run.must_fix, run.should_fix, run.minor).peekable();
-        if weights.peek().is_none() {
+        if weights.peek().is_none() && run.still_open == 0 {
             return "No findings".render(cx);
         }
         html_sync! {
@@ -329,10 +330,18 @@ impl<L: DataLoader> WebRenderSync<L> for FindingCounts<'_> {
                     let text = format!("{count} {}", words::weight(weight).to_lowercase());
                     WeightTag { weight, text: &text }.render(cx)?;
                 }}
+                {(run.still_open > 0).then(|| html_sync! {
+                    <span class="rv-reason">{still_open(run.still_open)}</span>
+                })}
             </span>
         }
         .render(cx)
     }
+}
+
+/// Counts the findings of earlier reviews that nobody has repaired yet.
+pub(super) fn still_open(findings: i64) -> String {
+    format!("{findings} still open")
 }
 
 /// What people thought of the findings of each model.
@@ -353,7 +362,7 @@ impl<L: DataLoader> WebRenderSync<L> for MarkTotals<'_> {
         Fold {
             id: Some("marks"),
             look: FoldLook::Box,
-            title: "Marks for each finder model",
+            title: "Marks for each finder model and security check",
             children: html_sync! {
                 <p class="pb-lead">
                     "What you think of the findings. Marks stay on this server and are deleted with their review."
@@ -361,7 +370,7 @@ impl<L: DataLoader> WebRenderSync<L> for MarkTotals<'_> {
                 <div id="mark-totals">
                     {FramedTable {
                         columns: &[
-                            text("Finder model"),
+                            text("Found by"),
                             text("Findings"),
                             number("Useful"),
                             number("Trivial"),

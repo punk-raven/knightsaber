@@ -6,15 +6,23 @@ use std::time::{Duration, Instant};
 use knightsaber_llm::{CallId, CallLog, CallRecord, Pending};
 use sqlx::PgPool;
 
-use crate::prompts::PromptNames;
+use crate::prompts::PromptsUsed;
 use crate::providers::Providers;
 
-/// What a call is made for.
+/// What has a page of its own that shows its calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Work {
     Review(i64),
     /// A reading of the rules of a repository.
     Reading(i64),
+}
+
+/// What a call is made and paid for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Payer {
+    Work(Work),
+    /// An answer to a comment below a finding.
+    Answer(i64),
 }
 
 impl Work {
@@ -27,15 +35,28 @@ impl Work {
     }
 }
 
+impl Payer {
+    /// The number of the review, of the reading and of the answer. Two of them are always missing.
+    pub fn ids(self) -> (Option<i64>, Option<i64>, Option<i64>) {
+        match self {
+            Self::Work(work) => {
+                let (review_id, reading_id) = work.ids();
+                (review_id, reading_id, None)
+            }
+            Self::Answer(id) => (None, None, Some(id)),
+        }
+    }
+}
+
 /// Records the calls of one attempt, which begins when this is made.
 #[derive(Debug)]
 pub(crate) struct AttemptLog {
     pool: PgPool,
     /// Learns from the calls which keys and models work.
     providers: Providers,
-    work: Work,
+    payer: Payer,
     claim: i32,
-    prompts: PromptNames,
+    prompts: PromptsUsed,
     start: Instant,
 }
 
@@ -43,14 +64,14 @@ impl AttemptLog {
     pub fn start(
         pool: PgPool,
         providers: Providers,
-        work: Work,
+        payer: Payer,
         claim: i32,
-        prompts: PromptNames,
+        prompts: PromptsUsed,
     ) -> Arc<dyn CallLog> {
         Arc::new(Self {
             pool,
             providers,
-            work,
+            payer,
             claim,
             prompts,
             start: Instant::now(),
@@ -58,7 +79,7 @@ impl AttemptLog {
     }
 
     async fn insert(&self, call: &CallRecord) -> sqlx::Result<CallId> {
-        let (review_id, reading_id) = self.work.ids();
+        let (review_id, reading_id, answer_id) = self.payer.ids();
         let offset = self.start.elapsed().saturating_sub(call.took);
         let purpose = call.purpose;
         let part = purpose
@@ -71,9 +92,10 @@ impl AttemptLog {
             "INSERT INTO model_calls
                  (review_id, reading_id, claim, step, part, gateway, model, input_tokens,
                   output_tokens, thinking_tokens, turns, offset_ms, duration_ms, cost_usd,
-                  estimated_usd, problem, asked_again, prompt_id, prompt_name)
+                  estimated_usd, problem, asked_again, prompt_id, prompt_name,
+                  is_repo_prompt, answer_id)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                     $18, $19)
+                     $18, $19, $20, $21)
              RETURNING id",
         )
         .bind(review_id)
@@ -94,7 +116,13 @@ impl AttemptLog {
         .bind(call.problem.map(|problem| problem.name()))
         .bind(purpose.asked_again.map(|problem| problem.name()))
         .bind(purpose.prompt.map(|prompt| prompt.0))
-        .bind(purpose.prompt.and_then(|prompt| self.prompts.get(&prompt)))
+        .bind(
+            purpose
+                .prompt
+                .and_then(|prompt| self.prompts.names.get(&prompt)),
+        )
+        .bind(self.prompts.of_repo.contains(&purpose.step))
+        .bind(answer_id)
         .fetch_one(&mut *transaction)
         .await?;
         for (place, share) in (0_i32..).zip(&call.shares) {

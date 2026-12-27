@@ -10,6 +10,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use knightsaber_github::GitHubApp;
 use knightsaber_github::test_util::private_key;
 use knightsaber_llm::{CallStep, GatewayKind};
+use knightsaber_scan::Osv;
 use knightsaber_server::{
     AllowedAccounts, App, EnvApp, EnvKeys, GitHubUrls, Limits, Mode, ModelChoice, Settings,
     SettingsStore, StepModels, TrustedProxies, Vault,
@@ -84,6 +85,8 @@ pub async fn serve_with(
         github_urls: GitHubUrls::parse(outside, "https://github.com").unwrap(),
         env_keys: EnvKeys::default().with(GatewayKind::MeshApi, "key", Some(outside)),
         vault: Some(Vault::new(&SECRET_KEY.into()).unwrap()),
+        // Nobody listens there, so no test can ask the real one by mistake.
+        osv: Osv::at("http://127.0.0.1:9").unwrap(),
         catalog_url: None,
         admin_password: PASSWORD.into(),
         trusted_proxies: TrustedProxies::parse("10.0.0.0/8").unwrap(),
@@ -212,6 +215,13 @@ impl TestServer {
     async fn accept_writes(&self) {
         Mock::given(body_partial_json(json!({"model": "verifier"})))
             .respond_with(completion(&json!({"verdicts": []})))
+            .with_priority(1)
+            .mount(&self.outside)
+            .await;
+        let mut triage_again = triage(&["comment"; 20]);
+        triage_again["compared"] = json!([]);
+        Mock::given(body_string_contains("because_of_change"))
+            .respond_with(completion(&triage_again))
             .with_priority(1)
             .mount(&self.outside)
             .await;

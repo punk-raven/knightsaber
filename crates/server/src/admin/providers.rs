@@ -8,11 +8,13 @@ use knightsaber_llm::{CallProblem, Connection, GatewayKind, LlmError, Price, own
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
+use super::agent_setup::{OnOff, refused};
 use super::notice::{Done, Refusal};
 use super::pages::add_provider::Dialog;
 use super::pages::provider::{HIGHEST_MONTH_USD, ModelFilter, ProviderPage};
+use super::pages::settings::providers_page;
 use super::pages::{Nav, Page};
-use super::settings::{Extra, dollars, done};
+use super::settings::{Extra, Section, dollars, done, open_in};
 use super::{Admin, PageError};
 use crate::providers::{KeySource, Provider, ProviderLimits, Switched};
 use crate::settings::{Limits, Mode};
@@ -72,7 +74,7 @@ pub(super) async fn save_key(
     Form(form): Form<KeyForm>,
 ) -> Result<Response, PageError> {
     if admin.providers.find(kind).await?.is_none() {
-        return Ok(Redirect::to("/settings").into_response());
+        return Ok(Redirect::to(Section::Providers.page()).into_response());
     }
     match admin.connect(kind, &form).await? {
         Ok(()) => Ok(done(&page_of(kind), Done::KeySaved)),
@@ -157,13 +159,9 @@ pub(super) async fn save_limits(
 #[derive(Deserialize)]
 pub(super) struct SwitchForm {
     switch: OnOff,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum OnOff {
-    On,
-    Off,
+    /// The list of providers, when the form stands there.
+    #[serde(default)]
+    back: String,
 }
 
 pub(super) async fn switch(
@@ -174,12 +172,17 @@ pub(super) async fn switch(
     let is_on = form.switch == OnOff::On;
     let used = admin.settings.load().await?.users_of(kind, None);
     if !is_on && !used.is_empty() {
-        return admin.refuse_plainly(kind, Refusal::Used(used)).await;
+        let refusal = Refusal::Used(used);
+        return match open_in(&form.back) {
+            Some(open) => admin.refuse_in_list(open, refusal).await,
+            None => admin.refuse_plainly(kind, refusal).await,
+        };
     }
     admin.providers.switch(kind, is_on).await?;
     admin.queue.resume_over_limit().await?;
     tracing::info!(provider = %kind, is_on, "provider switched");
-    Ok(done(&page_of(kind), Done::Saved))
+    let page = open_in(&form.back).map_or_else(|| page_of(kind), |open| providers_page(&open));
+    Ok(done(&page, Done::Saved))
 }
 
 /// Has the name of the model under what should happen to it.
@@ -187,6 +190,9 @@ pub(super) async fn switch(
 pub(super) struct ModelForm {
     on: Option<String>,
     off: Option<String>,
+    /// The list of providers, when the form stands there.
+    #[serde(default)]
+    back: String,
     #[serde(flatten)]
     filter: ModelFilter,
 }
@@ -196,7 +202,13 @@ pub(super) async fn switch_model(
     Kind(kind): Kind,
     Form(form): Form<ModelForm>,
 ) -> Result<Response, PageError> {
-    let ModelForm { on, off, filter } = form;
+    let ModelForm {
+        on,
+        off,
+        back,
+        filter,
+    } = form;
+    let open = open_in(&back);
     let (model, is_on) = match (on, off) {
         (Some(model), None) => (model, true),
         (None, Some(model)) => (model, false),
@@ -206,13 +218,20 @@ pub(super) async fn switch_model(
     let used = admin.settings.load().await?.users_of(kind, Some(&model));
     if !is_on && !used.is_empty() {
         let refusal = Refusal::Used(used);
-        return admin.refuse_provider(kind, query, filter, refusal).await;
+        return match open {
+            Some(open) => admin.refuse_in_list(open, refusal).await,
+            None => admin.refuse_provider(kind, query, filter, refusal).await,
+        };
     }
     match admin.providers.switch_model(kind, &model, is_on).await? {
         Switched::Done => {
             admin.queue.resume_over_limit().await?;
             tracing::info!(provider = %kind, model, is_on, "model switched");
-            Ok(done(&filtered_page_of(kind, &filter), Done::Saved))
+            let page = open.map_or_else(
+                || filtered_page_of(kind, &filter),
+                |open| providers_page(&open),
+            );
+            Ok(done(&page, Done::Saved))
         }
         Switched::NoPrice => {
             let refusal = Refusal::NoPrice;
@@ -355,7 +374,7 @@ pub(super) async fn finish(
         return Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response());
     };
     admin.set_limits(kind, limits).await?;
-    Ok(done("/settings", Done::Added))
+    Ok(done(Section::Providers.page(), Done::Added))
 }
 
 pub(super) async fn ask_remove(
@@ -363,7 +382,7 @@ pub(super) async fn ask_remove(
     Kind(kind): Kind,
 ) -> Result<Response, PageError> {
     let Some(provider) = admin.providers.find(kind).await? else {
-        return Ok(Redirect::to("/settings").into_response());
+        return Ok(Redirect::to(Section::Providers.page()).into_response());
     };
     if provider.source == KeySource::Env {
         return Ok(Redirect::to(&page_of(kind)).into_response());
@@ -392,7 +411,7 @@ pub(super) async fn remove(
     }
     admin.providers.remove(kind).await?;
     tracing::info!(provider = %kind, "provider removed");
-    Ok(done("/settings", Done::Removed))
+    Ok(done(Section::Providers.page(), Done::Removed))
 }
 
 /// What to tell someone about an answer. An account without credit still has a working key, and the
@@ -462,8 +481,23 @@ impl Admin {
         Ok(())
     }
 
+    async fn refuse_in_list(
+        &self,
+        open: Vec<GatewayKind>,
+        refusal: Refusal,
+    ) -> Result<Response, PageError> {
+        let extra = Extra {
+            section: Section::Providers,
+            open,
+            refusal: Some(refusal),
+            ..Extra::default()
+        };
+        Ok(refused(self.settings_page(extra).await?))
+    }
+
     async fn dialog(&self, dialog: Dialog) -> Result<Response, PageError> {
         let extra = Extra {
+            section: Section::Providers,
             dialog: Some(dialog),
             ..Extra::default()
         };
@@ -535,7 +569,7 @@ impl Admin {
         refusal: Option<Refusal>,
     ) -> Result<Response, PageError> {
         let Some(provider) = self.providers.find(kind).await? else {
-            return Ok(Redirect::to("/settings").into_response());
+            return Ok(Redirect::to(Section::Providers.page()).into_response());
         };
         let settings = self.settings.load().await?;
         let spent = self.spending.by_provider().await?;

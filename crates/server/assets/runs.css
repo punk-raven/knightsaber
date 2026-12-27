@@ -419,6 +419,65 @@
   display: none;
 }
 
+/* 5a. Answers to comments ------------------------------------------------------------------- */
+
+.rv-answer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-top: 13px;
+  border-top: 1px solid var(--line-mid);
+}
+.rv-said {
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.rv-said b {
+  color: var(--ink);
+}
+.rv-answer [data-textarea] {
+  min-height: 66px;
+}
+.rv-small {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.rv-verdict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.rv-say {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-left: 12px;
+  overflow-wrap: anywhere;
+  color: var(--ink-soft);
+  border-left: 2px solid var(--cyan);
+}
+.rv-say code {
+  font: 0.9em var(--font-mono);
+}
+.rv-say pre {
+  margin: 0;
+  padding: 8px 10px;
+  overflow-x: auto;
+  background: var(--panel);
+}
+.rv-tried {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.rv-tried:empty {
+  display: none;
+}
+.rv-count {
+  color: var(--ink-2);
+}
+
 /* 6. Calls to models ----------------------------------------------------------------------- */
 
 .rv-log {
@@ -1565,7 +1624,7 @@ div.rv-step b {
     width: 100%;
   }
   .rv-acts form {
-    flex: 1;
+    flex: 1 1 auto;
   }
   .rv-acts :is([data-select], [data-button]) {
     flex: 1;

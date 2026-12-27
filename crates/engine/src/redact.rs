@@ -4,94 +4,20 @@ use std::borrow::Cow;
 use std::fmt::Write;
 use std::sync::LazyLock;
 
+use knightsaber_core::secret::{
+    IS, MAYBE_NAME, PRIVATE_KEY_BEGIN, PRIVATE_KEY_END, QUOTED, SECRET_NAME, TOKEN_FORMATS,
+};
 use regex::{Captures, Regex};
+
+pub use knightsaber_core::secret::Syntax;
 
 pub const HIDDEN: &str = "[REDACTED SECRET]";
 
-/// Decides how `password = value` reads: in code the value is a name, elsewhere it is the password.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Syntax {
-    Code,
-    Text,
-}
-
-impl Syntax {
-    pub fn of(path: &str) -> Self {
-        const CODE: [&str; 44] = [
-            "py", "pyi", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "rs", "go", "java",
-            "kt", "kts", "rb", "php", "cs", "swift", "c", "h", "cc", "cpp", "hpp", "m", "mm",
-            "scala", "dart", "lua", "ex", "exs", "clj", "hs", "jl", "r", "sql", "vue", "svelte",
-            "html", "css", "scss", "less", "graphql", "proto",
-        ];
-        let is_code = path
-            .rsplit_once('.')
-            .is_some_and(|(_, ending)| CODE.iter().any(|code| ending.eq_ignore_ascii_case(code)));
-        if is_code { Self::Code } else { Self::Text }
-    }
-}
-
 /// Formats that give a secret away wherever they stand.
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    let formats = [
-        r"\bgh[pousr]_[A-Za-z0-9]{36,}",
-        r"\bgithub_pat_[A-Za-z0-9_]{50,}",
-        r"\bgl(?:pat|dt|rt|cbt|ptt|ft|soat|agent|oas|imt|ffct)-[A-Za-z0-9_.-]{20,}",
-        r"\bnpm_[A-Za-z0-9]{36,}",
-        r"\bpypi-[A-Za-z0-9_-]{50,}",
-        r"\brubygems_[a-f0-9]{48}",
-        r"\bdckr_pat_[A-Za-z0-9_-]{20,}",
-        r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
-        r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}",
-        r"\bwhsec_[A-Za-z0-9+/=]{20,}",
-        r"\bsk-[A-Za-z0-9_-]{20,}",
-        r"\bgsk_[A-Za-z0-9]{40,}",
-        r"\bxai-[A-Za-z0-9]{40,}",
-        r"\bhf_[A-Za-z0-9]{30,}",
-        r"\bxox[abeoprs]-[A-Za-z0-9-]{10,}",
-        r"\bxapp-\d-[A-Za-z0-9-]{20,}",
-        r"\bhooks\.slack\.com/services/[A-Za-z0-9/]{20,}",
-        r"\bdiscord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{20,}",
-        r"\b\d{8,10}:AA[A-Za-z0-9_-]{32,}",
-        r"\bAIza[A-Za-z0-9_-]{35}",
-        r"\bAQ\.[A-Za-z0-9_-]{30,}",
-        r"\bya29\.[A-Za-z0-9_-]{20,}",
-        r"\bGOCSPX-[A-Za-z0-9_-]{20,}",
-        r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}",
-        r"\bSK[a-f0-9]{32}\b",
-        r"\bkey-[a-f0-9]{32}\b",
-        r"\bre_[A-Za-z0-9]{8,}_[A-Za-z0-9]{16,}",
-        r"\bPMAK-[a-f0-9]{24}-[a-f0-9]{34}",
-        r"\bdo[opr]_v1_[a-f0-9]{64}",
-        r"\bhv[sbr]\.[A-Za-z0-9_-]{24,}",
-        r"\bshp(?:at|ca|pa|ss)_[A-Fa-f0-9]{32}",
-        r"\bsq0(?:atp|csp)-[A-Za-z0-9_-]{22,}",
-        r"\blin_(?:api|oauth)_[A-Za-z0-9]{32,}",
-        r"\bntn_[A-Za-z0-9]{40,}",
-        r"\bsntry[su]_[A-Za-z0-9+/=_-]{32,}",
-        r"\bsb_secret_[A-Za-z0-9_-]{20,}",
-        r"\bsbp_[a-f0-9]{40}",
-        r"\bpscale_(?:tkn|pw|oauth)_[A-Za-z0-9_.-]{32,}",
-        r"\bdapi[a-f0-9]{32}\b",
-        r"\bNRAK-[A-Z0-9]{27}",
-        r"\bfigd_[A-Za-z0-9_-]{30,}",
-        r"\bATATT3[A-Za-z0-9_=-]{30,}",
-        r"\bAGE-SECRET-KEY-1[A-Z0-9]{50,}",
-        r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
-        // The first bytes of a key that was pasted without its frame.
-        r"\bMII[A-Za-z0-9+/]{60,}={0,2}",
-    ];
-    pattern(&formats.join("|"))
+    let shapes: Vec<&str> = TOKEN_FORMATS.iter().map(|format| format.shape).collect();
+    pattern(&shapes.join("|"))
 });
-
-/// A name whose value is a secret whatever it looks like.
-const SECRET_NAME: &str = r"(?P<name>[\w.$-]*?(?:password|passwd|passphrase|passcode|pwd|\bpass|_pass|(?-i:Pass)|secret|secret[_-]?key[_-]?base|(?:api|access|private|secret|encryption|signing|master|account|shared)[_-]?key)(?:_?\d+)?)";
-/// A name whose value is a secret only when it looks random.
-const MAYBE_NAME: &str =
-    r"(?P<maybe>[\w.$-]*?(?:token|credentials?|auth|authorization|(?-i:[A-Z0-9]_KEY)))";
-/// What can stand between a name and its value. The first form is a type annotation.
-const IS: &str = r#"["'`\]]*\s*(?::[^=:"'`,{}()]{1,40}=|[=!]==?|:=|=>|\|\||\?\?|\bor\b|=|:)\s*"#;
-const QUOTED: &str =
-    r#"(?:"(?P<a>(?:\\.|[^"\\])*)"|'(?P<b>(?:\\.|[^'\\])*)'|`(?P<c>(?:\\.|[^`\\])*)`)"#;
 
 /// Shapes in which a value stands next to a name or in a known place, for every kind of file.
 static VALUES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
@@ -154,10 +80,8 @@ static CALL_OR_FIELD: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^[A-Za-z_][\w.]*\(.*\)$|^[A-Za-z_]+(?:\.[A-Za-z_]+)+$"));
 static ENV_NAME: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Z]+(?:_[A-Z]+)+$"));
 
-static KEY_BEGIN: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"));
-static KEY_END: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"));
+static KEY_BEGIN: LazyLock<Regex> = LazyLock::new(|| pattern(PRIVATE_KEY_BEGIN));
+static KEY_END: LazyLock<Regex> = LazyLock::new(|| pattern(PRIVATE_KEY_END));
 /// A whole key on one line, usually with `\n` written out.
 static KEY_IN_LINE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
@@ -458,6 +382,8 @@ mod tests {
             format!("AGE-SECRET-KEY-1{}", upper.repeat(4)),
             format!("eyJ{0}.eyJ{0}.{0}", random(20)),
             format!("MII{}", random(90)),
+            // `-----BEGIN PRIVATE KEY-----` in base 64.
+            format!("LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0t{}", random(90)),
         ];
         for token in &tokens {
             for syntax in [Syntax::Code, Syntax::Text] {

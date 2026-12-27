@@ -2,16 +2,14 @@
 
 use std::time::Duration;
 
-use axum::body::Body;
-use axum::http::header::COOKIE;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{Method, StatusCode};
 use knightsaber_server::{MIGRATIONS, Mode};
 use serde_json::json;
 use sqlx::PgPool;
 use tokio_util::sync::DropGuard;
 use tower::ServiceExt;
 
-use crate::admin::{form, sign_in, text};
+use crate::admin::{form, page_at, sign_in, text};
 use crate::fake::{Fake, Trouble, World, file};
 use crate::faults::{hours_ago, swept, wait_until};
 use crate::support::{serve, serve_with};
@@ -37,7 +35,39 @@ const KNOWN: &str = r#"
     FROM unnest(ARRAY[8, 9]) AS repo;
     INSERT INTO proof_files SELECT id, 'after.gif', 'x' FROM proofs;
     INSERT INTO proof_comments SELECT repo, 7, 1 FROM unnest(ARRAY[8, 9]) AS repo"#;
-const TABLES: i64 = 8;
+/// What an admin set up for repository 8, for 9, for both and for all of them.
+const OWN: &str = r#"
+    INSERT INTO repo_prompts (repo_id, installation_id, step, models, is_on)
+    SELECT repo, 5, 'summarize', '[["open_router", "x"], null]', false FROM unnest(ARRAY[8, 9]) AS repo;
+    INSERT INTO secret_searches
+    SELECT repo, 5, 7, ARRAY['aaa'], '[]', '{}' FROM unnest(ARRAY[8, 9]) AS repo;
+    INSERT INTO answers (comment_id, installation_id, repo_id, repo, number, commenter, status,
+                         finished_at)
+    SELECT repo, 5, repo, 'acme/web', 7, 'dev', 'posted', now() FROM unnest(ARRAY[8, 9]) AS repo;
+    INSERT INTO model_calls (answer_id, claim, step, gateway, model, input_tokens, output_tokens,
+                             turns, offset_ms, duration_ms, cost_usd, estimated_usd)
+    SELECT id, 1, 'answer_comment', 'gemini', 'x', 1, 1, 1, 0, 1, 1, 0 FROM answers;
+    INSERT INTO finding_decisions (repo_id, number, fingerprint, kind, decided_by, finding)
+    SELECT repo, 7, 'a', 'wrong', 'dev', '{}' FROM unnest(ARRAY[8, 9]) AS repo;
+    INSERT INTO lessons (repo_id, installation_id, repo, text)
+    SELECT repo, 5, 'acme/web', 'Be kind.' FROM unnest(ARRAY[8, 9]) AS repo;
+    INSERT INTO lesson_sources SELECT id, 7 FROM lessons;
+    CREATE TEMP TABLE places AS SELECT * FROM (VALUES
+        ('Api', '[{"id": 8, "name": "acme/api"}]'::jsonb),
+        ('Web', '[{"id": 9, "name": "acme/web"}]'),
+        ('Both', '[{"id": 8, "name": "acme/api"}, {"id": 9, "name": "acme/web"}]'),
+        ('Everywhere', '[]')) AS place (name, repos);
+    INSERT INTO own_knowledge (repos, kind, title, text) SELECT repos, 'rule', name, 'Be kind.'
+    FROM places;
+    INSERT INTO own_proofs (repos, name, what_to_try, expected)
+    SELECT repos, name, 'Search.', 'It is found.' FROM places;
+    INSERT INTO custom_prompts (repos, name, text, models)
+    SELECT repos, name, 'Look.', '[["open_router", "x"], null]' FROM places;
+    DROP TABLE places;
+    INSERT INTO own_proof_results (own_proof_id, repo_id, result)
+    SELECT id, repo, '{"repo": "acme/web", "number": 7, "verdict": "proven", "reason": "Seen."}'
+    FROM own_proofs, unnest(ARRAY[8, 9]) AS repo WHERE name = 'Both'"#;
+const TABLES: i64 = 16;
 
 async fn number(pool: &PgPool, query: &'static str) -> i64 {
     sqlx::query_scalar(query).fetch_one(pool).await.unwrap()
@@ -51,6 +81,7 @@ async fn run(pool: &PgPool, change: &'static str) {
 async fn kept(pool: &PgPool, repo: i64) -> i64 {
     sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM rules WHERE repo_id = $1 AND decision = 'in_use')
+              + (SELECT count(*) FROM secret_searches WHERE repo_id = $1)
               + (SELECT count(*) FROM rule_blocks WHERE repo_id = $1)
               + (SELECT count(*) FROM rule_files WHERE repo_id = $1)
               + (SELECT count(*) FROM rule_readings WHERE repo_id = $1)
@@ -59,7 +90,16 @@ async fn kept(pool: &PgPool, repo: i64) -> i64 {
               + (SELECT count(*) FROM proofs WHERE repo_id = $1)
               + (SELECT count(*) FROM proof_files JOIN proofs AS p ON p.id = proof_id
                  WHERE repo_id = $1)
-              + (SELECT count(*) FROM proof_comments WHERE repo_id = $1)",
+              + (SELECT count(*) FROM proof_comments WHERE repo_id = $1)
+              + (SELECT count(*) FROM repo_prompts WHERE repo_id = $1)
+              + (SELECT count(*) FROM own_proof_results WHERE repo_id = $1)
+              + (SELECT count(*) FROM answers WHERE repo_id = $1)
+              + (SELECT count(*) FROM model_calls JOIN answers AS a ON a.id = answer_id
+                 WHERE repo_id = $1)
+              + (SELECT count(*) FROM finding_decisions WHERE repo_id = $1)
+              + (SELECT count(*) FROM lessons WHERE repo_id = $1)
+              + (SELECT count(*) FROM lesson_sources JOIN lessons AS l ON l.id = lesson_id
+                 WHERE repo_id = $1)",
     )
     .bind(repo)
     .fetch_one(pool)
@@ -76,6 +116,7 @@ async fn known(pool: &PgPool) -> Fake {
         world.repos = vec![(8, "acme/api"), (9, "acme/web")];
     }
     run(pool, KNOWN).await;
+    run(pool, OWN).await;
     look(pool, &fake).await;
     assert_eq!(number(pool, "SELECT count(*) FROM sweeps").await, 2);
     fake
@@ -162,6 +203,60 @@ async fn a_repository_is_deleted_after_seven_days_without_it(pool: PgPool) {
     assert_eq!((kept(&pool, 9).await, kept(&pool, 8).await), (0, TABLES));
     assert_eq!(number(&pool, MARKS).await, 0);
     assert_eq!(number(&pool, "SELECT count(*) FROM sweeps").await, 1);
+
+    // What was only for it is off instead of for everyone. The rest only loses this repository.
+    let setup = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT concat_ws(' ', kind, name, is_on, is_for(repos, 8), is_for(repos, 9)) FROM (
+                 SELECT 'knowledge' AS kind, title AS name, is_on, repos FROM own_knowledge
+                 UNION ALL SELECT 'proof', name, is_on, repos FROM own_proofs
+                 UNION ALL SELECT 'prompt', name, is_on, repos FROM custom_prompts) AS all_of_it
+             ORDER BY 1",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let mut expected = Vec::new();
+    for kind in ["knowledge", "prompt", "proof"] {
+        for place in ["Api t t f", "Both t t f", "Everywhere t t t", "Web f f t"] {
+            expected.push(format!("{kind} {place}"));
+        }
+    }
+    assert_eq!(setup().await, expected);
+    let gone = "SELECT count(*) FROM own_knowledge WHERE repos @> '[{\"gone\": true}]'";
+    assert_eq!(number(&pool, gone).await, 1);
+
+    // It says why, and cannot be switched on before it is for another one.
+    let (router, _stop) = serve(pool.clone(), Mode::Silent, &fake.url).await;
+    let cookie = sign_in(&router).await;
+    for (tab, table, name) in [
+        ("prompts/custom", "custom_prompts", "name"),
+        ("proofs/own", "own_proofs", "name"),
+        ("knowledge/own", "own_knowledge", "title"),
+    ] {
+        let id = format!("SELECT id FROM {table} WHERE {name} = 'Web'");
+        let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(id));
+        let page = format!("/agent-setup/{tab}/{}", id.fetch_one(&pool).await.unwrap());
+        let shown = router.clone().oneshot(page_at(&page, &cookie)).await;
+        let shown = text(shown.unwrap()).await;
+        let why = "Its repository is gone, so this was switched off.";
+        assert!(shown.contains(why), "{page}: {shown}");
+        let on = form(
+            &format!("{page}/switch"),
+            &cookie,
+            "same-origin",
+            "switch=on",
+        );
+        router.clone().oneshot(on).await.unwrap();
+    }
+    assert_eq!(setup().await, expected);
+
+    // When it is back, what is for it counts again as soon as someone switches it on.
+    fake.world().repos.push((9, "acme/web"));
+    look(&pool, &fake).await;
+    assert_eq!(number(&pool, gone).await, 0);
+    assert_eq!(setup().await, expected);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -214,10 +309,11 @@ async fn rules_survive_a_new_installation_of_the_app(pool: PgPool) {
         "rule_blocks",
         "rule_files",
         "rule_readings",
+        "repo_prompts",
         "proofs",
         "sweeps",
     ] {
-        let query = format!("UPDATE {table} SET installation_id = 4");
+        let query = format!("UPDATE {table} SET installation_id = 4 WHERE repo_id IS NOT NULL");
         sqlx::query(sqlx::AssertSqlSafe(query))
             .execute(&pool)
             .await
@@ -230,6 +326,8 @@ async fn rules_survive_a_new_installation_of_the_app(pool: PgPool) {
     );
     let usable = "SELECT count(*) FROM rules WHERE installation_id = 5 AND decision = 'in_use'";
     assert_eq!(number(&pool, usable).await, 2);
+    let own = "SELECT count(*) FROM repo_prompts WHERE installation_id = 5";
+    assert_eq!(number(&pool, own).await, 2);
 }
 
 /// Away for days, with more open pull requests than a first start reviews, and with old requests.
@@ -329,20 +427,20 @@ async fn no_work_goes_on_for_a_missing_repository(pool: PgPool) {
 
     // Nobody can start a reading either.
     let cookie = sign_in(&router).await;
-    let request = form("/knowledge/read", &cookie, "same-origin", "repo=9");
+    let request = form(
+        "/agent-setup/knowledge/read",
+        &cookie,
+        "same-origin",
+        "repo=9",
+    );
     let status = router.clone().oneshot(request).await.unwrap().status();
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(number(&pool, busy).await, 0);
-    let page = Request::get("/knowledge").header(COOKIE, &cookie);
-    let page = router
-        .oneshot(page.body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let html = text(page).await;
-    assert!(
-        html.contains("acme/api") && !html.contains("acme/web"),
-        "{html}"
-    );
+    for (repo, expected) in [(8, StatusCode::OK), (9, StatusCode::NOT_FOUND)] {
+        let page = page_at(&format!("/agent-setup/knowledge?repo={repo}"), &cookie);
+        let page = router.clone().oneshot(page).await.unwrap();
+        assert_eq!(page.status(), expected, "{repo}");
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -356,6 +454,7 @@ async fn an_upgrade_keeps_what_is_known(pool: PgPool) {
     )
     .await;
     MIGRATIONS.run(&pool).await.unwrap();
+    run(&pool, OWN).await;
     let fake = Fake::start().await;
     look(&pool, &fake).await;
     assert_eq!(

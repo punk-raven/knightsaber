@@ -17,8 +17,8 @@ const STEP_PAUSE_MS = 700;
 const MAX_TEXT = 20_000;
 const MAX_LOG = 4_000;
 const MAX_VIDEOS_BYTES = 36 * 1024 * 1024;
-/// Kept free for stopping the app and uploading.
-const LAST_MINUTES = 3;
+/// Kept free for what the job did before this program, for stopping the app and for uploading.
+const OTHER_MINUTES = 5;
 const APP_USER = 'proofapp';
 const APP_FOLDER = '/srv/knightsaber-proof/app';
 
@@ -26,7 +26,7 @@ const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
 const order = JSON.parse(event.inputs.order);
 const { app, items } = order;
 const out = process.env.PROOF_OUT;
-const deadline = Date.now() + (Number(event.inputs.minutes) - LAST_MINUTES) * 60_000;
+const deadline = Date.now() + (Number(event.inputs.minutes) - OTHER_MINUTES) * 60_000;
 const origin = new URL(app.address).origin;
 const videos = join(tmpdir(), `knightsaber-videos-${process.pid}`);
 let videoBytes = 0;
@@ -108,7 +108,10 @@ class App {
 
   async finish(command) {
     const child = this.run(command);
-    const late = sleep(Math.max(0, deadline - Date.now())).then(() => 'late');
+    // The timer must not keep the program alive after the command has ended.
+    const late = new Promise((resolve) => {
+      setTimeout(resolve, Math.max(0, deadline - Date.now()), 'late').unref();
+    });
     return (await Promise.race([child.ended, late])) === 0;
   }
 
@@ -360,14 +363,16 @@ function keepVideo(from, name) {
   renameSync(from, join(out, name));
 }
 
-const holds = (seen) => !seen.stopped && seen.checks.every(Boolean);
+/// An attempt that broke off before its last check does not hold.
+const holds = (item, seen) =>
+  !seen.stopped && seen.checks.length === item.checks.length && seen.checks.every(Boolean);
 
 /// A result that would speak against a version is looked at again before anyone hears of it.
 function tries(item, side, first) {
-  if (holds(first)) return 1;
+  if (holds(item, first)) return 1;
   if (side === 'old') return 2;
   const [before] = report.items[item.id].old;
-  return item.kind === 'flow' && !(before && holds(before)) ? 1 : 3;
+  return item.kind === 'flow' && !(before && holds(item, before)) ? 1 : 3;
 }
 
 // Both versions ---------------------------------------------------------------------------------
@@ -448,7 +453,8 @@ try {
   // Without the old version there is nothing to compare with.
   if (!report.old.problem) await trySide(browser, 'new', process.env.PROOF_NEW);
 } finally {
+  // Written first, so that a failed clean-up does not lose it.
+  writeFileSync(join(out, 'result.json'), JSON.stringify(report));
   await browser.close();
   rmSync(videos, { recursive: true, force: true });
-  writeFileSync(join(out, 'result.json'), JSON.stringify(report));
 }

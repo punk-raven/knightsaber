@@ -10,7 +10,7 @@ use knightsaber_llm::{
 use sqlx::{PgConnection, PgPool};
 use tokio::sync::Notify;
 
-use crate::calls::Work;
+use crate::calls::{Payer, Work};
 use crate::settings::Limits;
 
 /// Taken by every reservation, so that two never both take the last dollar.
@@ -63,11 +63,12 @@ struct ProviderSpent {
     held: f64,
 }
 
-/// The limits for one review or reading, or for one step of it.
+/// The limits for one review or reading, or for one step of it. Answers of one pull request share
+/// theirs.
 #[derive(Debug)]
 struct Allowance {
     spending: Spending,
-    work: Work,
+    payer: Payer,
     daily_usd: f64,
     /// What it may spend in all steps together.
     own_usd: f64,
@@ -97,7 +98,7 @@ impl Spending {
         };
         Arc::new(Allowance {
             spending: self.clone(),
-            work: Work::Review(review_id),
+            payer: Payer::Work(Work::Review(review_id)),
             daily_usd: limits.daily_usd,
             own_usd: limits.review_usd,
             step_usd: limits.review_usd * share,
@@ -107,7 +108,18 @@ impl Spending {
     pub fn reading_budget(&self, id: i64, limit_usd: f64, limits: Limits) -> Arc<dyn Budget> {
         Arc::new(Allowance {
             spending: self.clone(),
-            work: Work::Reading(id),
+            payer: Payer::Work(Work::Reading(id)),
+            daily_usd: limits.daily_usd,
+            own_usd: limit_usd,
+            step_usd: limit_usd,
+        })
+    }
+
+    /// `limit_usd` is for all answers of the pull request together, since midnight UTC.
+    pub fn answer_budget(&self, id: i64, limit_usd: f64, limits: Limits) -> Arc<dyn Budget> {
+        Arc::new(Allowance {
+            spending: self.clone(),
+            payer: Payer::Answer(id),
             daily_usd: limits.daily_usd,
             own_usd: limit_usd,
             step_usd: limit_usd,
@@ -148,7 +160,7 @@ impl Spending {
         let expired: i64 = sqlx::query_scalar(
             "WITH expired AS (
                  DELETE FROM reservations WHERE made_at < now() - interval '10 minutes'
-                 RETURNING review_id, reading_id, gateway, model, usd
+                 RETURNING review_id, reading_id, answer_id, gateway, model, usd
              ), totals AS (
                  INSERT INTO spending AS s (day, gateway, model, usd, estimated_usd)
                  SELECT utc_today(), gateway, model, sum(usd), sum(usd)
@@ -164,6 +176,10 @@ impl Spending {
                  UPDATE rule_readings SET spent_usd = spent_usd + own.usd
                  FROM (SELECT reading_id, sum(usd) AS usd FROM expired GROUP BY reading_id) AS own
                  WHERE rule_readings.id = own.reading_id
+             ), answered AS (
+                 UPDATE answers SET spent_usd = spent_usd + own.usd
+                 FROM (SELECT answer_id, sum(usd) AS usd FROM expired GROUP BY answer_id) AS own
+                 WHERE answers.id = own.answer_id
              )
              SELECT count(*) FROM expired",
         )
@@ -231,18 +247,26 @@ impl Allowance {
             .execute(&mut *transaction)
             .await
             .map_err(accounting)?;
-        let (review_id, reading_id) = self.work.ids();
+        let (review_id, reading_id, answer_id) = self.payer.ids();
         let spent: Spent = sqlx::query_as(
-            "SELECT
+            "WITH answered AS (
+                 SELECT other.id, other.spent_usd FROM answers AS other, answers AS own
+                 WHERE own.id = $3 AND other.repo_id = own.repo_id
+                   AND other.number = own.number AND other.created_at >= utc_today()
+             )
+             SELECT
                  COALESCE((SELECT sum(usd) FROM spending WHERE day = utc_today()), 0) AS today,
                  COALESCE((SELECT sum(usd) FROM reservations), 0) AS today_held,
                  COALESCE((SELECT spent_usd FROM reviews WHERE id = $1),
-                          (SELECT spent_usd FROM rule_readings WHERE id = $2), 0) AS own,
+                          (SELECT spent_usd FROM rule_readings WHERE id = $2),
+                          (SELECT sum(spent_usd) FROM answered), 0) AS own,
                  COALESCE((SELECT sum(usd) FROM reservations
-                           WHERE review_id = $1 OR reading_id = $2), 0) AS own_held",
+                           WHERE review_id = $1 OR reading_id = $2
+                              OR answer_id IN (SELECT id FROM answered)), 0) AS own_held",
         )
         .bind(review_id)
         .bind(reading_id)
+        .bind(answer_id)
         .fetch_one(&mut *transaction)
         .await
         .map_err(accounting)?;
@@ -266,14 +290,15 @@ impl Allowance {
             return Ok(Room::Later);
         }
         let id = sqlx::query_scalar(
-            "INSERT INTO reservations (review_id, reading_id, gateway, model, usd)
-             VALUES ($1, $2, $3, $4, $5) RETURNING id",
+            "INSERT INTO reservations (review_id, reading_id, gateway, model, usd, answer_id)
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
         )
         .bind(review_id)
         .bind(reading_id)
         .bind(call.gateway.id())
         .bind(call.model)
         .bind(call.most_usd)
+        .bind(answer_id)
         .fetch_one(&mut *transaction)
         .await
         .map_err(accounting)?;
@@ -285,7 +310,7 @@ impl Allowance {
         sqlx::query(
             "WITH settled AS (
                  DELETE FROM reservations WHERE id = $1
-                 RETURNING review_id, reading_id, gateway, model
+                 RETURNING review_id, reading_id, answer_id, gateway, model
              ), total AS (
                  INSERT INTO spending AS s (day, gateway, model, usd, estimated_usd)
                  SELECT utc_today(), gateway, model, $2, CASE WHEN $3 THEN $2 ELSE 0 END
@@ -296,6 +321,9 @@ impl Allowance {
              ), read AS (
                  UPDATE rule_readings SET spent_usd = spent_usd + $2 FROM settled
                  WHERE rule_readings.id = settled.reading_id
+             ), answered AS (
+                 UPDATE answers SET spent_usd = spent_usd + $2 FROM settled
+                 WHERE answers.id = settled.answer_id
              )
              UPDATE reviews SET spent_usd = spent_usd + $2 FROM settled
              WHERE reviews.id = settled.review_id",

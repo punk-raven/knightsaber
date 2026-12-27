@@ -146,7 +146,8 @@ pub(crate) fn remove_nul(review: &mut Review) {
             &mut finding.explanation,
             &mut finding.example,
         ];
-        texts.into_iter().chain(&mut finding.replacement)
+        let texts = texts.into_iter().chain(&mut finding.replacement);
+        texts.chain(&mut placed.label_reason)
     });
     let dropped = review.dropped.iter_mut();
     let dropped = dropped.flat_map(|dropped| [&mut dropped.finding.title, &mut dropped.reason]);
@@ -159,7 +160,7 @@ pub(crate) fn remove_nul(review: &mut Review) {
 fn inline_body(finding: &StoredFinding, placed: &PlacedFinding, look: &Look) -> String {
     let mut body = format!(
         "{}\n\n**{}**\n\n{}",
-        finding.heading(look),
+        finding.opening(look),
         finding.title_line(),
         finding.explanation_text()
     );
@@ -172,18 +173,24 @@ fn inline_body(finding: &StoredFinding, placed: &PlacedFinding, look: &Look) -> 
     body
 }
 
+/// Returns the finding that a comment of ours is about.
+pub(crate) fn finding_of(body: &str) -> Option<Fingerprint> {
+    // Only the end of a comment is certain not to quote anyone.
+    let body = body.trim_end().strip_suffix(COMMENT_MARKER)?;
+    let (_, end) = body.rsplit_once(FINDING_MARKER)?;
+    let fingerprint = end.strip_suffix(" -->")?;
+    Some(Fingerprint::from(fingerprint.to_owned()))
+}
+
 /// Finds out which comment is about which finding. Older comments do not tell.
 pub(crate) fn links(comments: &[LineComment]) -> Links {
     let links = comments.iter().filter_map(|comment| {
-        // Only the end of a comment is certain not to quote anyone.
-        let body = comment.body.strip_suffix(COMMENT_MARKER)?;
-        let (_, end) = body.rsplit_once(FINDING_MARKER)?;
-        let fingerprint = end.strip_suffix(" -->")?;
+        let fingerprint = finding_of(&comment.body)?;
         let url = comment.url.as_ref()?;
         let is_plain =
             |c: char| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '-' | '_' | '#');
         let is_safe = url.starts_with("https://") && url.chars().all(is_plain);
-        is_safe.then(|| (Fingerprint::from(fingerprint.to_owned()), url.clone()))
+        is_safe.then(|| (fingerprint, url.clone()))
     });
     links.collect()
 }
@@ -256,6 +263,7 @@ mod tests {
             uncertain,
             calls: FindingCalls::default(),
             prompt: None,
+            label_reason: None,
         }
     }
 
@@ -385,6 +393,7 @@ mod tests {
             source in hostile_text(),
             uncertain: bool,
             has_pictures: bool,
+            is_own: bool,
         ) {
             let look = if has_pictures { pictures() } else { Look::Emoji };
             let finding = Finding {
@@ -401,13 +410,15 @@ mod tests {
                 source,
                 scope: Scope::default(),
                 allowed: Vec::new(),
+                is_own,
             }]);
             let found = vec![placed(finding, INLINE, uncertain)];
             let draft = draft_under(&rules, found, &look);
             let body = &draft.findings.unwrap().comments[0].body;
             prop_assert!(has_pictures || body.starts_with("🔴 **Must fix** · **Security**"));
             prop_assert_eq!(body.contains(UNCERTAIN_NOTE), uncertain);
-            prop_assert!(body.contains("Breaks a rule of this repository"));
+            prop_assert_eq!(body.contains("Breaks a rule of this repository"), !is_own);
+            prop_assert_eq!(body.contains("Breaks the rule \""), is_own);
             prop_assert_eq!(body.contains("_Not certain_"), uncertain);
             let shown = read(body);
             shown.assert_reaches_nobody();
@@ -415,7 +426,7 @@ mod tests {
             let robot = if has_pictures { "" } else { "🤖 " };
             prop_assert_eq!(&shown.folds, &[format!("{robot}Prompt to fix this issue")]);
             let files: Vec<&str> = shown.pictures.iter().map(|(file, _)| file.as_str()).collect();
-            let own = ["must-fix.svg", "security.svg"];
+            let own = ["finding-must-fix-security.svg"];
             prop_assert_eq!(files, if has_pictures { &own[..] } else { &[] }, "{:?}", body);
             // Indented text is a harmless block without a language.
             let blocks = shown.blocks.iter().filter(|(language, _)| !language.is_empty());

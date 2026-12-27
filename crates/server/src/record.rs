@@ -3,12 +3,14 @@
 use knightsaber_core::finding::{Category, Finding, Severity};
 use knightsaber_engine::knowledge::RuleBook;
 use knightsaber_engine::{
-    ChangedFile, DropCause, FindingCalls, Fingerprint, PlacedFinding, Review,
+    ChangedFile, DropCause, FindingCalls, Fingerprint, Impact, PlacedFinding, Review, Ruling,
 };
+use knightsaber_scan::AdvisoryLink;
 use serde::{Deserialize, Serialize};
 
 use crate::open::code_id;
 use crate::prompts::PromptNames;
+use crate::scans::Scanner;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,17 +55,56 @@ pub(crate) struct StoredFinding {
     /// The name of the custom prompt that found it.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Why it has its severity, in one short sentence. Only the panel shows it.
+    #[serde(default)]
+    pub label_reason: Option<String>,
+    /// The scanner that found it. The findings of models have none.
+    #[serde(default)]
+    pub scanner: Option<Scanner>,
+    /// The public reports about a package.
+    #[serde(default)]
+    pub advisories: Vec<AdvisoryLink>,
+}
+
+impl StoredFinding {
+    /// A person does not want to hear of it again. Scanners go by what is in the code.
+    pub fn is_rejected(&self) -> bool {
+        self.scanner.is_none() && matches!(self.mark, Some(Mark::Wrong | Mark::Trivial))
+    }
+
+    /// The finding as a model gets it again. The code that proved it is not kept.
+    pub fn as_finding(&self) -> Finding {
+        let rule = self.rule.as_ref();
+        let rule = rule.map(|rule| format!(" It breaks this rule of the team: {}", rule.text));
+        Finding {
+            path: self.path.clone(),
+            start_line: self.start_line,
+            end_line: self.end_line,
+            severity: self.severity,
+            category: self.category,
+            title: self.title.clone(),
+            explanation: format!("{}{}", self.explanation, rule.unwrap_or_default()),
+            example: self.example.clone(),
+            evidence: String::new(),
+            replacement: None,
+            rule: None,
+        }
+    }
 }
 
 /// A rule as it was when a finding named it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StoredRule {
     pub text: String,
-    /// The file and line it comes from.
+    /// The file and line it comes from, or the title that an admin gave it.
     pub source: String,
+    /// An admin wrote it in the panel.
+    #[serde(default)]
+    pub is_own: bool,
 }
 
-/// What the person who tries out the reviewer thinks of a finding. It never leaves the server.
+/// What the person who tries out the reviewer thinks of a finding. The mark itself never leaves the
+/// server, but later reviews do not tell again what is trivial or wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Mark {
@@ -96,10 +137,35 @@ pub(crate) struct StoredDrop {
     /// Reviews from before this was recorded have none.
     #[serde(default)]
     pub cause: Option<DropCause>,
+    /// What the check against the code said. Without its call it is only a guess, and reviews from
+    /// before this was recorded have none.
+    #[serde(default)]
+    pub ruling: Option<Ruling>,
+    /// The same goes for this.
+    #[serde(default)]
+    pub impact: Option<Impact>,
     #[serde(default)]
     pub mark: Option<Mark>,
     #[serde(default)]
     pub calls: FindingCalls,
+    /// The scanner that found it. Without a cause, it was excused.
+    #[serde(default)]
+    pub scanner: Option<Scanner>,
+}
+
+impl StoredDrop {
+    /// A scanner found it where such things mostly do no harm.
+    pub fn is_excused(&self) -> bool {
+        self.scanner.is_some() && self.cause.is_none()
+    }
+
+    /// Whether later reviews leave the same out again. A person can disagree by marking it as
+    /// useful, and what was known or decided already is still known from there.
+    pub fn stays_left_out(&self) -> bool {
+        self.scanner.is_none()
+            && !matches!(self.cause, Some(DropCause::Known | DropCause::Answered))
+            && self.mark != Some(Mark::Useful)
+    }
 }
 
 /// Lists what this review found, after the findings of earlier ones that are still open.
@@ -131,12 +197,16 @@ pub(crate) fn findings(
                 .map(|rule| StoredRule {
                     text: rule.text.clone(),
                     source: rule.source.clone(),
+                    is_own: rule.is_own,
                 }),
             code: file.and_then(|file| code_id(file, finding.start_line, finding.end_line)),
             carried: false,
             mark: None,
             calls: placed.calls,
             prompt: placed.prompt.and_then(|id| prompts.get(&id).cloned()),
+            label_reason: placed.label_reason.clone(),
+            scanner: None,
+            advisories: Vec::new(),
         }
     };
     let posted = review.findings.iter();
@@ -158,8 +228,11 @@ pub(crate) fn dropped(review: &Review) -> Vec<StoredDrop> {
             title: dropped.finding.title.clone(),
             reason: dropped.reason.clone(),
             cause: Some(dropped.cause),
+            ruling: Some(dropped.ruling),
+            impact: Some(dropped.impact),
             mark: None,
             calls: dropped.calls,
+            scanner: None,
         })
         .collect()
 }
@@ -203,6 +276,9 @@ pub(crate) mod test_util {
             mark: None,
             calls: FindingCalls::default(),
             prompt: None,
+            label_reason: None,
+            scanner: None,
+            advisories: Vec::new(),
         }
     }
 
@@ -217,6 +293,7 @@ pub(crate) mod test_util {
 
 #[cfg(test)]
 mod tests {
+    use knightsaber_engine::DroppedFinding;
     use serde_json::json;
 
     use super::*;
@@ -241,9 +318,34 @@ mod tests {
             assert_eq!(finding.category.to_string(), new);
             assert_eq!(finding.example, "");
             assert_eq!(finding.calls, FindingCalls::default());
+            assert_eq!(finding.label_reason, None);
+            assert!(finding.scanner.is_none() && finding.advisories.is_empty());
         }
         let dropped = json!({"path": "a.py", "start_line": 1, "title": "", "reason": ""});
         let dropped: StoredDrop = serde_json::from_value(dropped).unwrap();
         assert_eq!((dropped.severity, dropped.category), (None, None));
+        assert_eq!((dropped.ruling, dropped.impact), (None, None));
+    }
+
+    #[test]
+    fn what_was_left_out_keeps_what_the_check_said() {
+        let review = Review {
+            dropped: vec![DroppedFinding {
+                finding: test_util::stored().as_finding(),
+                cause: DropCause::TooSmall,
+                reason: "Rare.".into(),
+                ruling: Ruling::Unclear,
+                impact: Impact::High,
+                prompt: None,
+                calls: FindingCalls::default(),
+            }],
+            ..Review::default()
+        };
+        let saved = serde_json::to_value(dropped(&review)).unwrap();
+        assert_eq!(saved[0]["ruling"], "unclear");
+        assert_eq!(saved[0]["impact"], "high");
+        let loaded: Vec<StoredDrop> = serde_json::from_value(saved).unwrap();
+        let said = (loaded[0].ruling, loaded[0].impact);
+        assert_eq!(said, (Some(Ruling::Unclear), Some(Impact::High)));
     }
 }

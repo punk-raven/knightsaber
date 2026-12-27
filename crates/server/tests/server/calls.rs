@@ -53,6 +53,7 @@ async fn a_review_keeps_its_calls_and_every_finding_names_its_own(pool: PgPool) 
     };
     let expected = json!({
         "found_by": id_of("find"), "verified_by": id_of("verify"), "sorted_by": id_of("sort"),
+        "doubted_by": null,
     });
     let findings = stored_findings(&site.pool, "aaa").await;
     assert_eq!(findings[0]["calls"], expected);

@@ -260,7 +260,13 @@ impl RepoClient {
         let response = self.send("reading the checks of a commit", request).await?;
         let mut checks: Checks = response.json().await?;
         let is_cut = checks.total_count > checks.check_runs.len();
-        checks.check_runs.retain(|check| check.name != CHECK_NAME);
+        // A check that was skipped has looked at nothing.
+        let has_looked =
+            |check: &Check| !matches!(check.conclusion.as_deref(), Some("skipped" | "neutral"));
+        let is_other = |check: &Check| check.name != CHECK_NAME;
+        checks
+            .check_runs
+            .retain(|check| is_other(check) && has_looked(check));
         let conclusions = checks
             .check_runs
             .iter()
@@ -275,8 +281,11 @@ impl RepoClient {
             CiState::None
         } else if conclusions.clone().any(|one| one.is_none()) {
             CiState::Running
-        } else {
+        } else if conclusions.clone().all(|one| one == Some("success")) {
             CiState::Passed
+        } else {
+            // One was cancelled or is out of date.
+            CiState::None
         })
     }
 }

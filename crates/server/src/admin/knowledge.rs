@@ -1,36 +1,92 @@
-//! The page where the admin decides which written rules reviews use.
+//! What reviews know: the rules from files that the admin confirmed, and what they wrote themselves.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
 
-use axum::extract::{ConnectInfo, Form, Query, State};
+use axum::Router;
+use axum::extract::{ConnectInfo, Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
 use serde::Deserialize;
 
-use super::pages::knowledge::{KnowledgePage, RepoView};
-use super::pages::{Nav, Page, dollars};
-use super::{Admin, PageError};
-use crate::knowledge::{Answer, Bulk, Reason};
-use crate::settings::Mode;
+use super::agent_setup::{
+    Fields, KNOWLEDGE, Place, Repos, Shown, SwitchForm, number_or_nothing, refused, saved,
+    unknown_repo, way_back,
+};
+use super::notice::{Done, Refusal};
+use super::pages::agent_setup::{Explained, SetupPage, Tab, step_rows};
+use super::pages::columns::{Group, List, Question, Told};
+use super::pages::dollars;
+use super::pages::knowledge::{
+    Actions, Chosen, Entries, KnowledgeDetail, OwnDetail, OwnForm, RuleDetail, Show, Spot,
+    ask_delete, show_value,
+};
+use super::pages::prompts::StepDetail;
+use super::settings::done;
+use super::{Admin, PageError, agent_setup};
+use crate::draft::{Invalid, Refused};
+use crate::knowledge::{
+    Answer, Bulk, KNOWLEDGE as ENTRY, KnowledgeDraft, OwnKind, OwnKnowledge, Reason,
+};
+use crate::repos::{ChosenRepos, KnownRepo};
+use crate::steps::StepGroup;
 
-#[derive(Deserialize)]
-pub(super) struct PageQuery {
-    repo: Option<i64>,
+pub(super) fn routes() -> Router<Admin> {
+    Router::new()
+        .route(KNOWLEDGE, get(show))
+        .route("/agent-setup/knowledge/rules/{id}", get(show_rule))
+        .route("/agent-setup/knowledge/left-out", get(show_left_out))
+        .route("/agent-setup/knowledge/read", post(read))
+        .route("/agent-setup/knowledge/cancel", post(cancel))
+        .route("/agent-setup/knowledge/answer", post(answer))
+        .route("/agent-setup/knowledge/confirm", post(confirm))
+        .route("/agent-setup/knowledge/new", get(show_new).post(add_own))
+        .route(
+            "/agent-setup/knowledge/own/{id}",
+            get(show_own).post(save_own),
+        )
+        .route(
+            "/agent-setup/knowledge/suggested/{id}",
+            get(show_suggested).post(add_suggested),
+        )
+        .route(
+            "/agent-setup/knowledge/suggested/{id}/dismiss",
+            post(dismiss),
+        )
+        .route("/agent-setup/knowledge/own/{id}/switch", post(switch_own))
+        .route(
+            "/agent-setup/knowledge/own/{id}/delete",
+            get(ask_delete_own).post(delete_own),
+        )
+}
+
+#[derive(Default, Deserialize)]
+struct KnowledgeQuery {
     /// The last answer came too late.
     conflict: Option<String>,
 }
 
 #[derive(Deserialize)]
-pub(super) struct RepoForm {
+struct RepoForm {
     repo: i64,
+    /// The repository that the page showed, which is empty for all of them.
+    #[serde(default, deserialize_with = "number_or_nothing")]
+    place: Option<i64>,
 }
 
 #[derive(Deserialize)]
-pub(super) struct AnswerForm {
+struct AnswerForm {
     repo: i64,
+    #[serde(default, deserialize_with = "number_or_nothing")]
+    place: Option<i64>,
     rule: i64,
     answer: AnswerChoice,
+    #[serde(default)]
+    show: Show,
+    /// Whether the rule was one of those that need an answer.
+    #[serde(default)]
+    was_open: bool,
 }
 
 #[derive(Deserialize)]
@@ -55,87 +111,104 @@ impl From<AnswerChoice> for Answer {
     }
 }
 
-pub(super) async fn show(
+async fn show(
     State(admin): State<Admin>,
-    Query(query): Query<PageQuery>,
+    Query(spot): Query<Spot>,
+    Query(shown): Query<Shown>,
+    Query(query): Query<KnowledgeQuery>,
 ) -> Result<Response, PageError> {
-    let settings = admin.settings.load().await?;
-    let repos = admin.knowledge.repos().await?;
-    let wanted = repos.iter().find(|repo| Some(repo.repo_id) == query.repo);
-    if query.repo.is_some() && wanted.is_none() {
-        let message = "This server does not know that repository.";
-        return Ok((StatusCode::NOT_FOUND, message).into_response());
-    }
-    let current = match wanted.or(repos.first()) {
-        Some(repo) => {
-            let readings = admin.knowledge.readings(repo.repo_id).await?;
-            let rules = admin.knowledge.rules(repo.repo_id).await?;
-            Some(RepoView::new(repo, readings, rules))
-        }
-        None => None,
-    };
-    let page = KnowledgePage {
-        repos,
-        current,
+    let view = View {
+        told: shown.told(ENTRY),
         has_conflict: query.conflict.is_some(),
-        limit: dollars(settings.reading_usd),
+        ..View::default()
     };
-    Page {
-        nav: Nav::Knowledge,
-        is_live: settings.mode == Mode::Live,
-        refresh_seconds: page.reloads().then_some(10),
-        content: page,
-    }
-    .respond()
+    admin.knowledge_page(spot, view).await
 }
 
-pub(super) async fn read(
+async fn show_rule(
     State(admin): State<Admin>,
-    Form(RepoForm { repo }): Form<RepoForm>,
+    Path(id): Path<i64>,
+    Query(spot): Query<Spot>,
+    Query(shown): Query<Shown>,
+) -> Result<Response, PageError> {
+    let view = View {
+        chosen: Some(Chosen::Rule(id)),
+        told: shown.told(ENTRY),
+        ..View::default()
+    };
+    admin.knowledge_page(spot, view).await
+}
+
+async fn show_left_out(
+    State(admin): State<Admin>,
+    Query(spot): Query<Spot>,
+) -> Result<Response, PageError> {
+    let view = View {
+        chosen: Some(Chosen::LeftOut),
+        ..View::default()
+    };
+    admin.knowledge_page(spot, view).await
+}
+
+async fn read(
+    State(admin): State<Admin>,
+    Form(RepoForm { repo, place }): Form<RepoForm>,
 ) -> Result<Response, PageError> {
     let settings = admin.settings.load().await?;
     if !admin.knowledge.request(repo, settings.reading_usd).await? {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
-    Ok(back_to(repo, ""))
+    Ok(back_to(place, Show::All, None))
 }
 
-pub(super) async fn cancel(
+async fn cancel(
     State(admin): State<Admin>,
-    Form(RepoForm { repo }): Form<RepoForm>,
+    Form(RepoForm { repo, place }): Form<RepoForm>,
 ) -> Result<Response, PageError> {
     admin.knowledge.cancel(repo).await?;
-    Ok(back_to(repo, ""))
+    Ok(back_to(place, Show::All, None))
 }
 
-pub(super) async fn answer(
+async fn answer(
     State(admin): State<Admin>,
     ConnectInfo(socket): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Form(form): Form<AnswerForm>,
 ) -> Result<Response, PageError> {
     let by = admin.proxies.client(socket, &headers).to_string();
-    admin
-        .answer(form.repo, form.rule, form.answer.into(), &by)
-        .await
+    let AnswerForm {
+        repo,
+        place,
+        rule,
+        answer,
+        show,
+        was_open,
+    } = form;
+    let answer = Answer::from(answer);
+    if !admin.knowledge.answer(repo, rule, answer, &by).await? {
+        let page = Spot { repo: place, show }.page("");
+        let separator = if page.contains('?') { '&' } else { '?' };
+        let page = format!("{page}{separator}conflict=1");
+        return Ok(Redirect::to(&page).into_response());
+    }
+    tracing::info!(repo, rule, ?answer, by, "a rule was decided");
+    // After an answer comes the next question. Everything else stays where it was.
+    let rule = (!was_open).then_some(Chosen::Rule(rule));
+    Ok(back_to(place, show, rule))
 }
 
-/// Decides about the ticked rules of one list, or drops the one whose own button was pressed.
-pub(super) async fn confirm(
+/// Decides about the ticked rules of one list.
+async fn confirm(
     State(admin): State<Admin>,
     ConnectInfo(socket): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Form(fields): Form<HashMap<String, String>>,
 ) -> Result<Response, PageError> {
-    let number = |name: &str| fields.get(name)?.parse::<i64>().ok();
-    let Some(repo) = number("repo") else {
+    let repo = fields.get("repo").and_then(|repo| repo.parse::<i64>().ok());
+    let Some(repo) = repo else {
         return Ok(StatusCode::BAD_REQUEST.into_response());
     };
     let by = admin.proxies.client(socket, &headers).to_string();
-    if let Some(rule) = number("drop") {
-        let drop = Answer::Drop(Reason::Unwanted);
-        return admin.answer(repo, rule, drop, &by).await;
-    }
     let ticked = fields.keys().filter_map(|name| name.strip_prefix("rule-"));
     let ticked: Vec<i64> = ticked.filter_map(|id| id.parse().ok()).collect();
     let choice = match fields.get("unconfirmed").map(String::as_str) {
@@ -146,25 +219,540 @@ pub(super) async fn confirm(
     };
     let count = admin.knowledge.decide(repo, &ticked, choice, &by).await?;
     tracing::info!(repo, count, ?choice, by, "rules decided");
-    Ok(back_to(repo, "#questions"))
+    let back = fields.get("back").and_then(|back| way_back(back));
+    let back = back.map(|back| Redirect::to(back).into_response());
+    Ok(back.unwrap_or_else(|| back_to(Some(repo), Show::Ask, None)))
 }
 
-impl Admin {
-    async fn answer(
-        &self,
-        repo: i64,
-        rule: i64,
-        answer: Answer,
-        by: &str,
-    ) -> Result<Response, PageError> {
-        if !self.knowledge.answer(repo, rule, answer, by).await? {
-            return Ok(back_to(repo, "&conflict=1"));
-        }
-        tracing::info!(repo, rule, ?answer, by, "a rule was decided");
-        Ok(back_to(repo, "#questions"))
+fn back_to(repo: Option<i64>, show: Show, chosen: Option<Chosen>) -> Response {
+    let spot = Spot { repo, show };
+    let page = chosen.map_or_else(|| spot.page(""), |chosen| chosen.page(spot));
+    Redirect::to(&page).into_response()
+}
+
+// What the admin writes themselves ----------------------------------------------------------------
+
+async fn show_new(
+    State(admin): State<Admin>,
+    Query(spot): Query<Spot>,
+) -> Result<Response, PageError> {
+    let Some(repos) = admin.repos_at(spot.seen()).await? else {
+        return Ok(unknown_repo());
+    };
+    let view = View {
+        chosen: Some(Chosen::New),
+        form: Some(OwnForm {
+            repos: repos.preset(),
+            ..OwnForm::default()
+        }),
+        ..View::default()
+    };
+    admin.knowledge_page(spot, view).await
+}
+
+async fn show_suggested(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(spot): Query<Spot>,
+) -> Result<Response, PageError> {
+    let view = View {
+        chosen: Some(Chosen::Suggested(id)),
+        ..View::default()
+    };
+    admin.knowledge_page(spot, view).await
+}
+
+async fn add_suggested(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(spot): Query<Spot>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Result<Response, PageError> {
+    admin
+        .add_knowledge(Chosen::Suggested(id), spot, &Fields(fields))
+        .await
+}
+
+async fn dismiss(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(spot): Query<Spot>,
+) -> Result<Response, PageError> {
+    admin.lessons.settle(id).await?;
+    tracing::info!(id, "suggestion dismissed");
+    Ok(done(&spot.page(""), Done::Dismissed))
+}
+
+async fn show_own(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(spot): Query<Spot>,
+    Query(shown): Query<Shown>,
+) -> Result<Response, PageError> {
+    let view = View {
+        chosen: Some(Chosen::Own(id)),
+        told: shown.told(ENTRY),
+        ..View::default()
+    };
+    admin.knowledge_page(spot, view).await
+}
+
+async fn ask_delete_own(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(spot): Query<Spot>,
+) -> Result<Response, PageError> {
+    let view = View {
+        chosen: Some(Chosen::Own(id)),
+        asks_delete: true,
+        ..View::default()
+    };
+    admin.knowledge_page(spot, view).await
+}
+
+fn read_own(fields: &Fields) -> OwnForm {
+    let kind = match fields.one("kind").as_str() {
+        "background" => OwnKind::Background,
+        _ => OwnKind::Rule,
+    };
+    OwnForm {
+        seen: fields.one("seen"),
+        kind,
+        title: fields.one("name"),
+        text: fields.one("text"),
+        repos: fields.picked("repos"),
+        patterns: fields.picked("folders"),
+        refusal: None,
+        theirs: None,
     }
 }
 
-fn back_to(repo: i64, rest: &str) -> Response {
-    Redirect::to(&format!("/knowledge?repo={repo}{rest}")).into_response()
+async fn add_own(
+    State(admin): State<Admin>,
+    Query(spot): Query<Spot>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Result<Response, PageError> {
+    admin
+        .add_knowledge(Chosen::New, spot, &Fields(fields))
+        .await
+}
+
+fn own_page(id: i64, spot: Spot, draft: &KnowledgeDraft) -> String {
+    let Place { repo } = spot.seen().with(draft.repos());
+    let spot = Spot { repo, ..spot };
+    Chosen::Own(id).page(spot)
+}
+
+async fn save_own(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(spot): Query<Spot>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Result<Response, PageError> {
+    let mut form = read_own(&Fields(fields));
+    let stored = admin.knowledge.own_entry(id).await?;
+    let refusal = match admin.knowledge_draft(&form, stored.as_ref()).await? {
+        Err(reason) => Refusal::Invalid(reason),
+        Ok(draft) => match admin.knowledge.save_own(id, &form.seen, &draft).await? {
+            Ok(()) => {
+                tracing::info!(id, "knowledge changed");
+                return Ok(saved(&own_page(id, spot, &draft), Done::Saved));
+            }
+            Err(reason) => Refusal::Refused(ENTRY, reason),
+        },
+    };
+    let stored = admin.knowledge.own_entry(id).await?;
+    let (chosen, refusal) = match &stored {
+        Some(_) => (Chosen::Own(id), refusal),
+        // An entry that is gone can still be saved as a new one.
+        None => (Chosen::New, Refusal::Refused(ENTRY, Refused::Gone)),
+    };
+    if let Some(stored) = stored.filter(|_| refusal == Refusal::Refused(ENTRY, Refused::Changed)) {
+        // Saving again is a decision, now that the other text can be seen.
+        form.seen = stored.state();
+        form.theirs = Some(stored.text);
+    }
+    form.refusal = Some(refusal);
+    let view = View {
+        chosen: Some(chosen),
+        form: Some(form),
+        ..View::default()
+    };
+    Ok(refused(admin.knowledge_page(spot, view).await?))
+}
+
+async fn switch_own(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Form(form): Form<SwitchForm>,
+) -> Result<Response, PageError> {
+    let is_on = form.is_on();
+    let result = admin.knowledge.switch_own(id, is_on).await?;
+    tracing::info!(id, is_on, ?result, "knowledge switched");
+    Ok(form.answer(result))
+}
+
+async fn delete_own(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(spot): Query<Spot>,
+) -> Result<Response, PageError> {
+    admin.knowledge.delete_own(id).await?;
+    tracing::info!(id, "knowledge deleted");
+    Ok(done(&spot.page(""), Done::Deleted))
+}
+
+/// What the page shows besides the list.
+#[derive(Default)]
+struct View {
+    /// Missing for the first entry of the list.
+    chosen: Option<Chosen>,
+    /// Missing to show what is stored.
+    form: Option<OwnForm>,
+    asks_delete: bool,
+    has_conflict: bool,
+    told: Told,
+}
+
+impl Admin {
+    /// Adds an entry from the form of a new one or of a suggestion.
+    async fn add_knowledge(
+        &self,
+        from: Chosen,
+        spot: Spot,
+        fields: &Fields,
+    ) -> Result<Response, PageError> {
+        let mut form = read_own(fields);
+        let refusal = match self.knowledge_draft(&form, None).await? {
+            Err(reason) => Refusal::Invalid(reason),
+            Ok(draft) => match self.knowledge.add_own(&draft).await? {
+                Ok((id, is_on)) => {
+                    if let Chosen::Suggested(suggestion) = from {
+                        self.lessons.settle(suggestion).await?;
+                    }
+                    tracing::info!(id, is_on, "knowledge added");
+                    let told = if is_on {
+                        Done::KnowledgeAdded
+                    } else {
+                        Done::KnowledgeAddedOff
+                    };
+                    return Ok(saved(&own_page(id, spot, &draft), told));
+                }
+                Err(reason) => Refusal::Refused(ENTRY, reason),
+            },
+        };
+        form.refusal = Some(refusal);
+        let view = View {
+            chosen: Some(from),
+            form: Some(form),
+            ..View::default()
+        };
+        Ok(refused(self.knowledge_page(spot, view).await?))
+    }
+
+    async fn knowledge_draft(
+        &self,
+        form: &OwnForm,
+        stored: Option<&OwnKnowledge>,
+    ) -> Result<Result<KnowledgeDraft, Invalid>, PageError> {
+        let known = self.knowledge.repos().await?;
+        let before = stored.map_or_else(ChosenRepos::default, |own| own.repos.0.clone());
+        let repos = ChosenRepos::read(&form.repos, &known, &before);
+        Ok(repos.and_then(|repos| {
+            KnowledgeDraft::read(form.kind, &form.title, &form.text, repos, &form.patterns)
+        }))
+    }
+
+    async fn entries(&self, repos: &Repos) -> Result<Entries, PageError> {
+        let own = self.knowledge.own_entries(repos.place.repo).await?;
+        let mut suggestions = self.lessons.suggestions().await?;
+        if let Some(repo) = repos.place.repo {
+            suggestions.retain(|suggestion| suggestion.repo_id == repo);
+        }
+        // With only one repository, there is nothing to choose.
+        let only = match &repos.known[..] {
+            [only] => Some(only.repo_id),
+            _ => None,
+        };
+        let Some(repo) = repos.place.repo.or(only) else {
+            return Ok(Entries {
+                own,
+                suggestions,
+                questions: self.knowledge.questions().await?,
+                ..Entries::default()
+            });
+        };
+        let (newest, complete) = self.knowledge.readings(repo).await?;
+        let mut rules = self.knowledge.rules(repo).await?;
+        // The most consequential ones first.
+        rules.sort_by_key(|rule| (rule.paused.is_none(), rule.claim.topic));
+        Ok(Entries {
+            repo: Some(repo),
+            questions: Vec::new(),
+            rules,
+            own,
+            suggestions,
+            newest,
+            complete,
+        })
+    }
+
+    async fn knowledge_page(&self, spot: Spot, view: View) -> Result<Response, PageError> {
+        let Some(repos) = self.repos_at(spot.seen()).await? else {
+            return Ok(unknown_repo());
+        };
+        let entries = self.entries(&repos).await?;
+        let mut known = repos.known.iter();
+        let repo = known.find(|repo| Some(repo.repo_id) == entries.repo);
+        let chosen = view.chosen.or_else(|| entries.first(spot.show));
+        let mut question = None;
+        let detail = match (chosen, repo) {
+            (Some(Chosen::Rule(id)), Some(repo)) => {
+                let rule = entries.rules.iter().position(|rule| rule.id == id);
+                let Some(rule) = rule else {
+                    return Ok(Redirect::to(&spot.page("")).into_response());
+                };
+                let rule = entries.rules[rule].clone();
+                KnowledgeDetail::Rule(RuleDetail::new(rule, repo, &entries, spot))
+            }
+            (Some(Chosen::Own(id)), _) => {
+                let Some(stored) = self.knowledge.own_entry(id).await? else {
+                    return Ok(Redirect::to(&spot.page("")).into_response());
+                };
+                question = view.asks_delete.then(|| ask_delete(&stored, spot));
+                let form = view
+                    .form
+                    .unwrap_or_else(|| stored_form(&stored, &repos.known));
+                KnowledgeDetail::Own(OwnDetail {
+                    repos: repos.clone(),
+                    stored: Some(stored),
+                    suggestion: None,
+                    form,
+                    place: spot,
+                })
+            }
+            (Some(Chosen::Suggested(id)), _) => {
+                let mut all = entries.suggestions.iter();
+                let Some(suggestion) = all.find(|suggestion| suggestion.id == id) else {
+                    return Ok(Redirect::to(&spot.page("")).into_response());
+                };
+                let form = view.form;
+                KnowledgeDetail::Own(OwnDetail {
+                    stored: None,
+                    repos: repos.clone(),
+                    form: form.unwrap_or_else(|| OwnForm::suggested(suggestion, &repos.known)),
+                    suggestion: Some(suggestion.clone()),
+                    place: spot,
+                })
+            }
+            (Some(Chosen::New), _) => KnowledgeDetail::Own(OwnDetail {
+                stored: None,
+                suggestion: None,
+                repos: repos.clone(),
+                form: view.form.unwrap_or_default(),
+                place: spot,
+            }),
+            (Some(Chosen::LeftOut), _) if !entries.left_out().is_empty() => {
+                KnowledgeDetail::LeftOut(entries.left_out().to_vec())
+            }
+            _ => {
+                self.nothing_chosen(!repos.known.is_empty(), &entries)
+                    .await?
+            }
+        };
+        let groups = entries.groups(spot, chosen, &repos);
+        let left_out = entries.left_out().len();
+        let more = (left_out > 0).then(|| ("Files that were not read", Chosen::LeftOut.page(spot)));
+        let list = List {
+            status: if repos.known.is_empty() {
+                String::new()
+            } else {
+                entries.status()
+            },
+            groups,
+            empty: "Nothing here.",
+            more: more.into_iter().collect(),
+            here: chosen.map_or_else(|| spot.page(""), |chosen| chosen.page(spot)),
+            ..List::default()
+        };
+        let conflict =
+            "That rule has changed in the meantime, so nothing was saved. This is how it is now.";
+        // Shows progress without a script, but never takes a page away that is being filled in.
+        let is_quiet = matches!(
+            &detail,
+            KnowledgeDetail::Explained(_) | KnowledgeDetail::NoFiles | KnowledgeDetail::Rule(_)
+        );
+        let reloads = entries.is_reading() && !entries.has_questions() && is_quiet;
+        self.knowledge_frame(KnowledgeFrame {
+            repos,
+            spot,
+            entries,
+            list,
+            detail,
+            question,
+            told: view.told,
+            alerts: view
+                .has_conflict
+                .then(|| conflict.to_owned())
+                .into_iter()
+                .collect(),
+            refresh_seconds: reloads.then_some(10),
+        })
+        .await
+    }
+
+    /// Says why there is nothing to show.
+    async fn nothing_chosen(
+        &self,
+        has_repo: bool,
+        entries: &Entries,
+    ) -> Result<KnowledgeDetail, PageError> {
+        let complete = entries.complete.as_ref();
+        if complete.is_some_and(|reading| reading.files.is_empty() && reading.left_out.0.is_empty())
+        {
+            return Ok(KnowledgeDetail::NoFiles);
+        }
+        let limit = dollars(self.settings.load().await?.reading_usd);
+        let (title, text) = if !has_repo {
+            (
+                "No repositories yet",
+                "Install the GitHub App on a repository. It appears here within an hour, or right after a restart of the server.".to_owned(),
+            )
+        } else if entries.repo.is_none() {
+            (
+                "Nothing here for all repositories",
+                "Choose a repository above to see its rules, or add knowledge.".to_owned(),
+            )
+        } else if complete.is_none() && !entries.is_reading() {
+            (
+                "The rules of this repository have not been read",
+                format!(
+                    "Reading finds the rules in files like AGENTS.md, CLAUDE.md and CONTRIBUTING.md and compares each one with the code. You then decide which ones reviews use. One reading costs at most {limit}."
+                ),
+            )
+        } else if entries.is_reading() {
+            (
+                "Reading the rules",
+                "What is found appears in the list.".to_owned(),
+            )
+        } else {
+            (
+                "Nothing left to clear up",
+                "Reviews use only confirmed rules and what you added.".to_owned(),
+            )
+        };
+        Ok(KnowledgeDetail::Explained(Explained { title, text }))
+    }
+
+    /// Shows a prompt that works on knowledge.
+    pub(super) async fn knowledge_step(
+        &self,
+        detail: StepDetail,
+        repos: Repos,
+        question: Option<Question>,
+        told: Told,
+    ) -> Result<Response, PageError> {
+        let place = repos.place;
+        let spot = Spot {
+            repo: place.repo,
+            show: Show::All,
+        };
+        let entries = self.entries(&repos).await?;
+        let steps = StepGroup::Knowledge.steps();
+        let list = List {
+            groups: vec![Group {
+                rows: step_rows(&detail.settings, steps, Some(detail.step), place),
+                ..Group::default()
+            }],
+            here: place.at(&agent_setup::step_page(detail.step)),
+            ..List::default()
+        };
+        self.knowledge_frame(KnowledgeFrame {
+            repos,
+            spot,
+            entries,
+            list,
+            detail: KnowledgeDetail::Step(detail),
+            question,
+            told,
+            alerts: Vec::new(),
+            refresh_seconds: None,
+        })
+        .await
+    }
+
+    async fn knowledge_frame(&self, frame: KnowledgeFrame) -> Result<Response, PageError> {
+        let KnowledgeFrame {
+            repos,
+            spot,
+            entries,
+            list,
+            detail,
+            question,
+            told,
+            mut alerts,
+            refresh_seconds,
+        } = frame;
+        let settings = match spot.repo {
+            Some(repo) => self.settings.load_for(repo).await?,
+            None => self.settings.load().await?,
+        };
+        let step = match &detail {
+            KnowledgeDetail::Step(detail) => Some(detail.step),
+            _ => None,
+        };
+        let shows_steps = step.is_some();
+        if shows_steps {
+            alerts.extend(self.missing_models(&settings).await?);
+        }
+        SetupPage {
+            tab: Tab::Knowledge,
+            mode: settings.mode,
+            refresh_seconds,
+            alerts,
+            stay: step.map_or_else(|| KNOWLEDGE.to_owned(), agent_setup::step_page),
+            show: (!shows_steps && spot.show != Show::All).then(|| show_value(spot.show)),
+            repos,
+            actions: Actions {
+                repo: entries.repo,
+                place: spot,
+                is_reading: entries.is_reading(),
+                was_read: entries.complete.is_some(),
+            },
+            list_id: "knowledge",
+            list: List {
+                filters: entries.filters(spot, shows_steps),
+                ..list
+            },
+            detail,
+            question,
+            told,
+        }
+        .respond()
+    }
+}
+
+struct KnowledgeFrame {
+    repos: Repos,
+    spot: Spot,
+    entries: Entries,
+    list: List,
+    detail: KnowledgeDetail,
+    question: Option<Question>,
+    told: Told,
+    alerts: Vec<String>,
+    refresh_seconds: Option<u8>,
+}
+
+fn stored_form(stored: &OwnKnowledge, known: &[KnownRepo]) -> OwnForm {
+    OwnForm {
+        seen: stored.state(),
+        kind: stored.kind,
+        title: stored.title.clone(),
+        text: stored.text.clone(),
+        repos: stored.repos.names(known),
+        patterns: stored.patterns.clone(),
+        refusal: None,
+        theirs: None,
+    }
 }

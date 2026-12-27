@@ -14,15 +14,18 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
+use crate::again::Earlier;
 use crate::batch::{Batch, BatchPlan, NotReviewed, plan};
 use crate::crew::Crew;
 use crate::custom::{self, CustomPrompt, PromptGap};
 use crate::docs::{self, DocChecks};
-use crate::knowledge::{Claimed, RuleBook, RulesInUse};
+use crate::knowledge::{Background, Claimed, RuleBook, RulesInUse, is_limit};
 use crate::memory::FinderMemory;
-use crate::prompt::{REVIEW, SUMMARY, rule_list, user_prompt};
+use crate::must_fix::doubt_must_fix;
+use crate::prompt::{AGAIN_FOR_REVIEW, REVIEW, SUMMARY, add_background, rule_list, user_prompt};
 use crate::redact::{HIDDEN, hide_tokens, show_line};
 use crate::related::{Codebase, is_test};
+use crate::settled::Settled;
 use crate::triage::{Sorted, Triage, sort, triage};
 use crate::verify::{Impact, Ruling, Shown, Verdict, Verdicts, verify};
 use crate::vet::{Checked, FindingCalls, Fingerprint, is_grounded, rank};
@@ -73,6 +76,8 @@ pub struct ReviewOptions {
     pub instructions: String,
     /// Confirmed rules of the repository. Each request gets only those for its files.
     pub rules: RuleBook,
+    /// What an admin wrote down about the repository. Each request gets only what is about its files.
+    pub background: Background,
     pub batch_chars: usize,
     pub max_batches: usize,
     /// Code the summarizer sees. It only has to describe the change.
@@ -86,10 +91,23 @@ pub struct ReviewOptions {
     pub max_minor: usize,
     /// Findings that were reported earlier on the same pull request.
     pub already_reported: HashSet<Fingerprint>,
+    /// What else is known from earlier reviews of the same pull request.
+    pub earlier: Earlier,
+    /// Findings that people decided about, so that nothing like them is reported.
+    pub settled: Vec<Settled>,
     /// The texts that are compared with the code, on top of what the finder reports.
     pub docs: DocChecks,
+    /// Whether what would stop the merge is looked at once more.
+    pub doubt_must_fix: bool,
     /// Whether the change is described too.
     pub summarize: bool,
+}
+
+impl ReviewOptions {
+    fn decision_on(&self, finding: &Finding) -> Option<&str> {
+        let settled = self.settled.iter().find(|own| own.covers(finding));
+        settled.map(|own| own.decision.as_str())
+    }
 }
 
 impl Default for ReviewOptions {
@@ -97,6 +115,7 @@ impl Default for ReviewOptions {
         Self {
             instructions: String::new(),
             rules: RuleBook::default(),
+            background: Background::default(),
             batch_chars: 24_000,
             max_batches: 50,
             summary_chars: 160_000,
@@ -104,7 +123,10 @@ impl Default for ReviewOptions {
             max_findings: 5,
             max_minor: 10,
             already_reported: HashSet::new(),
+            earlier: Earlier::default(),
+            settled: Vec::new(),
             docs: DocChecks::default(),
+            doubt_must_fix: true,
             summarize: true,
         }
     }
@@ -317,7 +339,15 @@ pub enum DropCause {
     Verifier,
     /// Another finding has the same cause.
     Repeat,
+    /// The triage found that the author would not change anything because of it.
+    TooSmall,
     OverLimit,
+    /// An earlier review told the same or left it out.
+    Known,
+    /// It need not stop a merge, and its code did not change since an earlier review.
+    Late,
+    /// People decided about the same thing before.
+    Answered,
 }
 
 #[derive(Debug, Clone)]
@@ -329,6 +359,8 @@ pub struct PlacedFinding {
     pub fingerprint: Fingerprint,
     /// The custom prompt that found it.
     pub prompt: Option<PromptId>,
+    /// Why it has its label, in one short sentence. Only for one that would have stopped the merge.
+    pub label_reason: Option<String>,
     pub calls: FindingCalls,
 }
 
@@ -352,8 +384,10 @@ pub struct Review {
     pub ungrounded: usize,
     /// Findings that were reported earlier and that the finder sees again in code that changed.
     pub repeated: Vec<Finding>,
-    /// The spending limit kept some step from doing all its work.
+    /// Some step did not do all its work, because of the spending limit or an edited prompt.
     pub is_cut_short: bool,
+    /// Steps after the search that gave no usable answer. The review went on without them.
+    pub unanswered: BTreeSet<CallStep>,
     /// Answers that ran out of room and were asked for again in smaller parts. Their price is unknown.
     pub cut_off: u32,
     pub usage: Usage,
@@ -366,10 +400,18 @@ pub struct Review {
 impl Review {
     #[must_use]
     pub fn over_limit(&self) -> usize {
+        self.dropped_for(DropCause::OverLimit)
+    }
+
+    /// How many small findings came up in code that did not change since an earlier review.
+    #[must_use]
+    pub fn late(&self) -> usize {
+        self.dropped_for(DropCause::Late)
+    }
+
+    fn dropped_for(&self, cause: DropCause) -> usize {
         let dropped = self.dropped.iter();
-        dropped
-            .filter(|dropped| dropped.cause == DropCause::OverLimit)
-            .count()
+        dropped.filter(|dropped| dropped.cause == cause).count()
     }
 }
 
@@ -379,7 +421,13 @@ pub enum ReviewError {
     NothingToReview,
     #[error(transparent)]
     Model(#[from] LlmError),
+    /// Nothing was reviewed.
+    #[error("the model gave no usable answer")]
+    EditedPrompt(CallStep),
 }
+
+/// Why files were not reviewed when an admin has edited the prompt that looks for bugs.
+const EDITED_FIND: &str = "the model gave no usable answer, and the prompt Find was edited";
 
 pub async fn review(
     crew: &Crew,
@@ -394,19 +442,23 @@ pub async fn review(
         return Ok(conclude(Summary::default(), merged, sorted, pull_request));
     }
     let ((summary, cut_off), (mut merged, sorted)) = futures_util::try_join!(
-        summarize(crew, options, pull_request),
+        async { Ok(summarize(crew, options, pull_request).await?) },
         find_and_sort(plan, finder, crew, options, pull_request),
     )?;
     merged.cut_off += cut_off;
     let summary = match summary {
-        Some(summary) => {
+        SummaryAnswer::Given(summary) => {
             merged.usage.summarizer = summary.usage;
             merged.gateways.insert(summary.gateway);
             let mut summary = summary.output;
             summary.keep_real_files(pull_request);
             summary
         }
-        None => {
+        SummaryAnswer::Unusable => {
+            merged.go_without(CallStep::Summarize);
+            Summary::default()
+        }
+        SummaryAnswer::OverLimit => {
             merged.is_cut_short = true;
             Summary {
                 overview:
@@ -476,7 +528,7 @@ async fn find_and_sort(
     crew: &Crew,
     options: &ReviewOptions,
     pull_request: &PullRequest,
-) -> Result<(BatchReview, Sorted), LlmError> {
+) -> Result<(BatchReview, Sorted), ReviewError> {
     let looks = async {
         Ok(match source {
             Finder::Model(Searcher { memory, .. }) => {
@@ -492,7 +544,10 @@ async fn find_and_sort(
     if let Some(limit_usd) = merged.over_limit_usd
         && merged.reviewed.is_empty()
     {
-        return Err(LlmError::ReviewLimit { limit_usd });
+        return Err(LlmError::ReviewLimit { limit_usd }.into());
+    }
+    if merged.is_find_unusable && merged.reviewed.is_empty() {
+        return Err(ReviewError::EditedPrompt(CallStep::Find));
     }
     merged.add_looks(looks);
     // Only now, so that the search for bugs has the first claim on the money.
@@ -500,6 +555,9 @@ async fn find_and_sort(
         let found = docs::check(crew, options.docs, pull_request).await;
         merged.add_docs(found, options);
     }
+    merged
+        .untested
+        .retain(|(missing, _)| options.earlier.may_want_test(&missing.finding));
     let mut findings = std::mem::take(&mut merged.findings);
     if findings.is_empty() {
         return Ok((merged, Sorted::default()));
@@ -511,7 +569,15 @@ async fn find_and_sort(
             merged.usage.finder += decided.usage;
             merged.gateways.insert(decided.gateway);
             sorted_by = decided.call;
+            if crew.prompts.is_edited(CallStep::Sort) && !decided.output.decides(findings.len()) {
+                merged.go_without(CallStep::Sort);
+            }
             decided.output
+        }
+        Err(error) if crew.prompts.may_explain(CallStep::Sort, &error) => {
+            tracing::warn!(%error, "going on without the triage, whose prompt was edited");
+            merged.go_without(CallStep::Sort);
+            Triage::default()
         }
         Err(LlmError::Incomplete { reason }) => {
             tracing::warn!(reason, findings = findings.len(), "the triage was cut off");
@@ -523,13 +589,64 @@ async fn find_and_sort(
             merged.is_cut_short = true;
             Triage::default()
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     };
     for checked in &mut findings {
         checked.calls.sorted_by = sorted_by;
     }
-    let sorted = sort(&decided, findings, options, pull_request);
+    let mut sorted = sort(&decided, findings, options, pull_request);
+    if options.doubt_must_fix {
+        label_again(
+            &mut sorted.comments,
+            &mut merged,
+            crew,
+            options,
+            pull_request,
+        )
+        .await;
+    }
     Ok((merged, sorted))
+}
+
+/// Looks once more at the labels of what would stop the merge. Every finding stays in its place,
+/// and without an answer it keeps its label.
+async fn label_again(
+    comments: &mut [Checked],
+    merged: &mut BatchReview,
+    crew: &Crew,
+    options: &ReviewOptions,
+    pull_request: &PullRequest,
+) {
+    let comments = comments.iter_mut();
+    let mut candidates: Vec<_> = comments.filter(|own| own.may_be_must_fix()).collect();
+    if candidates.is_empty() {
+        return;
+    }
+    let findings: Vec<Finding> = candidates.iter().map(|own| own.finding.clone()).collect();
+    match doubt_must_fix(crew, &findings, options, pull_request).await {
+        Ok(answer) => {
+            merged.usage.verifier += answer.usage;
+            merged.gateways.insert(answer.gateway);
+            for (checked, label) in candidates.iter_mut().zip(answer.output) {
+                checked.calls.doubted_by = answer.call;
+                let Some((_, label)) = label else {
+                    merged.go_without(CallStep::DoubtMustFix);
+                    continue;
+                };
+                checked.finding.severity = label.severity;
+                checked.label_reason = Some(label.reason).filter(|reason| !reason.is_empty());
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "going on without another look at the labels");
+            if is_limit(&error) {
+                merged.is_cut_short = true;
+            } else {
+                merged.cut_off += u32::from(matches!(error, LlmError::Incomplete { .. }));
+                merged.go_without(CallStep::DoubtMustFix);
+            }
+        }
+    }
 }
 
 /// Places the findings and adds what does not depend on their order.
@@ -548,6 +665,7 @@ fn conclude(
                 placement: place(&checked.finding, diffs()),
                 uncertain: checked.uncertain(),
                 prompt: checked.prompt,
+                label_reason: checked.label_reason,
                 calls: checked.calls,
                 finding: checked.finding,
             })
@@ -575,7 +693,12 @@ fn conclude(
             },
             ruling: Ruling::Confirmed,
             impact: Impact::Low,
+            is_checked: false,
+            check_reason: None,
             prompt: None,
+            is_from_docs: false,
+            must_stop: false,
+            label_reason: None,
             // Nobody checks or sorts it.
             calls: FindingCalls {
                 found_by,
@@ -600,6 +723,7 @@ fn conclude(
         ungrounded: merged.ungrounded,
         repeated: merged.repeated,
         is_cut_short: merged.is_cut_short,
+        unanswered: merged.unanswered,
         cut_off: merged.cut_off,
         usage,
         usage_by_step: merged.usage,
@@ -622,6 +746,9 @@ pub(crate) struct BatchReview {
     ungrounded: usize,
     repeated: Vec<Finding>,
     is_cut_short: bool,
+    unanswered: BTreeSet<CallStep>,
+    /// The edited prompt of the finder led to an answer that cannot be used.
+    is_find_unusable: bool,
     cut_off: u32,
     /// The spending limit, when it kept the finder from reading everything.
     over_limit_usd: Option<f64>,
@@ -643,11 +770,30 @@ impl BatchReview {
         self.ungrounded += other.ungrounded;
         self.repeated.extend(other.repeated);
         self.is_cut_short |= other.is_cut_short;
+        self.unanswered.extend(other.unanswered);
+        self.is_find_unusable |= other.is_find_unusable;
         self.cut_off += other.cut_off;
         self.over_limit_usd = self.over_limit_usd.or(other.over_limit_usd);
         self.usage += other.usage;
         self.gateways.extend(other.gateways);
         self.finder_models.extend(other.finder_models);
+    }
+
+    /// Goes on although a step gave no answer that can be used.
+    fn go_without(&mut self, step: CallStep) {
+        self.unanswered.insert(step);
+        // Without these, all of the change was still searched and every finding checked.
+        self.is_cut_short |= !matches!(step, CallStep::Summarize | CallStep::DoubtMustFix);
+    }
+
+    /// The files count as not reviewed, because no finding would look like no bug.
+    fn miss(&mut self, batch: &Batch<'_>) {
+        self.is_find_unusable = true;
+        let files = batch.files.iter().map(|file| NotReviewed {
+            path: file.diff.path.clone(),
+            reason: EDITED_FIND,
+        });
+        self.not_reviewed.extend(files);
     }
 
     /// Leaves out what is already there, because looks that know nothing of each other can find the
@@ -684,7 +830,13 @@ impl BatchReview {
                     && finding.start_line <= other.end_line
             };
             let is_known = self.findings.iter().any(is_same);
+            let decision = options.decision_on(&finding);
             let checked = docs::checked(finding, calls);
+            if let Some(decision) = decision {
+                self.dropped
+                    .push(checked.drop(DropCause::Answered, decision));
+                continue;
+            }
             if is_known {
                 let reason = "The finder reported it too.";
                 self.dropped.push(checked.drop(DropCause::Repeat, reason));
@@ -714,8 +866,7 @@ async fn review_batch(
     let mut waiting = vec![(batch, None)];
     while let Some((batch, asked_again)) = waiting.pop() {
         let mut found_by = None;
-        let paths = batch.files.iter().map(|file| file.diff.path.as_str());
-        let rules = options.rules.for_files(paths);
+        let rules = options.rules.for_files(batch.paths());
         let found = match finder {
             Finder::Earlier(candidates) => candidates.in_batch(&batch),
             Finder::Model(searcher) => {
@@ -735,6 +886,15 @@ async fn review_batch(
                         review.finder_models.insert(found.model);
                         found_by = found.call;
                         found.output
+                    }
+                    Err(error)
+                        if crew.prompts.may_explain(CallStep::Find, &error)
+                            && !(matches!(error, LlmError::Incomplete { .. })
+                                && batch.files.len() > 1) =>
+                    {
+                        tracing::warn!(%error, "the finder, whose prompt was edited, was no use");
+                        review.miss(&batch);
+                        continue;
                     }
                     Err(LlmError::Incomplete { reason }) => {
                         tracing::warn!(reason, files = batch.files.len(), "the finder was cut off");
@@ -769,10 +929,20 @@ async fn review_batch(
                 }
             }
         };
+        let Vetted {
+            candidates,
+            is_made_up,
+        } = vet(found, &batch, &rules, options, &mut review);
+        if is_made_up && crew.prompts.is_edited(CallStep::Find) {
+            if let (Finder::Model(searcher), Some(call)) = (finder, found_by) {
+                searcher.memory.forget(call);
+            }
+            review.miss(&batch);
+            continue;
+        }
         review
             .reviewed
             .extend(batch.files.iter().map(|file| file.diff.path.clone()));
-        let candidates = vet(found, &batch, &rules, options, &mut review);
         review.candidates.extend(candidates.clone());
         let untested = candidates.missing_tests.into_iter();
         review
@@ -791,8 +961,8 @@ async fn review_batch(
                 found_by,
                 asked_by: None,
             },
-            &options.rules,
-            &batch.text,
+            options,
+            &batch,
             related,
             &changed_files,
             &mut review,
@@ -822,9 +992,16 @@ impl Searcher<'_> {
             user.push_str(&rule_list(rules));
         }
         let _ = write!(user, "\nAll files of the pull request:\n{changed_files}");
-        let user = hide_tokens(&user);
         let Self { crew, memory } = self;
-        let system = crew.prompts.system_with_rules(&REVIEW, !rules.is_empty());
+        let mut system = crew.prompts.system_with_rules(&REVIEW, !rules.is_empty());
+        let background = options.background.list_for(batch.paths());
+        add_background(&mut system, &mut user, CallStep::Find, &background);
+        let new_places = options.earlier.new_places(batch.paths());
+        if !new_places.is_empty() {
+            system.push_str(AGAIN_FOR_REVIEW);
+            let _ = write!(user, "\nChanged since the last review:\n{new_places}");
+        }
+        let user = hide_tokens(&user);
         if let Some(answer) = memory.recall(&system, &user) {
             return Ok(answer);
         }
@@ -839,17 +1016,18 @@ impl Searcher<'_> {
             model.complete::<Candidates>(&prompt).await?
         } else {
             let answer = model.complete::<RuledCandidates>(&prompt).await?;
-            Completion {
-                output: answer.output.into(),
-                usage: answer.usage,
-                gateway: answer.gateway,
-                model: answer.model,
-                call: answer.call,
-            }
+            answer.map(Candidates::from)
         };
         memory.keep(&system, &user, &answer);
         Ok(answer)
     }
+}
+
+/// What is left of an answer.
+pub(crate) struct Vetted {
+    pub candidates: Candidates,
+    /// It named problems, and not one of them quotes real code.
+    pub is_made_up: bool,
 }
 
 /// Leaves out what quotes no real code, what was reported before, and what breaks a rule that is
@@ -860,7 +1038,7 @@ pub(crate) fn vet(
     rules: &RulesInUse<'_>,
     options: &ReviewOptions,
     review: &mut BatchReview,
-) -> Candidates {
+) -> Vetted {
     let missing = found.missing_tests.iter_mut().map(|m| &mut m.finding);
     for finding in found.findings.iter_mut().chain(missing) {
         // The model saw the path as it was shown, which differs for unusual names.
@@ -876,20 +1054,42 @@ pub(crate) fn vet(
         finding.rule.take_if(|_| claimed != Some(Claimed::Holds));
         claimed != Some(Claimed::ElsewhereOnly)
     });
+    let (mut claimed, mut ungrounded) = (0, 0);
     let mut is_valid = |finding: &Finding| {
         let grounded = is_grounded(finding, batch);
-        review.ungrounded += usize::from(!grounded);
+        claimed += 1;
+        ungrounded += usize::from(!grounded);
         let is_known = options.already_reported.contains(&Fingerprint::of(finding));
-        if grounded && is_known {
-            review.repeated.push(finding.clone());
+        if !grounded {
+            return false;
         }
-        grounded && !is_known
+        if is_known {
+            review.repeated.push(finding.clone());
+            return false;
+        }
+        let Some(decision) = options.decision_on(finding) else {
+            return true;
+        };
+        review.dropped.push(DroppedFinding {
+            finding: finding.clone(),
+            cause: DropCause::Answered,
+            reason: decision.to_owned(),
+            ruling: Ruling::Unclear,
+            impact: Impact::Low,
+            prompt: None,
+            calls: FindingCalls::default(),
+        });
+        false
     };
     found.findings.retain(&mut is_valid);
     found
         .missing_tests
         .retain(|missing| is_valid(&missing.finding));
-    found
+    review.ungrounded += ungrounded;
+    Vetted {
+        candidates: found,
+        is_made_up: claimed > 0 && ungrounded == claimed,
+    }
 }
 
 /// What a finder reported about one part of the change, for a verifier to check.
@@ -905,8 +1105,8 @@ pub(crate) struct Suspects<'a> {
 pub(crate) async fn check(
     crew: &Crew,
     suspects: Suspects<'_>,
-    rules: &RuleBook,
-    code: &str,
+    options: &ReviewOptions,
+    batch: &Batch<'_>,
     related: impl Fn(&[Finding]) -> String,
     changed_files: &str,
     review: &mut BatchReview,
@@ -915,6 +1115,7 @@ pub(crate) async fn check(
     let purpose = Purpose::of(CallStep::Verify)
         .in_part(suspects.part)
         .for_prompt(prompt);
+    let background = options.background.list_for(batch.paths());
     let mut waiting = vec![(suspects.findings, None)];
     while let Some((mut candidates, asked_again)) = waiting.pop() {
         if candidates.is_empty() {
@@ -926,11 +1127,12 @@ pub(crate) async fn check(
             crew,
             suspects.asked_by,
             &candidates,
-            rules,
+            &options.rules,
             Shown {
-                code,
+                code: &batch.text,
                 related: &related(&candidates),
                 changed_files,
+                background: &background,
             },
         )
         .await
@@ -939,6 +1141,9 @@ pub(crate) async fn check(
                 review.usage.verifier += checked.usage;
                 review.gateways.insert(checked.gateway);
                 verified_by = checked.call;
+                if crew.prompts.is_edited(CallStep::Verify) && checked.output.verdicts.is_empty() {
+                    review.go_without(CallStep::Verify);
+                }
                 checked.output
             }
             Err(LlmError::Incomplete { reason }) => {
@@ -954,6 +1159,14 @@ pub(crate) async fn check(
                     waiting.extend([(second, problem), (candidates, problem)]);
                     continue;
                 }
+                if crew.prompts.is_edited(CallStep::Verify) {
+                    review.go_without(CallStep::Verify);
+                }
+                Verdicts::default()
+            }
+            Err(error) if crew.prompts.may_explain(CallStep::Verify, &error) => {
+                tracing::warn!(%error, "going on without the verifier, whose prompt was edited");
+                review.go_without(CallStep::Verify);
                 Verdicts::default()
             }
             Err(error @ LlmError::ReviewLimit { .. }) => {
@@ -988,11 +1201,16 @@ pub(crate) async fn check(
                 finding,
                 ruling,
                 impact,
+                is_checked: verdict.is_some(),
+                check_reason: verdict.map(|verdict| verdict.reason.clone()),
                 prompt,
+                is_from_docs: false,
+                must_stop: false,
+                label_reason: None,
                 calls: FindingCalls {
                     found_by: suspects.found_by,
                     verified_by,
-                    sorted_by: None,
+                    ..FindingCalls::default()
                 },
             };
             match verdict.filter(is_dropped) {
@@ -1038,13 +1256,20 @@ pub fn file_list(pull_request: &PullRequest) -> String {
     list
 }
 
-/// Also tells how many answers were cut off. Returns no summary once the limit for the review is
-/// reached, because the findings are worth more.
+enum SummaryAnswer {
+    Given(Completion<Summary>),
+    /// The limit for the review is reached. The findings are worth more than a summary.
+    OverLimit,
+    /// The edited prompt led to an answer that cannot be used.
+    Unusable,
+}
+
+/// Also tells how many answers were cut off.
 async fn summarize(
     crew: &Crew,
     options: &ReviewOptions,
     pull_request: &PullRequest,
-) -> Result<(Option<Completion<Summary>>, u32), LlmError> {
+) -> Result<(SummaryAnswer, u32), LlmError> {
     let files = format!("Changed files:\n{}", file_list(pull_request));
     let mut code = files.clone();
     if let Some(first) = plan(&pull_request.files, options.summary_chars, 1)
@@ -1065,10 +1290,14 @@ async fn summarize(
         result = ask_for_summary(purpose, crew, pull_request, &files).await;
     }
     match result {
-        Ok(summary) => Ok((Some(summary), cut_off)),
+        Ok(summary) => Ok((SummaryAnswer::Given(summary), cut_off)),
+        Err(error) if crew.prompts.may_explain(CallStep::Summarize, &error) => {
+            tracing::warn!(%error, "going on without a summary, whose prompt was edited");
+            Ok((SummaryAnswer::Unusable, cut_off))
+        }
         Err(error @ LlmError::ReviewLimit { .. }) => {
             tracing::warn!(%error, "going on without a summary");
-            Ok((None, cut_off))
+            Ok((SummaryAnswer::OverLimit, cut_off))
         }
         Err(error) => Err(error),
     }

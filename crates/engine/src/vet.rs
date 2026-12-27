@@ -11,6 +11,8 @@ use crate::redact::{Syntax, show_lines};
 use crate::review::{DropCause, DroppedFinding};
 use crate::verify::{Impact, Ruling};
 
+const MIN_PROOF_CHARS: usize = 8;
+
 /// Identifies a finding by the code it is about, so it survives moved lines and reworded text.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -76,6 +78,21 @@ pub fn squash(text: &str) -> String {
     text.split_whitespace().collect()
 }
 
+/// Whether a quote has any lines, and all of them stand in what was shown, which is squashed.
+pub fn is_shown(quote: &str, shown: &str) -> bool {
+    let mut lines = quote
+        .lines()
+        .map(squash)
+        .filter(|line| !line.is_empty())
+        .peekable();
+    lines.peek().is_some() && lines.all(|line| shown.contains(&line))
+}
+
+/// Whether squashed code is long enough to say something. A closing bracket is not.
+pub fn is_long(code: &str) -> bool {
+    code.chars().count() >= MIN_PROOF_CHARS
+}
+
 /// The calls to a model that a finding went through. One call is about several findings.
 ///
 /// A step that was left out or that gave no answer has none, and nor has anything from before calls
@@ -86,14 +103,20 @@ pub struct FindingCalls {
     pub found_by: Option<CallId>,
     pub verified_by: Option<CallId>,
     pub sorted_by: Option<CallId>,
+    /// Only for one that would have stopped the merge.
+    pub doubted_by: Option<CallId>,
 }
 
 impl FindingCalls {
     /// Lists them in the order they were made.
     pub fn iter(self) -> impl Iterator<Item = CallId> {
-        [self.found_by, self.verified_by, self.sorted_by]
-            .into_iter()
-            .flatten()
+        let calls = [
+            self.found_by,
+            self.verified_by,
+            self.sorted_by,
+            self.doubted_by,
+        ];
+        calls.into_iter().flatten()
     }
 }
 
@@ -103,15 +126,35 @@ pub struct Checked {
     pub finding: Finding,
     pub ruling: Ruling,
     pub impact: Impact,
+    /// Somebody looked at it. Otherwise the ruling and the impact are only the most careful guess.
+    pub is_checked: bool,
+    /// What the verifier found out about it. Findings about texts tell it themselves.
+    pub check_reason: Option<String>,
     /// The custom prompt that found it.
     pub prompt: Option<PromptId>,
+    /// It is about a text that does not fit the code, and that check has its own rule for labels.
+    pub is_from_docs: bool,
+    /// The verifier and the triage agree that it stops the merge. Only known after sorting.
+    pub must_stop: bool,
+    /// Why it has its label, when that was looked at once more.
+    pub label_reason: Option<String>,
     pub calls: FindingCalls,
 }
 
 impl Checked {
+    /// Whether to look at its label once more.
+    pub fn may_be_must_fix(&self) -> bool {
+        self.must_stop && self.prompt.is_none() && !self.is_from_docs
+    }
+
     /// The code that was shown does not prove it.
     pub fn uncertain(&self) -> bool {
         self.ruling != Ruling::Confirmed
+    }
+
+    /// The check against the code confirmed serious harm.
+    pub fn is_proven_harm(&self) -> bool {
+        self.is_checked && !self.uncertain() && self.impact == Impact::High
     }
 
     pub fn drop(self, cause: DropCause, reason: &str) -> DroppedFinding {

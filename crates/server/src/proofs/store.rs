@@ -134,6 +134,10 @@ impl ProofStore {
         }
     }
 
+    pub(super) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     /// Keeps a request until a worker has looked who asked.
     pub async fn ask(&self, request: &ProofRequest) -> Result<()> {
         sqlx::query(
@@ -219,11 +223,12 @@ impl ProofStore {
         .await
     }
 
-    /// Returns false when the proof was replaced or taken over.
+    /// Returns false when the proof was replaced, taken over or given back. A renewal that arrives
+    /// after the step has ended must not lock the proof again.
     pub async fn renew(&self, proof: &Proof, lease: Duration) -> sqlx::Result<bool> {
         let renewed = sqlx::query(
             "UPDATE proofs SET leased_until = now() + make_interval(secs => $3)
-             WHERE id = $1 AND claim = $2",
+             WHERE id = $1 AND claim = $2 AND leased_until IS NOT NULL",
         )
         .bind(proof.id)
         .bind(proof.claim)
@@ -407,16 +412,36 @@ impl ProofStore {
 
     /// Lists the newest proofs. Requests that nobody has looked at yet are left out, because a
     /// stranger may have made them.
-    pub async fn recent(&self, before: Option<i64>, limit: i64) -> sqlx::Result<Vec<ProofRow>> {
+    pub async fn recent(
+        &self,
+        repo_id: Option<i64>,
+        before: Option<i64>,
+        limit: i64,
+    ) -> sqlx::Result<Vec<ProofRow>> {
         sqlx::query_as(
             "SELECT id, repo, number, title, status, result, created_at
-             FROM proofs WHERE ($1::int8 IS NULL OR id < $1) AND head_sha <> ''
+             FROM proofs
+             WHERE ($1::int8 IS NULL OR id < $1) AND head_sha <> ''
+               AND ($3::int8 IS NULL OR repo_id = $3)
              ORDER BY id DESC LIMIT $2",
         )
         .bind(before)
         .bind(limit)
+        .bind(repo_id)
         .fetch_all(&self.pool)
         .await
+    }
+
+    /// How many proofs `recent` can list.
+    pub async fn count(&self, repo_id: Option<i64>) -> sqlx::Result<usize> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM proofs
+             WHERE head_sha <> '' AND ($1::int8 IS NULL OR repo_id = $1)",
+        )
+        .bind(repo_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(usize::try_from(count).unwrap_or_default())
     }
 
     pub async fn comment(&self, proof: &Proof) -> sqlx::Result<Option<i64>> {
@@ -450,15 +475,29 @@ impl ProofStore {
         Ok(stored.map(|Json(settings)| settings).unwrap_or_default())
     }
 
-    pub async fn save_settings(&self, settings: ProofSettings) -> sqlx::Result<()> {
+    /// Changes a part of the settings, without losing what is changed elsewhere at the same time.
+    pub async fn change_settings(
+        &self,
+        change: impl FnOnce(&mut ProofSettings),
+    ) -> sqlx::Result<()> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("LOCK TABLE proof_settings IN SHARE ROW EXCLUSIVE MODE")
+            .execute(&mut *transaction)
+            .await?;
+        let stored: Option<Json<ProofSettings>> =
+            sqlx::query_scalar("SELECT data FROM proof_settings")
+                .fetch_optional(&mut *transaction)
+                .await?;
+        let mut settings = stored.map(|Json(settings)| settings).unwrap_or_default();
+        change(&mut settings);
         sqlx::query(
             "INSERT INTO proof_settings (data) VALUES ($1)
              ON CONFLICT (id) DO UPDATE SET data = excluded.data",
         )
         .bind(Json(settings))
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await?;
-        Ok(())
+        transaction.commit().await
     }
 
     /// Deletes old proofs, and the oldest recordings once there are too many.
@@ -483,5 +522,29 @@ impl ProofStore {
         .execute(&self.pool)
         .await?;
         Ok(deleted.rows_affected())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test(migrator = "crate::MIGRATIONS")]
+    async fn a_late_renewal_does_not_lock_a_proof_that_was_given_back(pool: PgPool) {
+        sqlx::raw_sql(
+            "INSERT INTO proofs (installation_id, repo_id, repo, number, commenter, preview_token)
+             VALUES (5, 9, 'acme/web', 7, 'dev', 'x')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let store = ProofStore::new(pool);
+        let lease = Duration::from_secs(120);
+        let proof = store.claim(lease).await.unwrap().unwrap();
+        assert!(store.renew(&proof, lease).await.unwrap());
+
+        assert!(store.release(&proof, Duration::ZERO).await.unwrap());
+        assert!(!store.renew(&proof, lease).await.unwrap());
+        assert!(store.claim(lease).await.unwrap().is_some());
     }
 }

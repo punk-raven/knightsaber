@@ -12,6 +12,9 @@ pub enum FoldLook {
     Box,
     /// Only a line of text, for details inside of something else.
     Line,
+    /// A small button, with the content below everything that stands on its line. Its parent has to
+    /// be a flex box that wraps.
+    Button,
 }
 
 impl FoldLook {
@@ -19,6 +22,7 @@ impl FoldLook {
         match self {
             Self::Box => "box",
             Self::Line => "line",
+            Self::Button => "button",
         }
     }
 }
@@ -36,9 +40,15 @@ pub struct Fold<'a, T, C> {
 impl<L: DataLoader, T: WebRenderSync<L>, C: WebRenderSync<L>> WebRenderSync<L> for Fold<'_, T, C> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let scope = FOLD_ANATOMY.scope();
+        let is_button = self.look == FoldLook::Button;
         html_sync! {
             <details data-scope={scope} data-part="root" data-look={self.look.as_str()} id={self.id}>
-                <summary data-scope={scope} data-part="trigger">
+                <summary
+                    data-scope={scope}
+                    data-part="trigger"
+                    data-button={is_button.then_some("")}
+                    data-size={is_button.then_some("sm")}
+                >
                     {StaticRaw(CHEVRON)}
                     {self.title}
                 </summary>

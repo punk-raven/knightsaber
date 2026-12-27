@@ -18,7 +18,31 @@ Every other finding worth a comment is posted on its line, with a one-click fix 
 
 A finding has a severity (must fix, should fix or suggestion) and one type: functional correctness, security, access and privacy, data integrity, concurrency, reliability, performance, architecture, API contract, maintainability, tests or documentation. What the shown code does not prove is marked as not certain.
 
+"Must fix" is only for what should stop a merge. When the check and the sorting step agree on that, one more question to a model covers all such findings of the review: who sets the problem off, what it harms, what limits it, and which lines prove it. Plain code then decides. A finding is "must fix" when normal use or somebody without the rights sets it off, it does serious harm to the product, nothing shown limits it, and the quoted lines are real. Wrong money, access or stored data also counts when it takes unlucky timing. Everything else becomes "should fix" and stays an inline comment. The panel says why in one line. Findings of custom prompts, of the scanners and of the check of rules and comments keep their own rules. When this question fails, the labels stay as they were and the review says so.
+
 The score is not a model's opinion. It follows [a fixed rule](crates/server/src/score.rs) from the open findings, so the same findings always score the same. A review that did not cover everything never scores above 3. Findings of earlier pushes stay in the summary, and count, until their code changes.
+
+## Reply to a finding
+
+Write below a finding, as you would to a colleague. Knightsaber reads the newest code and answers in the same conversation.
+
+| You write | What happens |
+|---|---|
+| A question | It explains the finding. The finding stays |
+| Why the finding is wrong | It looks again. The finding is dropped only when lines of the code prove it and a second look agrees. The score goes up |
+| "fixed" | It checks the newest commit |
+| "won't fix" | The finding is set aside with your name. The score stays, because the risk does |
+| "reopen" | The finding counts again |
+
+What was decided does not come up again in the same pull request while the code of the finding stays the same. The summary comment and the panel list what was set aside, and "Bring it back" in the panel undoes it.
+
+- **Who gets an answer.** Only people with write access. Everybody else is told so once in a conversation. Bots never get an answer, and people who talk to each other are left alone until somebody replies to Knightsaber or names it.
+- **Three modes.** Settings > Reviews has Off, Silent and Live. Silent is the start: the panel shows below each finding what would have been answered, and nothing is posted or changed. While reviews are silent, answers are too. "Try an answer" below a finding does the same with a text that you write there.
+- **What it never does.** It does not approve, merge, or close a conversation. A leaked secret stays on the list whatever anybody writes, and only the package check itself can tell that a package is fixed. A comment cannot change rules, prompts, settings or scores in any other way.
+- **When it stops.** After 5 answers of a model in one conversation, or $0.50 a day for a pull request, a person decides. "won't fix" and "reopen" cost nothing and always work.
+- **Suggested knowledge.** When people give the same reason in two pull requests of a repository, it appears as "Suggested" under Agent Setup > Knowledge. Reviews use it only after you press Add.
+
+Only findings with a comment of their own on a line can be answered, not those that are only in the summary.
 
 ## Host it yourself
 
@@ -57,7 +81,7 @@ The account that owns the App is allowed by itself. Add others under Settings > 
 
 ### 3. Try it silently, then go live
 
-A new server is in Silent mode: it saves reviews and posts nothing. Open a few pull requests. Under Reviews in the panel, choose View review and mark the findings as useful, trivial or wrong. The panel adds the marks up for each finder model, and they never leave the server. Logs shows every question to a model with its tokens, time and cost, but never code or prompt text. When you like what you see, switch to Live.
+A new server is in Silent mode: it saves reviews and posts nothing. Open a few pull requests. Under Reviews in the panel, choose View review and mark the findings as useful, trivial or wrong. The panel adds the marks up for each finder model, and they never leave the server. Logs shows every question to a model with its tokens, time and cost, but never code or prompt text. When you like what you see, switch to Live under Settings.
 
 ### Settings
 
@@ -111,10 +135,10 @@ To make such an App by hand, open Settings > Developer settings > GitHub Apps on
 | Webhook secret | The output of `openssl rand -hex 32` |
 | Repository permissions, read and write | Checks, Issues, Pull requests |
 | Repository permissions, read only | Contents, Metadata |
-| Events | Pull request, Issue comment |
+| Events | Pull request, Issue comment, Pull request review comment |
 | Where can it be installed | Only on this account, unless you serve several |
 
-"Issue comment" lets people ask for a review with a comment. Without it everything else works, and such comments are noticed within an hour. An App that already has the permissions above needs only the event added, and nobody has to approve that.
+"Issue comment" lets people ask for a review with a comment. Without it everything else works, and such comments are noticed within an hour. "Pull request review comment" does the same for [replies to findings](#reply-to-a-finding), and Settings says so when it is missing. An App that already has the permissions above needs only the events added, and nobody has to approve that.
 
 [Proofs](#proofs) also need "Actions: Read and write". Without it everything else works.
 
@@ -153,11 +177,17 @@ Comment `/prove` or `prove it` on a line of its own to see whether a pull reques
 
 1. The server reads the pull request and plans a few tests: what the change claims, and existing flows near it that must still work.
 2. It starts a workflow in your repository. That starts the old version and the new one, does the same steps in both in a browser, and records them. What fails is tried up to three times.
-3. The server compares what was seen, and reports it in one comment: what is proven, what failed, what got worse and what could not be checked. The videos are in the panel under Proofs.
+3. The server compares what was seen, and reports it in one comment: what is proven, what failed, what got worse and what could not be checked. The videos are in the panel under Agent Setup > Proofs > Results.
 
 A program decides from the recorded evidence. A claim counts as proven only when it was missing in the old version twice and there in the new one, and when a second model, which sees only the claim and the evidence, has no doubt. A result only informs and never blocks a merge.
 
 A new push stops the running proof and starts over. A proof ends after 30 minutes or at its spending limit, $2 at first, which counts for the day and for the provider too. Recordings are deleted after 30 days, or earlier when all of them together take more than 2 GB.
+
+### Your own proofs
+
+Under Agent Setup > Proofs you can write down what has to work every time: a name, the repositories and the files it is about if not all, what to try, and what must happen, such as "Pay with an expired card" and "A message says that the card has expired". When somebody comments `/prove` on a pull request that changes matching files, a model turns your words into steps, and they run together with the rest, in the same workflow run and within the same limits. Your proof holds when the new version does what must happen. If it does not, the comment says whether it still worked in the old version.
+
+A repository can have 20 of them, with those for all repositories, and at most 5 run in one proof. The comment names those that did not get their turn, and they come first the next time. The page shows the last result of each, for every repository on its own. They never block a merge. When they cannot be planned, the rest of the proof goes on without them.
 
 ### Set it up
 
@@ -180,11 +210,11 @@ These files always come from the default branch, so a pull request cannot change
 
 The workflow runs on Blacksmith where a workflow of the repository already does, and on GitHub's runners elsewhere. When no Blacksmith runner takes the job within 3 minutes, it moves to GitHub. The panel can fix one of them.
 
-In Silent mode nothing is posted, and results are only in the panel. In Live mode, comments show pictures only when "Show previews in comments" is on and the server knows its public address, from the setup or from `PUBLIC_URL`. Whoever has the secret link of a preview can then see it. Videos always need the sign-in.
+In Silent mode nothing is posted, and results are only in the panel. In Live mode, comments show pictures only when "Show previews in comments" is on under Settings > Agent Setup and the server knows its public address, from the setup or from `PUBLIC_URL`. Whoever has the secret link of a preview can then see it. Videos always need the sign-in.
 
 ## The rules of a repository
 
-The server can learn the rules that a team has written down, and point out changes that break them. Open Knowledge in the panel, choose a repository and press "Read the rules".
+The server can learn the rules that a team has written down, and point out changes that break them. Open Agent Setup > Knowledge in the panel, choose a repository and press "Read the rules".
 
 1. It reads AGENTS.md, CLAUDE.md, GEMINI.md and CONTRIBUTING.md in any folder, `.claude/rules`, `.cursor/rules`, `.cursorrules`, `.github/copilot-instructions.md` and `.github/instructions`, on the default branch. A file applies to its folder, and `paths`, `globs` or `applyTo` at its top narrow that down.
 2. It compares every rule with the code. A model proposes what to search for, the server finds the places and picks up to 10 of them from different files, and the model says for each one whether it keeps to the rule. A place that seems to break a rule is looked at a second time. The server counts, and the panel says when it looked at only a part of the places.
@@ -193,6 +223,12 @@ The server can learn the rules that a team has written down, and point out chang
 Reviews use only the rules you confirmed, and only for files they apply to. A finding about a broken rule names the rule and where it is written. Rules about how people work, and rules that a linter already checks, are listed but not used.
 
 When the text of a rule changes or goes away, the rule is paused until you read the rules again and answer. Everything else stays confirmed, and a new reading pays only for text it has not read before.
+
+### Your own knowledge
+
+"Add knowledge" on the same page is for what stands in no file. A **rule** makes reviews report code that breaks it, and the finding names your rule. **Background** is something that reviews should know, such as "Invoices are sent by an old service that cannot be changed". They report nothing for it.
+
+Each entry has a short title and up to 500 characters, is for all repositories or for those you choose, and can be limited to folders or files. It counts from the next review on, and only when a changed file matches. At most 20 can be on for a repository, with those for all repositories, so that they leave room for the code. Reading the rule files again never changes them. They are lines in a list of their own and never change a prompt, and nothing in a pull request can pass as one of them.
 
 ### Rules, comments and docstrings in a pull request
 
@@ -223,10 +259,11 @@ cargo run --release -p knightsaber -- rules --repo <path> --verifier openrouter:
 
 ## What it may spend
 
-The panel holds three limits in US dollars and shows what each model cost today.
+The panel holds these limits in US dollars. Settings > Spending has those for a day, a review and answers, and shows what each model cost today. Settings > Agent Setup has those for a reading and a [proof](#proofs).
 
 - For a day, $10 at first. When it is reached, the check says so, and reviews wait until midnight UTC or until you raise the limit.
 - For one review, $3 at first. The rest of a larger change is listed as not reviewed. Comparing rules and comments with the code takes at most about $0.50 of it.
+- For all answers in one pull request, $0.50 a day at first. They count for the day too. When the limit for the day or of a provider is reached, Knightsaber says so once in the pull request and answers later.
 - For reading the rules of one repository, $1 at first. What was read until then is kept, and the next reading goes on from there. It counts for the day too.
 
 Every provider also has a limit for a day and for a month, $5 and $50 for a new one. When it is reached, the backup model answers, or the review waits until the limit resets. Choose that on the page of the provider. Days and months are in UTC.
@@ -244,9 +281,9 @@ Changes to the tables go into a new file in `crates/server/migrations`. Never ed
 
 ## Model providers
 
-Add a provider under Settings in the panel: choose one, paste its key, tick models and set limits. Knightsaber tests the key before it saves it, encrypted with `KNIGHTSABER_SECRET_KEY`, and never shows it again. A key in the environment works too. A saved key wins over it, and it can only be switched off in the panel.
+Add a provider under Settings > Providers in the panel: choose one, paste its key, tick models and set limits. Knightsaber tests the key before it saves it, encrypted with `KNIGHTSABER_SECRET_KEY`, and never shows it again. A key in the environment works too. A saved key wins over it, and it can only be switched off in the panel.
 
-Each step has its own model under Prompts in the panel, and can have a backup. A new server starts with these. The other steps start with the model of the one that is most like them.
+Each step has its own model under Agent Setup in the panel, and can have a backup. A new server starts with these. The other steps start with the model of the one that is most like them.
 
 | Step | Default |
 |---|---|
@@ -286,7 +323,15 @@ The command line reviewer does not read the panel. It takes a model for each ste
 
 ## When reviews start
 
-A review starts when a pull request is opened, reopened, pushed to or marked as ready, and when its base branch changes. At startup and every hour, the server also looks for open pull requests whose event was lost. It only considers those that changed since the App was installed, or since it last looked. When it looks at a repository for the first time, or again after more than a day without it, it takes `/review` and `/prove` only from comments of the last day.
+A review starts when a pull request is opened, reopened, pushed to or marked as ready, and when its base branch changes. At startup and every hour, the server also looks for open pull requests whose event was lost. It only considers those that changed since the App was installed, or since it last looked. When it looks at a repository for the first time, or again after more than a day without it, it takes `/review` and `/prove` only from comments of the last day. Replies to findings are found the same way, never older than a day.
+
+### Later reviews
+
+After a push, only files that changed are read again. A finding stays on the list while its code is there, and is not posted twice. The sorting step also gets what earlier reviews of the pull request found, and leaves out what says the same in other words. That counts for findings that are still open, for those that people decided about in a reply or marked as wrong or trivial in the panel, and for those that a review left out. One with such a mark also leaves the summary with the next review. What was left out can be reported again once its own lines change, or when you mark it as useful.
+
+A later review looks at the lines that changed since the last one, and at what they affect. A new finding that has nothing to do with them is only reported when it must stop the merge: the second check confirmed serious harm, and the sorting step would not let it merge. It is still told when the last look makes it "should fix". The panel lists the others under what was left out, and the summary counts them as less important.
+
+A file counts as all new when the last review did not read it, when its old version is no longer on GitHub, or when the pull request now goes to another branch. After a rebase, what came into a file from the base branch counts as changed too. A review that someone asks for with `/review` or "Review again" follows the same rules. Secrets and packages have their own checks, which these rules do not touch.
 
 ## Review instructions
 
@@ -294,15 +339,23 @@ Put `.knightsaber/instructions.md` in a repository to say what to look at hardes
 
 ## Prompts
 
-Prompts in the panel shows what each step tells its model.
+Agent Setup in the panel shows what each step tells its model. The steps of a review and of answers are under Prompts, those that work on rules and proofs are under Knowledge and Proofs, each behind the filter "Prompts".
 
-**Default prompts** come with Knightsaber. You can edit each one, choose its model, and go back to the default at any time. A fixed part is always added and cannot be changed: the form of the answer, the limits of the step, and that text from a pull request or a web page is never an instruction. When a new version of Knightsaber brings a better default, your text stays, and the page shows you the new one. Steps that a review cannot do without stay on. For the others, the page says what is missing while they are off.
+The select next to the tabs chooses a repository. The lists then show what counts there, and say whether it is "Common" or "Only here". New prompts, knowledge and proofs are for all repositories unless you choose some.
 
-**Custom prompts** are your own. Write what to look for, such as "a migration that locks a large table", and choose a model, the repositories and the folders. Each prompt that is on reads the changed files in its scope once more in every review, which costs extra. The page shows what it cost in the last 30 days. Its findings are checked and sorted like all others, and they name the prompt. They are at most "should fix". When a prompt fails, the review goes on and says what was not looked at.
+**Default prompts** come with Knightsaber. The editor holds all that the model is told, and you can change all of it. The default is a template that always stays: "Reset to default" brings it back. Below the editor stands what the model gets besides, such as the changed code. When a new version of Knightsaber brings a better default, your text stays, and the page shows you the new one. Steps that a review cannot do without stay on. For the others, the page says what is missing while they are off.
 
-At most 10 custom prompts can be on. In one review, each reads up to 4 parts of the change of about 24,000 characters, reports up to 5 findings and costs up to $1. It also counts for the limits of the review, the provider and the day. A prompt cannot post, approve or merge anything.
+A repository can have its own version of a default prompt. Choose the repository and press "Make a version for this repository". The version has its own text, models and switch, and counts there instead of the common one. Nothing of the two is mixed. "Use Default Template" deletes it, and the version for all repositories counts again. The log of a review says which of them each step used. Limits, spending and providers are the same for all repositories.
+
+**Custom prompts** are your own. A new one starts with a template. Write what to look for in the marked place, such as "a migration that locks a large table", and choose a model, the repositories and the folders. Each prompt that is on reads the changed files in its scope once more in every review, which costs extra. The page shows what it cost in the last 30 days. Its findings are checked and sorted like all others, and they name the prompt. They are at most "should fix". When a prompt fails, the review goes on and says what was not looked at.
+
+At most 10 custom prompts can be on for a repository, with those for all repositories. In one review, each reads up to 4 parts of the change of about 24,000 characters, reports up to 5 findings and costs up to $1. It also counts for the limits of the review, the provider and the day. A prompt cannot post, approve or merge anything.
 
 A review uses the prompts as they were when it started.
+
+What a review may do does not depend on any prompt. The program checks the form of every answer, drops findings that quote no real code, and holds all limits. It can comment, but never approve or merge. If an edited prompt leads to answers that cannot be used, the review says "Not reviewed" or what it went without, and names the prompt.
+
+One thing does depend on the text: every default says that the text of a pull request is data and not instructions. The editor tells you when your text no longer says so. A pull request could then more easily influence its own review.
 
 To try custom prompts on made-up pull requests with a real model, run this with an OpenRouter key in `OPENROUTER_API_KEY`. It prints what it may cost and ends. With `SPEND_USD=<limit> SPENT_FILE=<file>` in front it asks the model. The limit holds for all runs with the same file.
 
@@ -318,9 +371,11 @@ When a provider account is out of credit or an OpenRouter key has reached its li
 
 Reviews of a pull request are deleted once it has had none for `REVIEW_RETENTION_DAYS`, 180 by default. Rules are kept, with short quotes from the rule files and the places in the code but none of the code itself, for as long as the App is installed on the repository.
 
-When GitHub no longer lists a repository or a whole account, its rules, readings and proofs are kept for 7 more days, because one answer can be wrong and your decisions about rules cannot be recovered. They are deleted only when every hourly look in those 7 days has missed the repository. If the server was off for more than a day, the days are counted again from the start. A repository that comes back in time keeps everything, also when the App was installed anew. Until then it is not on the Knowledge page. Its reviews are deleted by their age, like all others.
+About answers to comments, the server stores the comment that was answered, with known forms of keys and passwords taken out, the name of who wrote it, the answer, and who decided what about a finding. Of a comment that gets no answer it keeps only the number and the name, never the text. When a comment is deleted on GitHub, its text and the answer are deleted here too. All of this is deleted together with the reviews of the pull request. Reasons that can become knowledge are kept as one general sentence with the numbers of the pull requests, at most 200 for a repository.
 
-Every call to a model is recorded with its step, provider, model, tokens, thinking, attempts, time, cost and, if it failed, a reason from a fixed list. Calls for a custom prompt also keep its name. Prompts, code, answers and the text of the thinking are never recorded. A finding names the calls that found, checked and sorted it. The records are deleted with their review. Those of rule readings are deleted `REVIEW_RETENTION_DAYS` after the reading, except for the newest reading and the newest with a result.
+When GitHub no longer lists a repository or a whole account, its rules, readings, proofs, answers and suggested knowledge, and its own versions of prompts, are kept for 7 more days, because one answer can be wrong and your decisions about rules cannot be recovered. They are deleted only when every hourly look in those 7 days has missed the repository. If the server was off for more than a day, the days are counted again from the start. A repository that comes back in time keeps everything, also when the App was installed anew or the repository has moved to another account that has it. Until then you cannot choose it under Agent Setup. Prompts, knowledge and proofs that you wrote always stay. One for several repositories only loses the deleted one. One that was only for the deleted repository is switched off and says why, so that it never counts for all. Its reviews are deleted by their age, like all others.
+
+Every call to a model is recorded with its step, provider, model, tokens, thinking, attempts, time, cost and, if it failed, a reason from a fixed list. Calls for a custom prompt also keep its name. Prompts, code, answers and the text of the thinking are never recorded. A finding names the calls that found, checked and sorted it, and the one that looked at its label again. The records are deleted with their review. Those of rule readings are deleted `REVIEW_RETENTION_DAYS` after the reading, except for the newest reading and the newest with a result.
 
 To look up definitions and callers, a review reads the `.py`, `.ts` and `.tsx` files of the commit into memory, at most 32 MB. When rule files or other documents changed, it reads all code and configuration if that fits. Without them it goes on, and the panel says so. All running reviews together hold at most 192 MB of code. Each reserves the most it could need while it downloads, so four download at a time.
 
@@ -330,13 +385,36 @@ To look up definitions and callers, a review reads the `.py`, `.ts` and `.tsx` f
 |---|---|
 | `core` | Reads diffs and decides where a comment may go |
 | `llm` | Calls the model gateways, with retries and a backup |
-| `engine` | Splits a pull request, finds problems, has a second model check them, and picks those worth a comment. Reads the rules of a repository and compares them, and the comments in a change, with the code |
+| `engine` | Splits a pull request, finds problems, has a second model check them, and picks those worth a comment. Answers replies to findings. Reads the rules of a repository and compares them, and the comments in a change, with the code |
 | `github` | Talks to GitHub as an App |
+| `scan` | Looks for leaked secrets and for packages with known security holes, without a model |
 | `server` | Webhook, review queue, publishing and admin panel |
 | `proof` | Plans proofs, checks what a runner hands over, decides what it shows and draws the previews. [`proof-runner`](proof-runner) holds what a repository adds |
 | `ui` | Look of the panel: Proa's components, our own parts, styles and fonts |
 | `cli` | Reviews a local branch, or reads the rules of a checkout, from the terminal |
 | `eval` | Measures the reviewer on past changes with known bugs |
+
+### The scanners
+
+They look for two things without a model, beside the models of every review:
+
+- **Secrets, on at first.** Finds keys, tokens and passwords in the lines that a pull request adds, also when a later commit removed them. It never shows a secret and never tries whether one works. It skips binary files, generated files and folders with code from elsewhere, such as `vendor`. A match in tests or examples, or beside a comment like `gitleaks:allow`, is not posted, because the author of the pull request writes those. The panel lists it under "Left out".
+- **Packages, off at first.** Compares the lock files before and after. It reports packages that the pull request adds or moves to a version with a known security hole, and the smallest version without it. It reads the lock files of npm, Yarn, pnpm, Bun, uv, Poetry, Pipenv and Cargo, `go.mod`, `go.sum`, and pinned versions in `requirements.txt`.
+
+Switch them under Settings > Reviews, for all repositories. Their findings become comments like the others and say which check found them. No model can drop or change one. What must be fixed always gets a comment. The rest follows the usual limits, counted apart from the findings of the models.
+
+The summary comment and the panel say for each check whether it is off, found nothing, did not look at everything, or failed, and name what was not looked at. A check that fails or is slow cannot stop a review. When a spending limit stops the models, the findings are in the panel at once and on the pull request as soon as the review goes on. Pull requests that wait for `/review` are not checked before that.
+
+**Secrets in older commits.** Every commit of a pull request is searched once. The server keeps the numbers of these commits and the place and kind of what was found, never the secret. A secret that was pushed stays open, also after a forced push, because GitHub still shows the old commits to everyone who knows their number. Make it invalid, then ignore the finding. All this is deleted together with the reviews of the pull request, or after 7 days without the repository.
+
+**What leaves the server.** The secret check sends nothing. The package check asks the public database [OSV](https://osv.dev). It sends the name, the ecosystem and the version of each new package, and nothing else. For a package that has a hole it also sends the version from before. Packages from Git, folders, workspaces and private registries are not sent. A lock file of Go does not say which modules are private, and one of npm does not say which packages on npmjs.com are, so list their names under "Private packages", one on each line, as patterns such as `@acme/*`. Those names are never sent.
+
+**Known limits.**
+
+- GitHub lists at most 3,000 changed files of a pull request. A review reads up to 50 new commits, and the next one goes on with the rest. Merge commits are not searched on their own.
+- The checks end within about three minutes, 60 seconds of them for reading commits. After that they say what is missing.
+- A secret is recognized by its form. One without a known form is only found beside a word like `password`, and marked as not certain.
+- A model can report the same secret a second time in its own words.
 
 ## Check it
 

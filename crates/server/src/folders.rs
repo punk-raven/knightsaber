@@ -9,7 +9,7 @@ use futures_util::future::join_all;
 use knightsaber_github::InstallationId;
 
 use crate::github_app::GitHubLink;
-use crate::knowledge::KnownRepo;
+use crate::repos::KnownRepo;
 
 const KEPT: Duration = Duration::from_secs(10 * 60);
 const TIME_LIMIT: Duration = Duration::from_secs(10);

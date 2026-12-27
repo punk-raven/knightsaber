@@ -18,6 +18,8 @@ docker create --name "$name" --init --cpus 4 --memory 4g --shm-size 1g \
   "$image" bash -c 'until [ -e /home/runner/go ]; do sleep 0.1; done; exec node /opt/trusted/proof.mjs' >/dev/null
 docker start "$name" >/dev/null
 docker exec "$name" mkdir -p /home/runner/work /home/runner/temp
+# The image can be older than the program.
+docker cp -q "${RUNNER_PROGRAM:-$here/../.knightsaber/runner/proof.mjs}" "$name:/opt/trusted/proof.mjs"
 docker cp -q "$old" "$name:/home/runner/work/old"
 docker cp -q "$new" "$name:/home/runner/work/new"
 docker cp -q "$event" "$name:/home/runner/temp/event.json"

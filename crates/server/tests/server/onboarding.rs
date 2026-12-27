@@ -189,7 +189,7 @@ async fn a_server_without_an_app_gets_one_and_reviews_without_a_restart(pool: Pg
         ("/setup/repositories", "The GitHub App comes first"),
         ("/setup/provider", "Add an AI provider"),
         ("/setup/start", "Almost ready"),
-        ("/settings", "No GitHub App is connected yet"),
+        ("/settings/github", "No GitHub App is connected yet"),
     ] {
         assert!(setup.page(page).await.contains(title), "{page}");
     }
@@ -232,7 +232,7 @@ async fn a_server_without_an_app_gets_one_and_reviews_without_a_restart(pool: Pg
     let (router, _stop) = serve_with(pool, Mode::Silent, &fake.url, without_app).await;
     let send = async |request| router.clone().oneshot(request).await.unwrap();
     assert_eq!(send(page_at("/", &cookie)).await.status(), StatusCode::OK);
-    let html = text(send(page_at("/settings", &cookie)).await).await;
+    let html = text(send(page_at("/settings/github", &cookie)).await).await;
     assert!(html.contains("Knightsaber acme") && html.contains("1 repository"));
     assert_eq!(send(event()).await.status(), StatusCode::ACCEPTED);
 }
@@ -267,7 +267,11 @@ async fn the_form_for_github_asks_for_what_a_review_needs_and_nothing_else(pool:
     );
     let hook = &manifest["hook_attributes"]["url"];
     assert_eq!(*hook, format!("{ADDRESS}/webhooks/github"));
-    let events = json!(["pull_request", "issue_comment"]);
+    let events = json!([
+        "pull_request",
+        "issue_comment",
+        "pull_request_review_comment"
+    ]);
     assert_eq!(manifest["default_events"], events);
     assert_eq!(
         manifest["default_permissions"],
@@ -491,7 +495,7 @@ async fn an_account_costs_nothing_until_the_panel_allows_it(pool: PgPool) {
     assert_eq!(count().await, 0);
     let html = setup.page("/setup/repositories").await;
     assert!(html.contains("stranger installed it, but"), "{html}");
-    let html = setup.page("/settings").await;
+    let html = setup.page("/settings/github").await;
     assert!(html.contains("Not allowed yet"));
 
     let allow = "/settings/github/allow";
@@ -502,7 +506,7 @@ async fn an_account_costs_nothing_until_the_panel_allows_it(pool: PgPool) {
     let foreign = form(allow, &setup.cookie, "cross-site", "account=x");
     assert_eq!(setup.send(foreign).await.status(), StatusCode::FORBIDDEN);
     setup.post(allow, "account=Stranger").await;
-    let html = setup.page("/settings").await;
+    let html = setup.page("/settings/github").await;
     assert!(html.contains("1 repository"), "{html}");
     assert_eq!(push("aaa").await, StatusCode::ACCEPTED);
     assert_eq!(count().await, 1);
@@ -671,7 +675,7 @@ async fn saved_secrets_are_sealed_and_cannot_trade_places(pool: PgPool) {
         app.vault = Some(Vault::new(&key.into()).unwrap());
     })
     .await;
-    let html = other.page("/settings").await;
+    let html = other.page("/settings/github").await;
     assert!(html.contains("cannot be read"));
 }
 
@@ -689,9 +693,9 @@ async fn an_app_from_the_environment_never_sees_the_setup(pool: PgPool) {
         "/setup/github/own",
         "/setup/start",
     ] {
-        assert_eq!(location(&get(page).await), "/settings", "{page}");
+        assert_eq!(location(&get(page).await), "/settings/github", "{page}");
     }
-    let html = text(get("/settings").await).await;
+    let html = text(get("/settings/github").await).await;
     assert!(html.contains("From the environment") && !html.contains("Use another App"));
     assert!(html.contains("1 repository"));
     let html = text(get("/settings/github/add").await).await;

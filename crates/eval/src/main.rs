@@ -120,18 +120,21 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// The cases are about bugs, and their results have to stay comparable with earlier ones.
-const NO_DOCS: DocChecks = DocChecks {
-    rules: false,
-    comments: false,
-};
+/// The cases are about bugs and not about labels, and their results have to stay comparable with
+/// earlier ones.
+fn options() -> ReviewOptions {
+    ReviewOptions {
+        docs: DocChecks {
+            rules: false,
+            comments: false,
+        },
+        doubt_must_fix: false,
+        ..ReviewOptions::default()
+    }
+}
 
 async fn print_preview(manifest: &Manifest, args: &RunArgs) -> Result<()> {
-    let options = ReviewOptions {
-        docs: NO_DOCS,
-        ..ReviewOptions::default()
-    };
-    let previews = preview(&args.repo, manifest, &options, args.max_cases).await?;
+    let previews = preview(&args.repo, manifest, &options(), args.max_cases).await?;
     for preview in &previews {
         println!("{preview}");
     }
@@ -148,8 +151,7 @@ async fn print_preview(manifest: &Manifest, args: &RunArgs) -> Result<()> {
 async fn run_reviews(manifest: &Manifest, args: RunArgs) -> Result<Progress> {
     let options = ReviewOptions {
         instructions: knightsaber::read_instructions(args.instructions.as_deref())?,
-        docs: NO_DOCS,
-        ..ReviewOptions::default()
+        ..options()
     };
     let limits = Limits {
         parallel: args.parallel,

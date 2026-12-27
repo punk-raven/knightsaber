@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use knightsaber_core::diff::FileDiff;
 use knightsaber_engine::{Prompts, ReviewError};
 use knightsaber_github::{
     BranchFile, GitHubError, InstallationId, RepoClient, RepoName, RunId, RunStatus,
@@ -9,8 +10,9 @@ use knightsaber_github::{
 };
 use knightsaber_llm::{CallStep, LlmError, ModelClient};
 use knightsaber_proof::{
-    Clip, Evidence, Expected, Guide, Item, Judged, Kind, MAX_ARCHIVE_BYTES, Moment, Order,
-    ProofResult, Request, Side, Tone, Verdict, doubt, file_name, judge, plan, preview, repair,
+    Clip, Evidence, Expected, Gap, Guide, Item, Judged, Kind, MAX_ARCHIVE_BYTES, MAX_OWN, Moment,
+    Order, OwnProof, Plan, ProofResult, Request, Side, Tone, Verdict, doubt, file_name, judge,
+    plan, plan_own, preview, repair,
 };
 use serde_json::json;
 use sqlx::types::Json;
@@ -24,6 +26,8 @@ use super::comment::{MARKER, Report, running, write};
 use super::runner::{fallback, pick};
 use super::secret;
 use super::store::{Proof, ProofStatus, ProofStore};
+use crate::panics::without_message;
+use crate::prompts::{EditedPrompts, explained};
 use crate::reviewer::{LEASE, Reviewer, retry_wait};
 use crate::settings::{MissingModel, Mode};
 
@@ -39,7 +43,7 @@ const MAX_WORKFLOWS: usize = 20;
 /// For all runs of one proof together.
 const TIME_LIMIT: time::Duration = time::Duration::minutes(30);
 /// A second run needs at least this much of it.
-const SECOND_RUN_NEEDS: time::Duration = time::Duration::minutes(8);
+const SECOND_RUN_NEEDS: time::Duration = time::Duration::minutes(10);
 /// What a runner may take to upload its result after its time is up.
 const LATE: time::Duration = time::Duration::minutes(3);
 const BLACKSMITH_WAIT: time::Duration = time::Duration::minutes(3);
@@ -56,6 +60,8 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(10 * 60);
 /// Someone waits for a proof. A limit that lasts longer than this ends it.
 const LONGEST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 const NOW: Duration = Duration::ZERO;
+const NO_CLAIM: &str =
+    "Nothing that this pull request says about itself can be tried in a browser.";
 
 /// Why there can be no proof. The text is shown to the reader.
 #[derive(Debug, Error)]
@@ -212,7 +218,7 @@ impl Prover {
             http,
             ..
         } = &*self.reviewer;
-        let settings = settings.load().await?;
+        let settings = settings.load_for(proof.repo_id).await?;
         let budget = ProofBudget {
             pool: pool.clone(),
             proof_id: proof.id,
@@ -270,26 +276,47 @@ impl Prover {
         let files = repo.changed_files(proof.number).await?;
         let files: Vec<_> = files.into_iter().map(|file| file.diff).collect();
         let (model, prompts) = self.model(proof, CallStep::PlanProof).await?;
+        let own = self.own_proofs(proof, &files).await?;
+        // Named at once, so that a proof that ends early says that it did not get to them.
+        proof.plan = Json(Plan {
+            gaps: own
+                .iter()
+                .map(|own| waits(own, "The proof ended before it."))
+                .collect(),
+            ..Plan::default()
+        });
         let request = Request {
             guide: &guide,
             title: &proof.title,
             description: &proof.description,
             files: &files,
         };
-        proof.plan = Json(
-            plan(&model, &prompts, request)
-                .await
-                .map_err(ReviewError::Model)?,
-        );
+        let mut planned = plan(&model, &prompts, request)
+            .await
+            .map_err(|error| explained(&prompts, &[CallStep::PlanProof], error))?;
+        let has_claim = planned.items.iter().any(|one| one.kind == Kind::Claim);
+        add_own(&mut planned, &model, &guide, &files, &own).await;
+        let has_own = planned.items.iter().any(|one| one.kind == Kind::Own);
+        if !has_claim && has_own {
+            planned
+                .gaps
+                .insert(0, Gap::new("What this pull request says", NO_CLAIM));
+        }
+        proof.plan = Json(planned);
         proof.app = Some(Json(guide.app));
-        let has_claim = proof.plan.items.iter().any(|one| one.kind == Kind::Claim);
-        if !has_claim {
-            return Err(unprovable(
-                "Nothing that this pull request says about itself can be tried in a browser.",
-            ));
+        if !has_claim && !has_own {
+            return Err(unprovable(NO_CLAIM));
         }
         proof.status = ProofStatus::Starting;
         Ok(Next::After(NOW))
+    }
+
+    /// Lists what the team wants to be tried with these changes, the longest waiting first.
+    async fn own_proofs(&self, proof: &Proof, files: &[FileDiff]) -> Result<Vec<OwnProof>> {
+        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        let mut own = self.store.own_to_try(proof).await?;
+        own.retain(|own| own.is_about(&paths));
+        Ok(own.into_iter().map(OwnProof::from).collect())
     }
 
     /// Reads `PROOF.md` from the default branch, never from the pull request.
@@ -564,12 +591,14 @@ impl Prover {
             };
             Evidence::read(archive, expected)
         });
-        read.await?.map_err(|refused| {
-            tracing::warn!(%refused, "the result of a proof was refused");
-            unprovable(format!(
-                "The result of the workflow run was not accepted: {refused}."
-            ))
-        })
+        read.await
+            .map_err(|error| without_message(&error))?
+            .map_err(|refused| {
+                tracing::warn!(%refused, "the result of a proof was refused");
+                unprovable(format!(
+                    "The result of the workflow run was not accepted: {refused}."
+                ))
+            })
     }
 
     /// Asks for new steps for tests that got stuck. What they check stays as it was.
@@ -585,7 +614,7 @@ impl Prover {
         if left.is_none_or(|left| left < SECOND_RUN_NEEDS) {
             return Ok(None);
         }
-        let settings = self.reviewer.settings.load().await?;
+        let settings = self.reviewer.settings.load_for(proof.repo_id).await?;
         if !settings.is_on(CallStep::RepairProof) {
             return Ok(None);
         }
@@ -656,7 +685,12 @@ impl Prover {
                     tone,
                 })
             });
-            previews.extend(drawn.await?.map(|gif| (name.to_owned(), gif)));
+            previews.extend(
+                drawn
+                    .await
+                    .map_err(|error| without_message(&error))?
+                    .map(|gif| (name.to_owned(), gif)),
+            );
         }
         Ok(previews)
     }
@@ -664,6 +698,11 @@ impl Prover {
     // The report ----------------------------------------------------------------------------------
 
     async fn post(&self, proof: &mut Proof) -> Result<Next> {
+        if let Some(Json(result)) = &proof.result {
+            self.store
+                .keep_own_results(proof, &result.items, &result.gaps)
+                .await?;
+        }
         let repo = self.repo(proof).await?;
         let change = repo.proposed_change(proof.number).await?;
         if change.is_open && change.head_sha != proof.head_sha && !change.is_fork {
@@ -760,6 +799,41 @@ impl Prover {
     }
 }
 
+/// Adds a plan for as many own proofs as fit, and names the others. The rest of the proof goes on
+/// without them, whatever happens.
+async fn add_own(
+    planned: &mut Plan,
+    model: &ModelClient,
+    guide: &Guide,
+    files: &[FileDiff],
+    own: &[OwnProof],
+) {
+    let (now, later) = own.split_at(own.len().min(MAX_OWN));
+    if !now.is_empty() {
+        match plan_own(model, guide, files, now).await {
+            Ok(plan) => planned.add_own(plan, &guide.app),
+            Err(error) => {
+                tracing::warn!(%error, "could not plan the own proofs");
+                let reason = explain(&ReviewError::Model(error).into());
+                planned
+                    .gaps
+                    .extend(now.iter().map(|own| waits(own, &reason)));
+            }
+        }
+    }
+    let reason = format!("At most {MAX_OWN} run together. It is one of the next.");
+    planned
+        .gaps
+        .extend(later.iter().map(|own| waits(own, &reason)));
+}
+
+fn waits(own: &OwnProof, reason: &str) -> Gap {
+    Gap {
+        waits: true,
+        ..own.gap(reason)
+    }
+}
+
 fn accept(proof: &mut Proof, run: RunId) -> Next {
     proof.run_id = Some(run.0);
     proof.dispatching = false;
@@ -824,11 +898,14 @@ pub(super) fn lead(result: &ProofResult) -> Option<&Judged> {
     with(Verdict::Regression)
         .or_else(|| with(Verdict::Failed))
         .or_else(|| with(Verdict::Proven))
-        .or_else(|| shown().find(|one| one.item.kind == Kind::Claim))
+        .or_else(|| shown().find(|one| one.item.kind != Kind::Flow))
 }
 
 /// Shown to the reader, so it leaves out what only the log should have.
 fn explain(error: &anyhow::Error) -> String {
+    if let Some(edited) = error.downcast_ref::<EditedPrompts>() {
+        return format!("The model did not give a usable answer. {edited}.");
+    }
     match error.downcast_ref::<ReviewError>() {
         Some(ReviewError::Model(LlmError::ReviewLimit { limit_usd })) => {
             format!("The spending limit of ${limit_usd:.2} for one proof was reached.")

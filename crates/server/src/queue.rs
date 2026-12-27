@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,8 +10,9 @@ use time::OffsetDateTime;
 use tokio::sync::Notify;
 
 use crate::publish::Draft;
-use crate::record::{self, FindingKind, Mark, StoredFinding, StoredList};
+use crate::record::{FindingKind, Mark, StoredDrop, StoredFinding, StoredList};
 use crate::reviewer::MAX_ATTEMPTS;
+use crate::scans::{Placed, Scanner, Scans};
 use crate::summary::Report;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
@@ -45,6 +46,25 @@ pub struct NewReview {
     pub base_ref: String,
 }
 
+/// Names a pull request for good, because its repository can get another name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PullId {
+    pub repo_id: i64,
+    pub number: i64,
+}
+
+/// What is known about the summary comment of a pull request.
+#[derive(Debug, sqlx::FromRow)]
+pub(crate) struct SummaryComment {
+    pub comment_id: i64,
+    /// What it says apart from the findings. Missing in old ones.
+    pub report: Option<Json<Report>>,
+    /// The findings that it is about, with those that were decided. Missing in old ones.
+    pub open: Option<Json<Vec<StoredFinding>>>,
+    /// Changes with everything that the comment has to say.
+    pub version: i32,
+}
+
 /// A review held by one worker. `claim` stops a worker that lost its lease from changing it.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct Job {
@@ -59,6 +79,15 @@ pub(crate) struct Job {
     pub base_ref: String,
     /// Someone with write access asked for it.
     pub approved: bool,
+}
+
+impl Job {
+    pub fn pull(&self) -> PullId {
+        PullId {
+            repo_id: self.repo_id,
+            number: self.number,
+        }
+    }
 }
 
 /// How far back to look for missed pull requests of a repository.
@@ -93,9 +122,65 @@ pub(crate) struct History {
     pub reported: HashMap<Fingerprint, StoredFinding>,
     /// All that the last review listed.
     pub listed: Vec<StoredFinding>,
+    /// Missing before the first review.
+    pub last: Option<LastReview>,
+    /// What a person marked as wrong or trivial. The other lists leave it out.
+    pub rejected: Vec<StoredFinding>,
+    /// What reviews did not tell.
+    pub left_out: Vec<StoredDrop>,
 }
 
-/// The marks of what one finder model reported, for one place where findings end up.
+/// The commit that the last review looked at, and the branch it was to be merged into.
+#[derive(Debug, sqlx::FromRow)]
+pub(crate) struct LastReview {
+    pub head_sha: String,
+    pub base_ref: String,
+}
+
+impl History {
+    /// Tells apart what the scanners found and what the models found, in this order. Each of them
+    /// decides in its own way what is still open.
+    pub fn split(self) -> (Self, Self) {
+        let is_scanned = |finding: &StoredFinding| finding.scanner.is_some();
+        let (scanned, reported) = self
+            .reported
+            .into_iter()
+            .partition(|(_, finding)| is_scanned(finding));
+        let (listed_scanned, listed) = self.listed.into_iter().partition(is_scanned);
+        let of_scanners = Self {
+            reviewed_files: FileVersions::new(),
+            reported: scanned,
+            listed: listed_scanned,
+            ..Self::default()
+        };
+        let of_models = Self {
+            reported,
+            listed,
+            ..self
+        };
+        (of_scanners, of_models)
+    }
+
+    /// Everything that people were told, with the minor findings that are still open.
+    pub fn told(self) -> HashMap<Fingerprint, StoredFinding> {
+        let mut told = self.reported;
+        for finding in self.listed {
+            told.entry(finding.fingerprint.clone()).or_insert(finding);
+        }
+        told
+    }
+}
+
+/// What a review keeps for the panel and for later reviews.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Kept<'a> {
+    pub findings: &'a [StoredFinding],
+    pub dropped: &'a [StoredDrop],
+    pub reviewed_files: &'a FileVersions,
+    pub notes: &'a [String],
+}
+
+/// The marks of what one finder model or scanner reported, for one place where findings end up.
 #[derive(Debug, sqlx::FromRow)]
 pub(crate) struct MarkTotal {
     pub finder: String,
@@ -406,10 +491,14 @@ impl Queue {
         Ok(())
     }
 
-    /// Lets reviews that wait for the next day try again now, because the limit may be higher.
+    /// Lets reviews and answers that wait for the next day try again now, because the limit may be
+    /// higher.
     pub(crate) async fn resume_over_limit(&self) -> sqlx::Result<()> {
         sqlx::query(
-            "UPDATE reviews SET available_at = now() WHERE status = 'queued' AND over_limit",
+            "WITH answered AS (
+                 UPDATE answers SET available_at = now() WHERE status = 'queued' AND over_limit
+             )
+             UPDATE reviews SET available_at = now() WHERE status = 'queued' AND over_limit",
         )
         .execute(&self.pool)
         .await?;
@@ -455,9 +544,7 @@ impl Queue {
         &self,
         job: &Job,
         review: &Review,
-        findings: &[StoredFinding],
-        reviewed_files: &FileVersions,
-        notes: &[String],
+        kept: Kept<'_>,
         draft: Option<&Draft>,
     ) -> sqlx::Result<()> {
         let gateways: Vec<_> = review.gateways.iter().map(|gateway| gateway.id()).collect();
@@ -472,18 +559,40 @@ impl Queue {
         .bind(job.id)
         .bind(job.claim)
         .bind(Json(&review.summary))
-        .bind(Json(findings))
-        .bind(Json(reviewed_files))
+        .bind(Json(kept.findings))
+        .bind(Json(kept.reviewed_files))
         .bind(gateways)
         .bind(i64::try_from(review.usage.input_tokens).unwrap_or(i64::MAX))
         .bind(i64::try_from(review.usage.output_tokens).unwrap_or(i64::MAX))
         .bind(review.usage.cost_usd)
         .bind(i32::try_from(review.usage.unpriced_calls).unwrap_or(i32::MAX))
-        .bind(Json(record::dropped(review)))
-        .bind(notes)
+        .bind(Json(kept.dropped))
+        .bind(kept.notes)
         .bind(draft.map(Json))
         .bind(Vec::from_iter(&review.finder_models))
         .bind(review.is_cut_short || !review.not_reviewed.is_empty())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Stores what the scanners did and found, while the models still work or after they failed.
+    /// Later reviews build only on what [`Self::record`] stores.
+    pub(crate) async fn record_scans(
+        &self,
+        job: &Job,
+        scans: &Scans,
+        placed: &Placed,
+    ) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE reviews SET scans = $3, findings = $4, dropped = $5
+             WHERE id = $1 AND claim = $2",
+        )
+        .bind(job.id)
+        .bind(job.claim)
+        .bind(Json(scans))
+        .bind(Json(&placed.open))
+        .bind(Json(&placed.dropped))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -502,21 +611,46 @@ impl Queue {
     }
 
     /// Looks only at reviews that ended the same way, so saved reviews never hide unposted findings.
-    pub(crate) async fn history(&self, job: &Job, ended: ReviewStatus) -> sqlx::Result<History> {
-        let earlier: Vec<(Json<FileVersions>, Json<Vec<StoredFinding>>)> = sqlx::query_as(
-            "SELECT reviewed_files, findings FROM reviews
+    pub(crate) async fn history(&self, pull: PullId, ended: ReviewStatus) -> sqlx::Result<History> {
+        #[derive(sqlx::FromRow)]
+        struct Earlier {
+            #[sqlx(flatten)]
+            subject: LastReview,
+            reviewed_files: Json<FileVersions>,
+            findings: Json<Vec<StoredFinding>>,
+            dropped: Json<Vec<StoredDrop>>,
+        }
+        let earlier: Vec<Earlier> = sqlx::query_as(
+            "SELECT head_sha, base_ref, reviewed_files, findings, dropped FROM reviews
              WHERE repo_id = $1 AND number = $2 AND status = $3
              ORDER BY finished_at DESC",
         )
-        .bind(job.repo_id)
-        .bind(job.number)
+        .bind(pull.repo_id)
+        .bind(pull.number)
         .bind(ended)
         .fetch_all(&self.pool)
         .await?;
+        // A mark is kept where the finding was new, and counts wherever it is still open.
+        let id = |finding: &StoredFinding| (finding.fingerprint.clone(), finding.title.clone());
+        let findings = earlier.iter().flat_map(|review| &review.findings.0);
+        let rejected: HashSet<_> = findings
+            .filter(|finding| finding.is_rejected())
+            .map(id)
+            .collect();
         let mut history = History::default();
-        for (index, (Json(files), Json(findings))) in earlier.into_iter().enumerate() {
-            if index == 0 {
-                history.reviewed_files = files;
+        for review in earlier {
+            let Json(findings) = review.findings;
+            let (marked, findings): (Vec<_>, Vec<_>) = findings
+                .into_iter()
+                .partition(|finding| rejected.contains(&id(finding)));
+            let marked = marked.into_iter().filter(StoredFinding::is_rejected);
+            history.rejected.extend(marked);
+            let Json(dropped) = review.dropped;
+            let left_out = dropped.into_iter().filter(StoredDrop::stays_left_out);
+            history.left_out.extend(left_out);
+            if history.last.is_none() {
+                history.last = Some(review.subject);
+                history.reviewed_files = review.reviewed_files.0;
                 history.listed.clone_from(&findings);
             }
             for finding in findings {
@@ -527,6 +661,26 @@ impl Queue {
             }
         }
         Ok(history)
+    }
+
+    /// Finds what any finished review of the pull request has listed, as the newest one had it.
+    pub(crate) async fn finding(
+        &self,
+        pull: PullId,
+        fingerprint: &Fingerprint,
+    ) -> sqlx::Result<Option<StoredFinding>> {
+        let found: Option<Json<StoredFinding>> = sqlx::query_scalar(
+            "SELECT finding FROM reviews, jsonb_array_elements(findings) AS finding
+             WHERE repo_id = $1 AND number = $2 AND finished_at IS NOT NULL
+               AND finding ->> 'fingerprint' = $3
+             ORDER BY finished_at DESC LIMIT 1",
+        )
+        .bind(pull.repo_id)
+        .bind(pull.number)
+        .bind(fingerprint.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(found.map(|Json(finding)| finding))
     }
 
     /// Changes or clears the mark of one finding.
@@ -566,58 +720,100 @@ impl Queue {
     pub(crate) async fn mark_totals(&self) -> sqlx::Result<Vec<MarkTotal>> {
         sqlx::query_as(
             "WITH marked AS (
-                 SELECT finder_models, item ->> 'mark' AS mark,
+                 SELECT finder_models, item ->> 'scanner' AS scanner, item ->> 'mark' AS mark,
                         CASE item ->> 'kind' WHEN 'minor' THEN 2 ELSE 1 END AS place
                  FROM reviews, jsonb_array_elements(findings) AS item
                  WHERE finished_at IS NOT NULL AND item -> 'carried' IS DISTINCT FROM 'true'
                  UNION ALL
-                 SELECT finder_models, item ->> 'mark', 3
+                 SELECT finder_models, item ->> 'scanner', item ->> 'mark', 3
                  FROM reviews, jsonb_array_elements(dropped) AS item
                  WHERE finished_at IS NOT NULL
              )
-             SELECT array_to_string(finder_models, ' + ') AS finder, place,
+             SELECT CASE scanner WHEN 'secrets' THEN $1 WHEN 'packages' THEN $2
+                    ELSE array_to_string(finder_models, ' + ') END AS finder, place,
                     count(*) FILTER (WHERE mark = 'useful') AS useful,
                     count(*) FILTER (WHERE mark = 'trivial') AS trivial,
                     count(*) FILTER (WHERE mark = 'wrong') AS wrong,
                     count(*) FILTER (WHERE mark IS NULL) AS unmarked
              FROM marked GROUP BY 1, 2 ORDER BY 1, 2",
         )
+        .bind(Scanner::Secrets.name())
+        .bind(Scanner::Packages.name())
         .fetch_all(&self.pool)
         .await
     }
 
-    /// Returns the summary comment with what it says apart from the findings, if that was kept.
     pub(crate) async fn summary_comment(
         &self,
-        job: &Job,
-    ) -> sqlx::Result<Option<(CommentId, Option<Report>)>> {
-        let known: Option<(i64, Option<Json<Report>>)> = sqlx::query_as(
-            "SELECT comment_id, report FROM summary_comments
+        pull: PullId,
+    ) -> sqlx::Result<Option<SummaryComment>> {
+        sqlx::query_as(
+            "SELECT comment_id, report, open, version FROM summary_comments
              WHERE repo_id = $1 AND number = $2",
         )
-        .bind(job.repo_id)
-        .bind(job.number)
+        .bind(pull.repo_id)
+        .bind(pull.number)
         .fetch_optional(&self.pool)
-        .await?;
-        Ok(known.map(|(id, report)| (CommentId(id), report.map(|Json(report)| report))))
+        .await
     }
 
+    /// Notes that the summary has to be written again, because people have decided something.
+    pub(crate) async fn outdate_summary(&self, pull: PullId) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE summary_comments SET version = version + 1 WHERE repo_id = $1 AND number = $2",
+        )
+        .bind(pull.repo_id)
+        .bind(pull.number)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Whether a review of the pull request is under way or about to begin.
+    pub(crate) async fn is_reviewing(&self, pull: PullId) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM reviews WHERE repo_id = $1 AND number = $2 AND NOT over_limit
+                            AND status IN ('queued', 'running', 'publishing'))",
+        )
+        .bind(pull.repo_id)
+        .bind(pull.number)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// Whether this commit was reviewed to the end.
+    pub(crate) async fn has_reviewed(&self, pull: PullId, head_sha: &str) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM reviews WHERE repo_id = $1 AND number = $2
+                            AND head_sha = $3 AND status IN ('posted', 'saved', 'skipped'))",
+        )
+        .bind(pull.repo_id)
+        .bind(pull.number)
+        .bind(head_sha)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// Keeps what the summary has to say.
     pub(crate) async fn remember_summary_comment(
         &self,
-        job: &Job,
+        pull: PullId,
         comment: CommentId,
         report: &Report,
+        open: &[StoredFinding],
     ) -> sqlx::Result<()> {
         sqlx::query(
-            "INSERT INTO summary_comments (repo_id, number, comment_id, report)
-             VALUES ($1, $2, $3, $4)
+            "INSERT INTO summary_comments (repo_id, number, comment_id, report, open)
+             VALUES ($1, $2, $3, $4, $5)
              ON CONFLICT (repo_id, number) DO UPDATE
-             SET comment_id = excluded.comment_id, report = excluded.report",
+             SET comment_id = excluded.comment_id, report = excluded.report, open = excluded.open,
+                 version = summary_comments.version + 1",
         )
-        .bind(job.repo_id)
-        .bind(job.number)
+        .bind(pull.repo_id)
+        .bind(pull.number)
         .bind(comment.0)
         .bind(Json(report))
+        .bind(Json(open))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -718,6 +914,17 @@ impl Queue {
                  DELETE FROM summary_comments USING idle
                  WHERE summary_comments.repo_id = idle.repo_id
                    AND summary_comments.number = idle.number
+             ), searches AS (
+                 DELETE FROM secret_searches USING idle
+                 WHERE secret_searches.repo_id = idle.repo_id
+                   AND secret_searches.number = idle.number
+             ), answered AS (
+                 DELETE FROM answers USING idle
+                 WHERE answers.repo_id = idle.repo_id AND answers.number = idle.number
+             ), decided AS (
+                 DELETE FROM finding_decisions USING idle
+                 WHERE finding_decisions.repo_id = idle.repo_id
+                   AND finding_decisions.number = idle.number
              )
              SELECT FROM idle",
         )

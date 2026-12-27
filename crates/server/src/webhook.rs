@@ -15,6 +15,7 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use sha2::Sha256;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::answers::{Answers, Reply};
 use crate::github_app::{GitHubLink, WEBHOOK_PATH};
 use crate::proofs::{ProofRequest, ProofStore, asks_for_proof};
 use crate::queue::{NewReview, Queue};
@@ -32,6 +33,7 @@ pub(crate) struct Webhook {
     queue: Queue,
     requests: Requests,
     proofs: ProofStore,
+    answers: Answers,
     /// Counts free KiB.
     memory: Arc<Semaphore>,
 }
@@ -75,6 +77,36 @@ struct Comment {
 #[derive(Deserialize)]
 struct Commenter {
     login: String,
+}
+
+/// A comment on a line of a pull request.
+#[derive(Deserialize)]
+struct LineCommentEvent {
+    action: String,
+    installation: Installation,
+    repository: Repository,
+    pull_request: Numbered,
+    comment: LineComment,
+}
+
+#[derive(Deserialize)]
+struct Numbered {
+    number: i64,
+}
+
+#[derive(Deserialize)]
+struct LineComment {
+    id: i64,
+    /// The first comment of the conversation. Missing when it is the first one itself.
+    in_reply_to_id: Option<i64>,
+    user: Option<LineCommenter>,
+}
+
+#[derive(Deserialize)]
+struct LineCommenter {
+    login: String,
+    #[serde(default)]
+    r#type: String,
 }
 
 /// What an `edited` event says was different before.
@@ -130,12 +162,19 @@ struct Received {
 }
 
 impl Webhook {
-    pub fn new(github: GitHubLink, queue: Queue, requests: Requests, proofs: ProofStore) -> Self {
+    pub fn new(
+        github: GitHubLink,
+        queue: Queue,
+        requests: Requests,
+        proofs: ProofStore,
+        answers: Answers,
+    ) -> Self {
         Self {
             github,
             queue,
             requests,
             proofs,
+            answers,
             memory: Arc::new(Semaphore::new(BODY_MEMORY_KIB)),
         }
     }
@@ -210,6 +249,10 @@ async fn receive(State(state): State<Arc<Webhook>>, headers: HeaderMap, body: Bo
             Ok(event) => state.comment(event).await,
             Err(status) => status,
         },
+        Some("pull_request_review_comment") => match read(body) {
+            Ok(event) => state.line_comment(event).await,
+            Err(status) => status,
+        },
         Some("installation" | "installation_repositories") => match read(body) {
             Ok(event) => state.installed(event).await,
             Err(status) => status,
@@ -276,6 +319,42 @@ impl Webhook {
             base_ref: event.pull_request.base.r#ref,
         };
         accepted(self.queue.push(&review).await)
+    }
+
+    /// Only stores that there is a reply. Its text is read when it is answered.
+    async fn line_comment(&self, event: LineCommentEvent) -> StatusCode {
+        let LineCommentEvent {
+            comment,
+            repository,
+            ..
+        } = event;
+        if let Err(status) = self.check(&repository) {
+            return status;
+        }
+        let stored = match event.action.as_str() {
+            "edited" => self.answers.edited(comment.id).await,
+            "deleted" => self.answers.deleted(comment.id).await,
+            "created" => {
+                let (Some(thread_id), Some(user)) = (comment.in_reply_to_id, comment.user) else {
+                    return StatusCode::NO_CONTENT;
+                };
+                if user.r#type == "Bot" {
+                    return StatusCode::NO_CONTENT;
+                }
+                let reply = Reply {
+                    comment_id: comment.id,
+                    thread_id,
+                    installation_id: event.installation.id,
+                    repo_id: repository.id,
+                    repo: repository.full_name,
+                    number: event.pull_request.number,
+                    commenter: user.login,
+                };
+                self.answers.add(&reply).await
+            }
+            _ => return StatusCode::NO_CONTENT,
+        };
+        accepted(stored)
     }
 
     /// Only stores the request, because GitHub does not wait for longer answers.

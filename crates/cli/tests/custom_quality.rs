@@ -20,7 +20,7 @@ use knightsaber_core::finding::{Finding, Severity};
 use knightsaber_engine::knowledge::Scope;
 use knightsaber_engine::{
     ChangedFile, Codebase, Crew, CustomPrompt, FinderMemory, PullRequest, Review, ReviewOptions,
-    SourceFile, review,
+    SourceFile, custom_text, review,
 };
 use knightsaber_llm::{
     Budget, CallStep, Connection, Cost, GatewayConfig, GatewayKind, HttpClient, LlmError,
@@ -579,7 +579,7 @@ impl Case {
             };
             CustomPrompt {
                 id: PromptId(id),
-                text: ask.text.into(),
+                text: custom_text(ask.text),
                 files: scope.matcher().unwrap(),
                 model: model.clone(),
             }

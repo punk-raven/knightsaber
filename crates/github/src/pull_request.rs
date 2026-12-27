@@ -14,7 +14,7 @@ const MAX_FILE_BYTES: usize = 1024 * 1024;
 #[serde(transparent)]
 pub struct CheckRunId(pub i64);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(transparent)]
 pub struct CommentId(pub i64);
 
@@ -195,7 +195,7 @@ impl RepoClient {
         max_bytes: usize,
     ) -> Result<BranchFile, GitHubError> {
         let request = self
-            .request(Method::GET, &format!("/contents/{path}"))
+            .request(Method::GET, &format!("/contents/{}", in_address(path)))
             .query(&[("ref", branch)])
             .headers(raw());
         let response = match self
@@ -232,12 +232,7 @@ impl RepoClient {
 
     /// Lists what is directly in a folder of the default branch, and nothing for a missing one.
     pub async fn folder(&self, folder: &str) -> Result<Vec<FolderEntry>, GitHubError> {
-        // The other characters that a path can contain are encoded with the whole address.
-        let folder = folder
-            .replace('%', "%25")
-            .replace('?', "%3F")
-            .replace('#', "%23");
-        let request = self.request(Method::GET, &format!("/contents/{folder}"));
+        let request = self.request(Method::GET, &format!("/contents/{}", in_address(folder)));
         match self.send("listing a folder", request).await {
             Err(error) if error.is_not_found() => Ok(Vec::new()),
             response => Ok(response?.json().await?),
@@ -464,7 +459,7 @@ impl RepoClient {
         Ok(())
     }
 
-    async fn create(
+    pub(crate) async fn create(
         &self,
         action: &'static str,
         path: &str,
@@ -480,7 +475,15 @@ impl RepoClient {
     }
 }
 
-fn raw() -> HeaderMap {
+/// Prepares a path or the name of a branch for an address. The other characters that need it are
+/// encoded with the whole address.
+pub(crate) fn in_address(text: &str) -> String {
+    text.replace('%', "%25")
+        .replace('?', "%3F")
+        .replace('#', "%23")
+}
+
+pub(crate) fn raw() -> HeaderMap {
     let raw = HeaderValue::from_static("application/vnd.github.raw+json");
     HeaderMap::from_iter([(ACCEPT, raw)])
 }
@@ -513,15 +516,15 @@ struct Posted {
 }
 
 #[derive(Deserialize)]
-struct Account {
+pub(crate) struct Account {
     #[serde(default)]
-    login: String,
+    pub login: String,
     #[serde(rename = "type")]
     kind: String,
 }
 
 impl Account {
-    fn is_bot(&self) -> bool {
+    pub fn is_bot(&self) -> bool {
         self.kind == "Bot"
     }
 }

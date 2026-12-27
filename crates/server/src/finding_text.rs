@@ -1,6 +1,7 @@
 //! How a finding reads in a comment and in a prompt for a coding agent.
 
 use knightsaber_core::finding::Severity;
+use knightsaber_scan::AdvisoryLink;
 
 use crate::look::{Look, Section};
 use crate::markdown::{Fold, code, code_block, fill, one_line, safe, safe_line, shorten};
@@ -13,6 +14,9 @@ const MAX_TEXT_BYTES: usize = 8_000;
 const MAX_EXAMPLE_BYTES: usize = 1_000;
 /// Less room than this is not enough for the task and a finding.
 const MIN_PROMPT_BYTES: usize = 1_000;
+const ADVISORY_ADDRESS: &str = "https://osv.dev/vulnerability/";
+/// A package can have dozens, and the explanation names the worst.
+pub(crate) const MAX_ADVISORIES: usize = 5;
 const FIX_ONE: &str = "\
 Check the finding below against the current code and fix it only if it is still valid. Keep the \
 change small and run the tests.";
@@ -49,12 +53,21 @@ impl StoredFinding {
         )
     }
 
+    /// Like [`Self::heading`], for a comment of its own.
+    pub fn opening(&self, look: &Look) -> String {
+        let line = look.finding_line(self.severity, self.category);
+        format!("{line}{}", self.doubt())
+    }
+
     pub fn title_line(&self) -> String {
         safe_line(&self.title, MAX_LINE_BYTES)
     }
 
     pub fn place(&self) -> String {
         let path = shorten(&self.path, MAX_LINE_BYTES);
+        if self.start_line == 0 {
+            return code(&path);
+        }
         code(&format!("{path}:{}", self.start_line))
     }
 
@@ -66,7 +79,7 @@ impl StoredFinding {
                 safe_line(&self.example, MAX_EXAMPLE_BYTES)
             );
         }
-        for line in self.rule_text().into_iter().chain(self.prompt_text()) {
+        for line in self.about() {
             text = format!("{text}\n\n{line}");
         }
         if self.uncertain {
@@ -76,9 +89,47 @@ impl StoredFinding {
         }
     }
 
-    /// Names the rule of the repository that the finding is about, and where it is written.
+    /// Lines that say where the finding comes from.
+    fn about(&self) -> impl Iterator<Item = String> {
+        let scanner = self.scanner.map(|scanner| scanner.source().to_owned());
+        [
+            self.rule_text(),
+            self.prompt_text(),
+            self.advisory_text(),
+            scanner,
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// The addresses of public reports that are certain to lead to the database they come from.
+    pub fn advisory_links(&self) -> impl Iterator<Item = &AdvisoryLink> {
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+        self.advisories.iter().filter(move |advisory| {
+            let id = advisory.url.strip_prefix(ADVISORY_ADDRESS);
+            id == Some(advisory.id.as_str()) && advisory.id.chars().all(is_plain)
+        })
+    }
+
+    fn advisory_text(&self) -> Option<String> {
+        let links: Vec<String> = self
+            .advisory_links()
+            .take(MAX_ADVISORIES)
+            .map(|AdvisoryLink { id, url }| format!("[{id}]({url})"))
+            .collect();
+        (!links.is_empty()).then(|| format!("Read more: {}", links.join(", ")))
+    }
+
+    /// Names the rule that the finding is about, and where it is written.
     fn rule_text(&self) -> Option<String> {
         let rule = self.rule.as_ref()?;
+        if rule.is_own {
+            return Some(format!(
+                "Breaks the rule \"{}\": {}",
+                safe_line(&rule.source, MAX_LINE_BYTES),
+                safe_line(&rule.text, MAX_LINE_BYTES)
+            ));
+        }
         Some(format!(
             "Breaks a rule of this repository: {} {}",
             safe_line(&rule.text, MAX_LINE_BYTES),
@@ -109,15 +160,24 @@ impl StoredFinding {
         )
     }
 
-    /// One entry of a list, with a link to the comment about it once there is one.
-    pub fn list_item(&self, link: Option<&String>, look: &Look) -> String {
+    fn linked_title(&self, link: Option<&String>) -> String {
         let title = self.title_line();
-        let title = match link {
+        match link {
             Some(url) => format!("[{title}]({url})"),
             None => format!("{title} {}", self.place()),
-        };
-        let about = self.rule_text().into_iter().chain(self.prompt_text());
-        let about: String = about.map(|line| format!("<br>{line}")).collect();
+        }
+    }
+
+    /// One entry of the list of findings that people live with.
+    pub fn set_aside_item(&self, link: Option<&String>, decided_by: &str) -> String {
+        let by = code(decided_by);
+        format!("\n- {}, by {by}", self.linked_title(link))
+    }
+
+    /// One entry of a list, with a link to the comment about it once there is one.
+    pub fn list_item(&self, link: Option<&String>, look: &Look) -> String {
+        let title = self.linked_title(link);
+        let about: String = self.about().map(|line| format!("<br>{line}")).collect();
         format!(
             "\n- {} · {title}{}{about}",
             look.severity_and_category(self.listed_severity(), self.category),
@@ -127,18 +187,22 @@ impl StoredFinding {
 
     /// One line, so that the text cannot pass for another entry of the prompt.
     fn prompt_entry(&self) -> String {
-        let lines = if self.start_line < self.end_line {
+        let lines = if self.start_line == 0 {
+            "in an older commit".to_owned()
+        } else if self.start_line < self.end_line {
             format!("lines {}-{}", self.start_line, self.end_line)
         } else {
             format!("line {}", self.start_line)
         };
         let doubt = if self.uncertain { ", not certain" } else { "" };
         let rule = self.rule.as_ref().map(|rule| {
-            format!(
-                " It breaks this rule of the repository, from {}: {}",
-                shorten(&one_line(&rule.source), MAX_LINE_BYTES),
-                shorten(&one_line(&rule.text), MAX_LINE_BYTES)
-            )
+            let source = shorten(&one_line(&rule.source), MAX_LINE_BYTES);
+            let text = shorten(&one_line(&rule.text), MAX_LINE_BYTES);
+            if rule.is_own {
+                format!(" It breaks the rule \"{source}\" of the team: {text}")
+            } else {
+                format!(" It breaks this rule of the repository, from {source}: {text}")
+            }
         });
         let example = Some(&self.example).filter(|example| !example.is_empty());
         let example = example.map(|example| {

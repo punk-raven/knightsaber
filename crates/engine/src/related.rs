@@ -14,6 +14,8 @@ use crate::redact::{Syntax, show_line, show_lines};
 const MAX_DEFINITIONS: usize = 3;
 const MAX_CALLERS: usize = 3;
 const MAX_DEFINITION_LINES: usize = 40;
+const MAX_NAMED_FILES: usize = 2;
+const MAX_NAMED_LINES: usize = 150;
 /// Lines shown before and after a call.
 const CALL_MARGIN: usize = 6;
 
@@ -141,6 +143,40 @@ impl Codebase {
             for name in added.flat_map(|line| names(&line.text)) {
                 excerpts.add_definitions(name, &file.path);
             }
+        }
+        excerpts.text
+    }
+
+    /// Shows the beginning of the files that a text names, such as `app.py`, except for `without`.
+    pub(crate) fn named_in(&self, text: &str, without: &str, max_chars: usize) -> String {
+        let mut excerpts = Excerpts::new(self, "", max_chars);
+        let words = text.split(|c: char| !(c.is_alphanumeric() || "._-/$[]".contains(c)));
+        let words: HashSet<&str> = words
+            .map(|word| word.trim_matches(['.', '/']))
+            .filter(|word| {
+                word.rsplit_once('.')
+                    .is_some_and(|(name, _)| !name.is_empty())
+            })
+            .collect();
+        let is_named = |path: &str| {
+            words.iter().any(|word| {
+                let rest = path.strip_suffix(word);
+                rest.is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+            })
+        };
+        let named = self.files.iter().enumerate();
+        let named = named.filter(|(_, file)| file.path != without && is_named(&file.path));
+        for (index, file) in named.take(MAX_NAMED_FILES) {
+            let lines: Vec<&str> = file.content.lines().collect();
+            let end = lines.len().min(MAX_NAMED_LINES);
+            excerpts.push(
+                Place {
+                    file: index,
+                    line: 0,
+                },
+                &lines,
+                end,
+            );
         }
         excerpts.text
     }

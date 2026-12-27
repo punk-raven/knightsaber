@@ -23,7 +23,7 @@ use super::pages::setup::{
     ReplacePage, ReposPage, SendPage, SetupPage, StartPage, Step, Waiting,
 };
 use super::providers::KeyForm;
-use super::settings::dollars;
+use super::settings::{Section, dollars};
 use super::{Admin, FormTarget, PageError};
 use crate::accounts::is_account_name;
 use crate::github_app::{
@@ -70,7 +70,7 @@ pub(super) async fn only_without_env_app(
     next: Next,
 ) -> Response {
     if admin.github.is_from_env() {
-        Redirect::to("/settings").into_response()
+        Redirect::to(Section::GitHub.page()).into_response()
     } else {
         next.run(request).await
     }

@@ -1,45 +1,40 @@
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Result;
-use futures_util::{StreamExt, TryStreamExt, future, stream};
-use knightsaber_core::filter::ReviewFilter;
-use knightsaber_engine::knowledge::Repository;
-use knightsaber_engine::{
-    ChangedFile, Codebase, Crew, CustomPrompt, FinderMemory, Fingerprint, NotReviewed, PromptGap,
-    PullRequest, ReviewError, ReviewOptions, SkippedFile, SourceFile, review,
-};
+use knightsaber_core::diff::FileDiff;
+use knightsaber_engine::{FinderMemory, Review, ReviewError};
 use knightsaber_github::{
-    ArchiveError, ArchiveLimits, Author, BranchFile, CheckConclusion, CheckRunId, GitHubError,
-    InstallationId, PatchFile, PullRequestInfo, RepoClient, RepoName, ReviewComment,
+    ArchiveLimits, Author, CheckConclusion, CheckRunId, CommentId, GitHubError, InstallationId,
+    PullRequestInfo, RepoClient, RepoName, ReviewComment,
 };
-use knightsaber_llm::{
-    CallStep, GatewayConfig, HttpClient, LimitPeriod, LlmError, ModelClient, PromptId,
-};
+use knightsaber_llm::{HttpClient, LimitPeriod, LlmError};
 use sqlx::PgPool;
+use sqlx::types::Json;
 use time::{OffsetDateTime, Time};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::accounts::AllowedAccounts;
-use crate::calls::{AttemptLog, Work};
+use crate::answers::Decisions;
 use crate::github_app::GitHubLink;
-use crate::knowledge::{KnowledgeStore, rules_for_review};
-use crate::open::{add_repeated, still_open};
-use crate::prompts::PromptNames;
-use crate::providers::{Provider, Providers};
-use crate::publish::{
-    COMMENT_MARKER, Draft, DraftFindings, links, outdated_note, remove_nul, review_marker,
-};
+use crate::knowledge::KnowledgeStore;
+use crate::prompts::EditedPrompts;
+use crate::providers::Providers;
+use crate::publish::{COMMENT_MARKER, Draft, DraftFindings, links, outdated_note, review_marker};
 use crate::queue::{
-    Failure, FileVersions, History, Job, NewReview, Queue, ReviewStatus, Unsettled,
+    Failure, History, Job, Kept, NewReview, PullId, Queue, ReviewStatus, SummaryComment, Unsettled,
 };
 use crate::record::{self, StoredFinding};
+use crate::scans::{Scanners, Scans, Subject};
 use crate::settings::{MissingModel, Mode, Settings, SettingsStore};
 use crate::spending::Spending;
 use crate::summary::{Links, Report, SUMMARY_MARKER};
+use models::Change;
+
+mod models;
+
+pub(crate) use models::fetch_codebase;
 
 pub(crate) const LEASE: Duration = Duration::from_secs(120);
 const LEASE_CHECK: Duration = Duration::from_secs(15);
@@ -50,12 +45,6 @@ const LONGEST_WAIT: u64 = 1_800;
 /// A longer pause that a model provider asks for can only be a mistake.
 const MAX_MODEL_WAIT: Duration = Duration::from_secs(60 * 60);
 pub(crate) const MAX_ATTEMPTS: i32 = RETRY_WAITS.len() as i32 + 1;
-const PARALLEL_DOWNLOADS: usize = 8;
-/// Keeps one huge pull request from using up the hourly GitHub quota. Other files show less context.
-const MAX_DOWNLOADS: usize = 300;
-/// Read from the base branch only, because a pull request must not decide how it is reviewed.
-const INSTRUCTIONS_PATH: &str = ".knightsaber/instructions.md";
-const MAX_INSTRUCTIONS_BYTES: usize = 16 * 1024;
 /// The text of all changed files of one review. The rest is reviewed from the patches alone.
 const DOWNLOADED_BYTES: usize = 16 << 20;
 pub(crate) const CODEBASE_LIMITS: ArchiveLimits = ArchiveLimits {
@@ -85,6 +74,7 @@ pub(crate) struct Reviewer {
     /// Whether pull requests of bots are reviewed without being asked.
     pub review_bots: bool,
     pub knowledge: KnowledgeStore,
+    pub scanners: Scanners,
     /// Counts free MiB for code.
     pub memory: Arc<Semaphore>,
 }
@@ -125,7 +115,7 @@ impl Reviewer {
                     error: &message,
                     retry_in: retry_wait(&error, job.attempts),
                     was_refused,
-                    over_limit: until_limit_resets(&error, OffsetDateTime::now_utc()).is_some(),
+                    over_limit: limit_wait(&error).is_some(),
                 };
                 self.queue.fail(job, failure).await
             }
@@ -159,7 +149,7 @@ impl Reviewer {
         name: RepoName,
         found: &FinderMemory,
     ) -> Result<Option<ReviewStatus>> {
-        let settings = self.settings.load().await?;
+        let settings = self.settings.load_for(job.repo_id).await?;
         let repo = self
             .github
             .client()?
@@ -341,7 +331,7 @@ impl Reviewer {
         settings: &Settings,
         found: &FinderMemory,
     ) -> Result<Option<ReviewStatus>> {
-        let history = self.queue.history(job, ReviewStatus::Saved).await?;
+        let history = self.queue.history(job.pull(), ReviewStatus::Saved).await?;
         match self.review(job, repo, settings, history, found).await? {
             Reviewed::Done(..) => Ok(Some(ReviewStatus::Saved)),
             Reviewed::Unchanged(..) => Ok(Some(ReviewStatus::Skipped)),
@@ -361,13 +351,13 @@ impl Reviewer {
         if self.resolve_postings(job, repo).await? {
             return Ok(ReviewStatus::Posted);
         }
-        let history = self.queue.history(job, ReviewStatus::Posted).await?;
+        let history = self.queue.history(job.pull(), ReviewStatus::Posted).await?;
         let draft = match self.queue.draft(job).await? {
             Some(draft) => draft,
             None => match self.review(job, repo, settings, history, found).await? {
                 Reviewed::Done(draft) => *draft,
-                Reviewed::Unchanged(open) => {
-                    self.refresh_summary(job, repo, &open).await?;
+                Reviewed::Unchanged(open, scans) => {
+                    self.refresh_summary(job, repo, &open, scans).await?;
                     return Ok(ReviewStatus::Skipped);
                 }
                 Reviewed::Ended(status) => return Ok(status),
@@ -441,141 +431,87 @@ impl Reviewer {
         if !job.approved && !self.is_trusted(repo, info.author.as_ref()).await? {
             return Ok(Reviewed::Ended(ReviewStatus::Waiting));
         }
-        let prompts = settings.prompts.active_in(job.repo_id);
-        let names: PromptNames = prompts
-            .map(|prompt| (PromptId(prompt.id), prompt.name.clone()))
-            .collect();
-        let log = AttemptLog::start(
-            self.pool.clone(),
-            self.providers.clone(),
-            Work::Review(job.id),
-            job.claim,
-            names.clone(),
-        );
-        let providers = self.providers.list().await?;
-        let client = |step, gateways| {
-            let budget = self.spending.budget(job.id, settings.limits, step);
-            let client = ModelClient::new(self.http.clone(), gateways);
-            client.with_budget(budget).with_log(Arc::clone(&log))
-        };
-        let crew = crew(settings, job.repo_id, &providers, client)?;
-
-        let filter = ReviewFilter::new(&[])?;
-        let mut listed = repo.changed_files(job.number).await?;
+        let (crew, start) = self.crew(job, settings).await?;
+        let listed = repo.changed_files(job.number).await?;
         let unlisted = info.changed_files.saturating_sub(listed.len());
-        let skipped: Vec<SkippedFile> = listed
-            .extract_if(.., |file| !filter.keeps(&file.diff))
-            .map(|file| file.diff.into())
-            .collect();
-        let versions: FileVersions = listed
-            .iter()
-            .filter(|file| !file.version.is_empty())
-            .map(|file| (file.diff.path.clone(), file.version.clone()))
-            .collect();
-        let is_reviewed = |path: &String| {
-            let version = versions.get(path);
-            version.is_some() && history.reviewed_files.get(path) == version
+        let all_files: Vec<FileDiff> = listed.iter().map(|file| file.diff.clone()).collect();
+        let (of_scanners, history) = history.split();
+        let subject = Subject {
+            job,
+            repo,
+            files: &all_files,
+            is_cut_off: unlisted > 0,
+            start,
         };
-        if listed.iter().all(|file| is_reviewed(&file.diff.path)) {
-            let open = still_open(history.listed, &[], is_reviewed);
-            return Ok(Reviewed::Unchanged(open));
-        }
-        let mut room = Arc::clone(&self.memory)
-            .acquire_many_owned(REVIEW_MIB)
-            .await?;
-        let mut notes = Vec::new();
-        let docs = settings.docs;
-        let changed = listed.iter().filter(|file| !is_reviewed(&file.diff.path));
-        let whole = docs.needs_whole_repository(changed.map(|file| file.diff.path.as_str()));
-        let (files, instructions, codebase, rules) = future::try_join4(
-            download(repo, listed, |file| is_reviewed(&file.diff.path)),
-            repo.branch_file(&job.base_ref, INSTRUCTIONS_PATH, MAX_INSTRUCTIONS_BYTES),
-            async { Ok(fetch_codebase(repo, &job.head_sha, whole).await) },
-            async { Ok(rules_for_review(&self.knowledge, repo, job).await) },
-        )
-        .await?;
-        let codebase = codebase.unwrap_or_else(|error| {
-            let error = format!("{:#}", anyhow::Error::from(error));
-            tracing::warn!(error, "reviewing without the rest of the repository");
-            notes.push(format!(
-                "Reviewed without the rest of the repository: {error}."
-            ));
-            Codebase::default()
-        });
-        let instructions = match instructions {
-            BranchFile::Text(text) => text.trim().to_owned(),
-            BranchFile::Missing => String::new(),
-            BranchFile::Unusable => {
-                notes.push(format!(
-                    "{INSTRUCTIONS_PATH} was ignored, because it is over {} KB or not text.",
-                    MAX_INSTRUCTIONS_BYTES / 1024
-                ));
-                String::new()
+        let changed_files = info.changed_files;
+        let change = Change::new(info, listed, unlisted, history)?;
+        let unread_files = change.skipped.len();
+        // The scanners never wait for a model, and what they found counts whatever the models say.
+        let scan = async {
+            let scanned = self
+                .scanners
+                .run(subject, &settings.scans, &of_scanners.listed)
+                .await;
+            let scans = scanned.scans.clone();
+            let placed = scanned.place(&of_scanners.told(), &all_files);
+            if let Err(error) = self.queue.record_scans(job, &scans, &placed).await {
+                tracing::warn!(%error, "could not store yet what the scanners found");
             }
+            (scans, placed)
         };
-        let texts = files.iter().filter_map(|file| file.content.as_ref());
-        let held = codebase.size() + texts.map(String::len).sum::<usize>();
-        drop(room.split(room.num_permits().saturating_sub(held.div_ceil(1 << 20))));
-        let pull_request = PullRequest {
-            title: info.title,
-            description: info.description,
-            files,
-            skipped,
-            codebase,
-        };
-        // A minor finding whose code has changed may be reported again.
-        let mut open = still_open(history.listed, &pull_request.files, is_reviewed);
-        let mut already_reported: HashSet<Fingerprint> = history.reported.keys().cloned().collect();
-        already_reported.extend(open.iter().map(|finding| finding.fingerprint.clone()));
-        let options = ReviewOptions {
-            instructions,
-            rules,
-            already_reported,
-            docs,
-            summarize: settings.is_on(CallStep::Summarize),
-            ..ReviewOptions::default()
-        };
-        let mut review = match review(&crew, &options, &pull_request, found).await {
-            Ok(review) => review,
-            Err(ReviewError::NothingToReview) => {
-                return Ok(Reviewed::Unchanged(open));
-            }
-            Err(error) => return Err(error.into()),
-        };
-        remove_nul(&mut review);
-        if unlisted > 0 {
-            review.not_reviewed.push(NotReviewed {
-                path: format!("{unlisted} more files"),
-                reason: "GitHub does not list them",
-            });
+        let answer = self.ask_models(job, repo, settings, &crew, change, found);
+        let ((scans, placed), answer) = tokio::join!(scan, answer);
+        let answer = answer?;
+        if answer.review.is_none() && !placed.has_new {
+            let mut open = placed.open;
+            open.extend(answer.findings);
+            return Ok(Reviewed::Unchanged(open, scans));
         }
-        let unchecked = review.unchecked.iter();
-        notes.extend(unchecked.map(|NotReviewed { path, reason }| {
-            format!("{path} was not compared with the code: {reason}.")
-        }));
-        let gaps: Vec<String> = review
-            .prompt_gaps
-            .iter()
-            .map(|gap| prompt_gap(gap, &names))
-            .collect();
-        notes.extend_from_slice(&gaps);
-        let covered = versions
-            .iter()
-            .filter(|(path, _)| is_reviewed(path) || review.reviewed.contains(path))
-            .map(|(path, version)| (path.clone(), version.clone()))
-            .collect();
-        let files = &pull_request.files;
-        add_repeated(&mut open, history.reported, &review.repeated, files);
-        let findings = record::findings(&review, files, &options.rules, &names, open);
-        let unread_files = pull_request.skipped.len();
-        let report = Report::new(&review, &job.head_sha, info.changed_files, unread_files)
-            .with_prompt_gaps(gaps);
+        let (mut review, report) = match answer.review {
+            Some(review) => {
+                let report = Report::new(&review, &job.head_sha, changed_files, unread_files)
+                    .with_prompt_gaps(answer.gaps)
+                    .with_unanswered(answer.without);
+                (review, report)
+            }
+            // What the models said about the same code before is still true.
+            None => (
+                Review::default(),
+                match self
+                    .queue
+                    .summary_comment(job.pull())
+                    .await?
+                    .and_then(|known| known.report)
+                {
+                    Some(Json(report)) if settings.mode == Mode::Live => {
+                        report.at(&job.head_sha, changed_files, unread_files)
+                    }
+                    _ => Report::new(
+                        &Review::default(),
+                        &job.head_sha,
+                        changed_files,
+                        unread_files,
+                    ),
+                },
+            ),
+        };
+        let report = report.with_scans(scans, placed.over_limit());
+        let mut findings = placed.open;
+        findings.extend(answer.findings);
+        let mut dropped = placed.dropped;
+        dropped.extend(record::dropped(&review));
+        // In the same order as among the findings.
+        review.findings.splice(0..0, placed.posted);
         let draft = Draft::new(&review, report, findings, &self.github.look());
+        let kept = Kept {
+            findings: &draft.open,
+            dropped: &dropped,
+            reviewed_files: &answer.covered,
+            notes: &answer.notes,
+        };
         // Nothing is posted in silent mode, so nothing has to be kept for it.
         let to_post = (settings.mode == Mode::Live).then_some(&draft);
-        self.queue
-            .record(job, &review, &draft.open, &covered, &notes, to_post)
-            .await?;
+        self.queue.record(job, &review, kept, to_post).await?;
         Ok(Reviewed::Done(Box::new(draft)))
     }
 
@@ -622,16 +558,78 @@ impl Reviewer {
         job: &Job,
         repo: &RepoClient,
         open: &[StoredFinding],
+        scans: Scans,
     ) -> Result<()> {
-        if let Some((comment, Some(report))) = self.queue.summary_comment(job).await? {
-            let comments = repo.marked_line_comments(job.number, COMMENT_MARKER).await;
-            let links = comments
-                .map(|comments| links(&comments))
-                .unwrap_or_default();
-            repo.edit_comment(comment, &report.render(open, &links, &self.github.look()))
+        let pull = job.pull();
+        if let Some(SummaryComment {
+            comment_id,
+            report: Some(Json(report)),
+            ..
+        }) = self.queue.summary_comment(pull).await?
+        {
+            let report = report.with_scans(scans, 0);
+            self.queue
+                .remember_summary_comment(pull, CommentId(comment_id), &report, open)
                 .await?;
+            self.write_summary(pull, repo, None).await?;
         }
         Ok(())
+    }
+
+    /// Writes the summary again after people have decided something.
+    pub async fn rewrite_summary(&self, pull: PullId, repo: &RepoClient) -> Result<()> {
+        self.queue.outdate_summary(pull).await?;
+        self.write_summary(pull, repo, None).await?;
+        Ok(())
+    }
+
+    /// Writes what is stored about the summary into its comment, until nobody has changed it in
+    /// the meantime. So the last writer always leaves the newest state behind, without a lock that
+    /// would have to last as long as GitHub does. Returns false when there is no such comment.
+    async fn write_summary(
+        &self,
+        pull: PullId,
+        repo: &RepoClient,
+        known_links: Option<&Links>,
+    ) -> Result<bool> {
+        let found;
+        let links = match known_links {
+            Some(links) => links,
+            None => {
+                let comments = repo.marked_line_comments(pull.number, COMMENT_MARKER).await;
+                found = comments
+                    .map(|comments| links(&comments))
+                    .unwrap_or_default();
+                &found
+            }
+        };
+        loop {
+            let Some(SummaryComment {
+                comment_id,
+                report: Some(Json(report)),
+                open,
+                version,
+            }) = self.queue.summary_comment(pull).await?
+            else {
+                return Ok(false);
+            };
+            let open = match open {
+                Some(Json(open)) => open,
+                None => {
+                    let last = self.queue.history(pull, ReviewStatus::Posted).await?;
+                    last.listed
+                }
+            };
+            let decisions = Decisions::load(&self.pool, pull).await?;
+            let text = report.render(&open, &decisions, links, &self.github.look());
+            if !repo.edit_comment(CommentId(comment_id), &text).await? {
+                return Ok(false);
+            }
+            let now = self.queue.summary_comment(pull).await?;
+            if now.is_none_or(|now| now.version == version) {
+                return Ok(true);
+            }
+        }
     }
 
     async fn publish_summary(
@@ -641,18 +639,26 @@ impl Reviewer {
         draft: &Draft,
         links: &Links,
     ) -> Result<()> {
-        let text = draft.report.render(&draft.open, links, &self.github.look());
-        let known = match self.queue.summary_comment(job).await? {
-            Some((comment, ..)) => Some(comment),
+        let pull = job.pull();
+        let Draft { report, open, .. } = draft;
+        let known = match self.queue.summary_comment(pull).await? {
+            Some(known) => Some(CommentId(known.comment_id)),
             // GitHub may have accepted a summary whose number never arrived here.
             None => repo.marked_comment(job.number, SUMMARY_MARKER).await?,
         };
-        let comment = match known {
-            Some(comment) if repo.edit_comment(comment, &text).await? => comment,
-            _ => repo.post_comment(job.number, &text).await?,
-        };
+        if let Some(comment) = known {
+            self.queue
+                .remember_summary_comment(pull, comment, report, open)
+                .await?;
+            if self.write_summary(pull, repo, Some(links)).await? {
+                return Ok(());
+            }
+        }
+        let decisions = Decisions::load(&self.pool, pull).await?;
+        let text = report.render(open, &decisions, links, &self.github.look());
+        let comment = repo.post_comment(job.number, &text).await?;
         self.queue
-            .remember_summary_comment(job, comment, &draft.report)
+            .remember_summary_comment(pull, comment, report, open)
             .await?;
         Ok(())
     }
@@ -688,62 +694,11 @@ async fn post_findings(
     Err(error)
 }
 
-/// Finds out who does what. The search, the checks and the summary need a model. Everything else is
-/// left out without one, and the review says so.
-fn crew(
-    settings: &Settings,
-    repo_id: i64,
-    providers: &[Provider],
-    client: impl Fn(CallStep, Vec<GatewayConfig>) -> ModelClient,
-) -> Result<Crew, MissingModel> {
-    let needed = |step| {
-        let gateways = settings.gateways(step, providers)?;
-        Ok(client(step, gateways))
-    };
-    let left_out = |step| client(step, settings.models(step).usable(providers));
-    let summarizer = if settings.is_on(CallStep::Summarize) {
-        needed(CallStep::Summarize)?
-    } else {
-        left_out(CallStep::Summarize)
-    };
-    let mut crew = Crew::new(
-        needed(CallStep::Find)?,
-        needed(CallStep::Verify)?,
-        summarizer,
-    )
-    .with_model(CallStep::Sort, needed(CallStep::Sort)?);
-    for step in [
-        CallStep::ExtractRules,
-        CallStep::SearchRules,
-        CallStep::JudgeRules,
-        CallStep::DoubtBreaks,
-        CallStep::WeighRules,
-        CallStep::CheckComments,
-        CallStep::DoubtComments,
-    ] {
-        crew = crew.with_model(step, left_out(step));
-    }
-    let custom = settings.prompts.active_in(repo_id).filter_map(|prompt| {
-        Some(CustomPrompt {
-            id: PromptId(prompt.id),
-            text: prompt.text.clone(),
-            files: prompt.files()?,
-            model: client(CallStep::Custom, prompt.models.usable(providers)),
-        })
-    });
-    Ok(crew
-        .with_prompts(settings.prompts.texts())
-        .with_custom(custom.collect()))
-}
-
-/// Says what a custom prompt did not look at.
-fn prompt_gap(gap: &PromptGap, names: &PromptNames) -> String {
-    let name = names.get(&gap.prompt).map_or("", String::as_str);
-    let files = if gap.files == 1 { "file" } else { "files" };
-    format!(
-        "The prompt \"{name}\" did not look at {} {files}: {}.",
-        gap.files, gap.reason
-    )
+enum Reviewed {
+    Done(Box<Draft>),
+    /// Nothing new has to be reviewed. These findings are still open.
+    Unchanged(Vec<StoredFinding>, Scans),
+    Ended(ReviewStatus),
 }
 
 fn check_id(job: &Job) -> String {
@@ -753,77 +708,6 @@ fn check_id(job: &Job) -> String {
 enum Current {
     Yes(PullRequestInfo),
     No(ReviewStatus),
-}
-
-enum Reviewed {
-    Done(Box<Draft>),
-    /// Nothing new has to be reviewed. These findings are still open.
-    Unchanged(Vec<StoredFinding>),
-    Ended(ReviewStatus),
-}
-
-/// Reads the code around the change, so that the review can look up definitions and callers.
-/// Changed rules can be about the `whole` repository, but a review does not fail for them.
-async fn fetch_codebase(
-    repo: &RepoClient,
-    commit: &str,
-    whole: bool,
-) -> Result<Codebase, ArchiveError> {
-    let mut files = Err(ArchiveError::TooLarge);
-    if whole && let Ok(filter) = ReviewFilter::new(&[]) {
-        let is_wanted = move |path: &str| Codebase::reads(path) || Repository::reads(path, &filter);
-        files = repo.source_files(commit, CODEBASE_LIMITS, is_wanted).await;
-    }
-    if matches!(files, Err(ArchiveError::TooLarge)) {
-        let reading = repo.source_files(commit, CODEBASE_LIMITS, Codebase::reads);
-        files = reading.await;
-    }
-    let files = files?;
-    let files = files.into_iter().map(|file| SourceFile {
-        path: file.path,
-        content: file.content,
-    });
-    tokio::task::spawn_blocking(|| Codebase::new(files))
-        .await
-        .map_err(|error| ArchiveError::Unreadable(error.into()))
-}
-
-/// Fetches the full text of the files that need a review.
-async fn download(
-    repo: &RepoClient,
-    files: Vec<PatchFile>,
-    is_reviewed: impl Fn(&PatchFile) -> bool,
-) -> Result<Vec<ChangedFile>, GitHubError> {
-    let mut downloads_left = MAX_DOWNLOADS;
-    let bytes_left = &AtomicUsize::new(DOWNLOADED_BYTES);
-    stream::iter(files)
-        .map(|file| {
-            let already_reviewed = is_reviewed(&file);
-            let wanted = !already_reviewed && !file.blob_sha.is_empty() && downloads_left > 0;
-            downloads_left -= usize::from(wanted);
-            async move {
-                Ok(ChangedFile {
-                    content: if wanted && bytes_left.load(Ordering::Relaxed) > 0 {
-                        repo.file_content(&file.blob_sha).await?
-                    } else {
-                        None
-                    },
-                    diff: file.diff,
-                    already_reviewed,
-                })
-            }
-        })
-        .buffered(PARALLEL_DOWNLOADS)
-        // In the order of the list, so that a retry shows the model the same.
-        .map_ok(|mut file| {
-            let size = file.content.as_ref().map_or(0, String::len);
-            let left = bytes_left.load(Ordering::Relaxed).checked_sub(size);
-            bytes_left.store(left.unwrap_or_default(), Ordering::Relaxed);
-            file.content = file.content.filter(|_| left.is_some());
-            file
-        })
-        .try_collect()
-        .await
 }
 
 /// Conclusion, title and text of a finished check.
@@ -868,7 +752,16 @@ fn reason_to_wait(error: &anyhow::Error) -> Option<(&'static str, &'static str)>
     }
 }
 
+const EDITED_PROMPT: CheckResult = (
+    CheckConclusion::Neutral,
+    "Not reviewed",
+    "The model gave no usable answer. The prompt for this step was edited, which can be the reason. An admin can reset it under Agent Setup. This does not block the pull request.",
+);
+
 fn failed_check(error: &anyhow::Error) -> CheckResult {
+    if error.is::<EditedPrompts>() {
+        return EDITED_PROMPT;
+    }
     match model_error(error) {
         Some(LlmError::OutOfCredit { .. }) => NO_CREDIT,
         Some(LlmError::ReviewLimit { .. }) => OVER_REVIEW_LIMIT,
@@ -914,13 +807,17 @@ fn check_result(status: Option<&ReviewStatus>) -> CheckResult {
 
 /// Returns `None` when trying again cannot help or was tried often enough.
 pub(crate) fn retry_wait(error: &anyhow::Error, attempts: i32) -> Option<Duration> {
-    if let Some(wait) = until_limit_resets(error, OffsetDateTime::now_utc()) {
+    if let Some(wait) = limit_wait(error) {
         return Some(wait);
     }
     let past = usize::try_from(attempts).ok()?.checked_sub(1)?;
     let usual = Duration::from_secs(*RETRY_WAITS.get(past)?);
     if error.is::<MissingModel>() || error.is::<AccountNotAllowed>() {
         return None;
+    }
+    if error.is::<EditedPrompts>() {
+        // Once more, because it can be chance. More often would only cost more.
+        return (attempts < 2).then_some(usual);
     }
     if let Some(error) = error.downcast_ref::<GitHubError>() {
         return match error {
@@ -942,8 +839,13 @@ pub(crate) fn retry_wait(error: &anyhow::Error, attempts: i32) -> Option<Duratio
 fn model_error(error: &anyhow::Error) -> Option<&LlmError> {
     match error.downcast_ref()? {
         ReviewError::Model(error) => Some(error),
-        ReviewError::NothingToReview => None,
+        ReviewError::NothingToReview | ReviewError::EditedPrompt(_) => None,
     }
+}
+
+/// How long the work has to wait until a reached spending limit is reset.
+pub(crate) fn limit_wait(error: &anyhow::Error) -> Option<Duration> {
+    until_limit_resets(error, OffsetDateTime::now_utc())
 }
 
 /// How long a reached spending limit still lasts. Returns `None` for any other error.

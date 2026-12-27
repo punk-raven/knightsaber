@@ -31,8 +31,9 @@ const FRAMES: usize = 60;
 const FRAMES_PER_SECOND: usize = 10;
 /// The page as it opened is shown until here.
 const SWITCH: usize = 20;
-const ZOOM_IN: Range<usize> = 24..34;
-const ZOOM_OUT: Range<usize> = 52..58;
+/// Short, because every step is a whole new picture. GitHub gives up on a file that takes more than
+/// about four seconds, and shows only what it has by then.
+const ZOOM_IN: Range<usize> = 24..27;
 const ZOOM: f32 = 1.8;
 const SEGMENTS: usize = 48;
 const MAX_CAPTION_CHARS: usize = 70;
@@ -138,12 +139,9 @@ impl Painter<'_> {
         if self.clip.target.is_none() {
             return 1.0;
         }
-        let part = |range: &Range<usize>| {
-            let done = frame.saturating_sub(range.start) as f32 / range.len() as f32;
-            let done = done.min(1.0);
-            done * done * (3.0 - 2.0 * done)
-        };
-        1.0 + (ZOOM - 1.0) * (part(&ZOOM_IN) - part(&ZOOM_OUT))
+        let done = frame.saturating_sub(ZOOM_IN.start) as f32 / ZOOM_IN.len() as f32;
+        let done = done.min(1.0);
+        1.0 + (ZOOM - 1.0) * done * done * (3.0 - 2.0 * done)
     }
 
     fn draw_page(&self, is_end: bool, zoom: f32) -> Canvas {

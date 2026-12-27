@@ -8,6 +8,8 @@ use crate::components::{
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ButtonLink<'a, C = ()> {
     pub href: &'a str,
+    /// Keeps the focus on it when a script takes over another page.
+    pub id: Option<&'a str>,
     pub size: Option<ButtonSize>,
     pub color: Option<ButtonColor>,
     pub variant: Option<ButtonVariant>,
@@ -26,6 +28,7 @@ impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for ButtonLink<'_, C> 
         });
         html_sync! {
             <a
+                id={self.id}
                 data-button
                 data-scope={BUTTON_ANATOMY.scope()}
                 data-part="root"

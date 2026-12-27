@@ -16,6 +16,7 @@ knightsaber-llm.workspace = true
 schemars.workspace = true
 serde.workspace = true
 sha2.workspace = true
+similar.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

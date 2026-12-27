@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use knightsaber_github::CiState;
-use knightsaber_proof::{Judged, Kind, Outcome, ProofResult, Verdict};
+use knightsaber_proof::{Gap, Judged, Kind, Outcome, ProofResult, Verdict};
 
 use super::store::Proof;
 use crate::art::Picture;
@@ -61,6 +61,7 @@ pub(super) fn write(report: &Report<'_>, look: &Look) -> String {
         recordings(&mut text, report, lead, look);
     }
     others(&mut text, report, look);
+    of_the_team(&mut text, report, look);
     regressions(&mut text, report, look);
     if result.is_weak {
         text.push_str(
@@ -173,12 +174,48 @@ fn recordings(text: &mut String, report: &Report<'_>, lead: &Judged, look: &Look
     }
 }
 
-/// The other claims, and those that could not be tried.
+/// The other claims, and what could not be tried.
 fn others(text: &mut String, report: &Report<'_>, look: &Look) {
+    let mut lines = entries(report, Kind::Claim, look);
+    let gaps = report.result.gaps.iter().filter(|gap| gap.own.is_none());
+    lines.extend(gaps.map(|gap| gap_entry(gap, look)));
+    if !lines.is_empty() {
+        let _ = write!(text, "\n\n**Also checked**\n\n{}", lines.join("\n"));
+    }
+}
+
+/// What the team wants to be tried every time, with what there was no room for.
+fn of_the_team(text: &mut String, report: &Report<'_>, look: &Look) {
+    let mut lines = entries(report, Kind::Own, look);
+    let gaps = report.result.gaps.iter().filter(|gap| gap.own.is_some());
+    let (waiting, looked_at): (Vec<&Gap>, Vec<&Gap>) = gaps.partition(|gap| gap.waits);
+    lines.extend(looked_at.into_iter().map(|gap| gap_entry(gap, look)));
+    // All that wait do so for the same reason, or for two at most, so their names are enough.
+    for waiting in waiting.chunk_by(|one, next| one.reason == next.reason) {
+        let titles: Vec<String> = waiting.iter().map(|gap| cell(&gap.title)).collect();
+        let (icon, reason) = (icon(Verdict::NotChecked, look), cell(&waiting[0].reason));
+        lines.push(format!(
+            "- {icon} {} · _Not tried_. {reason}",
+            titles.join(", ")
+        ));
+    }
+    if !lines.is_empty() {
+        let _ = write!(text, "\n\n**Proofs of the team**\n\n{}", lines.join("\n"));
+    }
+}
+
+fn gap_entry(gap: &Gap, look: &Look) -> String {
+    let icon = icon(Verdict::NotChecked, look);
+    let (title, reason) = (cell(&gap.title), cell(&gap.reason));
+    format!("- {icon} {title} · _Not checked_. {reason}")
+}
+
+/// One line for each item of a kind that the pictures do not show.
+fn entries(report: &Report<'_>, kind: Kind, look: &Look) -> Vec<String> {
     let lead = report.lead.map(|lead| &lead.item.id);
     let others = report.result.items.iter();
-    let others = others.filter(|one| one.item.kind == Kind::Claim && Some(&one.item.id) != lead);
-    let mut lines: Vec<String> = others
+    let others = others.filter(|one| one.item.kind == kind && Some(&one.item.id) != lead);
+    others
         .map(|one| {
             let title = cell(&one.item.title);
             let icon = icon(one.verdict, look);
@@ -188,15 +225,7 @@ fn others(text: &mut String, report: &Report<'_>, look: &Look) {
             };
             format!("- {icon} {title} · _{}_{reason}", word(one.verdict))
         })
-        .collect();
-    lines.extend(report.result.gaps.iter().map(|gap| {
-        let icon = icon(Verdict::NotChecked, look);
-        let (title, reason) = (cell(&gap.title), cell(&gap.reason));
-        format!("- {icon} {title} · _Not checked_. {reason}")
-    }));
-    if !lines.is_empty() {
-        let _ = write!(text, "\n\n**Also checked**\n\n{}", lines.join("\n"));
-    }
+        .collect()
 }
 
 fn regressions(text: &mut String, report: &Report<'_>, look: &Look) {
@@ -278,7 +307,6 @@ fn cell(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use knightsaber_proof::Gap;
     use proptest::prelude::*;
     use sqlx::types::Json;
     use time::OffsetDateTime;
@@ -335,9 +363,12 @@ mod tests {
     /// As many claims, flows and gaps as a plan can have, all with this text.
     fn full(text: &str, verdict: Verdict) -> ProofResult {
         let times = serde_json::json!({"opened_ms": 900, "checked_ms": 4200, "length_ms": 6000});
+        // No name of an own proof is longer.
+        let name: String = text.chars().take(60).collect();
         let item = |id: String, kind: &str| {
+            let title = if kind == "own" { &name } else { text };
             serde_json::json!({
-                "item": {"id": id, "kind": kind, "title": text, "checks": [],
+                "item": {"id": id, "kind": kind, "title": title, "checks": [],
                          "steps": [{"do": "open", "path": "/"}]},
                 "verdict": verdict, "reason": text, "before": text, "after": text,
                 "old_times": times, "new_times": times,
@@ -345,16 +376,16 @@ mod tests {
         };
         let claims = (1..=5).map(|number| item(format!("c{number}"), "claim"));
         let flows = (1..=4).map(|number| item(format!("f{number}"), "flow"));
-        let items = claims.chain(flows).map(serde_json::from_value);
+        let own = (1..=5).map(|number| item(format!("o{number}"), "own"));
+        let items = claims.chain(flows).chain(own).map(serde_json::from_value);
+        let waiting = Gap {
+            own: Some(1),
+            waits: true,
+            ..Gap::new(name.clone(), "At most 5 run together.")
+        };
         ProofResult {
             items: items.collect::<Result<_, _>>().unwrap(),
-            gaps: vec![
-                Gap {
-                    title: text.into(),
-                    reason: text.into(),
-                };
-                5
-            ],
+            gaps: [vec![Gap::new(text, text); 5], vec![waiting; 15]].concat(),
             is_weak: true,
             problem: Some(text.into()),
             ..ProofResult::default()

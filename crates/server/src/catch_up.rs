@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use knightsaber_github::{GitHubApp, GitHubError, Installation, InstalledRepo};
+use knightsaber_github::{GitHubApp, GitHubError, Installation, InstalledRepo, REPLY_EVENT};
 use time::{Duration, OffsetDateTime};
 
 use crate::accounts::AllowedAccounts;
+use crate::answers::{Answers, Reply};
 use crate::missing::MissingRepos;
 use crate::proofs::{ProofRequest, ProofStore, asks_for_proof};
 use crate::queue::{NewReview, Queue, Sweep};
@@ -30,6 +31,7 @@ pub(crate) struct CatchUp<'a> {
     pub accounts: &'a AllowedAccounts,
     pub requests: &'a Requests,
     pub proofs: &'a ProofStore,
+    pub answers: &'a Answers,
     pub limits: SearchLimits,
 }
 
@@ -43,7 +45,7 @@ impl CatchUp<'_> {
     pub async fn check_events(&self) {
         match self.github.events().await {
             Ok(events) => {
-                for needed in ["pull_request", "issue_comment"] {
+                for needed in ["pull_request", "issue_comment", REPLY_EVENT] {
                     if !events.iter().any(|event| event == needed) {
                         tracing::warn!(
                             event = needed,
@@ -169,6 +171,7 @@ impl CatchUp<'_> {
         // A comment changes its pull request too.
         if !updated.is_empty() {
             self.take_requests(installation, repo, sweep).await?;
+            self.take_replies(installation, repo, sweep).await?;
         }
         let kept = Duration::days(self.limits.retention_days.into());
         let kept_since = OffsetDateTime::now_utc() - kept;
@@ -191,6 +194,26 @@ impl CatchUp<'_> {
             });
         }
         Ok(missed)
+    }
+
+    async fn take_replies(
+        &self,
+        installation: &Installation,
+        repo: &InstalledRepo,
+        sweep: &Sweep,
+    ) -> anyhow::Result<()> {
+        // Nobody waits for an answer to something older.
+        let yesterday = OffsetDateTime::now_utc() - Duration::DAY;
+        let since = sweep.comments_since.max(yesterday);
+        let replies = self
+            .github
+            .new_replies(installation.id, repo, since)
+            .await?;
+        for reply in replies.into_iter().rev().filter(|reply| !reply.is_bot) {
+            let reply = Reply::found(reply, installation.id.0, repo.id, &repo.full_name);
+            self.answers.add(&reply).await?;
+        }
+        Ok(())
     }
 
     async fn take_requests(

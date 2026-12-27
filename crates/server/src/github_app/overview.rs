@@ -23,6 +23,8 @@ pub(crate) struct Overview {
     pub accounts: Vec<Account>,
     /// Accounts in which someone asked an owner for the App.
     pub requests: Vec<String>,
+    /// Whether GitHub does not tell this App about replies to its comments.
+    pub misses_replies: bool,
 }
 
 /// An account that installed the App.
@@ -110,9 +112,11 @@ impl GitHubLink {
 
     async fn ask(&self, app: &ConnectedApp) -> Result<Overview, GitHubError> {
         let client = &app.client;
+        let info = client.info().await;
+        let misses_replies = info.as_ref().is_ok_and(|info| !info.hears_replies());
         let identity = match &app.identity {
             Some(identity) => identity.clone(),
-            None => Identity::from(&client.info().await?),
+            None => Identity::from(&info?),
         };
         let installations = client.installations().await?;
         let mut accounts = Vec::with_capacity(installations.len());
@@ -144,6 +148,7 @@ impl GitHubLink {
             identity,
             accounts,
             requests,
+            misses_replies,
         })
     }
 

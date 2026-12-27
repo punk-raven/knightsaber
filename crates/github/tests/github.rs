@@ -2,7 +2,9 @@
 
 use knightsaber_core::diff::PatchKind;
 use knightsaber_github::test_util::private_key;
-use knightsaber_github::{GitHubApp, GitHubError, InstallationId, RepoClient, ReviewComment};
+use knightsaber_github::{
+    CommentId, GitHubApp, GitHubError, InstallationId, RepoClient, ReviewComment,
+};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -362,4 +364,57 @@ async fn lists_the_folders_of_the_default_branch_at_every_depth() {
         .mount(&server)
         .await;
     assert_eq!(repo.all_folders().await.unwrap(), ["src", "src/api"]);
+}
+
+fn line_comment(id: i64, replies_to: Option<i64>, login: &str) -> Value {
+    let kind = if login.ends_with("[bot]") {
+        "Bot"
+    } else {
+        "User"
+    };
+    json!({
+        "id": id, "in_reply_to_id": replies_to, "body": format!("text {id}"),
+        "user": {"login": login, "type": kind}, "created_at": "2026-01-02T00:00:00Z",
+        "pull_request_url": "https://api.github.com/repos/acme/web/pulls/7",
+    })
+}
+
+#[tokio::test]
+async fn reads_only_the_conversation_of_a_comment_and_replies_to_its_first_one() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    let mut deleted_account = line_comment(5, Some(1), "x");
+    deleted_account["user"] = json!(null);
+    let listed = json!([
+        line_comment(1, None, "app[bot]"),
+        line_comment(2, None, "app[bot]"),
+        line_comment(3, Some(2), "kim"),
+        line_comment(4, Some(1), "dana"),
+        deleted_account,
+        // Its first comment was deleted.
+        line_comment(7, Some(6), "kim"),
+    ]);
+    answers(&server, "/repos/acme/web/pulls/7/comments", "1", listed).await;
+    let thread = repo.review_thread(7, CommentId(4)).await.unwrap();
+    let shown: Vec<_> = thread
+        .iter()
+        .map(|comment| (comment.id.0, comment.author.as_str(), comment.is_bot))
+        .collect();
+    assert_eq!(
+        shown,
+        [(1, "app[bot]", true), (4, "dana", false), (5, "", false)]
+    );
+    for gone in [7, 9] {
+        assert_eq!(repo.review_thread(7, CommentId(gone)).await.unwrap(), []);
+    }
+
+    Mock::given(method("POST"))
+        .and(path("/repos/acme/web/pulls/7/comments/1/replies"))
+        .and(body_partial_json(json!({"body": "Yes."})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 8})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let posted = repo.reply(7, CommentId(1), "Yes.").await.unwrap();
+    assert_eq!(posted, CommentId(8));
 }

@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use knightsaber_github::{AppInfo, GitHubApp};
+use knightsaber_github::{AppInfo, GitHubApp, GitHubError};
 use secrecy::SecretString;
 use sqlx::PgPool;
 use time::OffsetDateTime;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OnceCell};
 
 pub(crate) use address::{AddressCheck, AddressProblem, public_address};
 pub(crate) use connect::{Arrival, NewCreation, OwnApp, OwnProblem};
@@ -148,6 +148,8 @@ struct Inner {
     announced: Mutex<HashSet<i64>>,
     overview: tokio::sync::Mutex<Option<overview::Kept>>,
     check: AddressCheck,
+    /// How GitHub calls the App from the environment, once it was asked.
+    env_slug: OnceCell<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -192,6 +194,7 @@ impl GitHubLink {
             announced: Mutex::default(),
             overview: tokio::sync::Mutex::default(),
             check: AddressCheck::new()?,
+            env_slug: OnceCell::new(),
         }));
         link.reload().await?;
         if let Some(Unreadable { name, .. }) = link.unreadable() {
@@ -202,6 +205,16 @@ impl GitHubLink {
             );
         }
         Ok(link)
+    }
+
+    /// Returns the name in the address of the App. Its comments are written by `slug[bot]`.
+    pub async fn slug(&self) -> Result<String> {
+        let app = self.app().ok_or(NoApp)?;
+        if let Some(identity) = &app.identity {
+            return Ok(identity.slug.clone());
+        }
+        let ask = async || Ok::<_, GitHubError>(app.client.info().await?.slug);
+        Ok(self.0.env_slug.get_or_try_init(ask).await?.clone())
     }
 
     /// Reads what is saved. Reviews that are running keep the App they began with.

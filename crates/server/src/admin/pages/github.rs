@@ -8,7 +8,8 @@ use knightsaber_ui::parts::{ActionButton, ButtonLink, TextField, TextKind};
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
-use super::settings::{Labeled, PageAlert};
+use super::columns::DetailHead;
+use super::settings::{Labeled, MISSES_REPLIES, PageAlert};
 use super::setup::SETUP_CSS;
 use super::{age, counted, link_button};
 
@@ -17,6 +18,8 @@ pub(in crate::admin) struct GitHubSection {
     /// The name of an App whose saved keys cannot be read.
     pub unreadable: Option<String>,
     pub accounts: Vec<AccountRow>,
+    /// Whether GitHub does not tell the App about replies to findings.
+    pub misses_replies: bool,
 }
 
 pub(in crate::admin) struct AppRow {
@@ -71,56 +74,64 @@ impl<L: DataLoader> WebRenderSync<L> for GitHubSection {
             app,
             unreadable,
             accounts,
+            misses_replies,
         } = self;
         let has_app = app.is_some();
         html_sync! {
             <link rel="stylesheet" href={SETUP_CSS.url()} />
-            <section class="pb-section" id="github" aria-labelledby="github-heading">
-                <div class="pb-head">
-                    <h2 class="pb-heading" id="github-heading">"GitHub"</h2>
-                    {has_app.then(|| ButtonLink {
-                        href: "/settings/github/add",
-                        children: "Add account",
-                        ..ButtonLink::default()
-                    })}
-                </div>
-                {if let Some(app) = app {
-                    if !app.has_answer {
-                        PageAlert {
-                            text: "GitHub does not answer right now, so the accounts may be incomplete.",
-                            is_error: false,
-                        }.render(cx)?;
-                    }
-                    app.render(cx)?;
-                    if !accounts.is_empty() {
-                        html_sync! {
-                            <ul class="ob-rows pb-cut" aria-label="Accounts">
-                                {for account in accounts { account.render(cx)?; }}
-                            </ul>
-                        }.render(cx)?;
-                    }
-                    html_sync! {
-                        <p class="pb-hint">"Knightsaber only works for accounts that you allow here."</p>
-                        <p class="pb-hint">
-                            "Proofs also need the permission Actions: read and write. Add it on GitHub \
-                             under Permissions & events, then approve it for each account."
-                        </p>
+            {DetailHead {
+                title: "GitHub",
+                children: has_app.then(|| ButtonLink {
+                    href: "/settings/github/add",
+                    children: "Add account",
+                    ..ButtonLink::default()
+                }),
+            }}
+            {if let Some(app) = app {
+                if !app.has_answer {
+                    PageAlert {
+                        text: "GitHub does not answer right now, so the accounts may be incomplete.",
+                        is_error: false,
                     }.render(cx)?;
-                } else {
-                    let text = match unreadable {
-                        Some(name) => format!(
-                            "The saved keys of \"{name}\" cannot be read, because \
-                             KNIGHTSABER_SECRET_KEY has changed or is missing. Put the old value back \
-                             and restart Knightsaber, or connect an App again."
-                        ),
-                        None => "No GitHub App is connected yet, so nothing is reviewed.".to_owned(),
-                    };
+                }
+                if misses_replies {
+                    PageAlert { text: MISSES_REPLIES, is_error: false }.render(cx)?;
+                }
+                if !accounts.is_empty() {
                     html_sync! {
-                        {PageAlert { text: &text, is_error: false }}
-                        <div>{link_button("/setup/github", "Set up GitHub", None)}</div>
+                        <table class="tc-table">
+                            <thead>
+                                <tr>
+                                    <th>"Account"</th>
+                                    <th>"Repositories"</th>
+                                    <th><span class="pb-sr">"Actions"</span></th>
+                                </tr>
+                            </thead>
+                            <tbody>{for account in accounts { account.render(cx)?; }}</tbody>
+                        </table>
                     }.render(cx)?;
-                }}
-            </section>
+                }
+                app.render(cx)?;
+                html_sync! {
+                    <p class="tc-quiet">
+                        "Proofs also need the permission Actions: read and write. Add it on GitHub \
+                         under Permissions & events, then approve it for each account."
+                    </p>
+                }.render(cx)?;
+            } else {
+                let text = match unreadable {
+                    Some(name) => format!(
+                        "The saved keys of \"{name}\" cannot be read, because \
+                         KNIGHTSABER_SECRET_KEY has changed or is missing. Put the old value back \
+                         and restart Knightsaber, or connect an App again."
+                    ),
+                    None => "No GitHub App is connected yet, so nothing is reviewed.".to_owned(),
+                };
+                html_sync! {
+                    {PageAlert { text: &text, is_error: false }}
+                    <div>{link_button("/setup/github", "Set up GitHub", None)}</div>
+                }.render(cx)?;
+            }}
         }
         .render(cx)
     }
@@ -131,40 +142,37 @@ impl<L: DataLoader> WebRenderSync<L> for AppRow {
         let name = self.name.as_deref().unwrap_or("GitHub App");
         let label = format!("Open {name} on GitHub");
         html_sync! {
-            <div class="ob-rows pb-cut">
-                <div>
-                    <b>{name}</b>
-                    <span>
-                        {self.is_from_env.then(|| html_sync! {
-                            <span class="pb-tag">"From the environment"</span>
-                        })}
-                    </span>
-                    <div class="ob-buttons">
-                        {self.url.as_deref().map(|url| {
-                            quiet_link(url, "Open on GitHub", Some(&label))
-                        })}
-                        {(!self.is_from_env).then(|| {
-                            quiet_link("/setup/github?replace=ask", "Use another App", None)
-                        })}
-                    </div>
-                </div>
-                <div>
-                    <span>"Last event"</span>
-                    {if let Some(elapsed) = self.last_event {
-                        html_sync! {
-                            <span class="ob-mark" data-tone="good">
-                                {StaticRaw(CHECK)}
-                                <span>{age(elapsed)}</span>
-                            </span>
-                        }.render(cx)?;
-                    } else {
-                        html_sync! {
-                            <span class="ob-mark" data-tone="wait">
-                                {StaticRaw(CLOCK)}
-                                <span>"None yet"</span>
-                            </span>
-                        }.render(cx)?;
-                    }}
+            <p>
+                "App: " <b>{name}</b> ". "
+                <span class="tc-quiet">"It only works for accounts that you allow here."</span>
+                {self.is_from_env.then(|| html_sync! {
+                    " " <span class="pb-tag">"From the environment"</span>
+                })}
+            </p>
+            <div class="pb-row">
+                <span class="tc-quiet">"Last event"</span>
+                {if let Some(elapsed) = self.last_event {
+                    html_sync! {
+                        <span class="ob-mark" data-tone="good">
+                            {StaticRaw(CHECK)}
+                            <span>{age(elapsed)}</span>
+                        </span>
+                    }.render(cx)?;
+                } else {
+                    html_sync! {
+                        <span class="ob-mark" data-tone="wait">
+                            {StaticRaw(CLOCK)}
+                            <span>"None yet"</span>
+                        </span>
+                    }.render(cx)?;
+                }}
+                <div class="pb-answers">
+                    {self.url.as_deref().map(|url| {
+                        quiet_link(url, "Open on GitHub", Some(&label))
+                    })}
+                    {(!self.is_from_env).then(|| {
+                        quiet_link("/setup/github?replace=ask", "Use another App", None)
+                    })}
                 </div>
             </div>
         }
@@ -190,29 +198,33 @@ impl<L: DataLoader> WebRenderSync<L> for AccountRow {
         let name = name.as_str();
         let text = state.text();
         html_sync! {
-            <li>
-                <b>{name}</b>
-                {if is_quiet {
-                    html_sync! { <span>{text}</span> }.render(cx)?;
-                } else {
-                    html_sync! {
-                        <span class="ob-mark" data-tone="wait">
-                            {StaticRaw(CLOCK)}
-                            <span>{text}</span>
-                        </span>
-                    }.render(cx)?;
-                }}
-                <div class="ob-buttons">
-                    {if state == AccountState::NotAllowed {
-                        account_form("allow", "Allow", name).render(cx)?;
+            <tr>
+                <td><b>{name}</b></td>
+                <td>
+                    {if is_quiet {
+                        text.render(cx)?;
                     } else {
-                        manage_url.as_deref()
-                            .map(|url| quiet_link(url, verb, Some(&label)))
-                            .render(cx)?;
-                        can_stop.then(|| account_form("stop", "Stop", name)).render(cx)?;
+                        html_sync! {
+                            <span class="ob-mark" data-tone="wait">
+                                {StaticRaw(CLOCK)}
+                                <span>{text}</span>
+                            </span>
+                        }.render(cx)?;
                     }}
-                </div>
-            </li>
+                </td>
+                <td class="tc-end">
+                    <div class="pb-answers">
+                        {if state == AccountState::NotAllowed {
+                            account_form("allow", "Allow", name).render(cx)?;
+                        } else {
+                            manage_url.as_deref()
+                                .map(|url| quiet_link(url, verb, Some(&label)))
+                                .render(cx)?;
+                            can_stop.then(|| account_form("stop", "Stop", name)).render(cx)?;
+                        }}
+                    </div>
+                </td>
+            </tr>
         }
         .render(cx)
     }
@@ -257,6 +269,7 @@ fn quiet_link<'a>(
     aria_label: Option<&'a str>,
 ) -> ButtonLink<'a, &'a str> {
     ButtonLink {
+        id: None,
         href,
         size: Some(ButtonSize::Sm),
         color: Some(ButtonColor::Secondary),
@@ -289,7 +302,7 @@ impl<L: DataLoader> WebRenderSync<L> for AddAccountPage {
         html_sync! {
             <link rel="stylesheet" href={SETUP_CSS.url()} />
             <div class="pb-stack">
-                <a class="pb-back" href="/settings#github">"Back to settings"</a>
+                <a class="pb-back" href="/settings/github">"Back to settings"</a>
                 <h1 class="pb-title">"Add account"</h1>
                 <p class="pb-lead">"Another user or organization gets reviews after three steps."</p>
             </div>

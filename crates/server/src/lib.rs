@@ -2,6 +2,7 @@
 
 mod accounts;
 mod admin;
+mod answers;
 mod app;
 mod art;
 mod calls;
@@ -9,6 +10,7 @@ mod catch_up;
 mod config;
 mod diffs;
 mod dispatcher;
+mod draft;
 mod finding_text;
 mod folders;
 mod github_app;
@@ -18,15 +20,18 @@ mod look;
 mod markdown;
 mod missing;
 mod open;
+mod panics;
 mod prompts;
 mod proofs;
 mod providers;
 mod publish;
 mod queue;
 mod record;
+mod repos;
 mod requests;
 mod reviewer;
 mod runs;
+mod scans;
 mod score;
 mod settings;
 mod spending;
@@ -42,10 +47,13 @@ pub use config::Config;
 pub use github_app::{EnvApp, GitHubUrls};
 pub use health::check_health;
 pub use look::PublicUrl;
+pub use panics::hide_panic_messages;
 pub use providers::EnvKeys;
 pub use queue::{NewReview, Queue};
+pub use scans::ScanSettings;
 pub use settings::{
-    InvalidStep, Limits, MissingModel, Mode, ModelChoice, Settings, SettingsStore, StepModels,
+    AnswersMode, InvalidStep, Limits, MissingModel, Mode, ModelChoice, Settings, SettingsStore,
+    StepModels,
 };
 pub use vault::{Vault, WeakSecret};
 

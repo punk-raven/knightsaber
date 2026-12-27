@@ -1,100 +1,540 @@
-//! The pages about proofs, their recordings, and the previews that GitHub shows.
+//! The proofs that an admin wrote, what came of all proofs, their recordings, and the previews that GitHub shows.
 
 use std::fmt;
 use std::ops::Range;
 
 use axum::Router;
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Form, Path, Query, State};
 use axum::http::header::{
     ACCEPT_RANGES, CACHE_CONTROL, CONTENT_RANGE, CONTENT_SECURITY_POLICY, CONTENT_TYPE, RANGE,
     X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
+use knightsaber_llm::CallStep;
 use serde::Deserialize;
 
-use super::pages::proofs::{ProofPage, ProofsPage, SettingsState};
+use super::agent_setup::{
+    Fields, PROOFS, Place, RESULTS, Repos, Shown, SwitchForm, refused, saved, step_page,
+    unknown_repo,
+};
+use super::notice::{Done, Refusal};
+use super::pages::agent_setup::{Explained, NewButton, SetupPage, Tab, step_rows};
+use super::pages::columns::{Filter, Group, List, Question, Told};
+use super::pages::prompts::StepDetail;
+use super::pages::proofs::{
+    self as page, LastRun, OwnDetail, OwnForm, ProofDetail, ProofPage, ResultDetail,
+};
 use super::pages::{Nav, Page};
-use super::{Admin, PageError};
-use crate::proofs::{ProofSettings, ProofStore, RunnerChoice};
+use super::settings::done;
+use super::{Admin, MAX_LIST_BYTES, PageError};
+use crate::draft::{Invalid, Refused};
+use crate::proofs::{PROOF, Proof, ProofDraft, ProofField, ProofRow, ProofStore, StoredOwn};
+use crate::repos::ChosenRepos;
 use crate::settings::{Mode, SettingsStore};
+use crate::steps::StepGroup;
 
 const RECENT_PROOFS: i64 = 50;
 /// The most that one answer holds. A browser asks for the rest of a video by itself.
 const MAX_PART_BYTES: i32 = 4 << 20;
-pub(super) const LOWEST_USD: f64 = 0.1;
-pub(super) const HIGHEST_USD: f64 = 100.0;
 
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct ProofsQuery {
-    before: Option<i64>,
-    saved: Option<String>,
+pub(super) fn routes() -> Router<Admin> {
+    let forms = Router::new()
+        .route("/agent-setup/proofs/new", get(show_new).post(add_own))
+        .route("/agent-setup/proofs/own/{id}", get(show_own).post(save_own))
+        .layer(DefaultBodyLimit::max(MAX_LIST_BYTES));
+    Router::new()
+        .route(PROOFS, get(list))
+        .route("/agent-setup/proofs/own/{id}/switch", post(switch_own))
+        .route(
+            "/agent-setup/proofs/own/{id}/delete",
+            get(ask_delete_own).post(delete_own),
+        )
+        .route(RESULTS, get(results))
+        .route("/agent-setup/proofs/results/{id}", get(show_result))
+        .route("/agent-setup/proofs/results/{id}/full", get(show))
+        // Comments on GitHub show pictures and link to them under this address.
+        .route("/proofs/{id}/files/{name}", get(file))
+        .merge(forms)
 }
 
-pub(super) async fn list(
+async fn list(
     State(admin): State<Admin>,
-    Query(query): Query<ProofsQuery>,
+    Query(place): Query<Place>,
+    Query(shown): Query<Shown>,
 ) -> Result<Response, PageError> {
-    let state = if query.saved.is_some() {
-        SettingsState::Saved
-    } else {
-        SettingsState::Unchanged
+    let told = shown.told(PROOF);
+    let Some(repos) = admin.repos_at(place).await? else {
+        return Ok(unknown_repo());
     };
-    admin.proofs_page(query.before, state).await
+    let own = admin.proofs.own_proofs(place.repo).await?;
+    let Some(first) = own.first() else {
+        let explained = Explained {
+            title: "No own proofs yet",
+            text: "Write what a person would do in the app and what must happen. It is then tried with every /prove on a matching pull request.".to_owned(),
+        };
+        let detail = ProofDetail::Explained(explained);
+        let shown = Listed::Own { own, current: None };
+        return admin.proofs_page(shown, detail, repos, None, told).await;
+    };
+    let current = first.id;
+    let detail = admin.own_detail(first.clone(), None, &repos).await?;
+    let shown = Listed::Own {
+        own,
+        current: Some(current),
+    };
+    admin.proofs_page(shown, detail, repos, None, told).await
+}
+
+async fn show_new(
+    State(admin): State<Admin>,
+    Query(place): Query<Place>,
+    Query(shown): Query<Shown>,
+) -> Result<Response, PageError> {
+    let Some(repos) = admin.repos_at(place).await? else {
+        return Ok(unknown_repo());
+    };
+    let form = OwnForm {
+        repos: repos.preset(),
+        ..OwnForm::default()
+    };
+    admin.new_own(form, repos, shown.told(PROOF)).await
+}
+
+async fn show_own(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(place): Query<Place>,
+    Query(shown): Query<Shown>,
+) -> Result<Response, PageError> {
+    let Some(repos) = admin.repos_at(place).await? else {
+        return Ok(unknown_repo());
+    };
+    let told = shown.told(PROOF);
+    admin.own_view(id, repos, None, false, told).await
+}
+
+async fn ask_delete_own(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(place): Query<Place>,
+) -> Result<Response, PageError> {
+    let Some(repos) = admin.repos_at(place).await? else {
+        return Ok(unknown_repo());
+    };
+    let told = Told::default();
+    admin.own_view(id, repos, None, true, told).await
+}
+
+fn read_own(fields: &Fields) -> OwnForm {
+    OwnForm {
+        seen: fields.one("seen"),
+        name: fields.one("name"),
+        repos: fields.picked("repos"),
+        patterns: fields.picked("folders"),
+        what_to_try: fields.one("what_to_try"),
+        expected: fields.one("expected"),
+        ..OwnForm::default()
+    }
+}
+
+impl OwnForm {
+    fn refuse(&mut self, refusal: Refusal, wrong: Option<ProofField>) {
+        self.refusal = Some(refusal);
+        self.wrong = wrong;
+    }
+}
+
+async fn add_own(
+    State(admin): State<Admin>,
+    Query(place): Query<Place>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Result<Response, PageError> {
+    let mut form = read_own(&Fields(fields));
+    let Some(repos) = admin.repos_at(place).await? else {
+        return Ok(unknown_repo());
+    };
+    match draft(&form, &repos, &ChosenRepos::default()) {
+        Err((field, reason)) => form.refuse(Refusal::Invalid(reason), Some(field)),
+        Ok(draft) => match admin.proofs.add_own(&draft).await? {
+            Ok(id) => {
+                tracing::info!(id, "own proof added");
+                let place = place.with(draft.repos());
+                return Ok(saved(&place.at(&page::own_page(id)), Done::ProofAdded));
+            }
+            Err(reason) => form.refuse(Refusal::Refused(PROOF, reason), None),
+        },
+    }
+    Ok(refused(admin.new_own(form, repos, Told::default()).await?))
+}
+
+async fn save_own(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(place): Query<Place>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Result<Response, PageError> {
+    let mut form = read_own(&Fields(fields));
+    let Some(repos) = admin.repos_at(place).await? else {
+        return Ok(unknown_repo());
+    };
+    let stored = admin.proofs.own_proof(id, None).await?;
+    let before = stored.map(|own| own.repos.0).unwrap_or_default();
+    match draft(&form, &repos, &before) {
+        Err((field, reason)) => form.refuse(Refusal::Invalid(reason), Some(field)),
+        Ok(draft) => match admin.proofs.save_own(id, &form.seen, &draft).await? {
+            Ok(()) => {
+                tracing::info!(id, "own proof changed");
+                let place = place.with(draft.repos());
+                return Ok(saved(&place.at(&page::own_page(id)), Done::Saved));
+            }
+            Err(reason) => form.refuse(Refusal::Refused(PROOF, reason), None),
+        },
+    }
+    let Some(stored) = admin.proofs.own_proof(id, None).await? else {
+        // One that is gone can still be saved as a new one.
+        form.refuse(Refusal::Refused(PROOF, Refused::Gone), None);
+        return Ok(refused(admin.new_own(form, repos, Told::default()).await?));
+    };
+    if form.refusal == Some(Refusal::Refused(PROOF, Refused::Changed)) {
+        // Saving again is a decision, now that the other texts can be seen.
+        form.seen = stored.state();
+        form.theirs = Some(format!("{}\n\n{}", stored.what_to_try, stored.expected));
+    }
+    let page = admin.own_view(id, repos, Some(form), false, Told::default());
+    Ok(refused(page.await?))
+}
+
+async fn switch_own(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Form(form): Form<SwitchForm>,
+) -> Result<Response, PageError> {
+    let is_on = form.is_on();
+    let result = admin.proofs.switch_own(id, is_on).await?;
+    tracing::info!(id, is_on, ?result, "own proof switched");
+    Ok(form.answer(result))
+}
+
+async fn delete_own(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(place): Query<Place>,
+) -> Result<Response, PageError> {
+    admin.proofs.delete_own(id).await?;
+    tracing::info!(id, "own proof deleted");
+    Ok(done(&place.at(PROOFS), Done::Deleted))
+}
+
+fn draft(
+    form: &OwnForm,
+    repos: &Repos,
+    before: &ChosenRepos,
+) -> Result<ProofDraft, (ProofField, Invalid)> {
+    let repos = ChosenRepos::read(&form.repos, &repos.known, before);
+    ProofDraft::read(
+        repos.map_err(|reason| (ProofField::Repos, reason))?,
+        &form.name,
+        &form.patterns,
+        &form.what_to_try,
+        &form.expected,
+    )
 }
 
 #[derive(Deserialize)]
-pub(super) struct ProofSettingsForm {
-    runner: RunnerChoice,
-    limit_usd: String,
-    /// Browsers leave out a box that is not ticked.
-    public_previews: Option<String>,
+struct ResultsQuery {
+    before: Option<i64>,
 }
 
-pub(super) async fn save_settings(
+async fn results(
     State(admin): State<Admin>,
-    Form(form): Form<ProofSettingsForm>,
+    Query(place): Query<Place>,
+    Query(ResultsQuery { before }): Query<ResultsQuery>,
 ) -> Result<Response, PageError> {
-    let limit_usd = form.limit_usd.trim().parse::<f64>();
-    let limit_usd = limit_usd
-        .ok()
-        .filter(|usd| (LOWEST_USD..=HIGHEST_USD).contains(usd));
-    let Some(limit_usd) = limit_usd else {
-        let page = admin.proofs_page(None, SettingsState::Refused).await?;
-        return Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response());
-    };
-    let settings = ProofSettings {
-        runner: form.runner,
-        public_previews: form.public_previews.is_some(),
-        limit_usd,
-    };
-    admin.proofs.save_settings(settings).await?;
-    tracing::info!(?settings, "settings for proofs changed");
-    Ok(Redirect::to("/proofs?saved=1").into_response())
+    let newest = admin.proofs.recent(place.repo, before, 1).await?;
+    let newest = newest.first().map(|proof| proof.id);
+    admin.results_page(newest, place, before).await
+}
+
+async fn show_result(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(place): Query<Place>,
+    Query(ResultsQuery { before }): Query<ResultsQuery>,
+) -> Result<Response, PageError> {
+    admin.results_page(Some(id), place, before).await
+}
+
+/// What the list of the tab shows.
+enum Listed {
+    Own {
+        own: Vec<StoredOwn>,
+        current: Option<i64>,
+    },
+    Steps(CallStep),
+    Results {
+        proofs: Vec<ProofRow>,
+        has_older: bool,
+        before: Option<i64>,
+        current: Option<i64>,
+        is_running: bool,
+    },
 }
 
 impl Admin {
-    async fn proofs_page(
+    /// Loads a proof that someone may look at. A stranger may have made a request that nobody
+    /// has looked at yet.
+    async fn seen_proof(&self, id: i64) -> Result<Option<Proof>, PageError> {
+        let proof = self.proofs.get(id).await?;
+        Ok(proof.filter(|proof| !proof.head_sha.is_empty()))
+    }
+
+    async fn results_page(
         &self,
+        id: Option<i64>,
+        place: Place,
         before: Option<i64>,
-        state: SettingsState,
     ) -> Result<Response, PageError> {
-        let mut proofs = self.proofs.recent(before, RECENT_PROOFS + 1).await?;
+        let Some(repos) = self.repos_at(place).await? else {
+            return Ok(unknown_repo());
+        };
+        let mut is_running = false;
+        let detail = match id {
+            Some(id) => {
+                let Some(proof) = self.seen_proof(id).await? else {
+                    return Ok(StatusCode::NOT_FOUND.into_response());
+                };
+                is_running = proof.finished_at.is_none();
+                let files = self.proofs.file_names(id).await?;
+                ProofDetail::Result(Box::new(ResultDetail { proof, files }))
+            }
+            None => ProofDetail::Explained(Explained {
+                title: "No results yet",
+                text: "A proof tries a pull request in the real app, the old version against the new one. Someone with write access starts it with the comment /prove.".to_owned(),
+            }),
+        };
+        let proofs = self.proofs.recent(place.repo, before, RECENT_PROOFS + 1);
+        let mut proofs = proofs.await?;
         let has_older = proofs.len() > RECENT_PROOFS as usize;
         proofs.truncate(RECENT_PROOFS as usize);
-        Page {
-            nav: Nav::Proofs,
-            is_live: self.settings.load().await?.mode == Mode::Live,
-            refresh_seconds: None,
-            content: ProofsPage {
+        let shown = Listed::Results {
+            proofs,
+            has_older,
+            before,
+            current: id,
+            is_running,
+        };
+        self.proofs_page(shown, detail, repos, None, Told::default())
+            .await
+    }
+
+    async fn own_detail(
+        &self,
+        stored: StoredOwn,
+        form: Option<OwnForm>,
+        repos: &Repos,
+    ) -> Result<ProofDetail, PageError> {
+        let last = match stored.last_proof_id {
+            Some(id) => self.proofs.get(id).await?,
+            None => None,
+        };
+        let last = match last {
+            Some(proof) => Some(LastRun {
+                files: self.proofs.file_names(proof.id).await?,
+                proof,
+            }),
+            None => None,
+        };
+        let form = form.unwrap_or_else(|| OwnForm {
+            seen: stored.state(),
+            name: stored.name.clone(),
+            repos: stored.repos.names(&repos.known),
+            patterns: stored.patterns.clone(),
+            what_to_try: stored.what_to_try.clone(),
+            expected: stored.expected.clone(),
+            ..OwnForm::default()
+        });
+        Ok(ProofDetail::Own(Box::new(OwnDetail {
+            repos: repos.clone(),
+            stored: Some(stored),
+            form,
+            last,
+        })))
+    }
+
+    async fn own_view(
+        &self,
+        id: i64,
+        repos: Repos,
+        form: Option<OwnForm>,
+        asks_delete: bool,
+        told: Told,
+    ) -> Result<Response, PageError> {
+        let place = repos.place;
+        let Some(stored) = self.proofs.own_proof(id, place.repo).await? else {
+            return Ok(Redirect::to(&place.at(PROOFS)).into_response());
+        };
+        let question = asks_delete.then(|| page::ask_delete(&stored, place));
+        let detail = self.own_detail(stored, form, &repos).await?;
+        let shown = Listed::Own {
+            own: self.proofs.own_proofs(place.repo).await?,
+            current: Some(id),
+        };
+        self.proofs_page(shown, detail, repos, question, told).await
+    }
+
+    async fn new_own(
+        &self,
+        form: OwnForm,
+        repos: Repos,
+        told: Told,
+    ) -> Result<Response, PageError> {
+        let detail = ProofDetail::Own(Box::new(OwnDetail {
+            stored: None,
+            repos: repos.clone(),
+            form,
+            last: None,
+        }));
+        let shown = Listed::Own {
+            own: self.proofs.own_proofs(repos.place.repo).await?,
+            current: None,
+        };
+        self.proofs_page(shown, detail, repos, None, told).await
+    }
+
+    /// Shows a prompt that works on proofs.
+    pub(super) async fn proof_step(
+        &self,
+        detail: StepDetail,
+        repos: Repos,
+        question: Option<Question>,
+        told: Told,
+    ) -> Result<Response, PageError> {
+        let shown = Listed::Steps(detail.step);
+        let detail = ProofDetail::Step(Box::new(detail));
+        self.proofs_page(shown, detail, repos, question, told).await
+    }
+
+    async fn proofs_page(
+        &self,
+        shown: Listed,
+        detail: ProofDetail,
+        repos: Repos,
+        question: Option<Question>,
+        told: Told,
+    ) -> Result<Response, PageError> {
+        let place = repos.place;
+        let settings = match place.repo {
+            Some(repo) => self.settings.load_for(repo).await?,
+            None => self.settings.load().await?,
+        };
+        let stay = match &shown {
+            Listed::Own { .. } => PROOFS.to_owned(),
+            Listed::Steps(step) => step_page(*step),
+            Listed::Results { .. } => RESULTS.to_owned(),
+        };
+        let steps = StepGroup::Proofs.steps();
+        let own = match &shown {
+            Listed::Own { own, .. } => own.len(),
+            _ => self.proofs.own_proofs(place.repo).await?.len(),
+        };
+        let filter = |name, count, href: &str, is_current| Filter {
+            name,
+            count,
+            href: place.at(href),
+            is_current,
+        };
+        let filters = vec![
+            filter(
+                "Custom",
+                Some(own),
+                PROOFS,
+                matches!(shown, Listed::Own { .. }),
+            ),
+            filter(
+                "Prompts",
+                Some(steps.len()),
+                &step_page(steps[0]),
+                matches!(shown, Listed::Steps(_)),
+            ),
+            filter(
+                "Results",
+                Some(self.proofs.count(place.repo).await?),
+                RESULTS,
+                matches!(shown, Listed::Results { .. }),
+            ),
+        ];
+        let mut refresh_seconds = None;
+        let mut alerts = Vec::new();
+        let list = match shown {
+            Listed::Own { own, current } => {
+                let rows = own.iter();
+                let rows = rows.map(|own| page::own_row(own, current, &repos));
+                List {
+                    groups: vec![Group {
+                        rows: rows.collect(),
+                        ..Group::default()
+                    }],
+                    empty: "No own proofs yet.",
+                    here: place.at(&current.map_or_else(|| PROOFS.to_owned(), page::own_page)),
+                    ..List::default()
+                }
+            }
+            Listed::Steps(current) => {
+                alerts = self.missing_models(&settings).await?;
+                List {
+                    groups: vec![Group {
+                        rows: step_rows(&settings, steps, Some(current), place),
+                        ..Group::default()
+                    }],
+                    here: place.at(&step_page(current)),
+                    ..List::default()
+                }
+            }
+            Listed::Results {
                 proofs,
-                settings: self.proofs.settings().await?,
-                can_be_public: self.github.look().origin().is_some(),
-                state,
                 has_older,
-                has_newer: before.is_some(),
+                before,
+                current,
+                is_running,
+            } => {
+                refresh_seconds = is_running.then_some(10);
+                let older = proofs.last().filter(|_| has_older);
+                let older = older
+                    .map(|last| ("Older", page::with_before(place.at(RESULTS), Some(last.id))));
+                let newest = before.map(|_| ("Newest", place.at(RESULTS)));
+                let rows = proofs.iter();
+                List {
+                    groups: vec![Group {
+                        rows: rows
+                            .map(|proof| page::result_row(proof, current, before, place))
+                            .collect(),
+                        ..Group::default()
+                    }],
+                    empty: "No results yet.",
+                    more: newest.into_iter().chain(older).collect(),
+                    ..List::default()
+                }
+            }
+        };
+        SetupPage {
+            tab: Tab::Proofs,
+            repos,
+            stay,
+            show: None,
+            mode: settings.mode,
+            refresh_seconds,
+            alerts,
+            actions: NewButton {
+                href: place.at(&format!("{PROOFS}/new")),
+                text: "New proof",
             },
+            list_id: "proofs",
+            list: List { filters, ..list },
+            detail,
+            question,
+            told,
         }
         .respond()
     }
@@ -111,23 +551,18 @@ pub(super) struct Spot {
     pub t: u32,
 }
 
-pub(super) async fn show(
+async fn show(
     State(admin): State<Admin>,
     Path(id): Path<i64>,
     Query(spot): Query<Spot>,
 ) -> Result<Response, PageError> {
-    let Some(proof) = admin
-        .proofs
-        .get(id)
-        .await?
-        .filter(|proof| !proof.head_sha.is_empty())
-    else {
+    let Some(proof) = admin.seen_proof(id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let files = admin.proofs.file_names(id).await?;
     let is_running = proof.finished_at.is_none();
     Page {
-        nav: Nav::Proofs,
+        nav: Nav::AgentSetup,
         is_live: admin.settings.load().await?.mode == Mode::Live,
         refresh_seconds: is_running.then_some(10),
         content: ProofPage { proof, files, spot },
@@ -135,7 +570,7 @@ pub(super) async fn show(
     .respond()
 }
 
-pub(super) async fn file(
+async fn file(
     State(admin): State<Admin>,
     Path((id, name)): Path<(i64, String)>,
     headers: HeaderMap,
@@ -204,7 +639,13 @@ impl ProofLink {
         if uri.authority().is_some() {
             return None;
         }
-        let id = uri.path().strip_prefix("/proofs/")?.parse().ok()?;
+        // The short address is in comments, and the page itself has the other one.
+        let path = uri.path();
+        let id = match path.strip_prefix("/agent-setup/proofs/results/") {
+            Some(rest) => rest.strip_suffix("/full")?,
+            None => path.strip_prefix("/proofs/")?,
+        };
+        let id = id.parse().ok()?;
         let spot = Query::<Spot>::try_from_uri(&uri)
             .ok()
             .map(|Query(spot)| spot);
@@ -251,7 +692,8 @@ async fn preview(
     };
     let headers = [
         (CONTENT_TYPE, "image/gif"),
-        (CACHE_CONTROL, "private, max-age=300"),
+        // GitHub keeps a copy for that long, so that not every reader waits for this server.
+        (CACHE_CONTROL, "public, max-age=300"),
         (X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox"),
     ];
@@ -294,7 +736,12 @@ mod tests {
             read("/proofs/12?item=%22%3E&side=new").as_deref(),
             Some("/proofs/12")
         );
+        assert_eq!(
+            read("/agent-setup/proofs/results/12/full?item=c1&side=new&t=4").as_deref(),
+            Some("/proofs/12?item=c1&side=new&t=4#c1")
+        );
         for other in [
+            "/agent-setup/proofs/results/12",
             "https://evil.test/proofs/1",
             "//evil.test/proofs/1",
             "/proofs/1/files/a.png",

@@ -190,6 +190,16 @@ pub enum Kind {
     Claim,
     /// Something that worked before and has to go on working.
     Flow,
+    /// What an admin wants to be tried with every matching pull request.
+    Own,
+}
+
+/// Ties an item to the own proof of an admin that it was planned for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Own {
+    pub id: i64,
+    /// What must happen, in the words of the admin.
+    pub expected: String,
 }
 
 /// One thing to try in both versions.
@@ -201,6 +211,18 @@ pub struct Item {
     pub title: String,
     pub steps: Vec<Step>,
     pub checks: Vec<Check>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Own>,
+}
+
+impl Item {
+    /// What the test is about, for a model.
+    pub(crate) fn topic(&self) -> String {
+        match &self.own {
+            Some(own) => format!("{}. This must happen: {}", self.title, own.expected),
+            None => self.title.clone(),
+        }
+    }
 }
 
 pub(crate) fn is_path(path: &str) -> bool {

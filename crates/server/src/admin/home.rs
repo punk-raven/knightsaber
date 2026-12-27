@@ -1,8 +1,10 @@
 use axum::extract::State;
 use axum::response::{IntoResponse, Redirect, Response};
 
+use super::agent_setup::PROMPTS;
 use super::pages::home::{HomePage, Need};
 use super::pages::{Nav, Page, counted};
+use super::settings::Section;
 use super::{Admin, PageError};
 use crate::runs::{RunFilter, RunKind};
 use crate::settings::{Mode, Settings, names};
@@ -33,7 +35,7 @@ pub(super) async fn show(State(admin): State<Admin>) -> Result<Response, PageErr
             is_bad: false,
             text: format!("{waiting} for a spending limit to reset"),
             action: "Open",
-            href: "/settings".to_owned(),
+            href: Section::Spending.page().to_owned(),
         });
     }
     if overview.unmarked > 0 {
@@ -90,7 +92,7 @@ fn needs(settings: &Settings, providers: &[Provider]) -> Vec<Need> {
         needs.push(bad(text, format!("/settings/{}", kind.id())));
     }
     for missing in settings.missing(providers) {
-        needs.push(bad(missing.to_string(), "/prompts".to_owned()));
+        needs.push(bad(missing.to_string(), PROMPTS.to_owned()));
     }
     for provider in providers.iter().filter(|provider| provider.is_usable()) {
         for model in provider.models.iter().filter(|model| model.is_refused) {
@@ -105,7 +107,7 @@ fn needs(settings: &Settings, providers: &[Provider]) -> Vec<Need> {
                 model.id,
                 provider.kind
             );
-            needs.push(bad(text, "/prompts".to_owned()));
+            needs.push(bad(text, PROMPTS.to_owned()));
         }
     }
     needs

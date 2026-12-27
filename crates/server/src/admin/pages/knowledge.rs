@@ -1,23 +1,41 @@
+//! The tab with what reviews know: the rules from the files of a repository, and what the admin
+//! wrote themselves.
+
+use std::fmt::Write;
+
 use knightsaber_engine::knowledge::{Claim, Evidence, Kind, LeftOut, Outcome, Place};
-use knightsaber_ui::components::{
-    Badge, BadgeVariant, Button, ButtonColor, ButtonType, ButtonVariant, Card, CardDescription,
-    TableCell, TableRow,
-};
-use knightsaber_ui::parts::{
-    ActionButton, Checkbox, CodeText, Column, Fold, FoldLook, FramedTable, PhoneLabel, ValueGroup,
-    ValueOption, ValueSelect,
-};
+use knightsaber_ui::components::{BadgeVariant, Button, ButtonColor};
+use knightsaber_ui::parts::{ActionButton, CodeText};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
+use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use time::OffsetDateTime;
 
-use super::settings::{Labeled, PageAlert};
-use super::{age, upper_first};
-use crate::knowledge::{
-    Decision, KnownRepo, Paused, Reading, ReadingStatus, Reason, StoredRule, allowable_files,
+use super::agent_setup::{
+    Explained, FilesField, FormEnd, NameField, NewButton, Problem, Reach, ReposField, ShortText,
+    guard, mark,
 };
+use super::columns::{
+    Bulk, DetailHead, Filter, Group, Question, Row, SmallBox, save_button, tag_of,
+};
+use super::prompts::StepDetail;
+use super::provider_parts::quiet_button;
+use super::{age, upper_first, words};
+use crate::admin::agent_setup::{KNOWLEDGE, Place as Seen, Repos, number_or_nothing, step_page};
+use crate::admin::notice::Refusal;
+use crate::answers::Suggestion;
+use crate::draft::{Invalid, Refused};
+use crate::knowledge::{
+    Decision, MAX_TEXT_CHARS, OwnKind, OwnKnowledge, Paused, Reading, ReadingStatus, Reason,
+    StoredRule, allowable_files,
+};
+use crate::repos::KnownRepo;
+use crate::settings::names;
+use crate::steps::StepGroup;
 
 const SHOWN_PLACES: usize = 6;
+/// A title is one line. The whole rule is below it.
+const TITLE_CHARS: usize = 60;
 const RULE_FILE_NAMES: [&str; 9] = [
     "AGENTS.md",
     "CLAUDE.md",
@@ -30,49 +48,447 @@ const RULE_FILE_NAMES: [&str; 9] = [
     ".github/instructions/*.md",
 ];
 
-pub(in crate::admin) struct KnowledgePage {
-    pub repos: Vec<KnownRepo>,
-    pub current: Option<RepoView>,
-    /// The last answer came too late.
-    pub has_conflict: bool,
-    /// What one reading may cost.
-    pub limit: String,
+/// Which entries the list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::admin) enum Show {
+    #[default]
+    All,
+    Ask,
+    Used,
+    Own,
 }
 
-impl KnowledgePage {
-    /// Shows progress without a script, but never takes a page away that is being filled in.
-    pub fn reloads(&self) -> bool {
-        self.current.as_ref().is_some_and(|repo| {
-            repo.is_reading
-                && repo.questions.is_empty()
-                && repo.agreed.is_empty()
-                && repo.unconfirmed.is_empty()
+/// What stays the same from one entry to the next.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub(in crate::admin) struct Spot {
+    #[serde(
+        default,
+        deserialize_with = "number_or_nothing",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub repo: Option<i64>,
+    #[serde(default, skip_serializing_if = "is_all")]
+    pub show: Show,
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde wants it")]
+fn is_all(show: &Show) -> bool {
+    *show == Show::All
+}
+
+impl Spot {
+    pub fn seen(self) -> Seen {
+        Seen { repo: self.repo }
+    }
+
+    /// The address of a page below the tab, such as `/new`.
+    pub fn page(self, below: &str) -> String {
+        match serde_urlencoded::to_string(self) {
+            Ok(query) if !query.is_empty() => format!("{KNOWLEDGE}{below}?{query}"),
+            _ => format!("{KNOWLEDGE}{below}"),
+        }
+    }
+}
+
+/// Everything that the list is made of.
+#[derive(Default)]
+pub(in crate::admin) struct Entries {
+    /// The repository that the rules from files are of. Missing when there are several.
+    pub repo: Option<i64>,
+    /// Then this counts the rules that need an answer in each of them.
+    pub questions: Vec<(i64, String, i64)>,
+    pub rules: Vec<StoredRule>,
+    pub own: Vec<OwnKnowledge>,
+    /// What people gave as a reason in several pull requests.
+    pub suggestions: Vec<Suggestion>,
+    pub newest: Option<Reading>,
+    pub complete: Option<Reading>,
+}
+
+/// Where a rule from a file belongs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// Docs and code disagree, so each needs an answer of its own.
+    Disagrees,
+    Agrees,
+    /// The code neither shows it to be kept nor to be broken.
+    Unconfirmed,
+    InUse,
+    NotUsed,
+}
+
+fn standing(rule: &StoredRule) -> Standing {
+    match (rule.decision, &rule.evidence) {
+        (Decision::Open, Some(Json(evidence))) => match evidence.outcome {
+            Outcome::Disagrees => Standing::Disagrees,
+            Outcome::Agrees => Standing::Agrees,
+            Outcome::NoCode | Outcome::Unchecked => Standing::Unconfirmed,
+        },
+        (Decision::InUse, _) => Standing::InUse,
+        (Decision::Open | Decision::NotUsed, _) => Standing::NotUsed,
+    }
+}
+
+impl Standing {
+    const ALL: [Self; 5] = [
+        Self::Disagrees,
+        Self::Agrees,
+        Self::Unconfirmed,
+        Self::InUse,
+        Self::NotUsed,
+    ];
+
+    fn is_open(self) -> bool {
+        matches!(self, Self::Disagrees | Self::Agrees | Self::Unconfirmed)
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Disagrees => "Docs and code disagree",
+            Self::Agrees => "Docs and code agree",
+            Self::Unconfirmed => "Not confirmed by the code",
+            Self::InUse => "In use",
+            Self::NotUsed => "Not used",
+        }
+    }
+
+    fn tag(self) -> (BadgeVariant, &'static str) {
+        match self {
+            Self::InUse => (BadgeVariant::Success, "In use"),
+            Self::NotUsed => (BadgeVariant::Secondary, "Not used"),
+            _ => (BadgeVariant::Warning, "Needs an answer"),
+        }
+    }
+
+    /// How all ticked rules are decided at once.
+    fn bulk(self, repo: i64) -> Option<Bulk> {
+        let (hint, buttons): (_, &[_]) = match self {
+            Self::Agrees => (
+                "Untick what reviews should not use yet.",
+                &[("agreed", "use", "Confirm the ticked rules")],
+            ),
+            Self::Unconfirmed => (
+                "Decide for all ticked rules at once. The others stay here.",
+                &[
+                    ("unconfirmed", "use", "Use the ticked rules"),
+                    ("unconfirmed", "drop", "Do not use them"),
+                ],
+            ),
+            _ => return None,
+        };
+        Some(Bulk {
+            action: "/agent-setup/knowledge/confirm",
+            repo,
+            hint,
+            buttons,
         })
     }
 }
 
-pub(in crate::admin) struct RepoView {
-    id: i64,
-    name: String,
-    /// One line with the age and the counts.
-    summary: String,
-    was_read: bool,
-    is_reading: bool,
-    has_no_files: bool,
-    has_rules: bool,
-    notices: Vec<PageNotice>,
-    questions: Vec<Question>,
-    agreed: Vec<ListedRule>,
-    /// Those that the code neither shows to be kept nor to be broken.
-    unconfirmed: Vec<ListedRule>,
-    in_use: Vec<RuleInUse>,
-    not_used: Vec<UnusedRule>,
-    left_out: Vec<LeftOut>,
+/// The entry that is shown on the right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::admin) enum Chosen {
+    Rule(i64),
+    Own(i64),
+    Suggested(i64),
+    New,
+    LeftOut,
 }
 
-struct PageNotice {
-    text: String,
-    is_error: bool,
+impl Chosen {
+    pub fn page(self, place: Spot) -> String {
+        match self {
+            Self::Rule(id) => place.page(&format!("/rules/{id}")),
+            Self::Own(id) => place.page(&format!("/own/{id}")),
+            Self::Suggested(id) => place.page(&suggested_page(id)),
+            Self::New => place.page("/new"),
+            Self::LeftOut => place.page("/left-out"),
+        }
+    }
+}
+
+fn suggested_page(id: i64) -> String {
+    format!("/suggested/{id}")
+}
+
+impl Entries {
+    pub fn is_reading(&self) -> bool {
+        let newest = self.newest.as_ref();
+        newest.is_some_and(|reading| {
+            matches!(
+                reading.status,
+                ReadingStatus::Queued | ReadingStatus::Running
+            )
+        })
+    }
+
+    /// Whether nobody can be in the middle of deciding something.
+    pub fn has_questions(&self) -> bool {
+        !self.suggestions.is_empty() || self.rules.iter().any(|rule| standing(rule).is_open())
+    }
+
+    pub fn left_out(&self) -> &[LeftOut] {
+        let complete = self.complete.as_ref();
+        complete.map_or(&[], |reading| &reading.left_out.0)
+    }
+
+    /// The first entry of the list.
+    pub fn first(&self, show: Show) -> Option<Chosen> {
+        let own = || self.own.first().map(|own| Chosen::Own(own.id));
+        let rule = |wanted: Standing| {
+            let mut rules = self.rules.iter();
+            let rule = rules.find(|rule| standing(rule) == wanted);
+            rule.map(|rule| Chosen::Rule(rule.id))
+        };
+        let suggested = || {
+            let first = self.suggestions.first();
+            first.map(|suggestion| Chosen::Suggested(suggestion.id))
+        };
+        let open = || {
+            let mut open = Standing::ALL[..3].iter();
+            open.find_map(|open| rule(*open)).or_else(suggested)
+        };
+        let used = || {
+            let own = self.own.iter().find(|own| own.is_on);
+            own.map(|own| Chosen::Own(own.id))
+                .or_else(|| rule(Standing::InUse))
+        };
+        match show {
+            Show::All => open()
+                .or_else(own)
+                .or_else(|| Standing::ALL[3..].iter().find_map(|rest| rule(*rest))),
+            Show::Ask => open(),
+            Show::Used => used(),
+            Show::Own => own(),
+        }
+    }
+
+    pub fn filters(&self, place: Spot, shows_steps: bool) -> Vec<Filter> {
+        let open = self.rules.iter().filter(|rule| standing(rule).is_open());
+        let elsewhere = self.questions.iter().map(|(_, _, count)| *count);
+        let elsewhere = usize::try_from(elsewhere.sum::<i64>()).unwrap_or_default();
+        let used = self.rules.iter();
+        let used = used
+            .filter(|rule| standing(rule) == Standing::InUse)
+            .count()
+            + self.own.iter().filter(|own| own.is_on).count();
+        let steps = StepGroup::Knowledge.steps();
+        let filter = |name, count, show| Filter {
+            name,
+            count,
+            href: Spot { show, ..place }.page(""),
+            is_current: !shows_steps && place.show == show,
+        };
+        vec![
+            filter("All", None, Show::All),
+            filter(
+                "Needs an answer",
+                Some(open.count() + elsewhere + self.suggestions.len()),
+                Show::Ask,
+            ),
+            filter("In use", Some(used), Show::Used),
+            filter("Added by you", Some(self.own.len()), Show::Own),
+            Filter {
+                name: "Prompts",
+                count: Some(steps.len()),
+                href: place.seen().at(&step_page(steps[0])),
+                is_current: shows_steps,
+            },
+        ]
+    }
+
+    pub fn groups(&self, place: Spot, chosen: Option<Chosen>, repos: &Repos) -> Vec<Group> {
+        let show = place.show;
+        let own = |is_shown: fn(&OwnKnowledge) -> bool| -> Vec<Row> {
+            let own = self.own.iter().filter(|own| is_shown(own));
+            own.map(|own| own_row(own, place, chosen, repos)).collect()
+        };
+        let rules = |wanted: Standing, has_ticks: bool| {
+            let rules = self.rules.iter().filter(|rule| standing(rule) == wanted);
+            let rows = rules.map(|rule| Row {
+                tick: has_ticks.then(|| format!("rule-{}", rule.id)),
+                ..rule_row(rule, place, chosen)
+            });
+            rows.collect::<Vec<_>>()
+        };
+        let open = Standing::ALL[..3].iter().map(|open| {
+            let bulk = self.repo.and_then(|repo| open.bulk(repo));
+            let bulk = bulk.filter(|_| show == Show::Ask);
+            Group {
+                title: open.title(),
+                rows: rules(*open, bulk.is_some()),
+                bulk,
+            }
+        });
+        let group = |title, rows| Group {
+            title,
+            rows,
+            bulk: None,
+        };
+        let elsewhere = self.questions.iter().map(|(id, repo, count)| Row {
+            href: Spot {
+                repo: Some(*id),
+                show: Show::Ask,
+            }
+            .page(""),
+            name: repo.clone(),
+            about: match count {
+                1 => "1 rule needs an answer".to_owned(),
+                count => format!("{count} rules need an answer"),
+            },
+            ..Row::default()
+        });
+        let suggested = self.suggestions.iter().map(|suggestion| Row {
+            href: Chosen::Suggested(suggestion.id).page(place),
+            name: words::name(&suggestion.text).into_owned(),
+            about: format!("{} · {}", suggestion.repo, pulls(suggestion)),
+            is_current: chosen == Some(Chosen::Suggested(suggestion.id)),
+            ..Row::default()
+        });
+        let open = open.chain([
+            group("Suggested", suggested.collect()),
+            group("Rules from files", elsewhere.collect()),
+        ]);
+        match show {
+            Show::Ask => open.collect(),
+            Show::Own => vec![group("", own(|_| true))],
+            Show::Used => {
+                let mut rows = own(|own| own.is_on);
+                rows.extend(rules(Standing::InUse, false));
+                vec![group("", rows)]
+            }
+            Show::All => {
+                let rest = Standing::ALL[3..].iter();
+                let rest = rest.map(|rest| group(rest.title(), rules(*rest, false)));
+                let own = group("Added by you", own(|_| true));
+                open.chain([own]).chain(rest).collect()
+            }
+        }
+    }
+
+    /// One line about the last reading, with what went wrong.
+    pub fn status(&self) -> String {
+        if self.repo.is_none() {
+            return "Choose a repository to see the rules from its files.".to_owned();
+        }
+        let now = OffsetDateTime::now_utc();
+        let mut status = String::new();
+        if self.is_reading()
+            && let Some(reading) = &self.newest
+        {
+            let state = match reading.status {
+                ReadingStatus::Running => "Reading now, asked for",
+                _ => "Waiting to be read, asked for",
+            };
+            let _ = write!(
+                status,
+                "{state} {}. This can take a few minutes. ",
+                age(now - reading.created_at)
+            );
+        }
+        match &self.complete {
+            Some(reading) => {
+                let ended = reading.finished_at.unwrap_or(reading.created_at);
+                let files = u32::try_from(reading.files.len()).unwrap_or(u32::MAX);
+                let _ = write!(
+                    status,
+                    "Read {} from {}.",
+                    age(now - ended),
+                    count(files, "file")
+                );
+            }
+            None if !self.is_reading() => status.push_str("The rule files were not read yet."),
+            None => {}
+        }
+        if let Some(notice) = self.newest.as_ref().and_then(notice) {
+            let _ = write!(status, " {notice}");
+        }
+        status
+    }
+
+    /// The version of the files that was read.
+    fn commit(&self) -> &str {
+        let readings = [&self.complete, &self.newest].into_iter().flatten();
+        let commits = readings.filter_map(|reading| reading.commit_sha.as_deref());
+        commits.into_iter().next().unwrap_or("HEAD")
+    }
+}
+
+fn rule_row(rule: &StoredRule, place: Spot, chosen: Option<Chosen>) -> Row {
+    let Json(claim) = &rule.claim;
+    let this = Chosen::Rule(rule.id);
+    Row {
+        href: this.page(place),
+        name: CodeText(&claim.text).plain().into_owned(),
+        about: format!(
+            "{}:{} · {}",
+            claim.path,
+            claim.lines.0,
+            claim.scope.describe()
+        ),
+        tag: rule.paused.map(|_| (BadgeVariant::Warning, "Paused")),
+        is_current: chosen == Some(this),
+        ..Row::default()
+    }
+}
+
+fn own_row(own: &OwnKnowledge, place: Spot, chosen: Option<Chosen>, repos: &Repos) -> Row {
+    let this = Chosen::Own(own.id);
+    Row {
+        href: this.page(place),
+        name: words::name(&own.title).into_owned(),
+        mark: mark(&own.repos, repos),
+        about: format!("Added by you · {}", files(&own.patterns)),
+        tag: (!own.is_on).then_some((BadgeVariant::Secondary, "Off")),
+        is_current: chosen == Some(this),
+        ..Row::default()
+    }
+}
+
+/// Like `Pull requests #3 and #7`.
+fn pulls(suggestion: &Suggestion) -> String {
+    let numbers = suggestion.numbers.iter().map(|number| format!("#{number}"));
+    format!("Pull requests {}", names(&numbers.collect::<Vec<_>>()))
+}
+
+fn files(patterns: &[String]) -> String {
+    if patterns.is_empty() {
+        "All files".to_owned()
+    } else {
+        patterns.join(", ")
+    }
+}
+
+/// Without what makes no difference to a reader.
+fn plain(text: &str) -> &str {
+    text.trim().trim_end_matches('.')
+}
+
+/// Cuts a rule at the end of a word.
+fn short_title(text: &str) -> String {
+    let text = CodeText(text).plain();
+    if text.chars().count() <= TITLE_CHARS {
+        return text.trim_end_matches('.').to_owned();
+    }
+    let mut title = String::new();
+    let mut length = 0;
+    for word in text.split_whitespace() {
+        length += word.chars().count() + 1;
+        if length > TITLE_CHARS && !title.is_empty() {
+            break;
+        }
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
+    }
+    let end = title.trim_end_matches([',', ';', ':', '.']).len();
+    title.truncate(end);
+    // A single word can be longer than the line.
+    title = title.chars().take(TITLE_CHARS).collect();
+    title.push_str("...");
+    title
 }
 
 struct Link {
@@ -80,57 +496,18 @@ struct Link {
     url: String,
 }
 
-struct EvidenceView {
-    text: String,
-    places: Vec<Link>,
-    more_places: usize,
-    note: String,
+impl<L: DataLoader> WebRenderSync<L> for &Link {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        html_sync! {
+            <a class="pb-link pb-place" href={self.url.as_str()}>{self.label.as_str()}</a>
+        }
+        .render(cx)
+    }
 }
 
 struct AnswerButton {
     label: String,
     value: &'static str,
-}
-
-struct Question {
-    id: i64,
-    title: String,
-    source: Link,
-    quote: String,
-    evidence: EvidenceView,
-    scope: String,
-    /// The suggested one first.
-    answers: Vec<AnswerButton>,
-}
-
-/// One of many rules that are decided together.
-struct ListedRule {
-    id: i64,
-    text: String,
-    /// Empty when all in the list have the same.
-    outcome: &'static str,
-    source: Link,
-    quote: String,
-    evidence: EvidenceView,
-    scope: String,
-}
-
-struct RuleInUse {
-    id: i64,
-    text: String,
-    paused: Option<&'static str>,
-    allowed: String,
-    scope: String,
-    source: Link,
-    confirmed: String,
-}
-
-struct UnusedRule {
-    id: i64,
-    text: String,
-    reason: String,
-    source: Link,
-    can_be_asked_again: bool,
 }
 
 /// Points at the version of the files that was read.
@@ -156,30 +533,11 @@ impl Linker<'_> {
         self.link(&claim.path, claim.lines.0)
     }
 
-    fn evidence(&self, evidence: &Evidence) -> EvidenceView {
-        let tally = evidence.tally;
-        let (rest, shown): (&str, &[Place]) = match evidence.outcome {
-            Outcome::Unchecked | Outcome::NoCode => ("", &[]),
-            Outcome::Agrees if evidence.follow.is_empty() => ("", &[]),
-            Outcome::Agrees => (" For example:", &evidence.follow),
-            Outcome::Disagrees if tally.against == 1 => (" This one breaks it:", &evidence.against),
-            Outcome::Disagrees => (" These break it:", &evidence.against),
-        };
-        let text = format!("{}{rest}", evidence.describe());
-        let places = shown.iter().take(SHOWN_PLACES);
-        let places: Vec<Link> = places
+    fn links(&self, places: &[Place]) -> Vec<Link> {
+        let shown = places.iter().take(SHOWN_PLACES);
+        shown
             .map(|place| self.link(&place.path, place.line))
-            .collect();
-        let hidden = match evidence.outcome {
-            Outcome::Disagrees => (tally.against as usize).saturating_sub(places.len()),
-            _ => 0,
-        };
-        EvidenceView {
-            text,
-            places,
-            more_places: hidden,
-            note: evidence.note.clone(),
-        }
+            .collect()
     }
 }
 
@@ -200,147 +558,8 @@ fn encode_path(path: &str) -> String {
     encoded
 }
 
-impl RepoView {
-    pub fn new(
-        repo: &KnownRepo,
-        (newest, complete): (Option<Reading>, Option<Reading>),
-        rules: Vec<StoredRule>,
-    ) -> Self {
-        let now = OffsetDateTime::now_utc();
-        let commit = [&complete, &newest].into_iter().flatten();
-        let commit = commit
-            .filter_map(|reading| reading.commit_sha.as_deref())
-            .next();
-        let linker = Linker {
-            repo: &repo.repo,
-            commit: commit.unwrap_or("HEAD"),
-        };
-        let has_rules = !rules.is_empty();
-        let mut view = Self {
-            id: repo.repo_id,
-            name: repo.repo.clone(),
-            summary: String::new(),
-            was_read: complete.is_some(),
-            is_reading: newest.as_ref().is_some_and(|reading| {
-                matches!(
-                    reading.status,
-                    ReadingStatus::Queued | ReadingStatus::Running
-                )
-            }),
-            has_no_files: complete.as_ref().is_some_and(|reading| {
-                let Json(left_out) = &reading.left_out;
-                reading.files.is_empty() && left_out.is_empty()
-            }),
-            has_rules,
-            notices: newest.as_ref().and_then(notice).into_iter().collect(),
-            questions: Vec::new(),
-            agreed: Vec::new(),
-            unconfirmed: Vec::new(),
-            in_use: Vec::new(),
-            not_used: Vec::new(),
-            left_out: Vec::new(),
-        };
-        view.sort(rules, &linker, now);
-        view.summary = view.summarize(newest.as_ref(), complete.as_ref(), now);
-        if let Some(reading) = complete {
-            view.left_out = reading.left_out.0;
-        }
-        view
-    }
-
-    fn sort(&mut self, mut rules: Vec<StoredRule>, linker: &Linker<'_>, now: OffsetDateTime) {
-        // The most consequential ones first.
-        rules.sort_by_key(|rule| (rule.paused.is_none(), rule.claim.topic));
-        for rule in rules {
-            let Json(claim) = &rule.claim;
-            match (rule.decision, &rule.evidence) {
-                (Decision::Open, Some(Json(evidence))) => {
-                    let list = match evidence.outcome {
-                        Outcome::Disagrees => {
-                            self.questions
-                                .push(question(rule.id, claim, evidence, linker));
-                            continue;
-                        }
-                        Outcome::Agrees => &mut self.agreed,
-                        Outcome::NoCode | Outcome::Unchecked => &mut self.unconfirmed,
-                    };
-                    list.push(ListedRule {
-                        id: rule.id,
-                        text: claim.text.clone(),
-                        outcome: match evidence.outcome {
-                            Outcome::NoCode => "No matching code",
-                            Outcome::Unchecked => "Could not be checked",
-                            Outcome::Agrees | Outcome::Disagrees => "",
-                        },
-                        source: linker.source(claim),
-                        quote: claim.quote.clone(),
-                        evidence: linker.evidence(evidence),
-                        scope: claim.scope.describe(),
-                    });
-                }
-                (Decision::InUse, _) => self.in_use.push(rule_in_use(&rule, linker, now)),
-                (Decision::Open | Decision::NotUsed, _) => self.not_used.push(UnusedRule {
-                    id: rule.id,
-                    text: claim.text.clone(),
-                    reason: why_not_used(&claim.kind, rule.reason),
-                    source: linker.source(claim),
-                    can_be_asked_again: matches!(
-                        rule.reason,
-                        Some(Reason::Unwanted | Reason::Outdated)
-                    ),
-                }),
-            }
-        }
-    }
-
-    fn summarize(
-        &self,
-        newest: Option<&Reading>,
-        complete: Option<&Reading>,
-        now: OffsetDateTime,
-    ) -> String {
-        let mut parts = Vec::new();
-        if self.is_reading
-            && let Some(reading) = newest
-        {
-            let state = match reading.status {
-                ReadingStatus::Running => "Reading now, asked for",
-                _ => "Waiting to be read, asked for",
-            };
-            parts.push(format!("{state} {}.", age(now - reading.created_at)));
-        }
-        if let Some(reading) = complete {
-            let ended = reading.finished_at.unwrap_or(reading.created_at);
-            let files = u32::try_from(reading.files.len()).unwrap_or(u32::MAX);
-            parts.push(format!(
-                "Read {} from {}.",
-                age(now - ended),
-                count(files, "file")
-            ));
-        }
-        if self.has_rules {
-            let open = self.questions.len() + self.agreed.len() + self.unconfirmed.len();
-            let paused = self.in_use.iter().filter(|rule| rule.paused.is_some());
-            let paused = paused.count();
-            let used = self.in_use.len() - paused;
-            let mut counts = vec![
-                format!(
-                    "{} to decide",
-                    count(u32::try_from(open).unwrap_or(u32::MAX), "rule")
-                ),
-                format!("{used} in use"),
-            ];
-            if paused > 0 {
-                counts.push(format!("{paused} paused"));
-            }
-            parts.push(format!("{}.", counts.join(", ")));
-        }
-        parts.join(" ")
-    }
-}
-
 /// What the admin should know about the last reading.
-fn notice(reading: &Reading) -> Option<PageNotice> {
+fn notice(reading: &Reading) -> Option<String> {
     let error = reading.error.as_deref().unwrap_or_default();
     let text = match reading.status {
         ReadingStatus::Queued if !error.is_empty() => {
@@ -357,22 +576,7 @@ fn notice(reading: &Reading) -> Option<PageNotice> {
             "The last reading was cancelled. What it had found until then is kept.".to_owned()
         }
     };
-    Some(PageNotice {
-        text,
-        is_error: reading.status == ReadingStatus::Failed,
-    })
-}
-
-fn question(id: i64, claim: &Claim, evidence: &Evidence, linker: &Linker<'_>) -> Question {
-    Question {
-        id,
-        title: claim.question.clone(),
-        source: linker.source(claim),
-        quote: claim.quote.clone(),
-        evidence: linker.evidence(evidence),
-        scope: claim.scope.describe(),
-        answers: answers(evidence),
-    }
+    Some(text)
 }
 
 /// Every question can be answered with yes or no. The suggested answer comes first.
@@ -395,25 +599,6 @@ fn answers(evidence: &Evidence) -> Vec<AnswerButton> {
     answers
 }
 
-fn rule_in_use(rule: &StoredRule, linker: &Linker<'_>, now: OffsetDateTime) -> RuleInUse {
-    let when = rule.decided_at.map(|at| age(now - at)).unwrap_or_default();
-    RuleInUse {
-        id: rule.id,
-        text: rule.claim.text.clone(),
-        paused: rule.paused.map(|paused| match paused {
-            Paused::Changed => "Paused, because its text changed",
-            Paused::Missing => "Paused, because its file is gone",
-        }),
-        allowed: rule.allowed_files.join(", "),
-        scope: rule.claim.scope.describe(),
-        source: linker.source(&rule.claim),
-        confirmed: match &rule.decided_by {
-            Some(by) => format!("{when}, from {by}"),
-            None => when,
-        },
-    }
-}
-
 fn why_not_used(kind: &Kind, reason: Option<Reason>) -> String {
     match (reason, kind) {
         (Some(Reason::Unwanted), _) => "You decided not to use it".to_owned(),
@@ -429,218 +614,76 @@ fn why_not_used(kind: &Kind, reason: Option<Reason>) -> String {
     }
 }
 
-impl<L: DataLoader> WebRenderSync<L> for KnowledgePage {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let reloads = self.reloads();
-        let Self {
-            repos,
-            current,
-            has_conflict,
-            limit,
-        } = self;
-        html_sync! {
-            <div class="pb-head">
-                <div class="pb-stack">
-                    <h1 class="pb-title">"Knowledge"</h1>
-                    {if let Some(repo) = &current {
-                        html_sync! {
-                            <p class="pb-repo">{repo.name.as_str()}</p>
-                            <p class="pb-lead">{repo.summary.as_str()}</p>
-                        }.render(cx)?;
-                    }}
-                </div>
-                {if let Some(repo) = &current { ReadForm { repo }.render(cx)?; }}
-            </div>
-            {if repos.len() > 1 {
-                RepoForm { repos: &repos, current: current.as_ref().map(|repo| repo.id) }
-                    .render(cx)?;
-            }}
-            {has_conflict.then_some(PageAlert {
-                text: "That rule has changed in the meantime, so nothing was saved. This is how it is now.",
-                is_error: false,
-            })}
-            {match current {
-                Some(repo) => RepoRules { repo, reloads, limit }.render(cx)?,
-                None => Explained {
-                    title: "No repositories yet",
-                    text: "Install the GitHub App on a repository. It appears here within an hour, or right after a restart of the server.",
-                }.render(cx)?,
-            }}
-        }
-        .render(cx)
-    }
+/// Starts or cancels a reading, and adds knowledge.
+pub(in crate::admin) struct Actions {
+    /// The repository whose rules can be read.
+    pub repo: Option<i64>,
+    pub place: Spot,
+    pub is_reading: bool,
+    pub was_read: bool,
 }
 
-/// Starts or cancels a reading.
-struct ReadForm<'a> {
-    repo: &'a RepoView,
-}
-
-impl<L: DataLoader> WebRenderSync<L> for ReadForm<'_> {
+impl<L: DataLoader> WebRenderSync<L> for Actions {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let (action, label) = match (self.repo.is_reading, self.repo.was_read) {
-            (true, _) => ("/knowledge/cancel", "Cancel the reading"),
-            (false, true) => ("/knowledge/read", "Read the rules again"),
-            (false, false) => ("/knowledge/read", "Read the rules"),
+        let (action, label) = match (self.is_reading, self.was_read) {
+            (true, _) => ("cancel", "Cancel the reading"),
+            (false, true) => ("read", "Read the rules again"),
+            (false, false) => ("read", "Read the rules"),
         };
+        let action = format!("{KNOWLEDGE}/{action}");
         html_sync! {
-            <form method="post" action={action}>
-                <input type="hidden" name="repo" value={self.repo.id} />
-                {Button {
-                    button_type: ButtonType::Submit,
-                    color: self.repo.is_reading.then_some(ButtonColor::Secondary),
-                    variant: self.repo.is_reading.then_some(ButtonVariant::Outline),
-                    children: Some(label),
-                    ..Button::default()
-                }}
-            </form>
-        }
-        .render(cx)
-    }
-}
-
-struct RepoForm<'a> {
-    repos: &'a [KnownRepo],
-    current: Option<i64>,
-}
-
-impl<L: DataLoader> WebRenderSync<L> for RepoForm<'_> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let ids: Vec<String> = self
-            .repos
-            .iter()
-            .map(|repo| repo.repo_id.to_string())
-            .collect();
-        let options: Vec<ValueOption<'_>> = self
-            .repos
-            .iter()
-            .zip(&ids)
-            .map(|(repo, id)| ValueOption {
-                value: id,
-                label: &repo.repo,
-                disabled: false,
-            })
-            .collect();
-        let groups = [ValueGroup {
-            label: None,
-            options: &options,
-        }];
-        let current = self.current.map(|id| id.to_string());
-        html_sync! {
-            <form class="pb-repo-form" method="get" action="/knowledge">
-                {Labeled {
-                    id: "repo",
-                    label: "Repository",
-                    control: ValueSelect {
-                        id: Some("repo"),
-                        name: Some("repo"),
-                        groups: &groups,
-                        value: current.as_deref(),
-                        ..ValueSelect::default()
-                    },
-                }}
-                {Button {
-                    button_type: ButtonType::Submit,
-                    color: Some(ButtonColor::Secondary),
-                    variant: Some(ButtonVariant::Outline),
-                    children: Some("Show"),
-                    ..Button::default()
-                }}
-            </form>
-        }
-        .render(cx)
-    }
-}
-
-/// Why there is nothing to decide, and what to do about it.
-struct Explained<'a> {
-    title: &'a str,
-    text: &'a str,
-}
-
-impl<L: DataLoader> WebRenderSync<L> for Explained<'_> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Self { title, text } = self;
-        Card {
-            children: Some(html_sync! {
-                <h2 class="pb-heading">{title}</h2>
-                {CardDescription { children: Some(text), ..CardDescription::default() }}
-            }),
-            ..Card::default()
-        }
-        .render(cx)
-    }
-}
-
-/// Everything about one repository, with what needs an answer first.
-struct RepoRules {
-    repo: RepoView,
-    reloads: bool,
-    limit: String,
-}
-
-impl<L: DataLoader> WebRenderSync<L> for RepoRules {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Self {
-            repo,
-            reloads,
-            limit,
-        } = self;
-        html_sync! {
-            {if repo.is_reading {
-                let next = if reloads {
-                    "The page updates itself."
-                } else {
-                    "Reload the page to see what is new."
-                };
+            {if let Some(repo) = self.repo {
                 html_sync! {
-                    <p class="pb-lead" role="status">"This can take a few minutes. " {next}</p>
+                    <form method="post" action={action}>
+                        {AboutRepo { repo, place: self.place }}
+                        {quiet_button(label)}
+                    </form>
                 }.render(cx)?;
             }}
-            {for notice in &repo.notices {
-                PageAlert { text: &notice.text, is_error: notice.is_error }.render(cx)?;
-            }}
-            {if !repo.was_read && !repo.is_reading {
-                Explained {
-                    title: "The rules of this repository have not been read",
-                    text: &format!("Reading finds the rules in files like AGENTS.md, CLAUDE.md and CONTRIBUTING.md and compares each one with the code. You then decide which ones reviews use. One reading costs at most {limit}."),
-                }.render(cx)?;
-            }}
-            {repo.has_no_files.then_some(NoFiles)}
-            {if repo.has_rules { Questions { repo: &repo }.render(cx)?; }}
-            {if !repo.agreed.is_empty() {
-                RuleList {
-                    id: "agreed",
-                    repo: repo.id,
-                    heading: "Docs and code agree",
-                    hint: "Untick what reviews should not use yet.",
-                    rules: &repo.agreed,
-                    action: Button {
-                        button_type: ButtonType::Submit,
-                        variant: Some(ButtonVariant::Outline),
-                        children: Some("Confirm the ticked rules"),
-                        ..Button::default()
-                    },
-                }.render(cx)?;
-            }}
-            {if !repo.unconfirmed.is_empty() {
-                RuleList {
-                    id: "unconfirmed",
-                    repo: repo.id,
-                    heading: "Not confirmed by the code",
-                    hint: "Decide for all ticked rules at once. The others stay here.",
-                    rules: &repo.unconfirmed,
-                    action: html_sync! {
-                        {ActionButton::new("unconfirmed", "use", "Use the ticked rules")}
-                        {ActionButton::new("unconfirmed", "drop", "Do not use them")}
-                    },
-                }.render(cx)?;
-            }}
-            {if repo.has_rules { RulesInUse { repo: &repo }.render(cx)?; }}
-            {if !repo.not_used.is_empty() { NotUsed { repo: &repo }.render(cx)?; }}
-            {if !repo.left_out.is_empty() { NotRead { files: &repo.left_out }.render(cx)?; }}
+            {NewButton { href: Chosen::New.page(self.place), text: "Add knowledge" }}
         }
         .render(cx)
+    }
+}
+
+/// What a form about the rules of a repository sends, with the view to come back to.
+struct AboutRepo {
+    repo: i64,
+    place: Spot,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for AboutRepo {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let seen_from = self.place.repo.map(|repo| repo.to_string());
+        html_sync! {
+            <input type="hidden" name="repo" value={self.repo} />
+            <input type="hidden" name="place" value={seen_from.unwrap_or_default()} />
+        }
+        .render(cx)
+    }
+}
+
+/// The right side of the tab.
+pub(in crate::admin) enum KnowledgeDetail {
+    Rule(RuleDetail),
+    Own(OwnDetail),
+    LeftOut(Vec<LeftOut>),
+    /// No rule file was found.
+    NoFiles,
+    Explained(Explained),
+    Step(StepDetail),
+}
+
+impl<L: DataLoader> WebRenderSync<L> for KnowledgeDetail {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        match self {
+            Self::Rule(detail) => detail.render(cx),
+            Self::Own(detail) => detail.render(cx),
+            Self::LeftOut(files) => NotRead { files }.render(cx),
+            Self::NoFiles => NoFiles.render(cx),
+            Self::Explained(detail) => detail.render(cx),
+            Self::Step(detail) => detail.render(cx),
+        }
     }
 }
 
@@ -648,472 +691,524 @@ struct NoFiles;
 
 impl<L: DataLoader> WebRenderSync<L> for NoFiles {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        Card {
-            children: Some(html_sync! {
-                <h2 class="pb-heading">"No rule files found"</h2>
-                {CardDescription {
-                    children: Some("Write the rules of your team into AGENTS.md at the top of the default branch, one rule per line, and read them again. These files are read, also in folders where they apply:"),
-                    ..CardDescription::default()
-                }}
-                <ul class="pb-tags pb-mono">
-                    {for name in RULE_FILE_NAMES { html_sync! { <li>{name}</li> }.render(cx)?; }}
-                </ul>
-            }),
-            ..Card::default()
+        html_sync! {
+            {DetailHead { title: "No rule files found", children: () }}
+            <p class="tc-quiet">
+                "Write the rules of your team into AGENTS.md at the top of the default branch, one rule per line, and read them again. These files are read, also in folders where they apply:"
+            </p>
+            <ul class="pb-tags pb-mono">
+                {for name in RULE_FILE_NAMES { html_sync! { <li>{name}</li> }.render(cx)?; }}
+            </ul>
         }
         .render(cx)
     }
 }
 
-/// A heading with the number of things under it.
-struct Counted {
-    id: &'static str,
-    heading: &'static str,
-    count: usize,
+struct NotRead {
+    files: Vec<LeftOut>,
 }
 
-impl<L: DataLoader> WebRenderSync<L> for Counted {
+impl<L: DataLoader> WebRenderSync<L> for NotRead {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         html_sync! {
-            <h2 class="pb-heading" id={self.id}>
-                {self.heading}
-                {(self.count > 0).then(|| html_sync! { " " <span class="pb-count">{self.count}</span> })}
-            </h2>
-        }
-        .render(cx)
-    }
-}
-
-impl<L: DataLoader> WebRenderSync<L> for &Link {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        html_sync! {
-            <a class="pb-link pb-place" href={self.url.as_str()}>{self.label.as_str()}</a>
-        }
-        .render(cx)
-    }
-}
-
-/// What the document says and what the code does.
-struct EvidenceBox<'a> {
-    source: Option<&'a Link>,
-    quote: &'a str,
-    evidence: &'a EvidenceView,
-    scope: &'a str,
-}
-
-impl<L: DataLoader> WebRenderSync<L> for EvidenceBox<'_> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Self {
-            source,
-            quote,
-            evidence,
-            scope,
-        } = self;
-        html_sync! {
-            <div class="pb-evidence">
-                <p>
-                    {if let Some(source) = source {
-                        html_sync! { {source} " says " }.render(cx)?;
-                    } else {
-                        "Written as ".render(cx)?;
-                    }}
-                    <q>{CodeText(quote)}</q>
-                </p>
-                {if !evidence.text.is_empty() {
+            {DetailHead { title: "Files that were not read", children: () }}
+            <ul class="pb-list">
+                {for file in &self.files {
                     html_sync! {
-                        <p>
-                            {CodeText(&evidence.text)}
-                            {for place in &evidence.places { html_sync! { " " {place} }.render(cx)?; }}
-                            {(evidence.more_places > 0)
-                                .then(|| html_sync! { " and " {evidence.more_places} " more" })}
-                        </p>
+                        <li><span class="pb-mono">{file.path.as_str()}</span> ": " {&*file.reason}</li>
                     }.render(cx)?;
                 }}
-                {if !evidence.note.is_empty() {
-                    html_sync! { <p>{CodeText(&evidence.note)}</p> }.render(cx)?;
-                }}
-                <p>"Applies to: " <span class="pb-mono">{scope}</span></p>
+            </ul>
+        }
+        .render(cx)
+    }
+}
+
+/// A fact in one line, such as where a rule comes from.
+struct FactLine<C> {
+    name: &'static str,
+    value: C,
+}
+
+impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for FactLine<C> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        html_sync! {
+            <div>
+                <dt>{self.name}</dt>
+                <dd>{self.value}</dd>
             </div>
         }
         .render(cx)
     }
 }
 
-struct Questions<'a> {
-    repo: &'a RepoView,
-}
-
-impl<L: DataLoader> WebRenderSync<L> for Questions<'_> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let repo = self.repo;
-        html_sync! {
-            <section class="pb-section" id="questions" aria-labelledby="questions-heading">
-                <div class="pb-head">
-                    {Counted {
-                        id: "questions-heading",
-                        heading: "Docs and code disagree",
-                        count: repo.questions.len(),
-                    }}
-                    <p class="pb-lead">"Reviews use only confirmed rules."</p>
-                </div>
-                {for question in &repo.questions {
-                    QuestionCard { repo: repo.id, question }.render(cx)?;
-                }}
-                {if repo.questions.is_empty() {
-                    html_sync! { <p class="pb-lead">"Nothing left to clear up."</p> }.render(cx)?;
-                }}
-            </section>
-        }
-        .render(cx)
-    }
-}
-
-struct QuestionCard<'a> {
+/// A rule from a file, with what the code says about it.
+pub(in crate::admin) struct RuleDetail {
+    rule: StoredRule,
     repo: i64,
-    question: &'a Question,
+    place: Spot,
+    source: Link,
+    follow: Vec<Link>,
+    against: Vec<Link>,
+    /// Places that break it and are not listed.
+    more_against: usize,
 }
 
-impl<L: DataLoader> WebRenderSync<L> for QuestionCard<'_> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Self { repo, question } = self;
-        let title_id = format!("question-{}", question.id);
-        let title_id = title_id.as_str();
-        let id = format!("rule-{}", question.id);
-        html_sync! {
-            <article id={id} aria-labelledby={title_id}>
-                {Card {
-                    children: Some(html_sync! {
-                        <h3 class="pb-question" id={title_id}>{CodeText(&question.title)}</h3>
-                        {EvidenceBox {
-                            source: Some(&question.source),
-                            quote: &question.quote,
-                            evidence: &question.evidence,
-                            scope: &question.scope,
-                        }}
-                        <form
-                            class="pb-answers"
-                            method="post"
-                            action="/knowledge/answer"
-                            role="group"
-                            aria-labelledby={title_id}
-                        >
-                            <input type="hidden" name="repo" value={repo} />
-                            <input type="hidden" name="rule" value={question.id} />
-                            {for (index, answer) in question.answers.iter().enumerate() {
-                                let is_suggested = index == 0;
-                                let label = html_sync! {
-                                    {answer.label.as_str()}
-                                    {is_suggested.then(|| html_sync! { " " <small>"Suggested"</small> })}
-                                };
-                                ActionButton {
-                                    color: (!is_suggested).then_some(ButtonColor::Secondary),
-                                    ..ActionButton::new("answer", answer.value, label)
-                                }.render(cx)?;
-                            }}
-                        </form>
-                    }),
-                    ..Card::default()
-                }}
-            </article>
-        }
-        .render(cx)
-    }
-}
-
-/// Rules with a checkbox each, and buttons that decide about all ticked ones.
-struct RuleList<'a, A> {
-    id: &'static str,
-    repo: i64,
-    heading: &'static str,
-    hint: &'static str,
-    rules: &'a [ListedRule],
-    action: A,
-}
-
-impl<L: DataLoader, A: WebRenderSync<L>> WebRenderSync<L> for RuleList<'_, A> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Self {
-            id,
-            repo,
-            heading,
-            hint,
-            rules,
-            action,
-        } = self;
-        let heading_id = if id == "agreed" {
-            "agreed-heading"
-        } else {
-            "unconfirmed-heading"
+impl RuleDetail {
+    pub fn new(rule: StoredRule, repo: &KnownRepo, entries: &Entries, place: Spot) -> Self {
+        let linker = Linker {
+            repo: &repo.repo,
+            commit: entries.commit(),
         };
-        html_sync! {
-            <form id={id} method="post" action="/knowledge/confirm" aria-labelledby={heading_id}>
-                <input type="hidden" name="repo" value={repo} />
-                {Card {
-                    children: Some(html_sync! {
-                        <div class="pb-head">
-                            <div class="pb-stack">
-                                {Counted { id: heading_id, heading, count: rules.len() }}
-                                <p class="pb-lead">{hint}</p>
-                            </div>
-                            <div class="pb-answers">{action}</div>
-                        </div>
-                        <ul class="pb-list pb-rules">
-                            {for rule in rules { ListedRuleItem { rule }.render(cx)?; }}
-                        </ul>
-                    }),
-                    ..Card::default()
-                }}
-            </form>
-        }
-        .render(cx)
-    }
-}
-
-struct ListedRuleItem<'a> {
-    rule: &'a ListedRule,
-}
-
-impl<L: DataLoader> WebRenderSync<L> for ListedRuleItem<'_> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let rule = self.rule;
-        let id = rule.id.to_string();
-        html_sync! {
-            <li>
-                {Checkbox {
-                    name: &format!("rule-{id}"),
-                    checked: true,
-                    children: html_sync! {
-                        {CodeText(&rule.text)}
-                        {(!rule.outcome.is_empty()).then(|| html_sync! { " " {Badge {
-                            variant: BadgeVariant::Secondary,
-                            children: Some(rule.outcome),
-                            ..Badge::default()
-                        }} })}
-                    },
-                }}
-                {&rule.source}
-                {Fold {
-                    id: None,
-                    look: FoldLook::Line,
-                    title: html_sync! {
-                        "Evidence" <span class="pb-sr">" for: " {&*CodeText(&rule.text).plain()}</span>
-                    },
-                    children: html_sync! {
-                        {EvidenceBox {
-                            source: None,
-                            quote: &rule.quote,
-                            evidence: &rule.evidence,
-                            scope: &rule.scope,
-                        }}
-                        {ActionButton::new("drop", &id, "Do not use this rule")}
-                    },
-                }}
-            </li>
-        }
-        .render(cx)
-    }
-}
-
-/// One rule and one button that changes what was decided about it.
-struct ChangeForm<'a> {
-    repo: i64,
-    rule: i64,
-    answer: &'static str,
-    label: &'static str,
-    /// Only for a screen reader, because the same button stands next to many rules.
-    about: &'a str,
-}
-
-impl<L: DataLoader> WebRenderSync<L> for ChangeForm<'_> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Self {
-            repo,
+        let evidence = rule.evidence.as_ref().map(|Json(evidence)| evidence);
+        let against = evidence.map_or(&[][..], |evidence| &evidence.against);
+        let tally = evidence.map_or(0, |evidence| evidence.tally.against as usize);
+        let against = linker.links(against);
+        Self {
+            source: linker.source(&rule.claim),
+            follow: evidence
+                .map(|evidence| linker.links(&evidence.follow))
+                .unwrap_or_default(),
+            more_against: tally.saturating_sub(against.len()),
+            against,
             rule,
-            answer,
-            label,
-            about,
+            repo: repo.repo_id,
+            place,
+        }
+    }
+}
+
+impl<L: DataLoader> WebRenderSync<L> for RuleDetail {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self {
+            rule,
+            repo,
+            place,
+            source,
+            follow,
+            against,
+            more_against,
         } = self;
+        let Json(claim) = &rule.claim;
+        let standing = standing(&rule);
+        let (variant, state) = standing.tag();
+        let title = short_title(&claim.text);
+        let evidence = rule.evidence.as_ref().map(|Json(evidence)| evidence);
+        let allowed = rule.allowed_files.join(", ");
+        let decided = rule.decided_at.map(|at| {
+            let when = age(OffsetDateTime::now_utc() - at);
+            match &rule.decided_by {
+                Some(by) => format!("{when}, from {by}"),
+                None => when,
+            }
+        });
+        let paused = rule.paused.map(|paused| match paused {
+            Paused::Changed => {
+                "Reviews do not use it for now, because its text changed. Read the rules again."
+            }
+            Paused::Missing => "Reviews do not use it for now, because its file is gone.",
+        });
         html_sync! {
-            <form method="post" action="/knowledge/answer">
-                <input type="hidden" name="repo" value={repo} />
-                <input type="hidden" name="rule" value={rule} />
-                {ActionButton::new(
-                    "answer",
-                    answer,
-                    html_sync! { {label} <span class="pb-sr">": " {&*CodeText(about).plain()}</span> },
-                )}
-            </form>
+            {DetailHead {
+                title: &title,
+                children: html_sync! {
+                    {tag_of(BadgeVariant::Default, "Rule")}
+                    {if rule.paused.is_some() {
+                        tag_of(BadgeVariant::Warning, "Paused")
+                    } else {
+                        tag_of(variant, state)
+                    }}
+                },
+            }}
+            <dl class="tc-facts">
+                {FactLine { name: "Source", value: &source }}
+                {FactLine { name: "Applies to", value: html_sync! { <span class="pb-mono">{claim.scope.describe()}</span> } }}
+                {(!rule.allowed_files.is_empty()).then(|| FactLine {
+                    name: "Except in",
+                    value: html_sync! { <span class="pb-mono">{allowed}</span> },
+                })}
+                {(standing == Standing::InUse).then_some(decided).flatten().map(|value| FactLine { name: "Confirmed", value })}
+            </dl>
+            <p>{CodeText(&claim.text)}</p>
+            {(plain(&claim.quote) != plain(&claim.text)).then(|| html_sync! {
+                <p class="tc-quiet">"Written as " <q>{CodeText(&claim.quote)}</q></p>
+            })}
+            {if let Some(text) = paused {
+                html_sync! { <p class="tc-quiet">{text}</p> }.render(cx)?;
+            }}
+            {if standing == Standing::NotUsed {
+                let reason = why_not_used(&claim.kind, rule.reason);
+                html_sync! { <p class="tc-quiet">{reason} "."</p> }.render(cx)?;
+            }}
+            {if let Some(evidence) = evidence {
+                let text = evidence.describe();
+                let asks = (standing == Standing::Disagrees).then_some(claim.question.as_str());
+                html_sync! {
+                    <p class="tc-quiet">
+                        {CodeText(&text)}
+                        {(!evidence.note.is_empty()).then(|| html_sync! { " " {CodeText(&evidence.note)} })}
+                    </p>
+                    {asks.map(|question| html_sync! { <p>{CodeText(question)}</p> })}
+                }.render(cx)?;
+            }}
+            {Places { title: "Follows it", tone: "good", links: &follow, more: 0 }}
+            {Places { title: "Breaks it", tone: "bad", links: &against, more: more_against }}
+            {Answers { rule: &rule, repo, standing, place }}
         }
         .render(cx)
     }
 }
 
-struct RulesInUse<'a> {
-    repo: &'a RepoView,
+struct Places<'a> {
+    title: &'static str,
+    tone: &'static str,
+    links: &'a [Link],
+    more: usize,
 }
 
-impl<L: DataLoader> WebRenderSync<L> for RulesInUse<'_> {
+impl<L: DataLoader> WebRenderSync<L> for Places<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let repo = self.repo;
-        let column = |label| Column {
-            label,
-            at_end: label == "Action",
-        };
+        let Self {
+            title,
+            tone,
+            links,
+            more,
+        } = self;
+        if links.is_empty() {
+            return Ok(());
+        }
         html_sync! {
-            <section class="pb-section" id="in-use" aria-labelledby="in-use-heading">
-                {Counted {
-                    id: "in-use-heading",
-                    heading: "Rules in use",
-                    count: repo.in_use.len(),
-                }}
-                {if repo.in_use.is_empty() {
-                    html_sync! {
-                        <p class="pb-lead">"No rule is in use yet. Answer a question or confirm rules above."</p>
-                    }.render(cx)?;
-                } else {
-                    FramedTable {
-                        columns: &["Rule", "Applies to", "Source", "Confirmed", "Action"].map(column),
-                        rows: RulesInUseRows { repo },
-                    }.render(cx)?;
-                }}
+            <section class="tc-places" data-tone={tone}>
+                <h3>{title}</h3>
+                <ul class="pb-cut">
+                    {for link in links { html_sync! { <li>{link}</li> }.render(cx)?; }}
+                    {(more > 0).then(|| html_sync! { <li>"and " {more} " more"</li> })}
+                </ul>
             </section>
         }
         .render(cx)
     }
 }
 
-struct RulesInUseRows<'a> {
-    repo: &'a RepoView,
+/// The buttons that decide about a rule.
+struct Answers<'a> {
+    rule: &'a StoredRule,
+    repo: i64,
+    standing: Standing,
+    place: Spot,
 }
 
-impl<L: DataLoader> WebRenderSync<L> for RulesInUseRows<'_> {
+impl<L: DataLoader> WebRenderSync<L> for Answers<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        for rule in &self.repo.in_use {
-            TableRow {
-                class: None,
-                children: Some(html_sync! {
-                    {TableCell {
-                        children: Some(html_sync! {
-                            <b>{CodeText(&rule.text)}</b>
-                            {rule.paused.map(|paused| Badge {
-                                variant: BadgeVariant::Warning,
-                                children: Some(paused),
-                                ..Badge::default()
-                            })}
-                            {if !rule.allowed.is_empty() {
-                                html_sync! {
-                                    <small>
-                                        "Except in " <span class="pb-mono">{rule.allowed.as_str()}</span>
-                                    </small>
-                                }.render(cx)?;
-                            }}
-                        }),
-                        ..TableCell::default()
-                    }}
-                    {TableCell {
-                        class: Some("is-wide"),
-                        children: Some(html_sync! {
-                            {PhoneLabel("Applies to")}
-                            <span class="pb-mono">{rule.scope.as_str()}</span>
-                        }),
-                    }}
-                    {TableCell {
-                        class: Some("is-wide"),
-                        children: Some(html_sync! {
-                            {PhoneLabel("Source")}
-                            {&rule.source}
-                        }),
-                    }}
-                    {TableCell {
-                        class: Some("is-wide"),
-                        children: Some(html_sync! {
-                            {PhoneLabel("Confirmed")}
-                            {rule.confirmed.as_str()}
-                        }),
-                    }}
-                    {TableCell {
-                        class: Some("is-action"),
-                        children: Some(ChangeForm {
-                            repo: self.repo.id,
-                            rule: rule.id,
-                            answer: "drop",
-                            label: "Stop using",
-                            about: &rule.text,
-                        }),
-                    }}
-                }),
+        let Self {
+            rule,
+            repo,
+            standing,
+            place,
+        } = self;
+        let button = |label: &str, value| AnswerButton {
+            label: label.to_owned(),
+            value,
+        };
+        let evidence = rule.evidence.as_ref().map(|Json(evidence)| evidence);
+        let (has_suggestion, buttons) = match (standing, evidence) {
+            (Standing::Disagrees, Some(evidence)) => (true, answers(evidence)),
+            (Standing::Agrees | Standing::Unconfirmed, _) => (
+                standing == Standing::Agrees,
+                vec![
+                    button("Yes, flag it in reviews", "use"),
+                    button("Do not use this rule", "drop"),
+                ],
+            ),
+            (Standing::InUse, _) => (false, vec![button("Stop using", "drop")]),
+            _ if matches!(rule.reason, Some(Reason::Unwanted | Reason::Outdated)) => {
+                (false, vec![button("Ask me again", "ask_again")])
             }
-            .render(cx)?;
-        }
-        Ok(())
-    }
-}
-
-struct NotUsed<'a> {
-    repo: &'a RepoView,
-}
-
-impl<L: DataLoader> WebRenderSync<L> for NotUsed<'_> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let repo = self.repo;
-        Fold {
-            id: Some("not-used"),
-            look: FoldLook::Box,
-            title: Counted {
-                id: "not-used-heading",
-                heading: "Not used",
-                count: repo.not_used.len(),
-            },
-            children: html_sync! {
-                <ul class="pb-list">
-                    {for rule in &repo.not_used {
-                        html_sync! {
-                            <li>
-                                <p class="pb-finding-title">{CodeText(&rule.text)}</p>
-                                <p class="pb-finding-text">{CodeText(&rule.reason)} ". " {&rule.source}</p>
-                                {rule.can_be_asked_again.then_some(ChangeForm {
-                                    repo: repo.id,
-                                    rule: rule.id,
-                                    answer: "ask_again",
-                                    label: "Ask me again",
-                                    about: &rule.text,
-                                })}
-                            </li>
-                        }.render(cx)?;
-                    }}
-                </ul>
-            },
+            _ => return Ok(()),
+        };
+        html_sync! {
+            <form class="pb-answers" method="post" action="/agent-setup/knowledge/answer">
+                {AboutRepo { repo, place }}
+                <input type="hidden" name="rule" value={rule.id} />
+                <input type="hidden" name="show" value={show_value(place.show)} />
+                <input type="hidden" name="was_open" value={if standing.is_open() { "true" } else { "false" }} />
+                {for (index, answer) in buttons.iter().enumerate() {
+                    let is_suggested = has_suggestion && index == 0;
+                    let label = html_sync! {
+                        {answer.label.as_str()}
+                        {is_suggested.then(|| html_sync! { " " <small>"Suggested"</small> })}
+                    };
+                    ActionButton {
+                        color: (!is_suggested).then_some(ButtonColor::Secondary),
+                        ..ActionButton::new("answer", answer.value, label)
+                    }.render(cx)?;
+                }}
+            </form>
         }
         .render(cx)
     }
 }
 
-struct NotRead<'a> {
-    files: &'a [LeftOut],
+pub(in crate::admin) fn show_value(show: Show) -> &'static str {
+    match show {
+        Show::All => "all",
+        Show::Ask => "ask",
+        Show::Used => "used",
+        Show::Own => "own",
+    }
 }
 
-impl<L: DataLoader> WebRenderSync<L> for NotRead<'_> {
+/// What the form of an own entry shows, which after a mistake is what was typed.
+#[derive(Default)]
+pub(in crate::admin) struct OwnForm {
+    /// The state that it was made from.
+    pub seen: String,
+    pub kind: OwnKind,
+    pub title: String,
+    pub text: String,
+    /// Empty for all repositories.
+    pub repos: Vec<String>,
+    pub patterns: Vec<String>,
+    pub refusal: Option<Refusal>,
+    /// The text that someone else has saved in the meantime.
+    pub theirs: Option<String>,
+}
+
+impl OwnForm {
+    /// Starts with what people said. As background it can only make reviews quieter.
+    pub fn suggested(suggestion: &Suggestion, known: &[KnownRepo]) -> Self {
+        let mut known = known.iter();
+        let repo = known.find(|repo| repo.repo_id == suggestion.repo_id);
+        let repo = repo.map_or(&suggestion.repo, |repo| &repo.repo);
+        Self {
+            kind: OwnKind::Background,
+            title: short_title(&suggestion.text),
+            text: suggestion.text.clone(),
+            repos: vec![repo.clone()],
+            ..Self::default()
+        }
+    }
+}
+
+/// An entry that the admin wrote, or a new one.
+pub(in crate::admin) struct OwnDetail {
+    /// Missing for a new one.
+    pub stored: Option<OwnKnowledge>,
+    /// What a new one is made from, if that is what people said.
+    pub suggestion: Option<Suggestion>,
+    pub repos: Repos,
+    pub form: OwnForm,
+    pub place: Spot,
+}
+
+/// Before an own entry is deleted.
+pub(in crate::admin) fn ask_delete(own: &OwnKnowledge, place: Spot) -> Question {
+    Question {
+        title: format!("Delete {}?", words::name(&own.title)),
+        text: "Reviews no longer know it. Findings that name it stay.",
+        button: "Delete",
+        action: place.page(&format!("/own/{}/delete", own.id)),
+        back: Chosen::Own(own.id).page(place),
+        fields: Vec::new(),
+    }
+}
+
+impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let files = self.files;
-        Fold {
-            id: None,
-            look: FoldLook::Box,
-            title: Counted {
-                id: "not-read-heading",
-                heading: "Files that were not read",
-                count: files.len(),
-            },
-            children: html_sync! {
-                <ul class="pb-list">
-                    {for file in files {
-                        html_sync! {
-                            <li>
-                                <span class="pb-mono">{file.path.as_str()}</span> ": " {&*file.reason}
-                            </li>
-                        }.render(cx)?;
+        let Self {
+            stored,
+            suggestion,
+            repos,
+            form,
+            place,
+        } = self;
+        let id = stored.as_ref().map(|own| own.id);
+        let suggested = suggestion.as_ref().map(|own| Chosen::Suggested(own.id));
+        let chosen = id.map(Chosen::Own).or(suggested).unwrap_or(Chosen::New);
+        let page = chosen.page(place);
+        let delete = id.map(|id| place.page(&format!("/own/{id}/delete")));
+        let overview = place.page("");
+        let cancel = if id.is_some() { &page } else { &overview };
+        let title = match (&stored, &suggestion) {
+            (Some(own), _) => words::name(&own.title),
+            (None, Some(_)) => "Suggested".into(),
+            (None, None) => "Add knowledge".into(),
+        };
+        let refusal = form.refusal.as_ref();
+        let is_wrong = |wrong: fn(&Invalid) -> bool| matches!(refusal, Some(Refusal::Invalid(reason)) if wrong(reason));
+        let name_error = is_wrong(|reason| matches!(reason, Invalid::NoName | Invalid::LongName))
+            || matches!(refusal, Some(Refusal::Refused(_, Refused::NameTaken)));
+        let target = format!("{page}#detail");
+        html_sync! {
+            {DetailHead {
+                title: &title,
+                children: stored.as_ref().map(|own| StateOfOwn { own, place }),
+            }}
+            {stored.as_ref().map(|own| Reach { repos: &own.repos, place: place.seen() })}
+            {suggestion.as_ref().map(|suggestion| From { suggestion })}
+            {Problem { refusal, theirs: form.theirs.as_deref() }}
+            <form class="tc-form" method="post" action={target} data-guard={guard(refusal.is_some())}>
+                <input type="hidden" name="seen" value={form.seen.as_str()} />
+                <fieldset class="tc-choices">
+                    <legend class="pb-sr">"Kind"</legend>
+                    {KindChoice {
+                        value: "rule",
+                        name: "Rule",
+                        about: "Reviews report code that breaks it",
+                        is_chosen: form.kind == OwnKind::Rule,
                     }}
-                </ul>
-            },
+                    {KindChoice {
+                        value: "background",
+                        name: "Background",
+                        about: "Reviews know it, but report nothing for it",
+                        is_chosen: form.kind == OwnKind::Background,
+                    }}
+                </fieldset>
+                {NameField {
+                    label: "Short title",
+                    value: &form.title,
+                    placeholder: "A few words for the list",
+                    invalid: name_error,
+                }}
+                {ShortText {
+                    id: "text",
+                    label: "What should reviews know?",
+                    value: &form.text,
+                    placeholder: "One rule or fact, in your own words",
+                    most: MAX_TEXT_CHARS,
+                    invalid: is_wrong(|reason| matches!(reason, Invalid::NoText(_) | Invalid::LongText { .. })),
+                }}
+                {ReposField {
+                    known: &repos.known,
+                    picked: &form.repos,
+                    invalid: is_wrong(|reason| matches!(reason, Invalid::UnknownRepo(_) | Invalid::TooManyRepos(_))),
+                }}
+                {FilesField {
+                    label: "Folders or files, empty for all",
+                    picked: &form.patterns,
+                    invalid: is_wrong(|reason| matches!(reason, Invalid::BadPattern(_) | Invalid::TooManyPatterns)),
+                }}
+                {if let Some(suggestion) = &suggestion {
+                    SuggestionEnd { dismiss: &place.page(&format!("{}/dismiss", suggested_page(suggestion.id))) }.render(cx)?;
+                } else {
+                    FormEnd { cancel, last: delete.as_deref().map(|delete| ("Delete", delete)) }.render(cx)?;
+                }}
+            </form>
+            {(chosen == Chosen::New).then(|| SmallBox {
+                title: "Examples",
+                children: html_sync! {
+                    <p><b>"Rule: "</b> <span class="tc-quiet">"Refunds over $500 need a second person."</span></p>
+                    <p>
+                        <b>"Background: "</b>
+                        <span class="tc-quiet">"Invoices are sent by an old service that cannot be changed."</span>
+                    </p>
+                },
+            })}
+        }
+        .render(cx)
+    }
+}
+
+/// Where a suggestion comes from.
+struct From<'a> {
+    suggestion: &'a Suggestion,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for From<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Suggestion { repo, numbers, .. } = self.suggestion;
+        html_sync! {
+            <p class="tc-quiet">
+                "People gave this reason in several pull requests:"
+                {for number in numbers {
+                    let url = format!("https://github.com/{repo}/pull/{number}");
+                    html_sync! {
+                        " " <a class="pb-link" href={url} rel="noreferrer">"#" {*number}</a>
+                    }.render(cx)?;
+                }}
+                ". Reviews use it only after you add it."
+            </p>
+        }
+        .render(cx)
+    }
+}
+
+struct SuggestionEnd<'a> {
+    dismiss: &'a str,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for SuggestionEnd<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        html_sync! {
+            <div class="pb-form-end">
+                {Button { children: Some("Add"), ..save_button() }}
+                <span class="pb-space"></span>
+                <button
+                    type="submit"
+                    formaction={self.dismiss}
+                    formnovalidate
+                    data-button
+                    data-color="secondary"
+                    data-variant="outline"
+                >
+                    "Dismiss"
+                </button>
+            </div>
+        }
+        .render(cx)
+    }
+}
+
+/// The kind of an own entry, and whether reviews use it.
+struct StateOfOwn<'a> {
+    own: &'a OwnKnowledge,
+    place: Spot,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for StateOfOwn<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self { own, place } = self;
+        let kind = match own.kind {
+            OwnKind::Rule => "Rule",
+            OwnKind::Background => "Background",
+        };
+        let (tag, value, label) = if own.is_on {
+            ((BadgeVariant::Success, "In use"), "off", "Stop using")
+        } else {
+            ((BadgeVariant::Secondary, "Off"), "on", "Use again")
+        };
+        let action = format!("{KNOWLEDGE}/own/{}/switch", own.id);
+        let back = Chosen::Own(own.id).page(place);
+        html_sync! {
+            {tag_of(BadgeVariant::Default, kind)}
+            {tag_of(tag.0, tag.1)}
+            <form method="post" action={action}>
+                <input type="hidden" name="back" value={back} />
+                {ActionButton {
+                    color: Some(ButtonColor::Secondary),
+                    ..ActionButton::new("switch", value, label)
+                }}
+            </form>
+        }
+        .render(cx)
+    }
+}
+
+struct KindChoice {
+    value: &'static str,
+    name: &'static str,
+    about: &'static str,
+    is_chosen: bool,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for KindChoice {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        html_sync! {
+            <label class="tc-choice pb-cut">
+                <input type="radio" name="kind" value={self.value} checked={self.is_chosen} />
+                <b>{self.name}</b>
+                <small>{self.about}</small>
+            </label>
         }
         .render(cx)
     }
@@ -1175,8 +1270,20 @@ mod tests {
             link.url,
             "https://github.com/acme/web/blob/c1/src/%5Bid%5D/a%20b%23.ts#L3"
         );
-        let shown = linker.evidence(&evidence(41, 9));
-        assert_eq!(shown.text, "41 of 50 places follow it. These break it:");
-        assert_eq!((shown.places.len(), shown.more_places), (6, 3));
+        assert_eq!(linker.links(&evidence(41, 9).against).len(), SHOWN_PLACES);
+    }
+
+    #[test]
+    fn a_title_is_short_and_ends_with_a_whole_word() {
+        assert_eq!(
+            short_title("Dates are stored in UTC."),
+            "Dates are stored in UTC"
+        );
+        let long = "Every amount is kept in cents until it is printed, also in tests.";
+        assert_eq!(
+            short_title(long),
+            "Every amount is kept in cents until it is printed, also in..."
+        );
+        assert_eq!(short_title(&"x".repeat(90)).len(), TITLE_CHARS + 3);
     }
 }

@@ -14,6 +14,7 @@ use super::provider_parts::{
 use super::settings::{Labeled, PageAlert, RefusedTag, RemoveOrSwitch};
 use super::{age, amount, dollars};
 use crate::admin::notice::{Done, NO_SECRET, Refusal};
+use crate::admin::settings::Section;
 use crate::providers::{KeySource, Model, Provider};
 use crate::settings::{Limits, Settings};
 use crate::spending::ProviderSpending;
@@ -72,7 +73,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
         };
         html_sync! {
             <div class="pb-stack">
-                <a class="pb-back" href="/settings">"Back to settings"</a>
+                <a class="pb-back" href={Section::Providers.page()}>"Back to providers"</a>
                 <h1 class="pb-title pb-provider-title">
                     {tile(kind, self.provider.tone())}
                     {kind.name()}
@@ -166,7 +167,7 @@ impl<L: DataLoader> WebRenderSync<L> for KeyCard<'_> {
                 }}
                 {KeyState { provider }}
                 {provider.kind.warning().map(|text| PageAlert { text, is_error: false })}
-                <div class="pb-remove">{RemoveOrSwitch { provider }}</div>
+                <div class="pb-remove">{RemoveOrSwitch { provider, back: None }}</div>
             }),
             ..Card::default()
         }

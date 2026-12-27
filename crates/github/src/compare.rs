@@ -1,10 +1,10 @@
 //! Reads what a pull request changed up to one of its commits, also when it has moved on since.
 
-use reqwest::Method;
+use reqwest::{Method, RequestBuilder};
 use serde::Deserialize;
 
 use crate::app::{GitHubError, RepoClient};
-use crate::pull_request::{ListedFile, PatchFile};
+use crate::pull_request::{ListedFile, PatchFile, in_address};
 
 /// The changes that a pull request made up to a commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,9 +18,9 @@ pub struct CommitChanges {
 const MAX_COMPARED_FILES: usize = 300;
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
-struct Pull {
+pub(crate) struct Pull {
     head: Commit,
-    base: Base,
+    pub base: Base,
     changed_files: usize,
 }
 
@@ -30,8 +30,8 @@ struct Commit {
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
-struct Base {
-    sha: String,
+pub(crate) struct Base {
+    pub sha: String,
     r#ref: String,
 }
 
@@ -67,8 +67,12 @@ impl RepoClient {
         self.compare(base, head_sha).await
     }
 
+    pub(crate) fn pull_request_at(&self, number: i64) -> RequestBuilder {
+        self.request(Method::GET, &format!("/pulls/{number}"))
+    }
+
     async fn commits_of(&self, number: i64) -> Result<Pull, GitHubError> {
-        let request = self.request(Method::GET, &format!("/pulls/{number}"));
+        let request = self.pull_request_at(number);
         let response = self.send("reading the pull request", request).await?;
         Ok(response.json().await?)
     }
@@ -79,11 +83,7 @@ impl RepoClient {
             #[serde(default)]
             files: Vec<ListedFile>,
         }
-        // The other characters that a branch can contain are encoded with the whole address.
-        let base = base
-            .replace('%', "%25")
-            .replace('?', "%3F")
-            .replace('#', "%23");
+        let base = in_address(base);
         // The files come with the first page of commits, however few those are.
         let request = self
             .request(Method::GET, &format!("/compare/{base}...{head_sha}"))

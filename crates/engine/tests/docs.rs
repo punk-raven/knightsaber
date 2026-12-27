@@ -403,22 +403,33 @@ async fn a_rule_that_is_not_clearly_broken_makes_no_finding() {
 }
 
 #[tokio::test]
-async fn only_harm_that_both_looks_see_must_be_fixed() {
-    for (topic, harm, expected) in [
-        ("access", "access", Severity::MustFix),
-        ("access", "other", Severity::ShouldFix),
-        ("architecture", "money", Severity::ShouldFix),
+async fn only_harm_that_both_looks_and_the_triage_see_must_be_fixed() {
+    for (topic, harm, tier, expected) in [
+        ("access", "access", "stop", Severity::MustFix),
+        ("access", "access", "comment", Severity::ShouldFix),
+        ("access", "other", "stop", Severity::ShouldFix),
+        ("architecture", "money", "stop", Severity::ShouldFix),
     ] {
         let mut answers = broken_rule(topic);
         let mut weight = weight(1, "report");
         weight["harm"] = harm.into();
         answers.insert("weigh", json!({"rules": [weight]}));
+        let decision = json!({
+            "finding": 1, "reason": "It helps.", "tier": tier, "same_cause_as": null,
+        });
+        answers.insert("triage", json!({"decisions": [decision], "ranking": [1]}));
         let models = Models::start(answers).await;
         let review = models.review(&rules_change(OLD_RULES, NEW_RULES)).await;
         assert_eq!(
             review.findings[0].finding.severity, expected,
-            "{topic} {harm}"
+            "{topic} {harm} {tier}"
         );
+        // This label has its own rule, so nobody looks at it once more.
+        let requests = models.server.received_requests().await.unwrap();
+        let mut bodies = requests
+            .iter()
+            .map(|request| String::from_utf8_lossy(&request.body));
+        assert!(!bodies.any(|body| body.contains("set_off_by")));
     }
 }
 

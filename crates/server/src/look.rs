@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use axum::http::Uri;
 use knightsaber_core::finding::{Category, Severity};
 
-use crate::art::{ICON_SIZE, Picture};
+use crate::art::{FindingLine, ICON_SIZE, Picture};
 use crate::score::Assessment;
 
 /// The address at which GitHub reaches this server, like `https://reviews.example.com`.
@@ -66,6 +66,7 @@ pub(crate) enum Section {
     Architecture,
     Inline,
     Minor,
+    SetAside,
     FixAll,
     FixOne,
 }
@@ -79,6 +80,7 @@ impl Section {
             Self::Architecture => "Architecture findings",
             Self::Inline => "Inline comments",
             Self::Minor => "Minor",
+            Self::SetAside => "Set aside",
             Self::FixAll => "Prompt to fix all issues",
             Self::FixOne => "Prompt to fix this issue",
         }
@@ -86,7 +88,7 @@ impl Section {
 
     fn emoji(self) -> &'static str {
         match self {
-            Self::Walkthrough | Self::LookFirst => "",
+            Self::Walkthrough | Self::LookFirst | Self::SetAside => "",
             Self::NotReviewed => "⚠️ ",
             Self::Architecture => "🏛️ ",
             Self::Inline => "💬 ",
@@ -124,7 +126,7 @@ impl Look {
     pub fn banner(&self, picture: Picture, text: &'static str) -> String {
         match self {
             Self::Emoji => format!("**{text}**"),
-            Self::Pictures(address) => image(address, picture, &format!(r#"alt="{text}""#)),
+            Self::Pictures(address) => image(address, picture.path(), &format!(r#"alt="{text}""#)),
         }
     }
 
@@ -161,7 +163,7 @@ impl Look {
                 };
                 let risk = risk.to_lowercase();
                 let alt = format!(r#"alt="Review score {score} of 5, {risk} merge risk""#);
-                image(address, picture, &alt)
+                image(address, picture.path(), &alt)
             }
         }
     }
@@ -188,6 +190,21 @@ impl Look {
             Self::Emoji => format!("{}{name}{count}", section.emoji()),
             // GitHub reads no Markdown in the title of a fold.
             Self::Pictures(_) => format!("<b>{name}{count}</b>"),
+        }
+    }
+
+    /// How the comment about a finding begins.
+    pub fn finding_line(&self, severity: Severity, category: Category) -> String {
+        match self {
+            Self::Emoji => format!("{} · {}", self.severity(severity), self.category(category)),
+            Self::Pictures(address) => {
+                let line = FindingLine::new(severity, category);
+                image(
+                    address,
+                    line.path,
+                    &format!(r#"alt="{severity}. {category}""#),
+                )
+            }
         }
     }
 
@@ -230,12 +247,11 @@ fn emoji(severity: Severity) -> &'static str {
 /// Stands next to a word that says the same, so it has no text of its own for a screen reader.
 fn icon(address: &PublicUrl, picture: Picture) -> String {
     let attributes = format!(r#"alt="" width="{ICON_SIZE}" align="absmiddle""#);
-    image(address, picture, &attributes)
+    image(address, picture.path(), &attributes)
 }
 
 /// GitHub links every image to its file unless it stands in a `<picture>`.
-fn image(PublicUrl(origin): &PublicUrl, picture: Picture, attributes: &str) -> String {
-    let path = picture.path();
+fn image(PublicUrl(origin): &PublicUrl, path: &str, attributes: &str) -> String {
     format!(r#"<picture><img src="{origin}{path}" {attributes}></picture>"#)
 }
 

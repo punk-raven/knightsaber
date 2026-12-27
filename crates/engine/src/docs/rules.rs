@@ -2,6 +2,7 @@
 
 use knightsaber_core::diff::LineKind;
 use knightsaber_core::finding::{Category, Finding, Severity};
+use knightsaber_llm::CallStep;
 
 use super::before::{after, before};
 use super::{Drop, Found, TOO_MANY};
@@ -75,7 +76,15 @@ pub(super) async fn check(crew: &Crew, files: &[&ChangedFile], codebase: &Codeba
     let result = match repository.check_changes(crew, &earlier).await {
         Ok(result) => result,
         Err(error) => {
-            found.fail(earlier.iter().map(|file| file.path), &error);
+            let asked = [
+                CallStep::ExtractRules,
+                CallStep::SearchRules,
+                CallStep::JudgeRules,
+                CallStep::DoubtBreaks,
+                CallStep::WeighRules,
+            ];
+            let paths = earlier.iter().map(|file| file.path);
+            found.fail(paths, &error, crew, &asked);
             return found;
         }
     };
@@ -155,7 +164,7 @@ fn finding(rule: BrokenRule, files: &[&ChangedFile]) -> Option<(Finding, Finding
     let calls = FindingCalls {
         found_by,
         verified_by: weighed_by,
-        sorted_by: None,
+        ..FindingCalls::default()
     };
     Some((finding, calls))
 }

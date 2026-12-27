@@ -1,37 +1,135 @@
-//! The page with the mode, the limits, the providers and the model of each step.
+//! The settings: the mode, the checks, the limits, the providers and GitHub.
 
+use axum::Router;
 use axum::extract::{Form, Query, State};
-use axum::http::StatusCode;
+use axum::http::Uri;
 use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use knightsaber_llm::GatewayKind;
 use serde::Deserialize;
 
+use super::agent_setup::refused;
 use super::notice::{Done, Refusal};
 use super::pages::add_provider::Dialog;
-use super::pages::settings::{ProviderRow, SettingsPage};
+use super::pages::columns::Told;
+use super::pages::settings::{
+    AgentSettings, ProviderList, ProviderRow, ReviewSettings, SectionContent, SettingsPage,
+    SpendingSettings,
+};
 use super::pages::{Nav, Page};
 use super::{Admin, PageError};
-use crate::settings::{Limits, Mode};
+use crate::proofs::RunnerChoice;
+use crate::scans::read_private_packages;
+use crate::settings::{AnswersMode, Limits, Mode};
 
-#[derive(Deserialize)]
-pub(super) struct SettingsQuery {
-    ask: Option<String>,
-    done: Option<Done>,
+/// The limit for the model calls of one proof.
+pub(super) const LOWEST_PROOF_USD: f64 = 0.1;
+pub(super) const HIGHEST_PROOF_USD: f64 = 100.0;
+
+/// The parts of the settings. Each has its own address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Section {
+    #[default]
+    Reviews,
+    AgentSetup,
+    Spending,
+    Providers,
+    GitHub,
 }
 
-pub(super) async fn show(
-    State(admin): State<Admin>,
-    Query(query): Query<SettingsQuery>,
-) -> Result<Response, PageError> {
+impl Section {
+    pub const ALL: [Self; 5] = [
+        Self::Reviews,
+        Self::AgentSetup,
+        Self::Spending,
+        Self::Providers,
+        Self::GitHub,
+    ];
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Reviews => "Reviews",
+            Self::AgentSetup => "Agent Setup",
+            Self::Spending => "Spending",
+            Self::Providers => "Providers",
+            Self::GitHub => "GitHub",
+        }
+    }
+
+    pub const fn page(self) -> &'static str {
+        match self {
+            Self::Reviews => "/settings",
+            Self::AgentSetup => "/settings/agent-setup",
+            Self::Spending => "/settings/spending",
+            Self::Providers => "/settings/providers",
+            Self::GitHub => "/settings/github",
+        }
+    }
+}
+
+pub(super) fn routes() -> Router<Admin> {
+    let show = |section| {
+        get(
+            move |State(admin): State<Admin>, Query(query): Query<SettingsQuery>| async move {
+                show(admin, section, query).await
+            },
+        )
+    };
+    Router::new()
+        .route(Section::Reviews.page(), show(Section::Reviews))
+        .route(
+            Section::AgentSetup.page(),
+            show(Section::AgentSetup).post(save_agent_setup),
+        )
+        .route(Section::Spending.page(), show(Section::Spending))
+        .route(Section::Providers.page(), show(Section::Providers))
+        .route(Section::GitHub.page(), show(Section::GitHub))
+        .route("/settings/mode", post(save_mode))
+        .route("/settings/answers", post(save_answers))
+        .route("/settings/limits", post(save_limits))
+        .route("/settings/checks", post(switch_check))
+        .route("/settings/private-packages", post(save_private_packages))
+        .route("/settings/previews", post(switch_previews))
+}
+
+#[derive(Deserialize)]
+struct SettingsQuery {
+    ask: Option<String>,
+    done: Option<Done>,
+    /// The providers whose models are shown.
+    #[serde(default)]
+    models: String,
+}
+
+async fn show(admin: Admin, section: Section, query: SettingsQuery) -> Result<Response, PageError> {
     let extra = Extra {
+        section,
         asks_live: query.ask.as_deref() == Some("live"),
+        asks_live_answers: query.ask.as_deref() == Some("answers"),
         done: query.done,
+        open: read_open(&query.models),
         ..Extra::default()
     };
     admin.settings_page(extra).await
 }
 
+/// Reads which providers show their models.
+fn read_open(models: &str) -> Vec<GatewayKind> {
+    let ids: Vec<_> = models.split(',').collect();
+    let kinds = GatewayKind::ALL.into_iter();
+    kinds.filter(|kind| ids.contains(&kind.id())).collect()
+}
+
+/// The same, from the address of the list that a form came from.
+pub(super) fn open_in(back: &str) -> Option<Vec<GatewayKind>> {
+    let uri: Uri = back.parse().ok()?;
+    let is_ours = uri.authority().is_none() && uri.path() == Section::Providers.page();
+    let Query(query) = Query::<SettingsQuery>::try_from_uri(&uri).ok()?;
+    is_ours.then(|| read_open(&query.models))
+}
+
 #[derive(Deserialize)]
-pub(super) struct ModeForm {
+struct ModeForm {
     mode: ModeChoice,
 }
 
@@ -44,7 +142,7 @@ enum ModeChoice {
     LiveForSure,
 }
 
-pub(super) async fn save_mode(
+async fn save_mode(
     State(admin): State<Admin>,
     Form(ModeForm { mode }): Form<ModeForm>,
 ) -> Result<Response, PageError> {
@@ -61,14 +159,49 @@ pub(super) async fn save_mode(
     Ok(done("/settings", Done::Saved))
 }
 
-/// The checks to switch, and to what. Every switch on the page sends only itself.
-#[derive(Debug, Clone, Copy, Deserialize)]
-pub(super) struct ChecksForm {
-    rules: Option<bool>,
-    comments: Option<bool>,
+#[derive(Deserialize)]
+struct AnswersForm {
+    mode: AnswersChoice,
 }
 
-pub(super) async fn switch_check(
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AnswersChoice {
+    Off,
+    Silent,
+    /// Asks first, like the one for reviews.
+    Live,
+    LiveForSure,
+}
+
+async fn save_answers(
+    State(admin): State<Admin>,
+    Form(AnswersForm { mode }): Form<AnswersForm>,
+) -> Result<Response, PageError> {
+    let mode = match mode {
+        AnswersChoice::Off => AnswersMode::Off,
+        AnswersChoice::Silent => AnswersMode::Silent,
+        AnswersChoice::Live => return Ok(Redirect::to("/settings?ask=answers").into_response()),
+        AnswersChoice::LiveForSure => AnswersMode::Live,
+    };
+    admin
+        .settings
+        .change(|settings| settings.answers = mode)
+        .await?;
+    tracing::info!(?mode, "mode for answers changed");
+    Ok(done("/settings", Done::Saved))
+}
+
+/// The checks to switch, and to what. Every switch on the page sends only itself.
+#[derive(Debug, Clone, Copy, Deserialize)]
+struct ChecksForm {
+    rules: Option<bool>,
+    comments: Option<bool>,
+    secrets: Option<bool>,
+    packages: Option<bool>,
+}
+
+async fn switch_check(
     State(admin): State<Admin>,
     Form(form): Form<ChecksForm>,
 ) -> Result<Response, PageError> {
@@ -78,6 +211,9 @@ pub(super) async fn switch_check(
             let docs = &mut settings.docs;
             docs.rules = form.rules.unwrap_or(docs.rules);
             docs.comments = form.comments.unwrap_or(docs.comments);
+            let scans = &mut settings.scans;
+            scans.secrets = form.secrets.unwrap_or(scans.secrets);
+            scans.packages = form.packages.unwrap_or(scans.packages);
         })
         .await?;
     tracing::info!(?form, "checks switched");
@@ -85,35 +221,131 @@ pub(super) async fn switch_check(
 }
 
 #[derive(Deserialize)]
-pub(super) struct LimitsForm {
-    daily_usd: String,
-    review_usd: String,
-    reading_usd: String,
+struct PrivatePackagesForm {
+    names: String,
 }
 
-pub(super) async fn save_limits(
+async fn save_private_packages(
+    State(admin): State<Admin>,
+    Form(PrivatePackagesForm { names }): Form<PrivatePackagesForm>,
+) -> Result<Response, PageError> {
+    let private = match read_private_packages(&names) {
+        Ok(private) => private,
+        Err(reason) => {
+            let extra = Extra {
+                refusal: Some(Refusal::PrivatePackages(reason)),
+                private_packages: Some(names),
+                ..Extra::default()
+            };
+            return Ok(refused(admin.settings_page(extra).await?));
+        }
+    };
+    let count = private.len();
+    admin
+        .settings
+        .change(|settings| settings.scans.private_packages = private)
+        .await?;
+    tracing::info!(count, "names of private packages changed");
+    Ok(done("/settings", Done::Saved))
+}
+
+#[derive(Deserialize)]
+struct LimitsForm {
+    daily_usd: String,
+    review_usd: String,
+    answers_usd: String,
+}
+
+async fn save_limits(
     State(admin): State<Admin>,
     Form(form): Form<LimitsForm>,
 ) -> Result<Response, PageError> {
-    let fields = [&form.daily_usd, &form.review_usd, &form.reading_usd];
-    let [Some(daily), Some(review), Some(reading)] =
+    let section = Section::Spending;
+    let fields = [&form.daily_usd, &form.review_usd, &form.answers_usd];
+    let [Some(daily), Some(review), Some(answers)] =
         fields.map(|text| dollars(text, Limits::HIGHEST_USD))
     else {
-        return admin.refuse(Refusal::Amount).await;
+        return admin.refuse(section, Refusal::Amount).await;
     };
-    let (Ok(limits), true) = (Limits::new(daily, review), reading <= daily) else {
-        return admin.refuse(Refusal::Limits).await;
+    let reading = admin.settings.load().await?.reading_usd;
+    if reading > daily {
+        return admin.refuse(section, Refusal::DayBelowReading).await;
+    }
+    let Ok(limits) = Limits::new(daily, review) else {
+        return admin.refuse(section, Refusal::Limits).await;
     };
     admin
         .settings
         .change(|settings| {
             settings.limits = limits;
-            settings.reading_usd = reading;
+            settings.answers_usd = answers;
         })
         .await?;
     admin.queue.resume_over_limit().await?;
-    tracing::info!(?limits, reading, "spending limits changed");
-    Ok(done("/settings", Done::Saved))
+    tracing::info!(?limits, answers, "spending limits changed");
+    Ok(done(section.page(), Done::Saved))
+}
+
+#[derive(Deserialize)]
+struct AgentSetupForm {
+    proof_usd: String,
+    reading_usd: String,
+    runner: RunnerChoice,
+}
+
+async fn save_agent_setup(
+    State(admin): State<Admin>,
+    Form(form): Form<AgentSetupForm>,
+) -> Result<Response, PageError> {
+    let section = Section::AgentSetup;
+    let proof = form.proof_usd.trim().parse::<f64>().ok();
+    let proof = proof.filter(|usd| (LOWEST_PROOF_USD..=HIGHEST_PROOF_USD).contains(usd));
+    let Some(limit_usd) = proof else {
+        return admin.refuse(section, Refusal::ProofAmount).await;
+    };
+    let Some(reading) = dollars(&form.reading_usd, Limits::HIGHEST_USD) else {
+        return admin.refuse(section, Refusal::Amount).await;
+    };
+    if reading > admin.settings.load().await?.limits.daily_usd {
+        return admin.refuse(section, Refusal::Limits).await;
+    }
+    let runner = form.runner;
+    admin
+        .proofs
+        .change_settings(|settings| {
+            settings.limit_usd = limit_usd;
+            settings.runner = runner;
+        })
+        .await?;
+    admin
+        .settings
+        .change(|settings| settings.reading_usd = reading)
+        .await?;
+    admin.queue.resume_over_limit().await?;
+    tracing::info!(
+        limit_usd,
+        reading,
+        ?runner,
+        "settings for Agent Setup changed"
+    );
+    Ok(done(section.page(), Done::Saved))
+}
+
+#[derive(Deserialize)]
+struct PreviewsForm {
+    previews: bool,
+}
+
+async fn switch_previews(
+    State(admin): State<Admin>,
+    Form(PreviewsForm { previews }): Form<PreviewsForm>,
+) -> Result<Response, PageError> {
+    admin
+        .proofs
+        .change_settings(|settings| settings.public_previews = previews)
+        .await?;
+    tracing::info!(previews, "previews in comments switched");
+    Ok(done(Section::AgentSetup.page(), Done::Saved))
 }
 
 /// Reads an amount that is a sensible limit.
@@ -124,15 +356,26 @@ pub(super) fn dollars(text: &str, most: f64) -> Option<f64> {
 
 /// Goes back to a page, which says once what was done.
 pub(super) fn done(page: &str, done: Done) -> Response {
+    Redirect::to(&format!("{page}{}", done_query(page, done))).into_response()
+}
+
+/// What to add to the address of a page.
+pub(super) fn done_query(page: &str, done: Done) -> String {
     let query = serde_urlencoded::to_string([("done", done)]).unwrap_or_default();
     let separator = if page.contains('?') { '&' } else { '?' };
-    Redirect::to(&format!("{page}{separator}{query}")).into_response()
+    format!("{separator}{query}")
 }
 
 /// What the settings page shows besides the settings.
 #[derive(Default)]
 pub(super) struct Extra {
+    pub section: Section,
     pub asks_live: bool,
+    pub asks_live_answers: bool,
+    /// The providers whose models are shown.
+    pub open: Vec<GatewayKind>,
+    /// Names of packages that were refused, to correct them.
+    pub private_packages: Option<String>,
     pub done: Option<Done>,
     pub refusal: Option<Refusal>,
     pub dialog: Option<Dialog>,
@@ -141,44 +384,81 @@ pub(super) struct Extra {
 impl Admin {
     pub(super) async fn settings_page(&self, extra: Extra) -> Result<Response, PageError> {
         let settings = self.settings.load().await?;
+        let mode = settings.mode;
         let providers = self.providers.list().await?;
-        let spent = self.spending.by_provider().await?;
-        let missing = if providers.is_empty() {
-            // The page already says that a provider is needed.
+        let alerts = if providers.is_empty() {
+            // The part with the providers already says that one is needed.
             Vec::new()
         } else {
-            settings.missing(&providers)
+            let missing = settings.missing(&providers);
+            missing
+                .iter()
+                .map(|missing| format!("{missing}."))
+                .collect()
         };
-        let rows = providers.into_iter().map(|provider| ProviderRow {
-            spent: spent.get(&provider.kind).copied().unwrap_or_default(),
-            provider,
-        });
+        let content = match extra.section {
+            Section::Reviews => SectionContent::Reviews(ReviewSettings {
+                mode,
+                asks_live: extra.asks_live,
+                answers: settings.answers,
+                asks_live_answers: extra.asks_live_answers,
+                misses_replies: settings.answers != AnswersMode::Off && self.misses_replies().await,
+                docs: settings.docs,
+                has_bad_names: extra.private_packages.is_some(),
+                private_packages: extra
+                    .private_packages
+                    .unwrap_or_else(|| settings.scans.private_packages.join("\n")),
+                scans: settings.scans,
+            }),
+            Section::AgentSetup => SectionContent::AgentSetup(AgentSettings {
+                reading_usd: settings.reading_usd,
+                proofs: self.proofs.settings().await?,
+                can_be_public: self.github.look().origin().is_some(),
+            }),
+            Section::Spending => SectionContent::Spending(SpendingSettings {
+                limits: settings.limits,
+                answers_usd: settings.answers_usd,
+                models: self.spending.today().await?,
+            }),
+            Section::Providers => {
+                let spent = self.spending.by_provider().await?;
+                let rows = providers.into_iter().map(|provider| ProviderRow {
+                    spent: spent.get(&provider.kind).copied().unwrap_or_default(),
+                    provider,
+                });
+                SectionContent::Providers(Box::new(ProviderList {
+                    providers: rows.collect(),
+                    settings,
+                    can_save_keys: self.providers.can_save_keys(),
+                    open: extra.open,
+                }))
+            }
+            Section::GitHub => SectionContent::GitHub(self.github_section().await),
+        };
         Page {
             nav: Nav::Settings,
-            is_live: settings.mode == Mode::Live,
+            is_live: mode == Mode::Live,
             refresh_seconds: None,
             content: SettingsPage {
-                github: self.github_section().await,
-                providers: rows.collect(),
-                spending: self.spending.today().await?,
-                missing,
-                can_save_keys: self.providers.can_save_keys(),
-                settings,
-                asks_live: extra.asks_live,
-                done: extra.done,
-                refusal: extra.refusal,
+                section: extra.section,
+                content,
+                alerts,
+                told: Told {
+                    done: extra.done,
+                    refusal: extra.refusal,
+                },
                 dialog: extra.dialog,
             },
         }
         .respond()
     }
 
-    async fn refuse(&self, refusal: Refusal) -> Result<Response, PageError> {
+    async fn refuse(&self, section: Section, refusal: Refusal) -> Result<Response, PageError> {
         let extra = Extra {
+            section,
             refusal: Some(refusal),
             ..Extra::default()
         };
-        let page = self.settings_page(extra).await?;
-        Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
+        Ok(refused(self.settings_page(extra).await?))
     }
 }

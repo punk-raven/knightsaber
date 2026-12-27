@@ -21,6 +21,7 @@ knightsaber-engine.workspace = true
 knightsaber-github.workspace = true
 knightsaber-llm.workspace = true
 knightsaber-proof.workspace = true
+knightsaber-scan.workspace = true
 knightsaber-ui.workspace = true
 reqwest.workspace = true
 secrecy.workspace = true

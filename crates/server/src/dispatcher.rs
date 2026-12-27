@@ -7,9 +7,11 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::answers::{Answerer, Answers};
 use crate::catch_up::{CatchUp, SearchLimits};
 use crate::knowledge::Reader;
 use crate::missing::MissingRepos;
+use crate::panics::without_message;
 use crate::proofs::{ProofStore, Prover};
 use crate::providers::Refresher;
 use crate::requests::Requests;
@@ -26,6 +28,9 @@ const LOOK_FOR_INSTALL_EVERY: Duration = Duration::from_secs(60);
 /// How many steps of proofs are worked on at once. Most of the time a proof only waits for GitHub.
 const PARALLEL_PROOFS: usize = 4;
 const PROOF_SWEEP_EVERY: Duration = Duration::from_secs(2);
+/// How many replies are answered at once, each in another pull request.
+const PARALLEL_ANSWERS: usize = 3;
+const ANSWER_SWEEP_EVERY: Duration = Duration::from_secs(2);
 /// Together these stay below the 10 seconds that Docker waits before it kills a container.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(6);
 const RELEASE_GRACE: Duration = Duration::from_secs(2);
@@ -38,6 +43,7 @@ pub struct Dispatcher {
     reader: Arc<Reader>,
     requests: Requests,
     prover: Arc<Prover>,
+    answerer: Arc<Answerer>,
     search: SearchLimits,
     limit: usize,
     last_round: watch::Sender<Instant>,
@@ -57,15 +63,16 @@ impl Pulse {
 
 impl Dispatcher {
     pub(crate) fn new(
-        reviewer: Reviewer,
+        reviewer: Arc<Reviewer>,
         requests: Requests,
         proofs: ProofStore,
+        answers: Answers,
         search: SearchLimits,
         limit: usize,
         refresher: Refresher,
     ) -> Self {
-        let reviewer = Arc::new(reviewer);
         Self {
+            answerer: Arc::new(Answerer::new(answers, Arc::clone(&reviewer))),
             prover: Arc::new(Prover::new(proofs, Arc::clone(&reviewer))),
             reader: Arc::new(Reader {
                 store: reviewer.knowledge.clone(),
@@ -90,6 +97,7 @@ impl Dispatcher {
             self.review_queued(&stop),
             self.read_rules(&stop),
             self.prove(&stop),
+            self.answer_replies(&stop),
             stop.run_until_cancelled(self.stop_leftover_runs()),
             stop.run_until_cancelled(self.settle_ended()),
             stop.run_until_cancelled(self.forget_idle()),
@@ -139,7 +147,9 @@ impl Dispatcher {
                     let error = format!("{error:#}");
                     tracing::error!(error, "could not work on the queued readings");
                 }
-                Err(error) => tracing::error!(%error, "a reading crashed"),
+                Err(error) => {
+                    tracing::error!(error = %without_message(&error), "a reading stopped")
+                }
             }
             tokio::select! {
                 () = stop.cancelled() => {}
@@ -176,6 +186,33 @@ impl Dispatcher {
                 () = stop.cancelled() => {}
                 Some(finished) = running.join_next() => log_panic(finished),
                 () = self.prover.store.wait_for_one() => {}
+                _ = sweep.tick() => {}
+            }
+        }
+    }
+
+    /// Answers replies to findings beside the reviews. Every step can be repeated.
+    async fn answer_replies(&self, stop: &CancellationToken) {
+        let mut running = JoinSet::new();
+        let mut sweep = tokio::time::interval(ANSWER_SWEEP_EVERY);
+        while !stop.is_cancelled() {
+            while running.len() < PARALLEL_ANSWERS && self.reviewer.github.is_ready() {
+                match self.answerer.store.claim(LEASE).await {
+                    Ok(Some(job)) => {
+                        let (answerer, stop) = (Arc::clone(&self.answerer), stop.clone());
+                        running.spawn(async move { answerer.work(job, &stop).await });
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        tracing::error!(%error, "could not look for replies");
+                        break;
+                    }
+                }
+            }
+            tokio::select! {
+                () = stop.cancelled() => {}
+                Some(finished) = running.join_next() => log_panic(finished),
+                () = self.answerer.store.wait_for_one() => {}
                 _ = sweep.tick() => {}
             }
         }
@@ -277,6 +314,7 @@ impl Dispatcher {
                     accounts: &self.reviewer.accounts,
                     requests: &self.requests,
                     proofs: &self.prover.store,
+                    answers: &self.answerer.store,
                     limits: self.search,
                 };
                 let is_known = checked
@@ -347,6 +385,6 @@ async fn drain(running: &mut JoinSet<()>, limit: Duration) -> bool {
 
 fn log_panic(finished: Result<(), tokio::task::JoinError>) {
     if let Err(error) = finished {
-        tracing::error!(%error, "a review task crashed");
+        tracing::error!(error = %without_message(&error), "a review task stopped");
     }
 }

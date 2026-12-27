@@ -21,6 +21,12 @@ pub struct BatchPlan<'a> {
     pub not_reviewed: Vec<NotReviewed>,
 }
 
+impl Batch<'_> {
+    pub fn paths(&self) -> impl Iterator<Item = &str> + Clone {
+        self.files.iter().map(|file| file.diff.path.as_str())
+    }
+}
+
 impl BatchPlan<'_> {
     fn leave_out(&mut self, file: &ChangedFile, reason: &'static str) {
         self.not_reviewed.push(NotReviewed {

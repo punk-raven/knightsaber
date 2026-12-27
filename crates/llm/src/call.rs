@@ -69,6 +69,8 @@ pub enum CallStep {
     Verify,
     /// Compares all findings and decides which of them become comments.
     Sort,
+    /// Names facts about the findings that would stop a merge.
+    DoubtMustFix,
     Summarize,
     /// Takes rule files apart into rules.
     ExtractRules,
@@ -92,12 +94,17 @@ pub enum CallStep {
     DoubtProof,
     /// Looks for what a prompt of an admin asks for.
     Custom,
+    /// Answers a comment below a finding.
+    AnswerComment,
+    /// Tries to reject that a finding was wrong or is fixed.
+    DoubtAnswer,
 }
 
 named!(CallStep {
     Find = "find",
     Verify = "verify",
     Sort = "sort",
+    DoubtMustFix = "doubt_must_fix",
     Summarize = "summarize",
     ExtractRules = "extract_rules",
     SearchRules = "search_rules",
@@ -110,6 +117,8 @@ named!(CallStep {
     RepairProof = "repair_proof",
     DoubtProof = "doubt_proof",
     Custom = "custom",
+    AnswerComment = "answer_comment",
+    DoubtAnswer = "doubt_answer",
 });
 
 /// Why a call gave no answer, or none that helped. Unlike an [`LlmError`], it can never quote a provider or a model.

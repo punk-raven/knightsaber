@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use knightsaber_llm::Completion;
+use knightsaber_llm::{CallId, Completion};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -22,6 +22,12 @@ impl FinderMemory {
     pub(crate) fn keep(&self, system: &str, question: &str, answer: &Completion<Candidates>) {
         let mut answers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         answers.insert(id(system, question), answer.clone());
+    }
+
+    /// Lets a later try ask again what this call answered.
+    pub(crate) fn forget(&self, call: CallId) {
+        let mut answers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        answers.retain(|_, answer| answer.call != Some(call));
     }
 
     #[must_use]

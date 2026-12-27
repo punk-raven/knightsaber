@@ -1,246 +1,405 @@
+//! The tab with the proofs that an admin wrote and the results, and the page of one proof.
+
 use knightsaber_proof::{
-    Item, Judged, Kind, Moment, Outcome, ProofResult, Side, Verdict, file_name,
+    Gap, Item, Judged, Kind, Moment, Outcome, ProofResult, Side, Verdict, file_name,
 };
-use knightsaber_ui::components::{
-    Badge, BadgeVariant, Button, ButtonType, Card, TableCell, TableRow,
-};
-use knightsaber_ui::parts::{
-    Checkbox, CodeText, Column, Dot, EmptyState, Fold, FoldLook, FramedTable, NumberField,
-    StatTile, StatTone, ValueGroup, ValueOption, ValueSelect,
-};
+use knightsaber_ui::components::{Badge, BadgeVariant, Card};
+use knightsaber_ui::parts::{CodeText, Dot, Fold, FoldLook, StatTile, StatTone};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use sqlx::types::Json;
 use time::OffsetDateTime;
 
-use super::settings::{Labeled, PageAlert};
-use super::{age, dollars};
-use crate::admin::proofs::{HIGHEST_USD, LOWEST_USD, Spot};
+use super::agent_setup::{
+    Explained, FilesField, FormEnd, NameField, OnOrOff, Problem, Reach, ReposField, ShortText,
+    entry_switch, guard, mark,
+};
+use super::columns::{DetailHead, Question, Row, SmallBox, tag_of};
+use super::prompts::StepDetail;
+use super::settings::PageAlert;
+use super::{age, dollars, link_button, words};
+use crate::admin::agent_setup::{PROOFS, Place, RESULTS, Repos};
+use crate::admin::notice::Refusal;
+use crate::admin::proofs::Spot;
 use crate::art::{ICON_SIZE, Picture};
+use crate::draft::Refused;
 use crate::proofs::{
-    Proof, ProofRow, ProofSettings, ProofStatus, RunnerChoice, ci_row, clock, short, word,
+    MAX_TEXT_CHARS, Proof, ProofField, ProofRow, ProofStatus, StoredOwn, ci_row, clock, short, word,
 };
 
-/// What became of the form on this page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::admin) enum SettingsState {
-    Unchanged,
-    Saved,
-    Refused,
+const WHEN_IT_RUNS: &str =
+    "Together with every proof that is started with /prove. It never blocks a merge.";
+const NOT_TRIED: &str = "Not tried yet. Comment /prove on a pull request to start.";
+
+pub(in crate::admin) fn own_page(id: i64) -> String {
+    format!("{PROOFS}/own/{id}")
 }
 
-/// All proofs, and the settings that only they need.
-pub(in crate::admin) struct ProofsPage {
-    pub proofs: Vec<ProofRow>,
-    pub settings: ProofSettings,
-    /// Without a public address, GitHub cannot load any picture.
-    pub can_be_public: bool,
-    pub state: SettingsState,
-    pub has_older: bool,
-    pub has_newer: bool,
+pub(in crate::admin) fn result_page(id: i64) -> String {
+    format!("{RESULTS}/{id}")
 }
 
-impl<L: DataLoader> WebRenderSync<L> for ProofsPage {
+pub(in crate::admin) fn own_row(own: &StoredOwn, current: Option<i64>, repos: &Repos) -> Row {
+    let page = own_page(own.id);
+    let files = if own.patterns.is_empty() {
+        "All files".to_owned()
+    } else {
+        own.patterns.join(", ")
+    };
+    let verdict = own.last_result.as_ref().map(|Json(last)| last.verdict);
+    Row {
+        name: words::name(&own.name).into_owned(),
+        mark: mark(&own.repos, repos),
+        about: files,
+        tag: Some(last_tag(verdict)),
+        switch: Some(entry_switch(&page, own.is_on, &own.repos, repos.place)),
+        is_current: current == Some(own.id),
+        href: repos.place.at(&page),
+        tick: None,
+    }
+}
+
+fn last_tag(verdict: Option<Verdict>) -> (BadgeVariant, &'static str) {
+    match verdict {
+        Some(Verdict::Proven | Verdict::Same) => (BadgeVariant::Success, "Matches"),
+        Some(Verdict::Failed | Verdict::Regression | Verdict::AlreadyBroken) => {
+            (BadgeVariant::Destructive, "Does not match")
+        }
+        Some(Verdict::NotChecked) => (BadgeVariant::Secondary, "Not checked"),
+        None => (BadgeVariant::Secondary, "Not tried yet"),
+    }
+}
+
+/// Adds where a page of the list of results begins.
+pub(in crate::admin) fn with_before(page: String, before: Option<i64>) -> String {
+    let Some(before) = before else {
+        return page;
+    };
+    let separator = if page.contains('?') { '&' } else { '?' };
+    format!("{page}{separator}before={before}")
+}
+
+/// `before` keeps the page of the list.
+pub(in crate::admin) fn result_row(
+    proof: &ProofRow,
+    current: Option<i64>,
+    before: Option<i64>,
+    place: Place,
+) -> Row {
+    let result = proof.result.as_ref().map(|Json(result)| result);
+    let ago = age(OffsetDateTime::now_utc() - proof.created_at);
+    let page = place.at(&result_page(proof.id));
+    Row {
+        href: with_before(page, before),
+        name: format!("#{} {}", proof.number, CodeText(&proof.title).plain()),
+        about: format!("{} · {ago}", proof.repo),
+        tag: Some(state(proof.status, result)),
+        is_current: current == Some(proof.id),
+        ..Row::default()
+    }
+}
+
+/// Before an own proof is deleted.
+pub(in crate::admin) fn ask_delete(own: &StoredOwn, place: Place) -> Question {
+    let page = own_page(own.id);
+    Question {
+        title: format!("Delete {}?", words::name(&own.name)),
+        text: "It is no longer tried. Earlier results stay.",
+        button: "Delete",
+        action: place.at(&format!("{page}/delete")),
+        back: place.at(&page),
+        fields: Vec::new(),
+    }
+}
+
+/// The right side of the tab.
+pub(in crate::admin) enum ProofDetail {
+    Own(Box<OwnDetail>),
+    Result(Box<ResultDetail>),
+    Explained(Explained),
+    Step(Box<StepDetail>),
+}
+
+impl<L: DataLoader> WebRenderSync<L> for ProofDetail {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let older = self.proofs.last().filter(|_| self.has_older);
-        let older = older.map(|proof| format!("/proofs?before={}", proof.id));
-        let (has_newer, proofs) = (self.has_newer, self.proofs);
+        match self {
+            Self::Own(detail) => detail.render(cx),
+            Self::Result(detail) => detail.render(cx),
+            Self::Explained(detail) => detail.render(cx),
+            Self::Step(detail) => detail.render(cx),
+        }
+    }
+}
+
+/// What the form of an own proof shows, which after a mistake is what was typed.
+#[derive(Default)]
+pub(in crate::admin) struct OwnForm {
+    /// The state that it was made from.
+    pub seen: String,
+    pub name: String,
+    pub repos: Vec<String>,
+    pub patterns: Vec<String>,
+    pub what_to_try: String,
+    pub expected: String,
+    pub refusal: Option<Refusal>,
+    /// The field that the refusal is about.
+    pub wrong: Option<ProofField>,
+    /// The texts that someone else has saved in the meantime.
+    pub theirs: Option<String>,
+}
+
+/// What came of an own proof the last time, with its recording if that is still there.
+pub(in crate::admin) struct LastRun {
+    pub proof: Proof,
+    pub files: Vec<String>,
+}
+
+/// A proof that the admin wrote, or a new one.
+pub(in crate::admin) struct OwnDetail {
+    /// Missing for a new one.
+    pub stored: Option<StoredOwn>,
+    pub repos: Repos,
+    pub form: OwnForm,
+    pub last: Option<LastRun>,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self {
+            stored,
+            repos,
+            form,
+            last,
+        } = self;
+        let place = repos.place;
+        let page = stored.as_ref().map(|own| own_page(own.id));
+        let delete = page.as_ref();
+        let delete = delete.map(|page| place.at(&format!("{page}/delete")));
+        let action = place.at(page.as_deref().unwrap_or(&format!("{PROOFS}/new")));
+        let cancel = place.at(page.as_deref().unwrap_or(PROOFS));
+        let title = match &stored {
+            Some(own) => words::name(&own.name),
+            None => "New proof".into(),
+        };
+        let refusal = form.refusal.as_ref();
+        let is_wrong = |field| form.wrong == Some(field);
+        let is_taken = matches!(refusal, Some(Refusal::Refused(_, Refused::NameTaken)));
+        let state = stored
+            .as_ref()
+            .map(|own| if own.is_on { "On" } else { "Off" });
+        let target = format!("{action}#detail");
         html_sync! {
-            <h1 class="pb-title">"Proofs"</h1>
-            <p class="pb-lead">
-                "A proof tries a pull request in the real app, the old version against the new one. Someone with write access starts it with the comment /prove."
-            </p>
-            {SettingsCard {
-                settings: self.settings,
-                can_be_public: self.can_be_public,
-                state: self.state,
+            {DetailHead { title: &title, children: state.map(OnOrOff) }}
+            {stored.as_ref().map(|own| Reach { repos: &own.repos, place })}
+            {Problem { refusal, theirs: form.theirs.as_deref() }}
+            <form class="tc-form" method="post" action={target} data-guard={guard(refusal.is_some())}>
+                <input type="hidden" name="seen" value={form.seen.as_str()} />
+                {NameField {
+                    label: "Name",
+                    value: &form.name,
+                    placeholder: "",
+                    invalid: is_taken || is_wrong(ProofField::Name),
+                }}
+                {ReposField {
+                    known: &repos.known,
+                    picked: &form.repos,
+                    invalid: is_wrong(ProofField::Repos),
+                }}
+                {FilesField {
+                    label: "Folders or files, empty for all",
+                    picked: &form.patterns,
+                    invalid: is_wrong(ProofField::Patterns),
+                }}
+                {ShortText {
+                    id: "what_to_try",
+                    label: "What to try",
+                    value: &form.what_to_try,
+                    placeholder: "What a person would do in the app",
+                    most: MAX_TEXT_CHARS,
+                    invalid: is_wrong(ProofField::WhatToTry),
+                }}
+                {ShortText {
+                    id: "expected",
+                    label: "What must happen",
+                    value: &form.expected,
+                    placeholder: "What the person should see",
+                    most: MAX_TEXT_CHARS,
+                    invalid: is_wrong(ProofField::Expected),
+                }}
+                {FormEnd {
+                    cancel: &cancel,
+                    last: delete.as_deref().map(|delete| ("Delete", delete)),
+                }}
+            </form>
+            {stored.as_ref().map(|own| LastResultBox { own, last: last.as_ref() })}
+            {SmallBox {
+                title: "When it runs",
+                children: html_sync! { <p class="tc-quiet">{WHEN_IT_RUNS}</p> },
             }}
-            <section class="pb-section" aria-labelledby="proofs-heading">
-                <h2 class="pb-heading" id="proofs-heading">"Recent proofs"</h2>
-                {if proofs.is_empty() {
-                    EmptyState::<()> {
-                        title: "No proofs yet",
-                        description: "Comment /prove on a pull request to start one.",
-                        action: None,
-                    }.render(cx)?;
-                } else {
-                    let column = |label| Column { label, at_end: false };
-                    FramedTable {
-                        columns: &["Repository", "Pull request", "Result", "Checked", "Time"].map(column),
-                        rows: Rows { proofs: &proofs },
-                    }.render(cx)?;
-                }}
-                {if has_newer || older.is_some() {
-                    html_sync! {
-                        <nav class="pb-row" aria-label="Pages of proofs">
-                            {has_newer.then(|| html_sync! {
-                                <a class="pb-link" href="/proofs">"Newest proofs"</a>
-                            })}
-                            {if let Some(older) = older {
-                                html_sync! { <a class="pb-link" href={older}>"Older proofs"</a> }
-                                    .render(cx)?;
-                            }}
-                        </nav>
-                    }.render(cx)?;
-                }}
-            </section>
         }
         .render(cx)
     }
 }
 
-struct SettingsCard {
-    settings: ProofSettings,
-    can_be_public: bool,
-    state: SettingsState,
+struct LastResultBox<'a> {
+    own: &'a StoredOwn,
+    last: Option<&'a LastRun>,
 }
 
-const fn runner_value(choice: RunnerChoice) -> &'static str {
-    match choice {
-        RunnerChoice::Auto => "auto",
-        RunnerChoice::GitHub => "git_hub",
-        RunnerChoice::Blacksmith => "blacksmith",
-    }
-}
-
-impl<L: DataLoader> WebRenderSync<L> for SettingsCard {
+impl<L: DataLoader> WebRenderSync<L> for LastResultBox<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let ProofSettings {
-            runner,
-            public_previews,
-            limit_usd,
-        } = self.settings;
-        let options = [
-            (RunnerChoice::Auto, "Automatic"),
-            (RunnerChoice::GitHub, "GitHub"),
-            (RunnerChoice::Blacksmith, "Blacksmith"),
-        ];
-        let options = options.map(|(choice, label)| ValueOption {
-            value: runner_value(choice),
-            label,
-            disabled: false,
-        });
-        let groups = [ValueGroup {
-            label: None,
-            options: &options,
-        }];
-        let limit = format!("{limit_usd:.2}");
-        let state = self.state;
-        html_sync! {
-            <section class="pb-section" aria-labelledby="proof-settings-heading">
-                <h2 class="pb-heading" id="proof-settings-heading">"Settings"</h2>
-                {(state == SettingsState::Refused).then_some(PageAlert { text: "Not saved. The limit has to be between $0.10 and $100.", is_error: true })}
-                <form method="post" action="/proofs">
-                    {Card {
-                        children: Some(html_sync! {
-                            <div class="pb-grid-2">
-                                {Labeled {
-                                    id: "runner",
-                                    label: "Runs on",
-                                    control: ValueSelect {
-                                        id: Some("runner"),
-                                        name: Some("runner"),
-                                        groups: &groups,
-                                        value: Some(runner_value(runner)),
-                                        ..ValueSelect::default()
-                                    },
-                                }}
-                                {Labeled {
-                                    id: "limit_usd",
-                                    label: "Limit for the model calls of one proof",
-                                    control: NumberField {
-                                        id: "limit_usd",
-                                        name: "limit_usd",
-                                        value: &limit,
-                                        min: LOWEST_USD,
-                                        max: HIGHEST_USD,
-                                        required: true,
-                                        ..NumberField::default()
-                                    },
-                                }}
-                            </div>
-                            <p class="pb-lead">
-                                "Automatic uses Blacksmith where a repository already does, and GitHub elsewhere. When no Blacksmith runner takes the job within 3 minutes, it moves to GitHub."
-                            </p>
-                            {Checkbox {
-                                name: "public_previews",
-                                checked: public_previews,
-                                children: "Show previews in comments",
-                            }}
-                            <p class="pb-lead">
-                                {if self.can_be_public {
-                                    "Anyone who has the secret link of a preview can then see it, also without signing in. Full videos always need the sign-in. Nothing is public in Silent mode."
-                                } else {
-                                    "This also needs an address at which GitHub reaches this server, from the GitHub setup or from PUBLIC_URL. Without it, comments have no pictures."
-                                }}
-                            </p>
-                            <div class="pb-row">
-                                {Button {
-                                    button_type: ButtonType::Submit,
-                                    children: Some("Save"),
-                                    ..Button::default()
-                                }}
-                                <span class="pb-save-status" role="status">
-                                    {(state == SettingsState::Saved).then_some("Saved")}
-                                </span>
-                            </div>
-                        }),
-                        ..Card::default()
-                    }}
-                </form>
-            </section>
-        }
-        .render(cx)
-    }
-}
-
-struct Rows<'a> {
-    proofs: &'a [ProofRow],
-}
-
-impl<L: DataLoader> WebRenderSync<L> for Rows<'_> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let now = OffsetDateTime::now_utc();
-        for proof in self.proofs {
-            let result = proof.result.as_ref().map(|Json(result)| result);
-            let (variant, status) = state(proof.status, result);
-            let link = format!("/proofs/{}", proof.id);
-            let checked = result.map(counts);
-            TableRow {
-                class: None,
-                children: Some(html_sync! {
-                    {TableCell {
-                        children: Some(html_sync! { <b>{proof.repo.as_str()}</b> }),
-                        ..TableCell::default()
-                    }}
-                    {TableCell {
-                        class: Some("is-wide"),
-                        children: Some(html_sync! {
-                            <a class="pb-link" href={link}>"#" {proof.number} " " {CodeText(&proof.title)}</a>
-                        }),
-                    }}
-                    {TableCell {
-                        class: Some("is-status"),
-                        children: Some(html_sync! {
-                            {Badge {
-                                variant,
-                                children: Some(html_sync! { {Dot} {status} }),
-                                ..Badge::default()
-                            }}
-                        }),
-                    }}
-                    {TableCell {
-                        class: checked.is_none().then_some("is-empty"),
-                        children: Some(checked.as_deref().unwrap_or("-")),
-                    }}
-                    {TableCell {
-                        class: Some("is-short"),
-                        children: Some(age(now - proof.created_at)),
-                    }}
-                }),
+        let Self { own, last } = self;
+        let Some(Json(result)) = &own.last_result else {
+            return SmallBox {
+                title: "Last result",
+                children: html_sync! { <p class="tc-quiet">{NOT_TRIED}</p> },
             }
-            .render(cx)?;
+            .render(cx);
+        };
+        let (variant, text) = last_tag(Some(result.verdict));
+        let judged = last.and_then(|last| {
+            let mut items = last.proof.result.as_ref()?.items.iter();
+            items.find(|one| Some(&one.item.id) == result.item.as_ref())
+        });
+        let when = own
+            .last_tried_at
+            .map(|at| age(OffsetDateTime::now_utc() - at));
+        let link = own.last_proof_id.map(|id| match &result.item {
+            Some(item) => format!("{}/full#{item}", result_page(id)),
+            None => format!("{}/full", result_page(id)),
+        });
+        SmallBox {
+            title: "Last result",
+            children: html_sync! {
+                {if let (Some(last), Some(judged)) = (last, judged) {
+                    Player {
+                        proof: last.proof.id,
+                        judged,
+                        side: Side::New,
+                        files: &last.files,
+                        start: None,
+                    }.render(cx)?;
+                }}
+                <div class="pb-row">
+                    {tag_of(variant, text)}
+                    <span class="tc-quiet">
+                        {if let Some(link) = &link {
+                            html_sync! { <a class="pb-link" href={link.as_str()}>{result.repo.as_str()} " #" {result.number}</a> }.render(cx)?;
+                        } else {
+                            html_sync! { {result.repo.as_str()} " #" {result.number} }.render(cx)?;
+                        }}
+                        {when.map(|when| html_sync! { ", " {when} })}
+                    </span>
+                </div>
+                <p class="tc-quiet">{CodeText(&result.reason)}</p>
+            },
         }
-        Ok(())
+        .render(cx)
+    }
+}
+
+/// The most important of one proof. Everything else is on its own page.
+pub(in crate::admin) struct ResultDetail {
+    pub proof: Proof,
+    pub files: Vec<String>,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for ResultDetail {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self { proof, files } = &self;
+        let result = proof.result.as_ref().map(|Json(result)| result);
+        let (variant, status) = state(proof.status, result);
+        let title = format!("#{} {}", proof.number, CodeText(&proof.title).plain());
+        let full = format!("{}/full", result_page(proof.id));
+        let ago = age(OffsetDateTime::now_utc() - proof.created_at);
+        html_sync! {
+            {DetailHead {
+                title: &title,
+                children: html_sync! {
+                    {tag_of(variant, status)}
+                    {link_button(&full, "Open the full result", None)}
+                },
+            }}
+            <p class="tc-quiet">
+                {proof.repo.as_str()} ", " {ago}
+                {result.map(counts).filter(|counts| !counts.is_empty()).map(|counts| html_sync! { ". " {counts} "." })}
+            </p>
+            {if let Some(result) = result {
+                Summary { proof: proof.id, result, files }.render(cx)?;
+            } else {
+                html_sync! { <p class="tc-quiet" role="status">{SOON}</p> }.render(cx)?;
+            }}
+        }
+        .render(cx)
+    }
+}
+
+const SOON: &str = "This page shows the result as soon as there is one.";
+
+struct Summary<'a> {
+    proof: i64,
+    result: &'a ProofResult,
+    files: &'a [String],
+}
+
+impl<L: DataLoader> WebRenderSync<L> for Summary<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self {
+            proof,
+            result,
+            files,
+        } = self;
+        let has_recording = |one: &&Judged| {
+            let video = file_name(&one.item.id, Side::New, None);
+            let picture = file_name(&one.item.id, Side::New, Some(Moment::End));
+            files.contains(&video) || files.contains(&picture)
+        };
+        // The one to look at first is one that went wrong.
+        let is_bad = |one: &&Judged| matches!(one.verdict, Verdict::Failed | Verdict::Regression);
+        let recorded = || result.items.iter().filter(has_recording);
+        let shown = recorded().find(is_bad).or_else(|| recorded().next());
+        let is_empty = result.items.is_empty() && result.gaps.is_empty();
+        html_sync! {
+            {result.problem.as_deref().map(|text| PageAlert { text, is_error: false })}
+            {shown.map(|judged| html_sync! {
+                <figure class="tc-figure">
+                    {Player { proof, judged, side: Side::New, files, start: None }}
+                    <figcaption class="tc-quiet">{CodeText(&judged.item.title)}</figcaption>
+                </figure>
+            })}
+            {(!is_empty).then(|| SmallBox {
+                title: "What was checked",
+                children: html_sync! {
+                    <ul class="tc-checked">
+                        {for one in &result.items {
+                            html_sync! {
+                                <li>
+                                    {tag_of(verdict_tone(one.verdict), word(one.verdict))}
+                                    <span>{CodeText(&one.item.title)}</span>
+                                </li>
+                            }.render(cx)?;
+                        }}
+                        {for gap in &result.gaps {
+                            html_sync! {
+                                <li>
+                                    {tag_of(BadgeVariant::Secondary, word(Verdict::NotChecked))}
+                                    <span>{CodeText(&gap.title)}</span>
+                                </li>
+                            }.render(cx)?;
+                        }}
+                    </ul>
+                },
+            })}
+        }
+        .render(cx)
+    }
+}
+
+const fn verdict_tone(verdict: Verdict) -> BadgeVariant {
+    match verdict {
+        Verdict::Proven | Verdict::Same => BadgeVariant::Success,
+        Verdict::Failed | Verdict::Regression => BadgeVariant::Destructive,
+        Verdict::AlreadyBroken => BadgeVariant::Warning,
+        Verdict::NotChecked => BadgeVariant::Secondary,
     }
 }
 
@@ -271,7 +430,7 @@ fn state(status: ProofStatus, result: Option<&ProofResult>) -> (BadgeVariant, &'
         ProofStatus::Done => match result.map(ProofResult::outcome) {
             Some(Outcome::Matches) => (BadgeVariant::Success, "Matches"),
             Some(Outcome::Failed) => (BadgeVariant::Destructive, "Does not match"),
-            Some(Outcome::Regression) => (BadgeVariant::Destructive, "Something got worse"),
+            Some(Outcome::Regression) => (BadgeVariant::Destructive, "Got worse"),
             Some(Outcome::NotChecked) | None => (BadgeVariant::Secondary, "Not checked"),
         },
     }
@@ -311,9 +470,14 @@ impl<L: DataLoader> WebRenderSync<L> for ProofPage {
             files,
             spot,
         };
+        let has = |kind| result.items.iter().any(|one| one.item.kind == kind);
+        let gaps = |is_own| {
+            let gaps = result.gaps.iter();
+            gaps.filter(move |gap| gap.own.is_some() == is_own)
+        };
         let logs = [("old", &result.old), ("new", &result.new)];
         html_sync! {
-            <a class="pb-back" href="/proofs">"Back to proofs"</a>
+            <a class="pb-back" href={result_page(proof.id)}>"Back to results"</a>
             <div class="pb-row">
                 <h1 class="pb-title">{CodeText(&proof.title)}</h1>
                 {Badge {
@@ -342,7 +506,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProofPage {
                 }.render(cx)?;
             } else {
                 html_sync! {
-                    <p class="pb-lead" role="status">"This page shows the result as soon as there is one."</p>
+                    <p class="pb-lead" role="status">{SOON}</p>
                 }.render(cx)?;
             }}
             {result.problem.as_deref().map(|text| PageAlert { text, is_error: false })}
@@ -350,22 +514,21 @@ impl<L: DataLoader> WebRenderSync<L> for ProofPage {
                 text: "This app needs Docker, which gives it full power over the machine that tried it. So this result shows less than usual.",
                 is_error: false,
             })}
-            {if result.items.iter().any(|one| one.item.kind == Kind::Claim) || !result.gaps.is_empty() {
+            {if has(Kind::Claim) || gaps(false).next().is_some() {
                 html_sync! {
                     <section class="pb-section" aria-labelledby="claims-heading">
                         <h2 class="pb-heading" id="claims-heading">"What the pull request says"</h2>
                         {group(Kind::Claim)}
-                        {for gap in &result.gaps {
-                            Card {
-                                children: Some(html_sync! {
-                                    <h3 class="pb-proof-title">
-                                        {ResultIcon(Verdict::NotChecked)} {CodeText(&gap.title)}
-                                    </h3>
-                                    <p class="pb-lead"><b>"Not checked. "</b> {CodeText(&gap.reason)}</p>
-                                }),
-                                ..Card::default()
-                            }.render(cx)?;
-                        }}
+                        {for gap in gaps(false) { GapCard(gap).render(cx)?; }}
+                    </section>
+                }.render(cx)?;
+            }}
+            {if has(Kind::Own) || gaps(true).next().is_some() {
+                html_sync! {
+                    <section class="pb-section" aria-labelledby="own-heading">
+                        <h2 class="pb-heading" id="own-heading">"Proofs of the team"</h2>
+                        {group(Kind::Own)}
+                        {for gap in gaps(true) { GapCard(gap).render(cx)?; }}
                     </section>
                 }.render(cx)?;
             }}
@@ -374,7 +537,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProofPage {
                     <section class="pb-section" aria-labelledby="flows-heading">
                         <h2 class="pb-heading" id="flows-heading">"What worked before"</h2>
                         {group(Kind::Flow)}
-                        {if result.items.iter().all(|one| one.item.kind != Kind::Flow) {
+                        {if !has(Kind::Flow) {
                             html_sync! {
                                 <p class="pb-lead">"Nothing was checked, so something may have got worse."</p>
                             }.render(cx)?;
@@ -399,6 +562,24 @@ impl<L: DataLoader> WebRenderSync<L> for ProofPage {
                     }.render(cx)?;
                 }
             }}
+        }
+        .render(cx)
+    }
+}
+
+/// Something that was not tried.
+struct GapCard<'a>(&'a Gap);
+
+impl<L: DataLoader> WebRenderSync<L> for GapCard<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        Card {
+            children: Some(html_sync! {
+                <h3 class="pb-proof-title">
+                    {ResultIcon(Verdict::NotChecked)} {CodeText(&self.0.title)}
+                </h3>
+                <p class="pb-lead"><b>"Not checked. "</b> {CodeText(&self.0.reason)}</p>
+            }),
+            ..Card::default()
         }
         .render(cx)
     }
@@ -459,7 +640,7 @@ impl<L: DataLoader> WebRenderSync<L> for Items<'_> {
                             <p class="pb-lead">
                                 <b>{word(one.verdict)} ". "</b> {CodeText(&one.reason)}
                             </p>
-                            <div class="pb-grid-2">
+                            <div class="pb-recordings">
                                 {recording(Side::Old)}
                                 {recording(Side::New)}
                             </div>
@@ -529,44 +710,16 @@ impl<L: DataLoader> WebRenderSync<L> for Recording<'_> {
             Side::Old => ("Before", &one.before, one.old_times),
             Side::New => ("After", &one.after, one.new_times),
         };
-        let file = |moment| {
-            let name = file_name(id, self.side, moment);
-            let is_there = self.files.contains(&name);
-            is_there.then(|| format!("/proofs/{}/files/{name}", self.proof))
-        };
-        let (poster, video) = (file(Some(Moment::End)), file(None));
-        let start = self.start.unwrap_or(0);
-        let video = video.map(|video| format!("{video}#t={start}"));
         let opening = one.item.steps.first().map(ToString::to_string);
         let link = |ms: u32| {
             let (proof, side) = (self.proof, self.side);
-            format!("/proofs/{proof}?item={id}&side={side}&t={}#{id}", ms / 1000)
+            let page = result_page(proof);
+            format!("{page}/full?item={id}&side={side}&t={}#{id}", ms / 1000)
         };
-        let label = format!("{name}: {}", CodeText(&one.item.title).plain());
         html_sync! {
             <div class="pb-recording">
                 <p class="pb-label">{name}</p>
-                {if let Some(video) = video {
-                    html_sync! {
-                        <div class="pb-player" data-player>
-                            <video
-                                src={video}
-                                poster={if self.start.is_none() { poster.as_deref() } else { None }}
-                                width="1280"
-                                height="720"
-                                preload="metadata"
-                                controls
-                                muted
-                                playsinline
-                                aria-label={label}
-                            ></video>
-                        </div>
-                    }.render(cx)?;
-                } else if let Some(picture) = poster {
-                    html_sync! {
-                        <img class="pb-shot" src={picture} width="1280" height="720" alt={label} />
-                    }.render(cx)?;
-                }}
+                {Player { proof: self.proof, judged: one, side: self.side, files: self.files, start: self.start }}
                 <p class="pb-lead">{CodeText(seen)}</p>
                 {if let Some(times) = times {
                     html_sync! {
@@ -581,6 +734,61 @@ impl<L: DataLoader> WebRenderSync<L> for Recording<'_> {
                     }.render(cx)?;
                 }}
             </div>
+        }
+        .render(cx)
+    }
+}
+
+/// A recording, or the last picture of it. Nothing when there is neither.
+#[derive(Clone, Copy)]
+struct Player<'a> {
+    proof: i64,
+    judged: &'a Judged,
+    side: Side,
+    files: &'a [String],
+    /// The second at which a link in a comment wants it to begin.
+    start: Option<u32>,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for Player<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let item = &self.judged.item;
+        let id = item.id.as_str();
+        let name = match self.side {
+            Side::Old => "Before",
+            Side::New => "After",
+        };
+        let file = |moment| {
+            let name = file_name(id, self.side, moment);
+            let is_there = self.files.contains(&name);
+            is_there.then(|| format!("/proofs/{}/files/{name}", self.proof))
+        };
+        let (poster, video) = (file(Some(Moment::End)), file(None));
+        let start = self.start.unwrap_or(0);
+        let video = video.map(|video| format!("{video}#t={start}"));
+        let label = format!("{name}: {}", CodeText(&item.title).plain());
+        html_sync! {
+            {if let Some(video) = video {
+                html_sync! {
+                    <div class="pb-player" data-player>
+                        <video
+                            src={video}
+                            poster={if self.start.is_none() { poster.as_deref() } else { None }}
+                            width="1280"
+                            height="720"
+                            preload="metadata"
+                            controls
+                            muted
+                            playsinline
+                            aria-label={label}
+                        ></video>
+                    </div>
+                }.render(cx)?;
+            } else if let Some(picture) = poster {
+                html_sync! {
+                    <img class="pb-shot" src={picture} width="1280" height="720" alt={label} />
+                }.render(cx)?;
+            }}
         }
         .render(cx)
     }

@@ -5,14 +5,15 @@ use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_engine::knowledge::{LeftOut, Repository, RuleFiles};
-use knightsaber_engine::{Crew, ReviewError, SourceFile};
+use knightsaber_engine::{Crew, SourceFile};
 use knightsaber_github::{InstallationId, RepoName};
 use knightsaber_llm::{CallStep, LlmError, ModelClient};
 use tokio_util::sync::CancellationToken;
 
 use super::store::{KnowledgeStore, Outline, ReadingJob};
-use crate::calls::{AttemptLog, Work};
-use crate::prompts::PromptNames;
+use crate::calls::{AttemptLog, Payer, Work};
+use crate::panics::without_message;
+use crate::prompts::explained;
 use crate::queue::Failure;
 use crate::reviewer::{
     AccountNotAllowed, CODEBASE_LIMITS, LEASE, REVIEW_MIB, Reviewer, retry_wait,
@@ -101,15 +102,15 @@ impl Reader {
         if !accounts.allows_repo(&name) {
             return Err(AccountNotAllowed(name.owner().to_owned()).into());
         }
-        let settings = settings.load().await?;
+        let settings = settings.load_for(job.repo_id).await?;
         let providers_on = providers.list().await?;
         let budget = spending.reading_budget(job.id, job.limit_usd, settings.limits);
         let log = AttemptLog::start(
             pool.clone(),
             providers.clone(),
-            Work::Reading(job.id),
+            Payer::Work(Work::Reading(job.id)),
             job.claim,
-            PromptNames::new(),
+            settings.prompts.used(),
         );
         let client = |step| -> Result<ModelClient, MissingModel> {
             let gateways = settings.gateways(step, &providers_on)?;
@@ -149,6 +150,7 @@ impl Reader {
         let files = files.collect();
         let repository = tokio::task::spawn_blocking(|| Repository::new(files))
             .await
+            .map_err(|error| without_message(&error))
             .context("could not look through the repository")?;
 
         let known = self.store.known_blocks(job).await?;
@@ -157,7 +159,8 @@ impl Reader {
         let mut parts = std::pin::pin!(repository.read(&crew, &known, &open));
         while let Some(part) = parts.next().await {
             // Reviews and readings fail in the same ways, and wait in the same way.
-            let part = part.map_err(ReviewError::Model)?;
+            let part = part
+                .map_err(|error| explained(&crew.prompts, StepGroup::Knowledge.steps(), error))?;
             if !self.store.save_part(job, &part).await? {
                 return Ok(());
             }

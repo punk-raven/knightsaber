@@ -14,6 +14,7 @@ use time::OffsetDateTime;
 use crate::calls::Work;
 use crate::queue::NewReview;
 use crate::record::{StoredDrop, StoredFinding};
+use crate::scans::Scans;
 
 #[cfg(test)]
 mod tests;
@@ -178,7 +179,9 @@ pub(crate) struct Run {
     pub must_fix: i64,
     pub should_fix: i64,
     pub minor: i64,
-    /// How many of these findings a person has marked.
+    /// Findings that an earlier review showed first. They are not part of the numbers above.
+    pub still_open: i64,
+    /// How many of the new findings a person has marked.
     pub marked: i64,
     /// How many rules a reading read or compared with the code.
     pub rule_count: Option<i32>,
@@ -221,6 +224,8 @@ pub(crate) struct Call {
     pub prompt_id: Option<i64>,
     /// The name that this prompt had at that time.
     pub prompt_name: Option<String>,
+    /// Its step has a prompt of its own for this repository.
+    pub is_repo_prompt: bool,
     pub gateway: String,
     pub model: String,
     pub input_tokens: i64,
@@ -330,6 +335,14 @@ pub(crate) struct ReviewDetails {
     pub notes: Vec<String>,
     /// The ids of the providers that answered.
     pub gateways: Vec<String>,
+    /// Missing when the scanners did not run.
+    pub scans: Option<Json<Scans>>,
+}
+
+impl ReviewDetails {
+    pub fn scans(&self) -> Option<&Scans> {
+        self.scans.as_ref().map(|Json(scans)| scans)
+    }
 }
 
 /// One review with everything its page shows.
@@ -532,12 +545,22 @@ impl Runs {
         Ok(Some((run, self.calls(work, &[]).await?)))
     }
 
+    /// Returns what the scanners did in a review, if they ran.
+    pub async fn scans(&self, review: i64) -> sqlx::Result<Option<Scans>> {
+        let scans: Option<Option<Json<Scans>>> =
+            sqlx::query_scalar("SELECT scans FROM reviews WHERE id = $1")
+                .bind(review)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(scans.flatten().map(|Json(scans)| scans))
+    }
+
     pub async fn review(&self, id: i64) -> sqlx::Result<Option<ReviewPage>> {
         let work = Work::Review(id);
         let review: Option<ReviewDetails> = sqlx::query_as(
             "SELECT id, claim, finished_at IS NOT NULL AS is_finished, installation_id, repo_id,
                     head_sha, head_ref, base_ref, summary, findings, dropped, notes,
-                    gateways
+                    gateways, scans
              FROM reviews WHERE id = $1",
         )
         .bind(id)
@@ -614,6 +637,7 @@ impl Runs {
                  SELECT count(*) FILTER (WHERE weight = 'must_fix') AS must_fix,
                         count(*) FILTER (WHERE weight = 'should_fix') AS should_fix,
                         count(*) FILTER (WHERE weight = 'minor') AS minor,
+                        count(*) FILTER (WHERE weight IS NULL) AS still_open,
                         count(*) FILTER (WHERE weight IS NOT NULL AND mark IS NOT NULL) AS marked
                  FROM (SELECT {WEIGHT} AS weight, item ->> 'mark' AS mark
                        FROM jsonb_array_elements(run.findings) AS item) AS item
@@ -639,28 +663,18 @@ impl Runs {
         page.build_query_as().fetch_all(&self.pool).await
     }
 
-    /// Adds up what each custom prompt has cost in the reviews of the last days.
-    pub async fn prompt_costs(&self, days: i32) -> sqlx::Result<HashMap<i64, PromptCost>> {
-        #[derive(sqlx::FromRow)]
-        struct Row {
-            prompt_id: i64,
-            #[sqlx(flatten)]
-            cost: PromptCost,
-        }
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT prompt_id, sum(model_calls.cost_usd) AS usd, count(DISTINCT review_id) AS reviews
+    /// What a custom prompt has cost in the last days. Missing when it did not run.
+    pub async fn prompt_cost(&self, id: i64, days: i32) -> sqlx::Result<Option<PromptCost>> {
+        sqlx::query_as(
+            "SELECT sum(model_calls.cost_usd) AS usd, count(DISTINCT review_id) AS reviews
              FROM model_calls JOIN reviews ON reviews.id = review_id
-             WHERE prompt_id IS NOT NULL
-               AND reviews.created_at > now() - make_interval(days => $1)
+             WHERE prompt_id = $1 AND reviews.created_at > now() - make_interval(days => $2)
              GROUP BY prompt_id",
         )
+        .bind(id)
         .bind(days)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| (row.prompt_id, row.cost))
-            .collect())
+        .fetch_optional(&self.pool)
+        .await
     }
 
     async fn calls(&self, work: Work, others: &[i64]) -> sqlx::Result<Vec<Call>> {

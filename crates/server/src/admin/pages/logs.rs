@@ -18,11 +18,14 @@ use super::calls::{
 };
 use super::list::{DAYS, FilterSelect, KINDS, ListQuery, Pager, RESULTS, ResultBadge, RunAssets};
 use super::review::{ApplyButton, Tab, unrecorded_cost};
+use super::reviews::still_open;
+use super::scans::{ScanSteps, steps as scan_steps};
 use super::settings::provider_name;
 use super::words::{self, NOT_REPORTED, Record, count, name, number};
 use super::{age, dollars, upper_first};
 use crate::calls::Work;
 use crate::runs::{Call, RepoRuns, Run, RunResult, Totals};
+use crate::scans::{Scan, ScanState, Scanner, Scans};
 use crate::steps;
 
 const PATH: &str = "/logs";
@@ -186,6 +189,7 @@ fn found(run: &Run) -> Option<String> {
     }
     Some(match run.work() {
         Work::Review(_) => match run.must_fix + run.should_fix + run.minor {
+            0 if run.still_open > 0 => still_open(run.still_open),
             0 => "No findings".to_owned(),
             findings => count(findings, "finding", "findings"),
         },
@@ -302,6 +306,7 @@ impl<L: DataLoader> WebRenderSync<L> for LogRows<'_> {
                     {TableCell {
                         class: Some("is-action"),
                         children: Some(ButtonLink {
+                            id: None,
                             href: &log_path(run.work()),
                             size: Some(ButtonSize::Sm),
                             color: Some(ButtonColor::Primary),
@@ -322,13 +327,20 @@ impl<L: DataLoader> WebRenderSync<L> for LogRows<'_> {
 pub(in crate::admin) struct LogDetail {
     pub run: Run,
     pub calls: Vec<Call>,
+    pub scans: Option<Scans>,
     /// The call whose details are open.
     pub picked: Option<i64>,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for LogDetail {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Self { run, calls, picked } = self;
+        let Self {
+            run,
+            calls,
+            scans,
+            picked,
+        } = self;
+        let scans = scans.as_ref();
         let spent = &run.spent;
         let record = Record::of(spent);
         let subject = subject(&run);
@@ -367,12 +379,13 @@ impl<L: DataLoader> WebRenderSync<L> for LogDetail {
             {match (record, picked) {
                 (Record::Calls, Some(picked)) => {
                     let path = log_path(run.work());
-                    Trace { calls: &calls, picked, path: &path, work: run.work() }.render(cx)?;
+                    Trace { calls: &calls, scans, picked, path: &path, work: run.work() }.render(cx)?;
                 }
                 (Record::OnlyTotals, _) => html_sync! {
                     <p class="rv-empty pb-cut">"This ran before single calls were recorded, so only its totals are known."</p>
                 }.render(cx)?,
                 _ => html_sync! {
+                    {ScanSteps(scans)}
                     <p class="rv-empty pb-cut">"No model was asked in this run."</p>
                 }.render(cx)?,
             }}
@@ -383,40 +396,51 @@ impl<L: DataLoader> WebRenderSync<L> for LogDetail {
 }
 
 #[derive(Debug)]
-enum Step<'a> {
+pub(super) enum Step<'a> {
     /// What happened before the first call.
     Prepare,
     Group(String),
+    Scan(Scanner, &'a Scan),
     Call(&'a Call),
 }
 
 /// A row of the timeline.
 #[derive(Debug)]
-struct Entry<'a> {
-    step: Step<'a>,
-    start_ms: i64,
-    end_ms: i64,
-    depth: u8,
-    is_in_group: bool,
+pub(super) struct Entry<'a> {
+    pub step: Step<'a>,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub depth: u8,
+    pub is_in_group: bool,
 }
 
-/// Orders the calls by time and puts those of one part or one step together.
-fn entries<'a>(calls: &'a [Call], work: Work) -> Vec<Entry<'a>> {
+/// Orders the calls by time and puts those of one part or one step together. The scanners come first
+/// in the attempt that they belong to.
+fn entries<'a>(calls: &'a [Call], scans: Option<&'a Scans>, work: Work) -> Vec<Entry<'a>> {
     let all: Vec<_> = calls.iter().collect();
     let mut attempts: BTreeMap<i32, Vec<&Call>> = BTreeMap::new();
     for call in calls {
         attempts.entry(call.claim).or_default().push(call);
     }
+    if let Some(scans) = scans {
+        attempts.entry(scans.claim).or_default();
+    }
     let count = attempts.len();
     let mut entries = Vec::new();
-    for (at, calls) in attempts.into_values().enumerate() {
+    for (at, (claim, calls)) in attempts.into_iter().enumerate() {
         let start = calls.iter().map(|call| call.offset_ms).min();
         let start = start.unwrap_or_default();
         let depth = u8::from(count > 1);
+        let own_scans = scans.filter(|scans| scans.claim == claim);
+        let scanned: Vec<_> = scan_steps(own_scans, depth).collect();
         if count > 1 {
             let title = format!("Attempt {} of {count}", at + 1);
-            entries.push(group(title, &calls, 0, true));
+            let mut attempt = group(title, &calls, 0, true);
+            let ends = scanned.iter().map(|entry| entry.end_ms);
+            attempt.end_ms = ends.fold(attempt.end_ms, i64::max);
+            entries.push(attempt);
         }
+        entries.extend(scanned);
         if start >= 1_000 {
             entries.push(Entry {
                 step: Step::Prepare,
@@ -507,6 +531,7 @@ fn group<'a>(title: String, calls: &[&Call], depth: u8, from_start: bool) -> Ent
 
 struct Trace<'a> {
     calls: &'a [Call],
+    scans: Option<&'a Scans>,
     picked: &'a Call,
     path: &'a str,
     work: Work,
@@ -516,12 +541,13 @@ impl<L: DataLoader> WebRenderSync<L> for Trace<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let Self {
             calls,
+            scans,
             picked,
             path,
             work,
         } = self;
         let all: Vec<_> = calls.iter().collect();
-        let entries = entries(calls, work);
+        let entries = entries(calls, scans, work);
         let total = entries.iter().map(|entry| entry.end_ms).max();
         let total = total.unwrap_or_default().max(1);
         html_sync! {
@@ -549,7 +575,7 @@ impl<L: DataLoader> WebRenderSync<L> for Trace<'_> {
     }
 }
 
-struct EntryRow<'a> {
+pub(super) struct EntryRow<'a> {
     entry: &'a Entry<'a>,
     /// All calls of the run.
     among: &'a [&'a Call],
@@ -557,6 +583,20 @@ struct EntryRow<'a> {
     is_picked: bool,
     path: &'a str,
     work: Work,
+}
+
+impl<'a> EntryRow<'a> {
+    /// A row that is not among the calls of a run.
+    pub fn alone(entry: &'a Entry<'a>, total: i64) -> Self {
+        Self {
+            entry,
+            among: &[],
+            total,
+            is_picked: false,
+            path: "",
+            work: Work::Review(0),
+        }
+    }
 }
 
 impl<L: DataLoader> WebRenderSync<L> for EntryRow<'_> {
@@ -579,6 +619,15 @@ impl<L: DataLoader> WebRenderSync<L> for EntryRow<'_> {
                 "quiet",
             ),
             Step::Group(title) => (title.clone(), None, "line"),
+            Step::Scan(scanner, scan) => (
+                scanner.name().to_owned(),
+                Some(scan.result()),
+                if scan.state == ScanState::Failed {
+                    "bad"
+                } else {
+                    "call"
+                },
+            ),
             Step::Call(call) => (
                 match (work, call.part) {
                     // The row above already names the step.
@@ -647,7 +696,7 @@ impl<L: DataLoader> WebRenderSync<L> for EntryRow<'_> {
                 }
                 .render(cx)
             }
-            Step::Prepare | Step::Group(_) => {
+            Step::Prepare | Step::Group(_) | Step::Scan(..) => {
                 html_sync! { <div class="rv-step">{content}</div> }.render(cx)
             }
         }
@@ -679,6 +728,14 @@ impl<L: DataLoader> WebRenderSync<L> for CallFacts<'_> {
         if shares.is_empty() {
             facts.push(("Model", name(&call.model).into_owned()));
             facts.push(("Provider", name(provider_name(&call.gateway)).into_owned()));
+        }
+        if call.step.0 != CallStep::Custom {
+            let version = if call.is_repo_prompt {
+                "Only for this repository"
+            } else {
+                "Common"
+            };
+            facts.push(("Prompt", version.to_owned()));
         }
         facts.extend([
             ("Tokens in", call_tokens(call, call.input_tokens)),

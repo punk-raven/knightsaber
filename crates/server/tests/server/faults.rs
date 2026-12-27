@@ -59,6 +59,11 @@ impl Site {
         site
     }
 
+    /// Stops the server and keeps what is on GitHub.
+    pub fn into_fake(self) -> Fake {
+        self.fake
+    }
+
     pub async fn event(&self, event: &Value) -> StatusCode {
         let request = webhook(event, WEBHOOK_SECRET);
         self.router.clone().oneshot(request).await.unwrap().status()
@@ -511,20 +516,18 @@ async fn an_unproven_finding_is_posted_as_not_certain(pool: PgPool) {
         site.fake.world().open(7, head, vec![file("a.py", line)]);
         site.fake.world().findings = findings(&[("a.py", line)]);
         site.fake.world().verdicts = verdict(ruling);
+        site.fake.world().triage = triage(&["stop"]);
         site.push(head).await;
         assert_eq!(site.outcome(head).await, "posted");
     }
     let world = site.fake.world();
     let comment = |index: usize| world.inline[index]["body"].as_str().unwrap();
-    let heading = "🔴 **Must fix** · **Functional correctness**";
-    let unproven = format!(
-        "{heading} · _Not certain_\n\n**Wrong total**\n\nDrops tax.\n\nExample: A cart of $10 costs $10."
-    );
-    assert!(comment(0).starts_with(&unproven), "{}", comment(0));
+    // Without proof it cannot be a must fix.
+    let unproven = "🟠 **Should fix** · **Functional correctness** · _Not certain_\n\n**Wrong total**\n\nDrops tax.\n\nExample: A cart of $10 costs $10.";
+    assert!(comment(0).starts_with(unproven), "{}", comment(0));
     assert!(comment(0).contains("does not prove this"));
-    let proven =
-        format!("{heading}\n\n**Wrong total**\n\nDrops tax.\n\nExample: A cart of $10 costs $10.");
-    assert!(comment(1).starts_with(&proven), "{}", comment(1));
+    let proven = "🔴 **Must fix** · **Functional correctness**\n\n**Wrong total**\n\nDrops tax.\n\nExample: A cart of $10 costs $10.";
+    assert!(comment(1).starts_with(proven), "{}", comment(1));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -533,13 +536,14 @@ async fn a_minor_finding_is_only_listed_in_the_summary_and_never_posted_later(po
     {
         let mut world = site.fake.world();
         world.findings[0]["title"] = json!("Small\u{0} </details> slip\nfor @acme");
+        world.verdicts = json!([{"finding": 1, "proof": "", "reason": "", "ruling": "confirmed", "impact": "low"}]);
         world.triage = triage(&["list"]);
     }
     site.push("aaa").await;
     assert_eq!(site.outcome("aaa").await, "posted");
     let list = "<details>\n<summary>🧹 Minor (1)</summary>\n\n\
                 - 🟠 **Functional correctness** · Small &lt;/details> slip for @\u{200b}acme \
-                `a.py:1` · _Not certain_\n\n</details>";
+                `a.py:1`\n\n</details>";
     let summary = site.fake.world().summaries[0].1.clone();
     assert!(summary.contains(list), "{summary}");
     assert_eq!(site.review_count(), 0);
@@ -575,6 +579,8 @@ async fn a_minor_finding_stays_in_the_summary_until_its_code_changes(pool: PgPoo
     };
     let (kept, moved) = ("`kept.py:1`", "`moved.py:1`");
     site.fake.world().findings = findings(&[("kept.py", "wrong()"), ("moved.py", "slip()")]);
+    let confirmed = |number: u8| json!({"finding": number, "proof": "", "reason": "", "ruling": "confirmed", "impact": "low"});
+    site.fake.world().verdicts = json!([confirmed(1), confirmed(2)]);
     site.fake.world().triage = triage(&["list"; 2]);
 
     let untouched = || version("kept.py", &["wrong()"]);
@@ -626,6 +632,7 @@ async fn the_summary_follows_a_finding_until_its_code_changes(pool: PgPool) {
                    "reason": ""})
         };
         world.verdicts = json!([verdict(1), verdict(2)]);
+        world.triage = triage(&["stop"; 2]);
     }
     let summary = push("aaa", vec![wrong.clone(), tangled.clone()]).await;
     let link = format!("· [Wrong total]({})", comment_url(1));
@@ -1141,6 +1148,13 @@ async fn pull_requests_idle_for_months_are_forgotten(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO secret_searches
+         SELECT 9, 5, number, '{}', '[]', '{}' FROM unnest(ARRAY[1, 2]) AS number",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let site = Site::start(pool, Mode::Silent).await;
     site.until("the idle pull request is gone", async || {
         site.status("idle").await.is_none()
@@ -1148,4 +1162,9 @@ async fn pull_requests_idle_for_months_are_forgotten(pool: PgPool) {
     .await;
     assert!(site.status("first").await.is_some());
     assert!(site.status("latest").await.is_some());
+    let searched: Vec<i64> = sqlx::query_scalar("SELECT number FROM secret_searches")
+        .fetch_all(&site.pool)
+        .await
+        .unwrap();
+    assert_eq!(searched, [2]);
 }

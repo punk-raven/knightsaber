@@ -26,9 +26,11 @@ COPY rust-toolchain.toml ./
 RUN rustc --version
 COPY . .
 ARG TARGETARCH
+# Cargo compares dates. A file that is older than the last build would count as built already.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,id=target-$TARGETARCH \
-    cargo build --release --locked -p knightsaber-server \
+    find crates -type f -exec touch {} + \
+    && cargo build --release --locked -p knightsaber-server \
     && cp target/release/knightsaber-server /knightsaber-server
 
 # Has no shell and no package manager, and runs as user 65532.

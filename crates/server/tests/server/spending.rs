@@ -205,7 +205,7 @@ async fn a_raised_limit_continues_at_once_what_waits_for_tomorrow(pool: PgPool) 
             .unwrap()
     })
     .await;
-    let settings = "daily_usd=100&review_usd=50&reading_usd=1";
+    let settings = "daily_usd=100&review_usd=50&answers_usd=1";
     let cookie = sign_in(&site.router).await;
     let save = form("/settings/limits", &cookie, "same-origin", settings);
     let saved = site.router.clone().oneshot(save).await.unwrap();

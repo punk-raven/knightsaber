@@ -6,6 +6,7 @@
 
 mod budget;
 mod comment;
+mod own;
 mod runner;
 mod store;
 mod worker;
@@ -14,6 +15,7 @@ use anyhow::Result;
 use aws_lc_rs::rand;
 
 pub(crate) use comment::{ci_row, clock, short, word};
+pub(crate) use own::{MAX_TEXT_CHARS, PROOF, ProofDraft, ProofField, StoredOwn};
 pub(crate) use runner::RunnerChoice;
 pub(crate) use store::{Proof, ProofRequest, ProofRow, ProofSettings, ProofStatus, ProofStore};
 pub(crate) use worker::Prover;

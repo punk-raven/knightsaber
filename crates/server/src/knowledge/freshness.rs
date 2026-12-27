@@ -1,16 +1,17 @@
-//! Hands the confirmed rules to a review, after a cheap look at whether their text still stands.
+//! Hands what is known about a repository to a review: the rules that an admin wrote, and the
+//! confirmed ones, after a cheap look at whether their text still stands.
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use futures_util::{StreamExt, TryStreamExt, stream};
 use knightsaber_core::finding::RuleId;
-use knightsaber_engine::knowledge::{ConfirmedRule, RuleBook, RuleFile};
+use knightsaber_engine::knowledge::{Background, ConfirmedRule, RuleBook, RuleFile};
 use knightsaber_github::RepoClient;
 use sqlx::types::Json;
 
+use super::own::ForReview;
 use super::store::{KnowledgeStore, Paused, SeenFile, StoredRule};
-use crate::queue::Job;
 
 /// The review downloads its files in the meantime, so this rarely costs any time.
 const MAX_WAIT: Duration = Duration::from_secs(10);
@@ -18,28 +19,56 @@ const PARALLEL_REQUESTS: usize = 4;
 /// GitHub lists no more than this many entries of one folder.
 const FULL_FOLDER: usize = 1_000;
 
+/// What a review gets to know.
+#[derive(Debug, Default)]
+pub(crate) struct Known {
+    pub rules: RuleBook,
+    pub background: Background,
+}
+
 /// Never fails. Without an answer from GitHub, the rules are used as they were confirmed.
-pub(crate) async fn rules_for_review(
+pub(crate) async fn knowledge_for_review(
     store: &KnowledgeStore,
     repo: &RepoClient,
-    job: &Job,
-) -> RuleBook {
-    match try_rules(store, repo, job).await {
-        Ok(rules) => rules,
-        Err(error) => {
-            tracing::warn!(%error, "reviewing without the rules of the repository");
-            RuleBook::default()
-        }
+    installation_id: i64,
+    repo_id: i64,
+) -> Known {
+    let (own, confirmed) = tokio::join!(
+        store.own_for_review(repo_id),
+        confirmed_rules(store, repo, installation_id, repo_id),
+    );
+    let own = own.unwrap_or_else(|error| {
+        tracing::warn!(%error, "reviewing without what the admin wrote");
+        ForReview::default()
+    });
+    let confirmed = confirmed.unwrap_or_else(|error| {
+        tracing::warn!(%error, "reviewing without the rules of the repository");
+        Vec::new()
+    });
+    let mut rules = own.rules;
+    rules.extend(confirmed);
+    // They come from two tables, so their own numbers can be the same.
+    for (number, rule) in (1..).zip(&mut rules) {
+        rule.id = RuleId(number);
+    }
+    Known {
+        rules: RuleBook::new(rules),
+        background: Background::new(own.background),
     }
 }
 
-async fn try_rules(store: &KnowledgeStore, repo: &RepoClient, job: &Job) -> sqlx::Result<RuleBook> {
-    let confirmed = || store.confirmed(job.installation_id, job.repo_id);
+async fn confirmed_rules(
+    store: &KnowledgeStore,
+    repo: &RepoClient,
+    installation_id: i64,
+    repo_id: i64,
+) -> sqlx::Result<Vec<ConfirmedRule>> {
+    let confirmed = || store.confirmed(installation_id, repo_id);
     let mut rules = confirmed().await?;
     if rules.is_empty() {
-        return Ok(RuleBook::default());
+        return Ok(Vec::new());
     }
-    let refreshed = refresh(store, repo, job.repo_id, &rules);
+    let refreshed = refresh(store, repo, repo_id, &rules);
     match tokio::time::timeout(MAX_WAIT, refreshed).await {
         Ok(Ok(false)) => {}
         Ok(Ok(true)) => rules = confirmed().await?,
@@ -51,9 +80,7 @@ async fn try_rules(store: &KnowledgeStore, repo: &RepoClient, job: &Job) -> sqlx
     }
     rules.retain(|rule| rule.paused.is_none());
     rules.sort_by_key(|rule| rule.claim.topic);
-    Ok(RuleBook::new(
-        rules.into_iter().map(confirmed_rule).collect(),
-    ))
+    Ok(rules.into_iter().map(confirmed_rule).collect())
 }
 
 fn confirmed_rule(rule: StoredRule) -> ConfirmedRule {
@@ -64,6 +91,7 @@ fn confirmed_rule(rule: StoredRule) -> ConfirmedRule {
         text: claim.text,
         scope: claim.scope,
         allowed: rule.allowed_files,
+        is_own: false,
     }
 }
 

@@ -5,7 +5,9 @@ use std::fmt;
 use knightsaber_llm::GatewayKind;
 use serde::{Deserialize, Serialize};
 
-use crate::prompts::{InvalidPrompt, Refused};
+use super::settings::{HIGHEST_PROOF_USD, LOWEST_PROOF_USD};
+use crate::draft::{Invalid, Refused, Thing};
+use crate::scans::InvalidNames;
 use crate::settings::{InvalidStep, Limits, names};
 
 /// Travels in an address, so it is one of a fixed list and never text.
@@ -21,8 +23,13 @@ pub(super) enum Done {
     Created,
     /// Too many are on already.
     CreatedOff,
+    KnowledgeAdded,
+    KnowledgeAddedOff,
+    ProofAdded,
+    Dismissed,
     Deleted,
     Reset,
+    CommonAgain,
     AccountAllowed,
     AccountStopped,
 }
@@ -38,16 +45,20 @@ pub(super) enum Refusal {
     BadAddress(knightsaber_llm::AddressError),
     NoSecret,
     Amount,
+    ProofAmount,
     /// The amounts are fine alone, but not together.
     Limits,
+    /// The limit for a reading is on another page than the one for a day.
+    DayBelowReading,
     Prices,
     NoPrice,
     Used(Vec<String>),
     Models(InvalidStep),
-    Prompt(InvalidPrompt),
-    Refused(Refused),
+    Invalid(Invalid),
+    Refused(Thing, Refused),
     /// Not the name of an account on GitHub.
     Account,
+    PrivatePackages(InvalidNames),
 }
 
 impl fmt::Display for Done {
@@ -61,8 +72,13 @@ impl fmt::Display for Done {
             Self::ListUpdated => "List updated",
             Self::Created => "Prompt added. It runs from the next review on.",
             Self::CreatedOff => "Prompt added, but it is off. Too many are on already.",
-            Self::Deleted => "Prompt deleted",
+            Self::KnowledgeAdded => "Added. The next review knows it.",
+            Self::KnowledgeAddedOff => "Added, but it is off. Too many are on already.",
+            Self::ProofAdded => "Proof added. It runs with the next /prove.",
+            Self::Dismissed => "Dismissed. It does not come up again.",
+            Self::Deleted => "Deleted",
             Self::Reset => "The default is in use again",
+            Self::CommonAgain => "The version for all repositories is in use again",
             Self::AccountAllowed => "Account allowed",
             Self::AccountStopped => "Knightsaber no longer works for this account",
         })
@@ -86,8 +102,15 @@ impl fmt::Display for Refusal {
                 Limits::LOWEST_USD,
                 Limits::HIGHEST_USD
             ),
+            Self::ProofAmount => write!(
+                formatter,
+                "The limit for a proof has to be between {LOWEST_PROOF_USD} and {HIGHEST_PROOF_USD} dollars.",
+            ),
             Self::Limits => formatter
                 .write_str("One review or one reading cannot have a higher limit than a day."),
+            Self::DayBelowReading => formatter.write_str(
+                "Reading the rules once has a higher limit than this day. Lower it under Agent Setup first.",
+            ),
             Self::Prices => formatter.write_str("Enter both prices. Zero means free."),
             Self::NoPrice => formatter.write_str("Set a price first, so the spending limits work."),
             Self::Used(steps) => {
@@ -98,8 +121,9 @@ impl fmt::Display for Refusal {
                 )
             }
             Self::Models(reason) => write!(formatter, "{reason}"),
-            Self::Prompt(reason) => write!(formatter, "{reason}"),
-            Self::Refused(reason) => write!(formatter, "{reason}"),
+            Self::Invalid(reason) => write!(formatter, "{reason}"),
+            Self::PrivatePackages(reason) => write!(formatter, "{reason}"),
+            Self::Refused(thing, reason) => formatter.write_str(&reason.describe(*thing)),
             Self::Account => {
                 formatter.write_str("Enter the name as it stands in its GitHub address.")
             }

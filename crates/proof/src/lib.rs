@@ -19,9 +19,9 @@ pub use doubt::doubt;
 pub use evidence::{Evidence, Expected, MAX_ARCHIVE_BYTES, Refused, SHOT_SIZE, file_name};
 pub use guide::{AppSettings, Guide, GuideError};
 pub use judge::{Counts, Judged, Outcome, ProofResult, Verdict, judge};
-pub use plan::{Gap, Plan, Request, plan, repair};
+pub use plan::{Gap, MAX_OWN, OwnProof, Plan, Request, plan, plan_own, repair};
 pub use preview::{Clip, Tone, preview};
-pub use script::{Check, Item, Kind, Role, Step};
+pub use script::{Check, Item, Kind, Own, Role, Step};
 /// What the steps of a proof tell their models, in the order in which they are asked.
 #[must_use]
 pub fn default_prompts() -> [&'static knightsaber_engine::DefaultPrompt; 3] {
@@ -34,7 +34,7 @@ pub use wire::{
 
 #[cfg(test)]
 mod tests {
-    use knightsaber_engine::Prompts;
+    use knightsaber_engine::{Prompts, says_text_is_data};
     use sha2::{Digest, Sha256};
 
     use super::*;
@@ -43,17 +43,14 @@ mod tests {
     #[test]
     fn a_prompt_that_nobody_edited_is_the_same_to_the_byte() {
         let hashes = default_prompts().map(|prompt| {
-            let saved = Prompts::from_iter([(prompt.step, prompt.guidance())]);
-            let system = Prompts::default().system(prompt);
-            assert_eq!(saved.system(prompt), system);
-            let last = prompt.fixed();
-            assert!(last.rsplit("\n\n").next().unwrap().contains("data"));
-            hex::encode(Sha256::digest(system))
+            assert!(says_text_is_data(prompt.text));
+            assert_eq!(prompt.text.trim(), prompt.text);
+            hex::encode(Sha256::digest(Prompts::default().system(prompt)))
         });
         assert_eq!(
             hashes,
             [
-                "4705df863f59ceb4b8b6953e5c751f465e6481c039582a3ed7552674a17986be",
+                "de1d2c8adfe2eb9fdc1df387be810de0d0559c12c15201c62eff43b1b354e034",
                 "5bc8538a33f6e382d3f50707436512f71604b513e04ea2c5ef3a88556dc59090",
                 "926752306f653425fb08f75b0ab0cb1bc15171a973659a8cde0cceaa51ab626a",
             ]

@@ -1,0 +1,25 @@
+//! Checks a pull request for leaked secrets and for packages with known security holes, without any
+//! model.
+//!
+//! [`scan`] runs both checks. [`find_secrets`] works on the diff alone and sends nothing anywhere.
+//! [`check_packages`] compares the lock files and asks the public database OSV about packages, so
+//! the owner has to switch it on.
+//!
+//! Everything in a pull request is hostile input here. The scanners read text and never open a path
+//! or follow a link from it, and no text of a finding can hold a secret or form Markdown.
+
+mod finding;
+mod packages;
+mod scan;
+mod secrets;
+mod texts;
+mod words;
+
+pub use finding::{AdvisoryLink, FindingKind, ScanFinding};
+pub use packages::{
+    BadPattern, NotChecked, Osv, OsvError, PackageReport, PrivateNames, Unchecked, WhyNotChecked,
+    check_packages,
+};
+pub use scan::{Changes, History, ScanOptions, ScanReport, scan};
+pub use secrets::{NotSearched, QuietReason, QuietSecret, SecretReport, find_secrets};
+pub use texts::{FileTexts, NoText, Side, with_added_lines};

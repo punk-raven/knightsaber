@@ -10,6 +10,7 @@ use super::provider_parts::{PriceText, tile};
 use super::settings::{Labeled, PageAlert};
 use super::{amount, counted};
 use crate::admin::notice::{NO_SECRET, Refusal};
+use crate::admin::settings::Section;
 use crate::providers::{Model, ProviderLimits};
 use crate::settings::{Limits, names};
 
@@ -205,7 +206,7 @@ impl<L: DataLoader> WebRenderSync<L> for Choose {
             </div>
             <footer class="pb-dialog-foot">
                 <span class="pb-space"></span>
-                <span data-close>{quiet_link("/settings", "Cancel")}</span>
+                <span data-close>{quiet_link(Section::Providers.page(), "Cancel")}</span>
             </footer>
         }
         .render(cx)
@@ -526,7 +527,7 @@ impl<L: DataLoader> WebRenderSync<L> for Remove {
             <form class="pb-dialog-foot" method="post" action={action} data-inplace>
                 <span class="pb-space"></span>
                 <span data-close>
-                    {quiet_link("/settings", if can_remove { "Cancel" } else { "Close" })}
+                    {quiet_link(Section::Providers.page(), if can_remove { "Cancel" } else { "Close" })}
                 </span>
                 {can_remove.then(|| Button {
                     color: Some(ButtonColor::Destructive),

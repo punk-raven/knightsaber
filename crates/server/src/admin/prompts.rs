@@ -3,113 +3,158 @@
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Form, Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::{Html, IntoResponse, Json, Redirect, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use knightsaber_engine::{CUSTOM_PLACE, custom_text};
 use knightsaber_llm::{CallStep, GatewayKind};
-use proa::WebRenderSync;
 use serde::Deserialize;
 
-use super::notice::{Done, Refusal};
-use super::pages::prompts::{
-    Chosen, CustomForm, CustomPage, ListPage, Question, StepForm, StepPage,
+use super::agent_setup::{
+    Fields, PROMPTS, Place, Repos, Shown, SwitchForm, refused, saved, step_page, unknown_repo,
 };
-use super::pages::{Nav, Page};
+use super::notice::{Done, Refusal};
+use super::pages::agent_setup::{NewButton, SetupPage, Tab, step_rows};
+use super::pages::columns::{Group, List, Question, Told};
+use super::pages::prompts::{
+    self as page, Chosen, CustomDetail, CustomForm, PromptDetail, StepDetail, StepForm, Version,
+};
 use super::settings::done;
 use super::{Admin, MAX_PROMPT_BYTES, PageError};
-use crate::knowledge::KnownRepo;
-use crate::prompts::{DefaultChoice, Draft, Refused, RepoRef, StepEdit, read_text};
+use crate::draft::Refused;
+use crate::prompts::{DefaultChoice, Draft, PROMPT, StepEdit, read_text};
 use crate::providers::Provider;
-use crate::settings::{InvalidStep, Mode, ModelChoice, Settings, StepModels};
-use crate::steps;
+use crate::repos::ChosenRepos;
+use crate::settings::{InvalidStep, ModelChoice, Settings, StepModels};
+use crate::steps::{self, StepGroup};
 
 /// The costs of custom prompts are added up for this time.
 const COST_DAYS: i32 = 30;
 
 pub(super) fn routes() -> Router<Admin> {
     let forms = Router::new()
-        .route("/prompts/steps/{step}", get(show_step).post(save_step))
-        .route("/prompts/new", get(show_new).post(add))
-        .route("/prompts/custom/{id}", get(show_custom).post(save_custom))
-        .route("/prompts/preview", post(preview))
+        .route(
+            "/agent-setup/prompts/steps/{step}",
+            get(show_step).post(save_step),
+        )
+        .route("/agent-setup/prompts/new", get(show_new).post(add))
+        .route(
+            "/agent-setup/prompts/custom/{id}",
+            get(show_custom).post(save_custom),
+        )
         .layer(DefaultBodyLimit::max(MAX_PROMPT_BYTES));
     Router::new()
-        .route("/prompts", get(show_list))
-        .route("/prompts/folders", get(folders))
-        .route("/prompts/steps/{step}/switch", post(switch_step))
-        .route("/prompts/steps/{step}/default", post(choose_default))
-        .route("/prompts/steps/{step}/reset", get(ask_reset))
-        .route("/prompts/custom/{id}/switch", post(switch_custom))
+        .route(PROMPTS, get(show_first))
         .route(
-            "/prompts/custom/{id}/delete",
+            "/agent-setup/prompts/steps/{step}/switch",
+            post(switch_step),
+        )
+        .route(
+            "/agent-setup/prompts/steps/{step}/default",
+            post(choose_default),
+        )
+        .route("/agent-setup/prompts/steps/{step}/reset", get(ask_reset))
+        .route(
+            "/agent-setup/prompts/steps/{step}/version",
+            get(show_new_version),
+        )
+        .route(
+            "/agent-setup/prompts/steps/{step}/common",
+            get(ask_common).post(use_common),
+        )
+        .route(
+            "/agent-setup/prompts/custom/{id}/switch",
+            post(switch_custom),
+        )
+        .route(
+            "/agent-setup/prompts/custom/{id}/delete",
             get(ask_delete).post(delete_custom),
         )
         .merge(forms)
 }
 
-#[derive(Deserialize)]
-struct PageQuery {
-    done: Option<Done>,
-}
-
-async fn show_list(
+async fn show_first(
     State(admin): State<Admin>,
-    Query(query): Query<PageQuery>,
+    Query(place): Query<Place>,
+    Query(shown): Query<Shown>,
 ) -> Result<Response, PageError> {
-    admin.prompts_page(query.done, None, None).await
-}
-
-/// Which way a switch goes.
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum OnOff {
-    On,
-    Off,
-}
-
-#[derive(Deserialize)]
-struct SwitchForm {
-    switch: OnOff,
-}
-
-async fn switch_step(
-    State(admin): State<Admin>,
-    Path(step): Path<String>,
-    Form(form): Form<SwitchForm>,
-) -> Result<Response, PageError> {
-    let Some(step) = read_step(&step) else {
-        return Ok(not_found());
+    let view = StepView {
+        told: shown.told(PROMPT),
+        ..StepView::default()
     };
-    let is_on = form.switch == OnOff::On;
-    admin
-        .settings
-        .change(|settings| settings.switch(step, is_on))
-        .await?;
-    tracing::info!(%step, is_on, "step switched");
-    Ok(done("/prompts", Done::Saved))
+    admin.step_view(CallStep::Find, place, view).await
 }
 
 async fn show_step(
     State(admin): State<Admin>,
     Path(step): Path<String>,
+    Query(place): Query<Place>,
+    Query(shown): Query<Shown>,
 ) -> Result<Response, PageError> {
     let Some(step) = read_step(&step) else {
         return Ok(not_found());
     };
-    let settings = admin.settings.load().await?;
-    let form = StepForm::stored(&settings, step);
-    admin.step_page(settings, step, form, false).await
+    let view = StepView {
+        told: shown.told(PROMPT),
+        ..StepView::default()
+    };
+    admin.step_view(step, place, view).await
+}
+
+async fn show_new_version(
+    State(admin): State<Admin>,
+    Path(step): Path<String>,
+    Query(place): Query<Place>,
+) -> Result<Response, PageError> {
+    let Some(step) = read_step(&step) else {
+        return Ok(not_found());
+    };
+    let view = StepView {
+        is_version: true,
+        ..StepView::default()
+    };
+    admin.step_view(step, place, view).await
+}
+
+async fn switch_step(
+    State(admin): State<Admin>,
+    Path(step): Path<String>,
+    Query(place): Query<Place>,
+    Form(form): Form<SwitchForm>,
+) -> Result<Response, PageError> {
+    let Some(step) = read_step(&step) else {
+        return Ok(not_found());
+    };
+    let is_on = form.is_on();
+    match place.repo {
+        Some(repo) => admin.settings.switch_version(step, repo, is_on).await?,
+        None => {
+            let change = |settings: &mut Settings| settings.switch(step, is_on);
+            admin.settings.change(change).await?;
+        }
+    }
+    tracing::info!(%step, repo = place.repo, is_on, "step switched");
+    Ok(form.answer(Ok(())))
 }
 
 async fn save_step(
     State(admin): State<Admin>,
     Path(step): Path<String>,
+    Query(place): Query<Place>,
     Form(fields): Form<Vec<(String, String)>>,
 ) -> Result<Response, PageError> {
     let Some(step) = read_step(&step) else {
         return Ok(not_found());
     };
+    let Some(repos) = admin.repos_at(place).await? else {
+        return Ok(unknown_repo());
+    };
     let fields = Fields(fields);
-    let chosen = fields.chosen();
+    let is_version = !fields.one("version").is_empty();
+    let repo = repos.current().filter(|_| is_version);
+    if is_version && repo.is_none() {
+        return Ok(unknown_repo());
+    }
+    let chosen = chosen(&fields);
     let mut form = StepForm {
         seen: fields.one("seen"),
         text: fields.one("text"),
@@ -123,30 +168,41 @@ async fn save_step(
         .map_err(Refusal::Models)
         .and_then(|models| {
             Ok(StepEdit {
-                text: read_text(&form.text).map_err(Refusal::Prompt)?,
+                text: read_text(&form.text).map_err(Refusal::Invalid)?,
                 models,
                 is_shared: form.is_shared,
             })
         });
     let refusal = match edit {
         Err(refusal) => refusal,
-        Ok(edit) => match admin.settings.save_step(step, &form.seen, edit).await? {
+        Ok(edit) => match admin
+            .settings
+            .save_step(step, repo, &form.seen, edit)
+            .await?
+        {
             Ok(()) => {
                 admin.queue.resume_over_limit().await?;
-                tracing::info!(%step, "prompt changed");
-                return Ok(done("/prompts", Done::Saved));
+                tracing::info!(%step, is_version, "prompt changed");
+                return Ok(saved(&place.at(&step_page(step)), Done::Saved));
             }
-            Err(refused) => Refusal::Refused(refused),
+            Err(refused) => Refusal::Refused(PROMPT, refused),
         },
     };
-    let settings = admin.settings.load().await?;
-    if refusal == Refusal::Refused(Refused::Changed) {
+    if refusal == Refusal::Refused(PROMPT, Refused::Changed) {
+        let settings = admin.settings.load().await?;
         // Saving again is a decision, now that the other text can be seen.
-        form.seen = settings.step_state(step);
-        form.theirs = Some(settings.step_text(step));
+        let repo = repo.map(|repo| repo.repo_id);
+        form.seen = settings.version_state(repo, step);
+        let now = repo.map_or(settings.clone(), |repo| settings.in_repo(repo));
+        form.theirs = Some(now.step_text(step));
     }
     form.refusal = Some(refusal);
-    refused(admin.step_page(settings, step, form, false).await?)
+    let view = StepView {
+        form: Some(form),
+        is_version,
+        ..StepView::default()
+    };
+    Ok(refused(admin.step_view(step, place, view).await?))
 }
 
 #[derive(Deserialize)]
@@ -162,9 +218,11 @@ enum TakeOrKeep {
     Keep,
 }
 
+/// Decides about the version that the page shows.
 async fn choose_default(
     State(admin): State<Admin>,
     Path(step): Path<String>,
+    Query(place): Query<Place>,
     Form(form): Form<DefaultForm>,
 ) -> Result<Response, PageError> {
     let Some(step) = read_step(&step) else {
@@ -174,98 +232,172 @@ async fn choose_default(
         TakeOrKeep::Take => (DefaultChoice::Take, Done::Reset),
         TakeOrKeep::Keep => (DefaultChoice::Keep, Done::Saved),
     };
+    let Some(repos) = admin.repos_at(place).await? else {
+        return Ok(unknown_repo());
+    };
+    let settings = admin.settings.load().await?;
+    let has_version = |repo: i64| settings.prompts.version(repo, step).is_some();
+    let repo = repos.current().filter(|repo| has_version(repo.repo_id));
     let result = admin
         .settings
-        .choose_default(step, &form.seen, choice)
+        .choose_default(step, repo, &form.seen, choice)
         .await?;
-    if let Err(refused) = result {
-        return admin.refuse_list(Refusal::Refused(refused)).await;
+    if let Err(reason) = result {
+        let view = StepView {
+            told: Told {
+                refusal: Some(Refusal::Refused(PROMPT, reason)),
+                ..Told::default()
+            },
+            ..StepView::default()
+        };
+        return Ok(refused(admin.step_view(step, place, view).await?));
     }
     tracing::info!(%step, "default prompt chosen or kept");
-    Ok(done("/prompts", told))
+    Ok(saved(&place.at(&step_page(step)), told))
+}
+
+async fn ask_common(
+    State(admin): State<Admin>,
+    Path(step): Path<String>,
+    Query(place): Query<Place>,
+) -> Result<Response, PageError> {
+    let Some(step) = read_step(&step) else {
+        return Ok(not_found());
+    };
+    let view = StepView {
+        asks: Some(Asks::Common),
+        ..StepView::default()
+    };
+    admin.step_view(step, place, view).await
+}
+
+async fn use_common(
+    State(admin): State<Admin>,
+    Path(step): Path<String>,
+    Query(place): Query<Place>,
+) -> Result<Response, PageError> {
+    let (Some(step), Some(repo)) = (read_step(&step), place.repo) else {
+        return Ok(not_found());
+    };
+    admin.settings.delete_version(step, repo).await?;
+    admin.queue.resume_over_limit().await?;
+    tracing::info!(%step, repo, "the version of a repository was deleted");
+    Ok(saved(&place.at(&step_page(step)), Done::CommonAgain))
 }
 
 async fn ask_reset(
     State(admin): State<Admin>,
     Path(step): Path<String>,
+    Query(place): Query<Place>,
 ) -> Result<Response, PageError> {
     let Some(step) = read_step(&step) else {
         return Ok(not_found());
     };
-    let settings = admin.settings.load().await?;
-    let form = StepForm::stored(&settings, step);
-    admin.step_page(settings, step, form, true).await
+    let view = StepView {
+        asks: Some(Asks::Reset),
+        ..StepView::default()
+    };
+    admin.step_view(step, place, view).await
 }
 
-async fn show_new(State(admin): State<Admin>) -> Result<Response, PageError> {
+async fn show_new(
+    State(admin): State<Admin>,
+    Query(place): Query<Place>,
+    Query(shown): Query<Shown>,
+) -> Result<Response, PageError> {
+    let Some(repos) = admin.repos_at(place).await? else {
+        return Ok(unknown_repo());
+    };
     let settings = admin.settings.load().await?;
     // Most people want the model that already looks for bugs.
-    let chosen = Chosen::from(settings.models(CallStep::Find));
     let form = CustomForm {
-        chosen,
+        chosen: Chosen::from(settings.models(CallStep::Find)),
+        text: custom_text(CUSTOM_PLACE),
+        repos: repos.preset(),
         ..CustomForm::default()
     };
-    admin.custom_page(settings, None, form).await
+    let told = shown.told(PROMPT);
+    admin
+        .custom_view(settings, repos, None, form, None, told)
+        .await
 }
 
 async fn show_custom(
     State(admin): State<Admin>,
     Path(id): Path<i64>,
+    Query(place): Query<Place>,
+    Query(shown): Query<Shown>,
 ) -> Result<Response, PageError> {
-    let settings = admin.settings.load().await?;
-    let Some(prompt) = settings.prompts.custom(id) else {
-        return Ok(Redirect::to("/prompts").into_response());
-    };
-    let known = admin.knowledge.repos().await?;
-    let form = CustomForm::stored(prompt, &known);
-    admin.custom_page(settings, Some(id), form).await
+    admin
+        .stored_custom(id, place, false, shown.told(PROMPT))
+        .await
+}
+
+async fn ask_delete(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Query(place): Query<Place>,
+) -> Result<Response, PageError> {
+    admin.stored_custom(id, place, true, Told::default()).await
 }
 
 async fn add(
     State(admin): State<Admin>,
+    Query(place): Query<Place>,
     Form(fields): Form<Vec<(String, String)>>,
 ) -> Result<Response, PageError> {
+    let Some(repos) = admin.repos_at(place).await? else {
+        return Ok(unknown_repo());
+    };
     let mut form = read_custom(&Fields(fields));
-    let refusal = match admin.draft(&form, None).await? {
+    let refusal = match admin.draft(&form, &repos, None).await? {
         Err(refusal) => refusal,
         Ok(draft) => match admin.settings.add_custom(&draft).await? {
-            Ok(is_on) => {
-                tracing::info!(is_on, "custom prompt added");
+            Ok((id, is_on)) => {
+                tracing::info!(id, is_on, "custom prompt added");
                 let told = if is_on {
                     Done::Created
                 } else {
                     Done::CreatedOff
                 };
-                return Ok(done("/prompts", told));
+                let place = place.with(draft.repos());
+                return Ok(saved(&place.at(&page::custom_page(id)), told));
             }
-            Err(refused) => Refusal::Refused(refused),
+            Err(reason) => Refusal::Refused(PROMPT, reason),
         },
     };
     form.refusal = Some(refusal);
     let settings = admin.settings.load().await?;
-    refused(admin.custom_page(settings, None, form).await?)
+    let told = Told::default();
+    let page = admin.custom_view(settings, repos, None, form, None, told);
+    Ok(refused(page.await?))
 }
 
 async fn save_custom(
     State(admin): State<Admin>,
     Path(id): Path<i64>,
+    Query(place): Query<Place>,
     Form(fields): Form<Vec<(String, String)>>,
 ) -> Result<Response, PageError> {
+    let Some(repos) = admin.repos_at(place).await? else {
+        return Ok(unknown_repo());
+    };
     let mut form = read_custom(&Fields(fields));
-    let refusal = match admin.draft(&form, Some(id)).await? {
+    let refusal = match admin.draft(&form, &repos, Some(id)).await? {
         Err(refusal) => refusal,
         Ok(draft) => match admin.settings.save_custom(id, &form.seen, &draft).await? {
             Ok(()) => {
                 admin.queue.resume_over_limit().await?;
                 tracing::info!(id, "custom prompt changed");
-                return Ok(done("/prompts", Done::Saved));
+                let place = place.with(draft.repos());
+                return Ok(saved(&place.at(&page::custom_page(id)), Done::Saved));
             }
-            Err(refused) => Refusal::Refused(refused),
+            Err(reason) => Refusal::Refused(PROMPT, reason),
         },
     };
     let settings = admin.settings.load().await?;
     let stored = settings.prompts.custom(id);
-    if refusal == Refusal::Refused(Refused::Changed)
+    if refusal == Refusal::Refused(PROMPT, Refused::Changed)
         && let Some(stored) = stored
     {
         form.seen = stored.state();
@@ -275,10 +407,11 @@ async fn save_custom(
     let id = stored.map(|_| id);
     let refusal = match id {
         Some(_) => refusal,
-        None => Refusal::Refused(Refused::Gone),
+        None => Refusal::Refused(PROMPT, Refused::Gone),
     };
     form.refusal = Some(refusal);
-    refused(admin.custom_page(settings, id, form).await?)
+    let page = admin.custom_view(settings, repos, id, form, None, Told::default());
+    Ok(refused(page.await?))
 }
 
 async fn switch_custom(
@@ -286,58 +419,20 @@ async fn switch_custom(
     Path(id): Path<i64>,
     Form(form): Form<SwitchForm>,
 ) -> Result<Response, PageError> {
-    let is_on = form.switch == OnOff::On;
-    if let Err(refused) = admin.settings.switch_custom(id, is_on).await? {
-        return admin.refuse_list(Refusal::Refused(refused)).await;
-    }
-    tracing::info!(id, is_on, "custom prompt switched");
-    Ok(done("/prompts", Done::Saved))
-}
-
-async fn ask_delete(
-    State(admin): State<Admin>,
-    Path(id): Path<i64>,
-) -> Result<Response, PageError> {
-    let settings = admin.settings.load().await?;
-    let Some(prompt) = settings.prompts.custom(id) else {
-        return Ok(Redirect::to("/prompts").into_response());
-    };
-    let question = Question {
-        id,
-        name: prompt.name.clone(),
-    };
-    admin.prompts_page(None, None, Some(question)).await
+    let is_on = form.is_on();
+    let result = admin.settings.switch_custom(id, is_on).await?;
+    tracing::info!(id, is_on, ?result, "custom prompt switched");
+    Ok(form.answer(result))
 }
 
 async fn delete_custom(
     State(admin): State<Admin>,
     Path(id): Path<i64>,
+    Query(place): Query<Place>,
 ) -> Result<Response, PageError> {
     admin.settings.delete_custom(id).await?;
     tracing::info!(id, "custom prompt deleted");
-    Ok(done("/prompts", Done::Deleted))
-}
-
-#[derive(Deserialize)]
-struct PreviewForm {
-    text: String,
-}
-
-async fn preview(Form(form): Form<PreviewForm>) -> Html<String> {
-    Html(knightsaber_ui::markdown::preview(&form.text))
-}
-
-/// Lists the folders of the named repositories, or of all when none is named.
-async fn folders(
-    State(admin): State<Admin>,
-    Query(query): Query<Vec<(String, String)>>,
-) -> Result<Json<Vec<String>>, PageError> {
-    let mut repos = admin.knowledge.repos().await?;
-    let names: Vec<_> = Fields(query).all("repo");
-    if !names.is_empty() {
-        repos.retain(|repo| names.contains(&repo.repo));
-    }
-    Ok(Json(admin.folders.patterns(&repos).await))
+    Ok(done(&place.at(PROMPTS), Done::Deleted))
 }
 
 fn read_step(name: &str) -> Option<CallStep> {
@@ -348,54 +443,21 @@ fn not_found() -> Response {
     (StatusCode::NOT_FOUND, "There is no such prompt.").into_response()
 }
 
-fn refused(page: Response) -> Result<Response, PageError> {
-    Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
-}
-
-/// The fields of a form of which some can be sent several times.
-struct Fields(Vec<(String, String)>);
-
-impl Fields {
-    fn one(&self, wanted: &str) -> String {
-        let mut fields = self.0.iter();
-        let field = fields.find(|(name, _)| name == wanted);
-        field.map(|(_, value)| value.clone()).unwrap_or_default()
-    }
-
-    fn all(&self, wanted: &str) -> Vec<String> {
-        let fields = self.0.iter();
-        let fields = fields.filter(|(name, value)| name == wanted && !value.trim().is_empty());
-        fields.map(|(_, value)| value.trim().to_owned()).collect()
-    }
-
-    fn chosen(&self) -> Chosen {
-        Chosen {
-            model: self.one("model"),
-            backup: self.one("backup"),
-        }
+fn chosen(fields: &Fields) -> Chosen {
+    Chosen {
+        model: fields.one("model"),
+        backup: fields.one("backup"),
     }
 }
 
 fn read_custom(fields: &Fields) -> CustomForm {
-    // Without a script, this is the only way to take a chip away.
-    let list = |name: &str| {
-        let is_cleared = !fields.one(&format!("clear_{name}")).is_empty();
-        let mut list = fields.all(name);
-        if is_cleared {
-            // The field to type in comes after the chips.
-            let typed = fields.0.iter().rfind(|(own, _)| own == name);
-            let typed = typed.map(|(_, value)| value.trim().to_owned());
-            list = typed.into_iter().filter(|own| !own.is_empty()).collect();
-        }
-        list
-    };
     CustomForm {
         seen: fields.one("seen"),
         name: fields.one("name"),
         text: fields.one("text"),
-        repos: list("repos"),
-        patterns: list("folders"),
-        chosen: fields.chosen(),
+        repos: fields.picked("repos"),
+        patterns: fields.picked("folders"),
+        chosen: chosen(fields),
         refusal: None,
         theirs: None,
     }
@@ -426,12 +488,31 @@ fn read_models(chosen: &Chosen, providers: &[Provider]) -> Result<Option<StepMod
     StepModels::try_from((choice(&chosen.model)?, backup)).map(Some)
 }
 
+/// What the page about a step shows besides the step.
+#[derive(Default)]
+struct StepView {
+    /// Missing to show what is stored.
+    form: Option<StepForm>,
+    /// Shows the version of the repository even if it has none yet.
+    is_version: bool,
+    asks: Option<Asks>,
+    told: Told,
+}
+
+/// A question before something is lost.
+#[derive(Clone, Copy)]
+enum Asks {
+    Reset,
+    /// Whether the common version should count again.
+    Common,
+}
+
 impl Admin {
-    /// Checks a form. `id` is the prompt it is about, whose repositories can still be chosen when
-    /// Knightsaber is not installed on them any more.
+    /// Checks a form. `id` is the prompt it is about.
     async fn draft(
         &self,
         form: &CustomForm,
+        repos: &Repos,
         id: Option<i64>,
     ) -> Result<Result<Draft, Refusal>, PageError> {
         let settings = self.settings.load().await?;
@@ -445,93 +526,211 @@ impl Admin {
             },
             Err(reason) => return Ok(Err(Refusal::Models(reason))),
         };
-        let known = self.knowledge.repos().await?;
-        let known = known
-            .into_iter()
-            .map(|KnownRepo { repo_id, repo, .. }| RepoRef {
-                id: repo_id,
-                name: repo,
-            });
-        let kept = stored.into_iter().flat_map(|prompt| prompt.repos.clone());
-        let known: Vec<_> = known.chain(kept).collect();
-        let draft = Draft::read(
-            &form.name,
-            &form.text,
-            models,
-            &form.repos,
-            &form.patterns,
-            &known,
-        );
-        Ok(draft.map_err(Refusal::Prompt))
+        let before = stored.map_or_else(ChosenRepos::default, |prompt| prompt.repos.clone());
+        let draft = ChosenRepos::read(&form.repos, &repos.known, &before)
+            .and_then(|repos| Draft::read(&form.name, &form.text, models, repos, &form.patterns));
+        Ok(draft.map_err(Refusal::Invalid))
     }
 
-    async fn refuse_list(&self, refusal: Refusal) -> Result<Response, PageError> {
-        refused(self.prompts_page(None, Some(refusal), None).await?)
-    }
-
-    async fn prompts_page(
+    /// Shows a step in the tab that it belongs to.
+    async fn step_view(
         &self,
-        done: Option<Done>,
-        refusal: Option<Refusal>,
-        question: Option<Question>,
-    ) -> Result<Response, PageError> {
-        let settings = self.settings.load().await?;
-        let providers = self.providers.list().await?;
-        let page = ListPage {
-            missing: settings.missing(&providers),
-            costs: self.runs.prompt_costs(COST_DAYS).await?,
-            known: self.knowledge.repos().await?,
-            settings,
-            done,
-            refusal,
-            question,
-        };
-        self.respond(page.settings.mode, page)
-    }
-
-    async fn step_page(
-        &self,
-        settings: Settings,
         step: CallStep,
-        form: StepForm,
-        asks_reset: bool,
+        place: Place,
+        view: StepView,
     ) -> Result<Response, PageError> {
         let Some(default) = steps::default_prompt(step) else {
             return Ok(not_found());
         };
-        let page = StepPage {
+        let Some(repos) = self.repos_at(place).await? else {
+            return Ok(unknown_repo());
+        };
+        let common = self.settings.load().await?;
+        let version = match repos.current() {
+            None => {
+                let versions = common.prompts.versions.iter();
+                let versions = versions.filter(|version| version.step == step);
+                let named = versions.filter_map(|own| Some((own.repo.clone()?, own.repo_id)));
+                Version::Common {
+                    others: named.collect(),
+                }
+            }
+            Some(repo) => {
+                let is_new = common.prompts.version(repo.repo_id, step).is_none();
+                if is_new && !view.is_version {
+                    Version::CommonIn
+                } else {
+                    Version::Of {
+                        repo: repo.repo.clone(),
+                        is_new,
+                    }
+                }
+            }
+        };
+        let question = match (view.asks, &version) {
+            (Some(Asks::Common), Version::Of { is_new: false, .. }) => {
+                Some(page::ask_common(&common, step, place))
+            }
+            (Some(Asks::Reset), Version::Common { .. } | Version::CommonIn) => {
+                Some(page::ask_reset(&common, step, place))
+            }
+            _ => None,
+        };
+        let of_repo = place.repo.filter(|_| matches!(version, Version::Of { .. }));
+        let seen = common.version_state(of_repo, step);
+        let settings = match place.repo {
+            Some(repo) => common.in_repo(repo),
+            None => common,
+        };
+        let form = view.form;
+        let detail = StepDetail {
             step,
             default,
+            version,
+            place,
             providers: self.providers.list().await?,
-            form,
-            asks_reset,
+            form: form.unwrap_or_else(|| StepForm::stored(&settings, step, seen)),
             settings,
         };
-        self.respond(page.settings.mode, page)
+        match StepGroup::of(step) {
+            StepGroup::Reviews | StepGroup::Answers => {
+                let settings = detail.settings.clone();
+                let detail = PromptDetail::Step(Box::new(detail));
+                self.prompts_page(detail, settings, repos, question, view.told)
+                    .await
+            }
+            StepGroup::Proofs => self.proof_step(detail, repos, question, view.told).await,
+            StepGroup::Knowledge => {
+                self.knowledge_step(detail, repos, question, view.told)
+                    .await
+            }
+        }
     }
 
-    async fn custom_page(
+    async fn stored_custom(
+        &self,
+        id: i64,
+        place: Place,
+        asks_delete: bool,
+        told: Told,
+    ) -> Result<Response, PageError> {
+        let Some(repos) = self.repos_at(place).await? else {
+            return Ok(unknown_repo());
+        };
+        let settings = self.settings.load().await?;
+        let Some(prompt) = settings.prompts.custom(id) else {
+            return Ok(Redirect::to(&place.at(PROMPTS)).into_response());
+        };
+        let question = asks_delete.then(|| page::ask_delete(prompt, place));
+        let form = CustomForm::stored(prompt, &repos.known);
+        self.custom_view(settings, repos, Some(id), form, question, told)
+            .await
+    }
+
+    async fn custom_view(
         &self,
         settings: Settings,
+        repos: Repos,
         id: Option<i64>,
         form: CustomForm,
+        question: Option<Question>,
+        told: Told,
     ) -> Result<Response, PageError> {
-        let page = CustomPage {
-            id,
-            providers: self.providers.list().await?,
-            repos: self.knowledge.repos().await?,
-            form,
+        let cost = match id {
+            Some(id) => self.runs.prompt_cost(id, COST_DAYS).await?,
+            None => None,
         };
-        self.respond(settings.mode, page)
+        let stored = id.and_then(|id| settings.prompts.custom(id));
+        let detail = CustomDetail {
+            id,
+            is_on: stored.is_some_and(|prompt| prompt.is_on),
+            reach: stored.map_or_else(ChosenRepos::default, |prompt| prompt.repos.clone()),
+            providers: self.providers.list().await?,
+            repos: repos.clone(),
+            form,
+            cost,
+        };
+        let detail = PromptDetail::Custom(Box::new(detail));
+        let settings = match repos.place.repo {
+            Some(repo) => settings.in_repo(repo),
+            None => settings,
+        };
+        self.prompts_page(detail, settings, repos, question, told)
+            .await
     }
 
-    fn respond(&self, mode: Mode, content: impl WebRenderSync) -> Result<Response, PageError> {
-        Page {
-            nav: Nav::Prompts,
-            is_live: mode == Mode::Live,
+    async fn prompts_page(
+        &self,
+        detail: PromptDetail,
+        settings: Settings,
+        repos: Repos,
+        question: Option<Question>,
+        told: Told,
+    ) -> Result<Response, PageError> {
+        let (step, custom) = match &detail {
+            PromptDetail::Step(detail) => (Some(detail.step), None),
+            PromptDetail::Custom(detail) => (None, Some(detail.id)),
+        };
+        let place = repos.place;
+        let here = match (step, custom.flatten()) {
+            (Some(step), _) => step_page(step),
+            (None, Some(id)) => page::custom_page(id),
+            (None, None) => format!("{PROMPTS}/new"),
+        };
+        let prompts = settings.prompts.custom.iter();
+        let list = List {
+            groups: vec![
+                Group {
+                    title: "Default",
+                    rows: step_rows(&settings, StepGroup::Reviews.steps(), step, place),
+                    bulk: None,
+                },
+                Group {
+                    title: "Answers to comments",
+                    rows: step_rows(&settings, StepGroup::Answers.steps(), step, place),
+                    bulk: None,
+                },
+                Group {
+                    title: "Custom",
+                    rows: prompts
+                        .map(|prompt| page::custom_row(prompt, custom.flatten(), &repos))
+                        .collect(),
+                    bulk: None,
+                },
+            ],
+            here: place.at(&here),
+            ..List::default()
+        };
+        SetupPage {
+            tab: Tab::Prompts,
+            stay: step.map_or_else(|| PROMPTS.to_owned(), step_page),
+            show: None,
+            repos,
+            mode: settings.mode,
             refresh_seconds: None,
-            content,
+            alerts: self.missing_models(&settings).await?,
+            actions: NewButton {
+                href: place.at(&format!("{PROMPTS}/new")),
+                text: "New prompt",
+            },
+            list_id: "prompts",
+            list,
+            detail,
+            question,
+            told,
         }
         .respond()
+    }
+
+    /// What cannot run for want of a model.
+    pub(super) async fn missing_models(
+        &self,
+        settings: &Settings,
+    ) -> Result<Vec<String>, PageError> {
+        let missing = settings.missing(&self.providers.list().await?);
+        Ok(missing
+            .iter()
+            .map(|missing| format!("{missing}."))
+            .collect())
     }
 }

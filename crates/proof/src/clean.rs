@@ -60,6 +60,49 @@ pub(crate) fn mentions(page: &str, text: &str) -> bool {
     folded(page).contains(&folded(text))
 }
 
+/// The line of a page that differs from this text only in its numbers, such as another total. With
+/// several of them, nobody can say which one was meant.
+pub(crate) fn with_other_numbers<'a>(page: &'a str, text: &str) -> Option<&'a str> {
+    let wanted = without_numbers(text);
+    if !wanted.contains('#') || !wanted.contains(char::is_alphabetic) {
+        return None;
+    }
+    let mut similar = page.lines().filter(|line| {
+        // Changing case can make a text longer, but not by this much.
+        line.len() <= text.len() * 4 && without_numbers(line) == wanted
+    });
+    let found = similar.next()?.trim();
+    similar
+        .all(|other| folded(other) == folded(found))
+        .then_some(found)
+}
+
+/// Puts a sign in the place of every number, with its thousands and decimals.
+fn without_numbers(text: &str) -> String {
+    let mut masked = String::with_capacity(text.len());
+    let text = folded(text);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !c.is_ascii_digit() {
+            masked.push(c);
+            continue;
+        }
+        masked.push('#');
+        loop {
+            let mut ahead = chars.clone();
+            let goes_on = match ahead.next() {
+                Some('.' | ',') => ahead.next().is_some_and(|c| c.is_ascii_digit()),
+                next => next.is_some_and(|c| c.is_ascii_digit()),
+            };
+            if !goes_on {
+                break;
+            }
+            chars.next();
+        }
+    }
+    masked
+}
+
 fn folded(text: &str) -> String {
     let words = text.split_whitespace();
     words.collect::<Vec<_>>().join(" ").to_lowercase()
@@ -90,5 +133,33 @@ mod tests {
             assert!(!shows(page, missing), "{missing}");
         }
         assert!(shows("It costs $5. Pay now", "$5"));
+    }
+
+    #[test]
+    fn a_line_with_another_number_is_found_when_there_is_only_one() {
+        let page = "Invoices\n Unpaid  total: $1,650.00 \nInvoice 1\nInvoice 2\n$120.00";
+        let find = |text: &str| with_other_numbers(page, text);
+        assert_eq!(
+            find("Unpaid total: $450.00"),
+            Some("Unpaid  total: $1,650.00")
+        );
+        assert_eq!(find("unpaid total: $4"), Some("Unpaid  total: $1,650.00"));
+        for unclear in [
+            "Invoice 3",
+            "$450.00",
+            "Unpaid total",
+            "Paid total: $450.00",
+            "",
+        ] {
+            assert_eq!(find(unclear), None, "{unclear}");
+        }
+        assert_eq!(
+            with_other_numbers("Total: 5\nTotal: 5", "Total: 7"),
+            Some("Total: 5")
+        );
+        assert_eq!(
+            with_other_numbers("Total: 5.", "Total: 7."),
+            Some("Total: 5.")
+        );
     }
 }

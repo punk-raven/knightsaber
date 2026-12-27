@@ -8,6 +8,7 @@ A proof runs the code of a pull request. Whoever wrote that code may want to ste
 |---|---|
 | The Knightsaber server, its database and its keys | Yes |
 | The default branch of the repository: the workflow, `.knightsaber/PROOF.md` and `.knightsaber/runner` | Yes |
+| An admin of the panel, who writes own proofs | Yes. Their words are only turned into steps, never into code |
 | People with write access, who may ask for a proof | Yes, to spend runner minutes |
 | The text, the code and the pages of a pull request | No |
 | Everything that comes back from the runner | No |
@@ -30,11 +31,13 @@ A proof runs the code of a pull request. Whoever wrote that code may want to ste
 | Text from a page or a log breaks out of the comment or the dashboard | Control characters are removed, lengths are limited, and all text is escaped where it is shown | same |
 | Text tells a model to say "proven" | A model can only take a "proven" away. The program needs matching evidence from both versions first | `crates/proof` |
 | A model writes a dangerous test | A test is a list of fixed steps, not code. It can only open paths of the app | `crates/proof` |
+| A pull request changes what an own proof tries, or makes it look passed | The model plans own proofs in a call of its own, without the title and the description of the pull request. The name and what must happen always come from the panel, and the program compares the evidence. The code of the pull request is still in that call, for names and labels, so it could lead to a weaker check | `crates/proof`, server tests |
 | The old version still answers when the new one is tried | All processes of the app are stopped, and the port has to be free, before the next version starts | runner |
 | A recording leaks through a guessed link | Preview links hold 256 random bits, are off by default, and only show two pictures. The video needs a sign-in | server tests |
 
 ## What is left
 
+- The checks of an own proof are worded by a model that has seen the changed code. A second model compares what the page showed with what must happen, and can only take a "proven" away.
 - The app decides what its own pages show. Code that recognises the test can behave well only for it. A proof therefore never approves, merges or blocks anything.
 - With `"needs_docker": true` the app can take over the runner, and with it the results. The dashboard and the comment say so.
 - The page is opened in a browser on the runner. A page that breaks out of the browser reaches the user that writes the results. It finds no key there.

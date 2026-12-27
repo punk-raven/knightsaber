@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::app::{API_VERSION, GitHubApp, GitHubError, JSON, Scope, accept};
+use crate::threads::REPLY_EVENT;
 
 /// Someone waits for the answer in a browser.
 const CONVERSION_TIMEOUT: Duration = Duration::from_secs(20);
@@ -24,6 +25,8 @@ const PERMISSIONS: [(&str, &str); 5] = [
     ("pull_requests", "write"),
 ];
 const EVENTS: [&str; 2] = ["pull_request", "issue_comment"];
+/// A new App gets these too. One without them still does everything, only later.
+const EXTRA_EVENTS: [&str; 1] = [REPLY_EVENT];
 
 /// What GitHub is asked to create.
 #[derive(Debug, Clone, Copy)]
@@ -53,7 +56,7 @@ impl Manifest<'_> {
             "setup_on_update": true,
             "public": false,
             "default_permissions": PERMISSIONS.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
-            "default_events": EVENTS,
+            "default_events": EVENTS.into_iter().chain(EXTRA_EVENTS).collect::<Vec<_>>(),
         })
     }
 }
@@ -89,6 +92,12 @@ impl AppInfo {
     pub fn is_owned_by_organization(&self) -> bool {
         let owner = self.owner.as_ref();
         owner.and_then(|owner| owner.r#type.as_deref()) == Some("Organization")
+    }
+
+    /// Whether GitHub tells this App at once about replies to its comments.
+    #[must_use]
+    pub fn hears_replies(&self) -> bool {
+        self.events.iter().any(|event| event == REPLY_EVENT)
     }
 
     /// Lists what a review needs and this App does not have, in the words of GitHub's pages.
@@ -271,7 +280,10 @@ mod tests {
             app["permissions"] = manifest["default_permissions"].clone();
             app["events"] = manifest["default_events"].clone();
         });
-        assert!(created.lacks().is_empty());
+        assert!(created.lacks().is_empty() && created.hears_replies());
+        // An App from before there were answers goes on working.
+        let older = info(|_| {});
+        assert!(older.lacks().is_empty() && !older.hears_replies());
         assert!(manifest["default_permissions"]["actions"].is_null());
     }
 

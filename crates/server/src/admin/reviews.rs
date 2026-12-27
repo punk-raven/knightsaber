@@ -7,21 +7,25 @@ use std::time::Duration;
 use axum::extract::{Form, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
+use knightsaber_engine::Fingerprint;
 use knightsaber_github::{GitHubError, InstallationId, PullRequestInfo};
+use knightsaber_llm::{CallStep, Usage};
 use proa::{WebContext, WebRenderSync};
 use serde::Deserialize;
 
+use super::pages::answers::Conversations;
 use super::pages::files::{FilesTab, Layout, LinesFragment, MAX_GAP, PartFragment};
 use super::pages::list::{ListQuery, weight};
 use super::pages::review::{Asked, Marks, ReviewDetail, ReviewView, Shows, Tab};
 use super::pages::reviews::ReviewsPage;
 use super::pages::{Nav, Page};
 use super::{Admin, PageError};
+use crate::answers::{Decisions, Trial, reopen};
 use crate::diffs::{Diff, DiffState, Gap};
-use crate::queue::NewReview;
+use crate::queue::{NewReview, PullId};
 use crate::record::{Mark, StoredList};
 use crate::runs::{RunFilter, RunKind};
-use crate::settings::Mode;
+use crate::settings::{Mode, Settings};
 
 const PER_PAGE: usize = 50;
 /// GitHub mostly answers within this. The page then comes with the changes at once.
@@ -30,6 +34,17 @@ const FIRST_WAIT: Duration = Duration::from_secs(2);
 const PATIENT_WAIT: Duration = Duration::from_secs(20);
 /// Loads the page again after this many seconds while GitHub has not answered.
 const RETRY_SECONDS: u8 = 2;
+
+/// About what one answer reads and writes.
+const USUAL: Usage = Usage {
+    input_tokens: 6_000,
+    cached_tokens: 0,
+    cache_write_tokens: 0,
+    output_tokens: 1_500,
+    thinking_tokens: None,
+    cost_usd: 0.0,
+    unpriced_calls: 0,
+};
 
 pub(super) type Pairs = Query<Vec<(String, String)>>;
 
@@ -120,10 +135,11 @@ impl Admin {
         asked: Option<Asked>,
         shows: impl AsyncFnOnce(&ReviewView) -> Shows,
     ) -> Result<Response, PageError> {
-        let Some(view) = self.review(id).await? else {
+        let Some(mut view) = self.review(id).await? else {
             return Ok(not_found());
         };
         let settings = self.settings.load().await?;
+        view.conversations = self.conversations(&view, &settings).await?;
         let state = self.diffs.open(id, &view.subject());
         let shows = shows(&view).await;
         let state = match &shows {
@@ -147,6 +163,24 @@ impl Admin {
             },
         }
         .respond()
+    }
+
+    async fn conversations(
+        &self,
+        view: &ReviewView,
+        settings: &Settings,
+    ) -> Result<Conversations, PageError> {
+        let pull = pull_of(view);
+        let gateways = settings.gateways(CallStep::AnswerComment, &self.providers.list().await?);
+        let price = gateways
+            .ok()
+            .and_then(|usable| usable.into_iter().next()?.price);
+        Ok(Conversations {
+            answers: self.answers.of_pull(pull).await?,
+            decisions: Decisions::load(self.answers.pool(), pull).await?,
+            can_try: settings.is_on(CallStep::AnswerComment) && view.page.review.is_finished,
+            usual_usd: price.map(|price| price.cost_of(&USUAL)),
+        })
     }
 
     /// Waits for the changes of a review for something that needs them.
@@ -368,6 +402,91 @@ impl Admin {
             anyhow::Ok(repo.pull_request(review.number).await?)
         };
         tokio::time::timeout(PATIENT_WAIT, read).await?
+    }
+}
+
+fn pull_of(view: &ReviewView) -> PullId {
+    let subject = view.subject();
+    PullId {
+        repo_id: subject.repo_id,
+        number: subject.number,
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct TryForm {
+    text: String,
+}
+
+/// Queues a text that is answered like a reply on GitHub, but only here.
+pub(super) async fn try_answer(
+    State(admin): State<Admin>,
+    Path((id, index)): Path<(i64, usize)>,
+    Form(TryForm { text }): Form<TryForm>,
+) -> Result<Response, PageError> {
+    let Some(view) = admin.review(id).await? else {
+        return Ok(not_found());
+    };
+    let Some(finding) = view.page.review.findings.get(index) else {
+        return Ok(not_found());
+    };
+    let settings = admin.settings.load().await?;
+    let text = text.trim();
+    if settings.is_on(CallStep::AnswerComment) && !text.is_empty() {
+        let trial = Trial {
+            review_id: id,
+            fingerprint: &finding.fingerprint,
+            question: text,
+        };
+        admin.answers.try_out(trial).await?;
+    }
+    let page = format!("{}#try-{index}", Tab::Findings.path(id));
+    Ok(Redirect::to(&page).into_response())
+}
+
+#[derive(Deserialize)]
+pub(super) struct ReopenForm {
+    finding: String,
+}
+
+/// Lets a finding count again that people have decided about.
+pub(super) async fn bring_back(
+    State(admin): State<Admin>,
+    Path(id): Path<i64>,
+    Form(ReopenForm { finding }): Form<ReopenForm>,
+) -> Result<Response, PageError> {
+    let Some(view) = admin.review(id).await? else {
+        return Ok(not_found());
+    };
+    let is_changed = reopen(
+        pull_of(&view),
+        &Fingerprint::from(finding),
+        admin.answers.pool(),
+    )
+    .await?;
+    if is_changed && let Err(error) = admin.rewrite_summary(&view.subject()).await {
+        // The next review writes the summary anyway.
+        let error = format!("{error:#}");
+        tracing::warn!(error, "could not write the summary again");
+    }
+    Ok(Redirect::to(&Tab::Findings.path(id)).into_response())
+}
+
+impl Admin {
+    async fn rewrite_summary(&self, review: &NewReview) -> anyhow::Result<()> {
+        if self.settings.load().await?.mode == Mode::Silent {
+            return Ok(());
+        }
+        let write = async {
+            let id = InstallationId(review.installation_id);
+            let repo = self.github.client()?.repo(id, review.repo.parse()?).await?;
+            let pull = PullId {
+                repo_id: review.repo_id,
+                number: review.number,
+            };
+            self.reviewer.rewrite_summary(pull, &repo).await
+        };
+        tokio::time::timeout(PATIENT_WAIT, write).await?
     }
 }
 

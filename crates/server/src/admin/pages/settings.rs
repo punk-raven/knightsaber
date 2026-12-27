@@ -1,84 +1,100 @@
+//! The settings, one part at a time.
+
 use knightsaber_engine::DocChecks;
 use knightsaber_llm::GatewayKind;
 use knightsaber_ui::components::{
-    Alert, AlertDescription, AlertVariant, ButtonColor, ButtonSize, ButtonVariant, Card, Field,
+    Alert, AlertDescription, AlertVariant, ButtonColor, ButtonSize, ButtonVariant, Field,
     FieldLabel, TableCell, TableRow,
 };
 use knightsaber_ui::icons;
 use knightsaber_ui::parts::{
-    ActionButton, AmountStepper, ButtonLink, Column, EmptyState, Fold, FoldLook, FramedTable,
-    FullRow, PhoneLabel, SwitchButton,
+    ActionButton, AmountStepper, ButtonLink, Column, FramedTable, FullRow, PhoneLabel,
+    SwitchButton, TextArea, ValueGroup, ValueOption, ValueSelect,
 };
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
+use super::columns::{
+    Columns, DetailHead, Group, List, Row, Setting, Told, quiet_link, save_button,
+};
 use super::github::GitHubSection;
-use super::provider_parts::{Meter, Note, PriceText, SaveWithoutScript, UsedBy, tile};
+use super::provider_parts::{Meter, PriceText, SaveWithoutScript, UsedBy, tile};
 use super::{amount, dollars, link_button};
-use crate::admin::notice::{Done, NO_SECRET, Refusal};
-use crate::providers::{KeySource, Provider};
-use crate::settings::{Limits, MissingModel, Mode, Settings};
+use crate::admin::agent_setup::PROMPTS;
+use crate::admin::notice::NO_SECRET;
+use crate::admin::settings::{HIGHEST_PROOF_USD, LOWEST_PROOF_USD, Section};
+use crate::proofs::{ProofSettings, RunnerChoice};
+use crate::providers::{KeySource, Model, Provider};
+use crate::scans::ScanSettings;
+use crate::settings::{AnswersMode, Limits, Mode, Settings};
 use crate::spending::{ModelSpending, ProviderSpending};
 
 pub(in crate::admin) struct SettingsPage<D = ()> {
-    pub settings: Settings,
-    pub github: GitHubSection,
-    pub providers: Vec<ProviderRow>,
-    /// Since midnight UTC.
-    pub spending: Vec<ModelSpending>,
-    pub missing: Vec<MissingModel>,
-    pub can_save_keys: bool,
-    /// Whether to ask before reviews are posted from now on.
-    pub asks_live: bool,
-    pub done: Option<Done>,
-    pub refusal: Option<Refusal>,
+    pub section: Section,
+    pub content: SectionContent,
+    /// What cannot run for want of a model.
+    pub alerts: Vec<String>,
+    pub told: Told,
     /// Lies above the page.
     pub dialog: Option<D>,
 }
 
-pub(in crate::admin) struct ProviderRow {
-    pub provider: Provider,
-    pub spent: ProviderSpending,
+/// The part of the settings that is shown.
+pub(in crate::admin) enum SectionContent {
+    Reviews(ReviewSettings),
+    AgentSetup(AgentSettings),
+    Spending(SpendingSettings),
+    Providers(Box<ProviderList>),
+    GitHub(GitHubSection),
+}
+
+impl<L: DataLoader> WebRenderSync<L> for SectionContent {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        match self {
+            Self::Reviews(content) => content.render(cx),
+            Self::AgentSetup(content) => content.render(cx),
+            Self::Spending(content) => content.render(cx),
+            Self::Providers(content) => content.render(cx),
+            Self::GitHub(content) => content.render(cx),
+        }
+    }
 }
 
 impl<L: DataLoader, D: WebRenderSync<L>> WebRenderSync<L> for SettingsPage<D> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Self {
-            settings,
-            github,
-            providers,
-            spending,
-            missing,
-            can_save_keys,
-            asks_live,
-            done,
-            refusal,
-            dialog,
-        } = self;
-        let is_covered = dialog.is_some();
+        let rows = Section::ALL.map(|section| Row {
+            href: section.page().to_owned(),
+            name: section.title().to_owned(),
+            is_current: section == self.section,
+            ..Row::default()
+        });
         html_sync! {
-            <div class="pb-stack-page" inert={is_covered}>
-                <div class="pb-stack">
-                    <h1 class="pb-title">"Settings"</h1>
-                    <p class="pb-lead">"Changes are saved right away."</p>
-                </div>
-                {ModeCard { mode: settings.mode, asks_live }}
-                {ChecksCard(settings.docs)}
-                {LimitsSection {
-                    settings: &settings,
-                    spent_usd: spending.iter().map(|model| model.usd).sum(),
-                }}
-                {ProvidersSection { settings: &settings, providers: &providers, can_save_keys }}
-                {PromptsLink { missing }}
-                {github}
-                {Spending { models: &spending }}
-            </div>
-            {dialog}
-            {Note { done, refusal: refusal.as_ref() }}
+            {Columns {
+                title: "Settings",
+                actions: (),
+                alerts: self.alerts,
+                tabs: Vec::new(),
+                select: None,
+                list_id: "settings",
+                list: List {
+                    groups: vec![Group { rows: rows.into(), ..Group::default() }],
+                    is_menu: true,
+                    ..List::default()
+                },
+                detail: self.content,
+                is_covered: self.dialog.is_some(),
+            }}
+            {self.dialog}
+            {self.told}
         }
         .render(cx)
     }
 }
+
+/// What an App from before there were answers still needs.
+pub(super) const MISSES_REPLIES: &str = "Your GitHub App does not report replies yet, so an answer \
+     can take up to an hour. On GitHub, open the App, then Permissions & events, and tick \
+     \"Pull request review comment\". No new permission is needed.";
 
 /// Something that the admin should know before anything else on the page.
 pub(super) struct PageAlert<'a> {
@@ -126,233 +142,489 @@ impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for Labeled<'_, C> {
     }
 }
 
-struct ModeCard {
-    mode: Mode,
-    asks_live: bool,
+/// What reviews do, and whether anyone sees it.
+pub(in crate::admin) struct ReviewSettings {
+    pub mode: Mode,
+    /// Whether to ask before reviews are posted from now on.
+    pub asks_live: bool,
+    pub answers: AnswersMode,
+    /// Whether to ask before replies are answered on GitHub from now on.
+    pub asks_live_answers: bool,
+    /// Whether GitHub does not tell the App about replies.
+    pub misses_replies: bool,
+    pub docs: DocChecks,
+    pub scans: ScanSettings,
+    /// The names in the field, one on each line. They can differ from what is saved.
+    pub private_packages: String,
+    pub has_bad_names: bool,
 }
 
-impl<L: DataLoader> WebRenderSync<L> for ModeCard {
+impl<L: DataLoader> WebRenderSync<L> for ReviewSettings {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let is_live = self.mode == Mode::Live;
-        let choice = |value, label, is_chosen| ActionButton {
-            size: Some(ButtonSize::Sm),
-            pressed: Some(is_chosen),
-            ..ActionButton::new("mode", value, label)
-        };
-        Card {
-            children: Some(html_sync! {
-                <form class="pb-head" method="post" action="/settings/mode" data-inplace>
-                    <div class="pb-stack">
-                        <h2 class="pb-panel-title">"Review mode"</h2>
-                        <p class="pb-lead">
-                            {if is_live {
-                                "Reviews are posted on pull requests."
-                            } else {
-                                "Reviews are saved here. Nothing is posted on pull requests."
-                            }}
-                        </p>
-                    </div>
-                    <div class="pb-segments pb-modes" role="group" aria-label="Review mode">
-                        {choice("silent", "Silent", !is_live)}
-                        {choice("live", "Live", is_live)}
-                    </div>
-                </form>
-                {(self.asks_live && !is_live).then(|| html_sync! {
-                    <form class="pb-ask" method="post" action="/settings/mode" role="alert" data-inplace>
-                        <span>"Knightsaber will post on every new pull request from now on."</span>
-                        {ActionButton {
-                            color: Some(ButtonColor::Primary),
-                            variant: Some(ButtonVariant::Solid),
-                            ..ActionButton::new("mode", "live_for_sure", "Go live")
-                        }}
-                        {ButtonLink {
-                            href: "/settings",
-                            color: Some(ButtonColor::Secondary),
-                            variant: Some(ButtonVariant::Outline),
-                            children: "Cancel",
-                            ..ButtonLink::default()
-                        }}
-                    </form>
-                })}
-            }),
-            ..Card::default()
-        }
-        .render(cx)
-    }
-}
-
-/// The checks of text that a pull request can leave behind wrong.
-struct ChecksCard(DocChecks);
-
-impl<L: DataLoader> WebRenderSync<L> for ChecksCard {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let checks = [
-            (
-                "rules",
-                "Check changed rules",
-                "Compares new rules in files such as AGENTS.md with the code.",
-                self.0.rules,
-            ),
-            (
-                "comments",
-                "Check comments",
-                "Finds comments and docstrings that no longer fit their code.",
-                self.0.comments,
-            ),
-        ];
-        Card {
-            children: Some(html_sync! {
-                {for (name, label, description, is_on) in checks {
-                    html_sync! {
-                        <form class="pb-head" method="post" action="/settings/checks" data-inplace>
-                            <div class="pb-stack">
-                                <h2 class="pb-panel-title">{label}</h2>
-                                <p class="pb-lead">{description}</p>
-                            </div>
-                            {SwitchButton {
-                                is_on,
-                                form: None,
-                                name,
-                                value: if is_on { "false" } else { "true" },
-                                aria_label: label,
-                        disabled: false,
-                            }}
-                        </form>
-                    }
-                    .render(cx)?;
-                }}
-            }),
-            ..Card::default()
-        }
-        .render(cx)
-    }
-}
-
-struct LimitsSection<'a> {
-    settings: &'a Settings,
-    spent_usd: f64,
-}
-
-impl<L: DataLoader> WebRenderSync<L> for LimitsSection<'_> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Settings {
-            limits,
-            reading_usd,
-            ..
-        } = *self.settings;
-        let fields = [
-            (
-                "daily_usd",
-                "For one day",
-                "All providers together.",
-                limits.daily_usd,
-            ),
-            (
-                "review_usd",
-                "For one review",
-                "The rest of a big change is not reviewed.",
-                limits.review_usd,
-            ),
-            (
-                "reading_usd",
-                "For reading the rules once",
-                "Reads files such as AGENTS.md.",
-                reading_usd,
-            ),
-        ];
+        let page = Section::Reviews.page();
         html_sync! {
-            <section class="pb-section" aria-labelledby="limits-heading">
-                <div class="pb-head">
-                    <h2 class="pb-heading" id="limits-heading">"Spending limits"</h2>
-                    <span class="pb-hint">{dollars(self.spent_usd)} " spent today"</span>
-                </div>
-                <form class="pb-section" method="post" action="/settings/limits" data-inplace="change">
-                    <div class="pb-grid-3 pb-limits">
-                        {for (name, label, description, usd) in fields {
-                            LimitCard { name, label, description, value: amount(usd) }.render(cx)?;
-                        }}
-                    </div>
-                    {SaveWithoutScript}
+            {DetailHead { title: "Reviews", children: () }}
+            <form class="tc-choices" method="post" action="/settings/mode" data-inplace>
+                {ModeButton {
+                    value: "silent",
+                    name: "Silent",
+                    about: "Reviews are saved here. Nothing is posted.",
+                    is_chosen: !is_live,
+                }}
+                {ModeButton {
+                    value: "live",
+                    name: "Live",
+                    about: "Findings are posted on pull requests.",
+                    is_chosen: is_live,
+                }}
+            </form>
+            {(self.asks_live && !is_live).then(|| html_sync! {
+                <form class="pb-ask" method="post" action="/settings/mode" role="alert" data-inplace>
+                    <span>"Knightsaber will post on every new pull request from now on."</span>
+                    {ActionButton {
+                        color: Some(ButtonColor::Primary),
+                        variant: Some(ButtonVariant::Solid),
+                        ..ActionButton::new("mode", "live_for_sure", "Go live")
+                    }}
+                    {quiet_link(page, "Cancel")}
                 </form>
-            </section>
+            })}
+            {AnswersChoice {
+                mode: self.answers,
+                asks_live: self.asks_live_answers,
+                is_review_live: is_live,
+                misses_replies: self.misses_replies,
+            }}
+            <div>
+                {Check {
+                    name: "rules",
+                    label: "Check changed rules",
+                    about: "Compares new rules in files such as AGENTS.md with the code.",
+                    is_on: self.docs.rules,
+                }}
+                {Check {
+                    name: "comments",
+                    label: "Check comments",
+                    about: "Finds comments and docstrings that no longer fit their code.",
+                    is_on: self.docs.comments,
+                }}
+                {Check {
+                    name: "secrets",
+                    label: "Check for secrets",
+                    about: "Finds keys and passwords in new code. Nothing leaves this server.",
+                    is_on: self.scans.secrets,
+                }}
+                {Check {
+                    name: "packages",
+                    label: "Check packages",
+                    about: "Finds known security holes. Sends package names and versions to osv.dev.",
+                    is_on: self.scans.packages,
+                }}
+                {PrivatePackages { names: &self.private_packages, is_bad: self.has_bad_names }}
+            </div>
         }
         .render(cx)
     }
 }
 
-struct LimitCard {
+/// Whether replies to findings get an answer, and who sees it.
+struct AnswersChoice {
+    mode: AnswersMode,
+    asks_live: bool,
+    is_review_live: bool,
+    misses_replies: bool,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for AnswersChoice {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self {
+            mode,
+            asks_live,
+            is_review_live,
+            misses_replies,
+        } = self;
+        html_sync! {
+            <h3 id="answers">"Answers to comments"</h3>
+            <form
+                class="tc-choices is-three"
+                method="post"
+                action="/settings/answers"
+                aria-labelledby="answers"
+                data-inplace
+            >
+                {ModeButton {
+                    value: "off",
+                    name: "Off",
+                    about: "Replies to findings are not read.",
+                    is_chosen: mode == AnswersMode::Off,
+                }}
+                {ModeButton {
+                    value: "silent",
+                    name: "Silent",
+                    about: "Answers are saved with the review. Nothing is posted.",
+                    is_chosen: mode == AnswersMode::Silent,
+                }}
+                {ModeButton {
+                    value: "live",
+                    name: "Live",
+                    about: "Answers are posted, and people can drop findings.",
+                    is_chosen: mode == AnswersMode::Live,
+                }}
+            </form>
+            {(asks_live && mode != AnswersMode::Live).then(|| html_sync! {
+                <form class="pb-ask" method="post" action="/settings/answers" role="alert" data-inplace>
+                    <span>"Knightsaber will answer people with write access from now on."</span>
+                    {ActionButton {
+                        color: Some(ButtonColor::Primary),
+                        variant: Some(ButtonVariant::Solid),
+                        ..ActionButton::new("mode", "live_for_sure", "Go live")
+                    }}
+                    {quiet_link(Section::Reviews.page(), "Cancel")}
+                </form>
+            })}
+            {(mode == AnswersMode::Live && !is_review_live).then(|| html_sync! {
+                <p class="tc-quiet">"While reviews are silent, answers are not posted either."</p>
+            })}
+            {misses_replies.then_some(PageAlert { text: MISSES_REPLIES, is_error: false })}
+        }
+        .render(cx)
+    }
+}
+
+/// Names that never leave the server.
+struct PrivatePackages<'a> {
+    names: &'a str,
+    is_bad: bool,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for PrivatePackages<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        html_sync! {
+            <form class="tc-lines" method="post" action="/settings/private-packages" data-inplace>
+                <label for="private-packages">"Private packages"</label>
+                <p id="private-packages-about">
+                    "Their names are never sent. Write one on each line, such as @acme/*."
+                </p>
+                {TextArea {
+                    id: Some("private-packages"),
+                    name: Some("names"),
+                    value: self.names,
+                    invalid: self.is_bad,
+                    described_by: Some("private-packages-about"),
+                    ..TextArea::default()
+                }}
+                {save_button()}
+            </form>
+        }
+        .render(cx)
+    }
+}
+
+struct ModeButton {
+    value: &'static str,
+    name: &'static str,
+    about: &'static str,
+    is_chosen: bool,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for ModeButton {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let pressed = self.is_chosen.to_string();
+        html_sync! {
+            <button
+                class="tc-choice pb-cut"
+                type="submit"
+                name="mode"
+                value={self.value}
+                aria-pressed={pressed}
+            >
+                <b>{self.name}</b>
+                <small>{self.about}</small>
+            </button>
+        }
+        .render(cx)
+    }
+}
+
+/// A check of text that a pull request can leave behind wrong.
+struct Check {
     name: &'static str,
     label: &'static str,
-    description: &'static str,
-    value: String,
+    about: &'static str,
+    is_on: bool,
 }
 
-impl<L: DataLoader> WebRenderSync<L> for LimitCard {
+impl<L: DataLoader> WebRenderSync<L> for Check {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        Card {
-            children: Some(html_sync! {
-                <h3 class="pb-panel-title">{self.label}</h3>
-                <p class="pb-lead">{self.description}</p>
-                {AmountStepper {
-                    id: self.name,
-                    name: self.name,
-                    label: self.label,
-                    value: &self.value,
-                    min: Limits::LOWEST_USD,
-                    max: Limits::HIGHEST_USD,
-                    autofocus: false,
-                }}
-            }),
-            ..Card::default()
+        let Self {
+            name,
+            label,
+            about,
+            is_on,
+        } = self;
+        Setting {
+            name: label,
+            about,
+            control: SwitchForm {
+                action: "/settings/checks",
+                name,
+                label,
+                is_on,
+            },
         }
         .render(cx)
     }
 }
 
-struct ProvidersSection<'a> {
-    settings: &'a Settings,
-    providers: &'a [ProviderRow],
-    can_save_keys: bool,
+/// A switch that is saved as soon as it is pressed.
+struct SwitchForm {
+    action: &'static str,
+    name: &'static str,
+    label: &'static str,
+    is_on: bool,
 }
 
-impl<L: DataLoader> WebRenderSync<L> for ProvidersSection<'_> {
+impl<L: DataLoader> WebRenderSync<L> for SwitchForm {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         html_sync! {
-            <section class="pb-section" id="providers" aria-labelledby="providers-heading">
-                <div class="pb-head">
-                    <h2 class="pb-heading" id="providers-heading">"Your providers"</h2>
-                    {ButtonLink {
-                        href: "/settings/add",
-                        children: "Add provider",
-                        ..ButtonLink::default()
-                    }}
-                </div>
-                {(!self.can_save_keys).then_some(PageAlert { text: NO_SECRET, is_error: false })}
-                {if self.providers.is_empty() {
-                    EmptyState::<()> {
-                        title: "No provider yet",
-                        description: "Add one to start reviewing.",
-                        action: None,
-                    }.render(cx)?;
+            <form method="post" action={self.action} data-inplace>
+                {SwitchButton {
+                    is_on: self.is_on,
+                    form: None,
+                    name: self.name,
+                    value: if self.is_on { "false" } else { "true" },
+                    aria_label: self.label,
+                    disabled: false,
                 }}
-                <div class="pb-providers">
-                    {for row in self.providers {
-                        ProviderCard { settings: self.settings, row }.render(cx)?;
-                    }}
-                </div>
-                <p class="pb-hint">"Prices are for 1 million tokens."</p>
-            </section>
+            </form>
         }
         .render(cx)
     }
 }
 
-struct ProviderCard<'a> {
-    settings: &'a Settings,
-    row: &'a ProviderRow,
+fn stepper<'a>(id: &'static str, label: &'static str, value: &'a str) -> AmountStepper<'a> {
+    AmountStepper {
+        id,
+        name: id,
+        label,
+        value,
+        min: Limits::LOWEST_USD,
+        max: Limits::HIGHEST_USD,
+        autofocus: false,
+    }
 }
 
-impl<L: DataLoader> WebRenderSync<L> for ProviderCard<'_> {
+/// The limits and the runner of what Agent Setup is about.
+pub(in crate::admin) struct AgentSettings {
+    pub reading_usd: f64,
+    pub proofs: ProofSettings,
+    /// Without a public address, GitHub cannot load any picture.
+    pub can_be_public: bool,
+}
+
+const fn runner_value(choice: RunnerChoice) -> &'static str {
+    match choice {
+        RunnerChoice::Auto => "auto",
+        RunnerChoice::GitHub => "git_hub",
+        RunnerChoice::Blacksmith => "blacksmith",
+    }
+}
+
+impl<L: DataLoader> WebRenderSync<L> for AgentSettings {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let ProofSettings {
+            runner,
+            public_previews,
+            limit_usd,
+        } = self.proofs;
+        let options = [
+            (RunnerChoice::Auto, "Automatic"),
+            (RunnerChoice::Blacksmith, "Blacksmith"),
+            (RunnerChoice::GitHub, "GitHub"),
+        ];
+        let options = options.map(|(choice, label)| ValueOption {
+            value: runner_value(choice),
+            label,
+            disabled: false,
+        });
+        let groups = [ValueGroup {
+            label: None,
+            options: &options,
+        }];
+        let (proof_limit, reading_limit) = (amount(limit_usd), amount(self.reading_usd));
+        html_sync! {
+            {DetailHead { title: "Agent Setup", children: () }}
+            <div>
+                <form method="post" action={Section::AgentSetup.page()} data-inplace="change">
+                    {Setting {
+                        name: "Limit for one proof",
+                        about: "For its model calls",
+                        control: AmountStepper {
+                            min: LOWEST_PROOF_USD,
+                            max: HIGHEST_PROOF_USD,
+                            ..stepper("proof_usd", "Limit for one proof", &proof_limit)
+                        },
+                    }}
+                    {Setting {
+                        name: "Limit for reading the rules once",
+                        about: "Reads files such as AGENTS.md",
+                        control: stepper("reading_usd", "Limit for reading the rules once", &reading_limit),
+                    }}
+                    {Setting {
+                        name: "Proofs run on",
+                        about: "Automatic uses Blacksmith where it is set up, otherwise GitHub",
+                        control: ValueSelect {
+                            id: Some("runner"),
+                            name: Some("runner"),
+                            groups: &groups,
+                            value: Some(runner_value(runner)),
+                            aria_label: Some("Proofs run on"),
+                            ..ValueSelect::default()
+                        },
+                    }}
+                    {SaveWithoutScript}
+                </form>
+                {Setting {
+                    name: "Show previews in comments",
+                    about: if self.can_be_public {
+                        "A short preview by secret link. The full video needs sign-in."
+                    } else {
+                        "GitHub cannot reach this server yet. Set PUBLIC_URL first."
+                    },
+                    control: SwitchForm {
+                        action: "/settings/previews",
+                        name: "previews",
+                        label: "Show previews in comments",
+                        is_on: public_previews,
+                    },
+                }}
+            </div>
+        }
+        .render(cx)
+    }
+}
+
+pub(in crate::admin) struct SpendingSettings {
+    pub limits: Limits,
+    /// For all answers in one pull request.
+    pub answers_usd: f64,
+    /// Since midnight UTC.
+    pub models: Vec<ModelSpending>,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for SpendingSettings {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let spent = dollars(self.models.iter().map(|model| model.usd).sum());
+        let day = amount(self.limits.daily_usd);
+        let review = amount(self.limits.review_usd);
+        let answers = amount(self.answers_usd);
+        html_sync! {
+            {DetailHead { title: "Spending", children: () }}
+            <p class="tc-quiet">"Spent today: " {spent} ". Each provider also has its own limits."</p>
+            <form method="post" action="/settings/limits" data-inplace="change">
+                {Setting {
+                    name: "For one day",
+                    about: "All providers together",
+                    control: stepper("daily_usd", "For one day", &day),
+                }}
+                {Setting {
+                    name: "For one review",
+                    about: "The rest of a big change is not reviewed",
+                    control: stepper("review_usd", "For one review", &review),
+                }}
+                {Setting {
+                    name: "For answers in one pull request",
+                    about: "Each day. Then a person decides",
+                    control: stepper("answers_usd", "For answers in one pull request", &answers),
+                }}
+                {SaveWithoutScript}
+            </form>
+            {Spending { models: &self.models }}
+        }
+        .render(cx)
+    }
+}
+
+pub(in crate::admin) struct ProviderRow {
+    pub provider: Provider,
+    pub spent: ProviderSpending,
+}
+
+pub(in crate::admin) struct ProviderList {
+    pub settings: Settings,
+    pub providers: Vec<ProviderRow>,
+    pub can_save_keys: bool,
+    /// Those whose models are shown.
+    pub open: Vec<GatewayKind>,
+}
+
+/// The address of the list with the models of some providers.
+pub(in crate::admin) fn providers_page(open: &[GatewayKind]) -> String {
+    let page = Section::Providers.page();
+    if open.is_empty() {
+        return page.to_owned();
+    }
+    let ids: Vec<_> = open.iter().map(|kind| kind.id()).collect();
+    format!("{page}?models={}", ids.join(","))
+}
+
+impl<L: DataLoader> WebRenderSync<L> for ProviderList {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self {
+            settings,
+            providers,
+            can_save_keys,
+            open,
+        } = self;
+        html_sync! {
+            {DetailHead {
+                title: "Providers",
+                children: ButtonLink {
+                    href: "/settings/add",
+                    children: "Add provider",
+                    ..ButtonLink::default()
+                },
+            }}
+            {(!can_save_keys).then_some(PageAlert { text: NO_SECRET, is_error: false })}
+            {if providers.is_empty() {
+                html_sync! { <p class="tc-quiet">"No provider yet. Add one to start reviewing."</p> }.render(cx)?;
+            } else {
+                html_sync! {
+                    <table class="tc-table">
+                        <thead>
+                            <tr>
+                                <th>"Provider"</th>
+                                <th>"Status"</th>
+                                <th>"Spent today"</th>
+                                <th>"Models"</th>
+                                <th><span class="pb-sr">"Actions"</span></th>
+                            </tr>
+                        </thead>
+                        {for row in &providers {
+                            ProviderRows { settings: &settings, row, open: &open }.render(cx)?;
+                        }}
+                    </table>
+                }.render(cx)?;
+            }}
+            <p class="tc-quiet">
+                "Prices are for 1 million tokens. Each step gets its model in "
+                <a class="pb-link" href={PROMPTS}>"Agent Setup"</a>
+                "."
+            </p>
+        }
+        .render(cx)
+    }
+}
+
+/// A provider, and below it the models that are on.
+struct ProviderRows<'a> {
+    settings: &'a Settings,
+    row: &'a ProviderRow,
+    open: &'a [GatewayKind],
+}
+
+impl<L: DataLoader> WebRenderSync<L> for ProviderRows<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let ProviderRow { provider, spent } = self.row;
         let kind = provider.kind;
@@ -363,64 +635,149 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderCard<'_> {
             limit_usd: provider.limits.day_usd,
             label: "Spent today",
         };
-        let percent = meter.percent();
-        let models = format!(
-            "{} of {} models on",
-            provider.models.len(),
-            provider.model_count
-        );
         let page = format!("/settings/{}", kind.id());
         let (action, action_name) = if state.needs_key() {
             ("Fix", format!("Fix {name}"))
         } else {
             ("Manage", format!("Manage {name}"))
         };
+        let is_open = self.open.contains(&kind);
+        let here = providers_page(self.open);
+        let count = provider.models.len();
         html_sync! {
-            <article
-                class="pb-provider pb-cut"
-                data-tone={if state.needs_key() { "bad" } else { "plain" }}
-                aria-label={name}
-            >
-                <div class="pb-provider-name">
-                    {tile(kind, provider.tone())}
-                    <div>
-                        <b>{name}</b>
-                        <small>{models}</small>
-                    </div>
-                    {state}
-                    {(provider.source == KeySource::Env).then(|| html_sync! {
-                        <span class="pb-tag">"From .env"</span>
-                    })}
-                </div>
-                <div class="pb-spent">
-                    <p>
-                        <span>
-                            <b>{dollars(spent.today)}</b>
-                            " of "
-                            {dollars(provider.limits.day_usd)}
-                            " today"
+            <tbody>
+                <tr>
+                    <td>
+                        <div class="tc-provider">
+                            {tile(kind, provider.tone())}
+                            <div>
+                                <b>{name}</b>
+                                {(provider.source == KeySource::Env).then(|| html_sync! {
+                                    <span class="pb-tag">"From .env"</span>
+                                })}
+                            </div>
+                        </div>
+                    </td>
+                    <td>{state}</td>
+                    <td class="tc-spent">
+                        <span class="pb-mono">
+                            {dollars(spent.today)} " of " {dollars(provider.limits.day_usd)}
                         </span>
-                        <span>{percent} "%"</span>
-                    </p>
-                    {meter}
-                </div>
-                <div class="pb-provider-actions">
-                    {link_button(&page, action, Some(&action_name))}
-                    {RemoveOrSwitch { provider }}
-                </div>
-                <div class="pb-provider-models">
-                    {if provider.models.is_empty() {
-                        let text = if state.needs_key() {
-                            "Models appear once the key works."
+                        {meter}
+                    </td>
+                    <td>
+                        {if count == 0 {
+                            let text = format!("0 of {} on", provider.model_count);
+                            html_sync! { <span class="tc-quiet">{text}</span> }.render(cx)?;
                         } else {
-                            "No model is on yet."
-                        };
-                        html_sync! { <p class="pb-lead">{text}</p> }.render(cx)?;
-                    } else {
-                        ModelsFold { settings: self.settings, provider }.render(cx)?;
-                    }}
-                </div>
-            </article>
+                            ShowModels { provider, is_open, open: self.open }.render(cx)?;
+                        }}
+                    </td>
+                    <td class="tc-end">
+                        <div class="pb-answers">
+                            {link_button(&page, action, Some(&action_name))}
+                            {RemoveOrSwitch { provider, back: Some(&here) }}
+                        </div>
+                    </td>
+                </tr>
+                {if is_open {
+                    for model in &provider.models {
+                        ModelRow { settings: self.settings, kind, model, here: &here }.render(cx)?;
+                    }
+                }}
+            </tbody>
+        }
+        .render(cx)
+    }
+}
+
+/// Opens or closes the models of one provider. The others stay as they are.
+struct ShowModels<'a> {
+    provider: &'a Provider,
+    is_open: bool,
+    open: &'a [GatewayKind],
+}
+
+impl<L: DataLoader> WebRenderSync<L> for ShowModels<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Provider {
+            kind,
+            models,
+            model_count,
+            ..
+        } = self.provider;
+        let others = self.open.iter().copied().filter(|other| other != kind);
+        let mut next: Vec<_> = others.collect();
+        if !self.is_open {
+            next.push(*kind);
+        }
+        let href = providers_page(&next);
+        let id = format!("models-{}", kind.id());
+        let verb = if self.is_open { "Hide" } else { "Show" };
+        html_sync! {
+            <div data-inplace>
+                {ButtonLink {
+                    id: Some(&id),
+                    children: html_sync! {
+                        {verb} " " {models.len()} " of " {*model_count} " models"
+                        <span class="pb-sr">" of " {kind.name()}</span>
+                    },
+                    href: &href,
+                    size: Some(ButtonSize::Sm),
+                    color: Some(ButtonColor::Secondary),
+                    variant: Some(ButtonVariant::Outline),
+                    aria_label: None,
+                }}
+            </div>
+        }
+        .render(cx)
+    }
+}
+
+struct ModelRow<'a> {
+    settings: &'a Settings,
+    kind: GatewayKind,
+    model: &'a Model,
+    here: &'a str,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for ModelRow<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self {
+            settings,
+            kind,
+            model,
+            here,
+        } = self;
+        let rates = model.price().map(|price| &price.rates);
+        let action = format!("/settings/{}/model", kind.id());
+        let label = format!("Use {}", model.name);
+        html_sync! {
+            <tr class="tc-model">
+                <td>
+                    {model.name.as_str()}
+                    {if model.is_refused { RefusedTag.render(cx)?; }}
+                    <small>{model.id.as_str()}</small>
+                </td>
+                <td colspan="2">{UsedBy::of(settings, kind, model)}</td>
+                <td class="pb-mono">
+                    {PriceText(rates.map(|rates| rates.input))} " in, "
+                    {PriceText(rates.map(|rates| rates.output))} " out"
+                </td>
+                <td class="tc-end">
+                    <form method="post" action={action} data-inplace>
+                        <input type="hidden" name="back" value={here} />
+                        {SwitchButton {
+                            is_on: true,
+                            form: None,
+                            name: "off",
+                            value: &model.id,
+                            aria_label: &label,
+                            disabled: false,
+                        }}
+                    </form>
+                </td>
+            </tr>
         }
         .render(cx)
     }
@@ -429,6 +786,8 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderCard<'_> {
 /// A key from the environment cannot be removed here, so its provider can be switched off.
 pub(super) struct RemoveOrSwitch<'a> {
     pub provider: &'a Provider,
+    /// The page to come back to. Missing for the page of the provider.
+    pub back: Option<&'a str>,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for RemoveOrSwitch<'_> {
@@ -444,6 +803,7 @@ impl<L: DataLoader> WebRenderSync<L> for RemoveOrSwitch<'_> {
             let href = format!("/settings/{}/remove", kind.id());
             let label = format!("Remove {name}");
             return ButtonLink {
+                id: None,
                 href: &href,
                 size: Some(ButtonSize::Sm),
                 color: Some(ButtonColor::Destructive),
@@ -461,6 +821,9 @@ impl<L: DataLoader> WebRenderSync<L> for RemoveOrSwitch<'_> {
         };
         html_sync! {
             <form method="post" action={action} data-inplace>
+                {if let Some(back) = self.back {
+                    html_sync! { <input type="hidden" name="back" value={back} /> }.render(cx)?;
+                }}
                 {ActionButton {
                     size: Some(ButtonSize::Sm),
                     ..ActionButton::new("switch", value, html_sync! {
@@ -469,58 +832,6 @@ impl<L: DataLoader> WebRenderSync<L> for RemoveOrSwitch<'_> {
                     })
                 }}
             </form>
-        }
-        .render(cx)
-    }
-}
-
-struct ModelsFold<'a> {
-    settings: &'a Settings,
-    provider: &'a Provider,
-}
-
-impl<L: DataLoader> WebRenderSync<L> for ModelsFold<'_> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Provider { kind, models, .. } = self.provider;
-        let names: Vec<_> = models.iter().map(|model| model.name.as_str()).collect();
-        let names = names.join(", ");
-        let id = format!("models-{}", kind.id());
-        Fold {
-            id: Some(&id),
-            look: FoldLook::Line,
-            title: html_sync! {
-                <b data-when="closed">"Show models"</b>
-                <b data-when="open">"Hide models"</b>
-                <span class="pb-fold-hint">{names.as_str()}</span>
-            },
-            children: html_sync! {
-                <table class="pb-mini-table">
-                    <thead>
-                        <tr>
-                            <th>"Models on"</th>
-                            <th class="is-number">"In"</th>
-                            <th class="is-number">"Out"</th>
-                            <th class="is-user">"Used by"</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {for model in models {
-                            let rates = model.price().map(|price| &price.rates);
-                            html_sync! {
-                                <tr>
-                                    <td>
-                                        {model.name.as_str()}
-                                        {if model.is_refused { RefusedTag.render(cx)?; }}
-                                    </td>
-                                    <td class="is-number">{PriceText(rates.map(|rates| rates.input))}</td>
-                                    <td class="is-number">{PriceText(rates.map(|rates| rates.output))}</td>
-                                    <td class="is-user">{UsedBy::of(self.settings, *kind, model)}</td>
-                                </tr>
-                            }.render(cx)?;
-                        }}
-                    </tbody>
-                </table>
-            },
         }
         .render(cx)
     }
@@ -536,29 +847,6 @@ impl<L: DataLoader> WebRenderSync<L> for RefusedTag {
     }
 }
 
-/// Where the models are chosen, and what cannot run for want of one.
-struct PromptsLink {
-    missing: Vec<MissingModel>,
-}
-
-impl<L: DataLoader> WebRenderSync<L> for PromptsLink {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        html_sync! {
-            <section class="pb-stack">
-                {for missing in self.missing {
-                    PageAlert { text: &format!("{missing}."), is_error: false }.render(cx)?;
-                }}
-                <p class="pb-lead">
-                    "Choose the model for each step on "
-                    <a class="pb-link" href="/prompts">"Prompts"</a>
-                    "."
-                </p>
-            </section>
-        }
-        .render(cx)
-    }
-}
-
 struct Spending<'a> {
     models: &'a [ModelSpending],
 }
@@ -567,23 +855,19 @@ impl<L: DataLoader> WebRenderSync<L> for Spending<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let column = |label, at_end| Column { label, at_end };
         html_sync! {
-            <section class="pb-section" aria-labelledby="spending-heading">
-                <div class="pb-stack">
-                    <h2 class="pb-heading" id="spending-heading">"Spent today"</h2>
-                    <p class="pb-lead">
-                        "Since midnight UTC. A cost that the provider does not report is estimated from the price."
-                    </p>
-                </div>
-                {FramedTable {
-                    columns: &[
-                        column("Model", false),
-                        column("Provider", false),
-                        column("Spent", true),
-                        column("Of it estimated", true),
-                    ],
-                    rows: SpendingRows { models: self.models },
-                }}
-            </section>
+            <h3>"Spent today"</h3>
+            <p class="tc-quiet">
+                "Since midnight UTC. A cost that the provider does not report is estimated from the price."
+            </p>
+            {FramedTable {
+                columns: &[
+                    column("Model", false),
+                    column("Provider", false),
+                    column("Spent", true),
+                    column("Of it estimated", true),
+                ],
+                rows: SpendingRows { models: self.models },
+            }}
         }
         .render(cx)
     }

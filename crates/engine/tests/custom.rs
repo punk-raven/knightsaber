@@ -11,7 +11,7 @@ use knightsaber_core::finding::Severity;
 use knightsaber_engine::knowledge::Scope;
 use knightsaber_engine::{
     ChangedFile, Crew, CustomPrompt, DropCause, FinderMemory, Fingerprint, MAX_PROMPT_FINDINGS,
-    MAX_PROMPT_PARTS, Prompts, PullRequest, Review, ReviewError, ReviewOptions, default_prompts,
+    MAX_PROMPT_PARTS, Prompts, PullRequest, Review, ReviewError, ReviewOptions, custom_text,
     review,
 };
 use knightsaber_llm::{
@@ -71,7 +71,10 @@ impl Sent {
             "verify" => has("One verdict") || has("one verdict per finding"),
             "sort" => has("same_cause_as"),
             "summarize" => has("- overview says"),
-            _ => has("missing_tests is empty"),
+            // Its text is edited in some tests.
+            _ => !["look", "verify", "sort", "summarize"]
+                .iter()
+                .any(|other| self.is(other)),
         }
     }
 }
@@ -155,7 +158,7 @@ impl Fake {
         };
         CustomPrompt {
             id: PromptId(id),
-            text: PURPOSE.into(),
+            text: custom_text(PURPOSE),
             files: scope.matcher().unwrap(),
             model: self.model("look"),
         }
@@ -327,6 +330,40 @@ async fn a_custom_prompt_that_fails_never_fails_the_review_and_the_review_says_s
     );
 }
 
+/// Without its template, a prompt can lead to answers that mean nothing. That is not "no findings".
+#[tokio::test]
+async fn a_custom_prompt_with_an_edited_template_says_when_it_found_nothing_real() {
+    let look = |_: &Sent| Some(vec![finding("web/page.tsx", "text that is not there")]);
+    let fake = Fake::start(Vec::new(), look).await;
+    let gaps = async |text: String| {
+        let prompt = CustomPrompt {
+            text,
+            ..fake.custom(1, "web/**")
+        };
+        let crew = fake.crew().with_custom(vec![prompt]);
+        fake.review(&crew, &change()).await.prompt_gaps
+    };
+    assert!(gaps(custom_text(PURPOSE)).await.is_empty());
+    let edited = custom_text(PURPOSE).replace("everyday words", "long words");
+    let gaps = gaps(edited).await;
+    assert_eq!((gaps.len(), gaps[0].files), (1, 2));
+    assert!(gaps[0].reason.contains("was edited"));
+}
+
+/// The verifier gets to know what was asked for, but not how the other model had to answer.
+#[tokio::test]
+async fn the_verifier_reads_only_the_wish_of_a_custom_prompt() {
+    let look = |_: &Sent| Some(vec![finding("web/page.tsx", "<p style='color:red'>")]);
+    let fake = Fake::start(Vec::new(), look).await;
+    let crew = fake.crew().with_custom(vec![fake.custom(1, "web/**")]);
+    fake.review(&crew, &change()).await;
+    let [asked] = &fake.sent("verify").await[..] else {
+        panic!("one request");
+    };
+    let wish = format!("What the team asked for:\n{PURPOSE}\n");
+    assert!(asked.user.ends_with(&wish), "{}", asked.user);
+}
+
 #[tokio::test]
 async fn one_prompt_cannot_flood_a_review_with_code_or_findings() {
     let look = |sent: &Sent| {
@@ -398,8 +435,7 @@ async fn a_step_can_have_its_own_words_and_model_and_the_summary_can_be_left_out
     let [find] = &fake.sent("find").await[..] else {
         panic!("one request");
     };
-    let default = default_prompts()[0];
-    assert_eq!(find.system, format!("{words}\n\n{}", default.fixed()));
+    assert_eq!(find.system, words);
     assert_eq!(find.model, "main");
     assert_eq!(fake.sent("sort").await[0].model, "sorter");
     assert!(fake.sent("summarize").await.is_empty());
@@ -419,7 +455,7 @@ async fn an_answer_is_only_remembered_for_the_same_words() {
     assert_eq!(asked().await, (1, 1));
     let words = Prompts::from_iter([(CallStep::Find, "Look for races.".to_owned())]);
     let crew = crew.with_prompts(words).with_custom(vec![CustomPrompt {
-        text: "No buttons without a name.".into(),
+        text: custom_text("No buttons without a name."),
         ..fake.custom(1, "web/**")
     }]);
     review(&crew, &options, &change, &memory).await.unwrap();

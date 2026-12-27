@@ -87,7 +87,10 @@ async fn settings_in_an_older_shape_fall_back_to_the_defaults(pool: PgPool) {
     // This server holds only a MeshAPI key, which none of the defaults uses.
     let html = text(server.send(page(&cookie)).await).await;
     let home = text(server.send(page_at("/", &cookie)).await).await;
-    for steps in ["Find, Sort and 2 more", "Verify, Summarize and 8 more"] {
+    for steps in [
+        "Find, Sort and 2 more",
+        "Verify, Check Must fix again and 11 more",
+    ] {
         let missing = format!("{steps} cannot run: OpenRouter has no API key");
         assert!(html.contains(&missing), "{missing}");
         assert!(home.contains(&missing), "{missing}");
@@ -321,7 +324,8 @@ async fn the_panel_escapes_text_and_never_shows_keys(pool: PgPool) {
     let reviews = text(server.send(page_at("/reviews", &cookie)).await).await;
     assert!(!reviews.contains("<script>alert"));
     assert!(reviews.contains("alert(1)"));
-    let html = text(server.send(page(&cookie)).await).await;
+    let providers = page_at("/settings/providers", &cookie);
+    let html = text(server.send(providers).await).await;
     assert!(!html.contains(">key<"));
     assert!(html.contains("From .env"));
 }

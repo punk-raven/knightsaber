@@ -117,6 +117,14 @@ fn limits(max_usd: f64) -> Limits {
     }
 }
 
+/// Like the program, which compares bugs and no labels.
+fn options() -> ReviewOptions {
+    ReviewOptions {
+        doubt_must_fix: false,
+        ..ReviewOptions::default()
+    }
+}
+
 async fn answer(server: &MockServer, model: &str, content: Value) {
     Mock::given(method("POST"))
         .and(body_partial_json(json!({"model": model})))
@@ -212,7 +220,7 @@ async fn check_reports_lines_the_change_does_not_add() {
 #[tokio::test]
 async fn preview_counts_every_call() {
     let shop = Shop::new("preview");
-    let options = ReviewOptions::default();
+    let options = options();
     let previews = preview(&shop.repo(), &shop.manifest(2), &options, usize::MAX)
         .await
         .unwrap();
@@ -224,7 +232,7 @@ async fn a_run_stops_at_the_limit_resumes_and_is_scored() {
     let shop = Shop::new("run");
     let (server, models) = fake_models().await;
     let (repo, manifest, results) = (shop.repo(), shop.manifest(2), shop.results());
-    let options = ReviewOptions::default();
+    let options = options();
 
     let first = run(
         &repo,
@@ -303,7 +311,7 @@ async fn a_run_stops_at_the_limit_resumes_and_is_scored() {
 async fn failed_reviews_are_charged_and_tried_again() {
     let shop = Shop::new("failed");
     let (repo, manifest, results) = (shop.repo(), shop.manifest(2), shop.results());
-    let options = ReviewOptions::default();
+    let options = options();
     let nowhere = ModelClient::new(HttpClient::new().unwrap(), Vec::new());
     let offline = Clients(Crew::from(nowhere));
     let failed = run(

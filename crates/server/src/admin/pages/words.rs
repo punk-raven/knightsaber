@@ -59,6 +59,16 @@ pub(super) fn small_dollars(usd: f64) -> String {
     }
 }
 
+/// The same for a price that is not exact.
+pub(super) fn about_dollars(usd: f64) -> String {
+    let price = small_dollars(usd);
+    if price.starts_with("under") {
+        price
+    } else {
+        format!("about {price}")
+    }
+}
+
 /// `1 finding`, `2 findings`.
 pub(super) fn count(number: i64, one: &str, many: &str) -> String {
     format!("{number} {}", if number == 1 { one } else { many })

@@ -7,8 +7,8 @@ use knightsaber_llm::{CallLog, CallRecord, CallShare, GatewayKind, HttpClient, P
 
 use super::*;
 use crate::MIGRATIONS;
-use crate::calls::AttemptLog;
-use crate::prompts::PromptNames;
+use crate::calls::{AttemptLog, Payer};
+use crate::prompts::PromptsUsed;
 use crate::providers::{EnvKeys, Providers};
 use crate::record::test_util::stored;
 use crate::settings::{ModelChoice, Settings, StepModels};
@@ -72,9 +72,9 @@ fn log(pool: &PgPool, work: Work, claim: i32) -> Arc<dyn CallLog> {
     AttemptLog::start(
         pool.clone(),
         providers(pool),
-        work,
+        Payer::Work(work),
         claim,
-        PromptNames::new(),
+        PromptsUsed::default(),
     )
 }
 
@@ -257,6 +257,7 @@ async fn runs_are_filtered_and_added_up(pool: PgPool) {
     let (run, _) = runs.run(partial).await.unwrap().unwrap();
     let counts = (run.must_fix, run.should_fix, run.minor, run.marked);
     assert_eq!(counts, (0, 2, 1, 1));
+    assert_eq!(run.still_open, 1);
     // The totals of a review from before calls were recorded count too.
     let totals = Totals {
         runs: 5,
@@ -318,7 +319,7 @@ async fn a_review_shows_which_calls_its_findings_share(pool: PgPool) {
         finding.calls = FindingCalls {
             found_by,
             verified_by,
-            sorted_by: None,
+            ..FindingCalls::default()
         };
         finding
     };
@@ -423,9 +424,9 @@ async fn every_provider_of_a_call_is_recorded_and_judged_by_its_own_answer(pool:
     let log = AttemptLog::start(
         pool.clone(),
         providers.clone(),
-        Work::Review(id),
+        Payer::Work(Work::Review(id)),
         1,
-        PromptNames::new(),
+        PromptsUsed::default(),
     );
     let mut both = call(CallStep::Find, None);
     both.shares.insert(

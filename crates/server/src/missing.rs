@@ -4,6 +4,8 @@
 
 use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 
+use crate::repos;
+
 /// How long every look has to miss a repository.
 const MISSING_DAYS: i32 = 7;
 /// After a longer pause between two looks, for example while the server was off, the days are
@@ -11,14 +13,19 @@ const MISSING_DAYS: i32 = 7;
 const LONGEST_PAUSE_DAYS: i32 = 1;
 
 /// The tables that name the repository and the installation of a row. What hangs on their rows goes
-/// with them. Reviews are not here, because they are deleted by their age.
-const TABLES: [&str; 6] = [
+/// with them. Reviews are not here, because they are deleted by their age. Prompts, knowledge and
+/// proofs for chosen repositories are not here either, see [`repos::forget`].
+const TABLES: [&str; 10] = [
     "sweeps",
     "rules",
     "rule_blocks",
     "rule_files",
     "rule_readings",
     "proofs",
+    "repo_prompts",
+    "secret_searches",
+    "answers",
+    "lessons",
 ];
 
 /// These name them too. They are deleted by their age, but follow a repository to another
@@ -71,6 +78,7 @@ impl MissingRepos {
         .bind(LONGEST_PAUSE_DAYS)
         .execute(&mut *transaction)
         .await?;
+        repos::welcome_back(&mut transaction, listed).await?;
         let is_gone = "installation_id = $2 AND repo_id <> ALL($1)";
         mark(&mut transaction, is_gone, listed, installation_id).await?;
         transaction.commit().await
@@ -95,13 +103,18 @@ impl MissingRepos {
         if gone.is_empty() {
             return Ok(0);
         }
-        for table in TABLES.into_iter().chain(["proof_comments"]) {
+        for table in
+            TABLES
+                .into_iter()
+                .chain(["proof_comments", "own_proof_results", "finding_decisions"])
+        {
             let query = format!("DELETE FROM {table} WHERE repo_id = ANY($1)");
             sqlx::query(AssertSqlSafe(query))
                 .bind(&gone)
                 .execute(&mut *transaction)
                 .await?;
         }
+        repos::forget(&mut transaction, &gone).await?;
         transaction.commit().await?;
         Ok(gone.len())
     }

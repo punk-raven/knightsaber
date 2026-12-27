@@ -5,11 +5,12 @@ use knightsaber_ui::components::{Badge, BadgeVariant, ButtonSize};
 use knightsaber_ui::parts::{ActionButton, CodeText, Fold, FoldLook};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
+use super::answers::FindingAnswers;
 use super::calls::{CallRow, CallsTable, Share, call_name};
 use super::list::WeightTag;
 use super::review::{ReviewView, Tab};
 use super::{upper_first, words};
-use crate::finding_text::plain_prompt_to_fix;
+use crate::finding_text::{MAX_ADVISORIES, plain_prompt_to_fix};
 use crate::record::{FindingKind, Mark, StoredDrop, StoredFinding, StoredList};
 use crate::runs::{Call, Weight};
 use knightsaber_core::finding::Severity;
@@ -53,6 +54,16 @@ pub(super) fn mark_name(mark: Mark) -> &'static str {
     }
 }
 
+/// What is only in an older commit has no line.
+fn place(path: &str, line: u32) -> String {
+    let path = words::name(path);
+    if line == 0 {
+        path.into_owned()
+    } else {
+        format!("{path}:{line}")
+    }
+}
+
 /// The address of a finding on the page.
 pub(super) fn anchor(index: usize) -> String {
     format!("finding-{index}")
@@ -70,7 +81,7 @@ impl<L: DataLoader> WebRenderSync<L> for FindingCard<'_> {
         let Self { view, shown, tab } = self;
         let finding = &view.page.review.findings[shown.index];
         let title = words::name(&finding.title);
-        let place = format!("{}:{}", words::name(&finding.path), finding.start_line);
+        let place = place(&finding.path, finding.start_line);
         let name = place.rsplit('/').next().unwrap_or(&place);
         let (text, example) = (
             words::prose(&finding.explanation),
@@ -94,6 +105,7 @@ impl<L: DataLoader> WebRenderSync<L> for FindingCard<'_> {
                 <div class="rv-card-top">
                     {WeightTag::of(shown.weight)}
                     {tag(&category)}
+                    {view.conversations.state(finding)}
                     {finding.uncertain.then(|| tag("Not certain"))}
                     {earlier.as_deref().map(tag)}
                     <span title={place.as_str()}>{name}</span>
@@ -109,18 +121,53 @@ impl<L: DataLoader> WebRenderSync<L> for FindingCard<'_> {
                         </p>
                     }.render(cx)?;
                 }}
+                {if let Some(reason) = &finding.label_reason {
+                    let reason = words::prose(reason);
+                    let reason = upper_first(&reason);
+                    let lead = if finding.severity == Severity::MustFix {
+                        "Merge stopper. "
+                    } else {
+                        "Not a merge stopper. "
+                    };
+                    html_sync! {
+                        <p class="rv-text rv-example">{lead} {CodeText(&reason)}</p>
+                    }.render(cx)?;
+                }}
                 {if let Some(rule) = &finding.rule {
                     let (text, source) = (words::prose(&rule.text), words::name(&rule.source));
-                    html_sync! {
-                        <p class="rv-text rv-example">
-                            "Breaks a rule: " {CodeText(&text)} " " <span class="pb-mono">{&*source}</span>
-                        </p>
-                    }.render(cx)?;
+                    if rule.is_own {
+                        html_sync! {
+                            <p class="rv-text rv-example">
+                                "Breaks the rule \"" {&*source} "\": " {CodeText(&text)}
+                            </p>
+                        }.render(cx)?;
+                    } else {
+                        html_sync! {
+                            <p class="rv-text rv-example">
+                                "Breaks a rule: " {CodeText(&text)} " " <span class="pb-mono">{&*source}</span>
+                            </p>
+                        }.render(cx)?;
+                    }
                 }}
                 {if let Some(prompt) = &finding.prompt {
                     let prompt = words::name(prompt);
                     html_sync! {
                         <p class="rv-text rv-example">"Found by the prompt: " {&*prompt}</p>
+                    }.render(cx)?;
+                }}
+                {(finding.advisory_links().next().is_some()).then(|| html_sync! {
+                    <p class="rv-text rv-example">
+                        "Read more:"
+                        {for link in finding.advisory_links().take(MAX_ADVISORIES) {
+                            html_sync! {
+                                " " <a class="pb-link" href={link.url.as_str()} rel="noreferrer">{link.id.as_str()}</a>
+                            }.render(cx)?;
+                        }}
+                    </p>
+                })}
+                {if let Some(scanner) = finding.scanner {
+                    html_sync! {
+                        <p class="rv-text rv-example">{scanner.source()}</p>
                     }.render(cx)?;
                 }}
                 <div class="rv-card-acts">
@@ -146,6 +193,12 @@ impl<L: DataLoader> WebRenderSync<L> for FindingCard<'_> {
                     </button>
                 </div>
                 {FindingLog { view, finding }}
+                {(tab == Tab::Findings).then(|| FindingAnswers {
+                    conversations: &view.conversations,
+                    finding,
+                    review: view.id(),
+                    index: shown.index,
+                })}
             </article>
         }
         .render(cx)
@@ -314,7 +367,7 @@ impl<L: DataLoader> WebRenderSync<L> for DroppedCard<'_> {
         } = self;
         let review = &view.page.review;
         let title = words::name(&dropped.title);
-        let place = format!("{}:{}", words::name(&dropped.path), dropped.start_line);
+        let place = place(&dropped.path, dropped.start_line);
         let reason = drop_reason(dropped.cause, &dropped.reason);
         let reason = words::prose(&reason);
         let id = format!("dropped-{index}");
@@ -326,6 +379,7 @@ impl<L: DataLoader> WebRenderSync<L> for DroppedCard<'_> {
                 <div class="rv-card-top">
                     {severity.as_deref().map(tag)}
                     {category.as_deref().map(tag)}
+                    {dropped.scanner.map(|scanner| tag(scanner.name()))}
                     <span title={place.as_str()}>{name}</span>
                 </div>
                 <h3>{CodeText(&title)}</h3>
@@ -354,8 +408,12 @@ impl<L: DataLoader> WebRenderSync<L> for DroppedCard<'_> {
 fn drop_reason(cause: Option<DropCause>, reason: &str) -> String {
     let cause = match cause {
         None | Some(DropCause::Verifier) => "",
+        Some(DropCause::Answered) => "Somebody has already decided about this. ",
         Some(DropCause::Repeat) => "Same cause as another finding. ",
+        Some(DropCause::TooSmall) => "Too small to matter. ",
         Some(DropCause::OverLimit) => "Over the limit of this review. ",
+        Some(DropCause::Known) => "Known from an earlier review. ",
+        Some(DropCause::Late) => "Its code did not change since the last review. ",
     };
     format!("{cause}{}", upper_first(reason))
         .trim_end()

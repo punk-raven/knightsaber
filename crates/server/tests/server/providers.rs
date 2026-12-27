@@ -21,7 +21,7 @@ use crate::support::{models, serve_with};
 
 const KEY: &str = "sk-or-v1-0123456789-wxyz";
 const OTHER_KEY: &str = "sk-or-v1-9876543210-abcd";
-const SAVED_KEY: &str = "/settings?done=added";
+const SAVED_KEY: &str = "/settings/providers?done=added";
 
 /// A signed-in admin, and a stand-in for the providers that takes only [`KEY`] and [`OTHER_KEY`].
 pub struct Panel {
@@ -145,7 +145,9 @@ impl Panel {
 
     /// Fills in the form of a step, with the text that it has now.
     pub async fn step_form(&self, step: &str, rest: &str) -> String {
-        let page = self.page(&format!("/prompts/steps/{step}")).await;
+        let page = self
+            .page(&format!("/agent-setup/prompts/steps/{step}"))
+            .await;
         let seen = between(&page, r#"name="seen" value=""#, "\"");
         let text = between(&page, r#"name="text""#, "</textarea>");
         let text = plain(text.split_once('>').unwrap().1);
@@ -245,7 +247,7 @@ async fn a_provider_is_added_in_four_steps_and_its_key_never_comes_back(pool: Pg
     let settings = panel.page(SAVED_KEY).await;
     for expected in [
         "Provider added",
-        "2 of 3 models on",
+        "Show 2 of 3 models",
         "Connected",
         "of $4.00",
     ] {
@@ -287,22 +289,30 @@ async fn forms_of_other_sites_and_of_strangers_change_nothing(pool: PgPool) {
     let key = format!("key={OTHER_KEY}");
     for (url, body) in [
         ("/settings/mode", "mode=live_for_sure"),
-        ("/settings/limits", "daily_usd=9&review_usd=9&reading_usd=9"),
+        ("/settings/limits", "daily_usd=9&review_usd=9"),
+        (
+            "/settings/agent-setup",
+            "proof_usd=9&reading_usd=9&runner=github",
+        ),
+        ("/settings/previews", "previews=true"),
         ("/settings/checks", "rules=false"),
         (
-            "/prompts/steps/find",
+            "/agent-setup/prompts/steps/find",
             "seen=&text=x&model=open_router+acme/coder&backup=none",
         ),
-        ("/prompts/steps/summarize/switch", "switch=off"),
-        ("/prompts/steps/find/default", "seen=&choice=take"),
+        ("/agent-setup/prompts/steps/summarize/switch", "switch=off"),
         (
-            "/prompts/new",
+            "/agent-setup/prompts/steps/find/default",
+            "seen=&choice=take",
+        ),
+        (
+            "/agent-setup/prompts/new",
             "name=Mine&text=x&model=open_router+acme/coder&backup=none",
         ),
-        ("/prompts/custom/1", "seen=&name=Mine&text=x"),
-        ("/prompts/custom/1/switch", "switch=on"),
-        ("/prompts/custom/1/delete", ""),
-        ("/prompts/preview", "text=x"),
+        ("/agent-setup/prompts/custom/1", "seen=&name=Mine&text=x"),
+        ("/agent-setup/prompts/custom/1/switch", "switch=on"),
+        ("/agent-setup/prompts/custom/1/delete", ""),
+        ("/agent-setup/preview", "text=x"),
         ("/settings/add/open_router", &key),
         ("/settings/add/open_router/models", "model=acme%2Ffree"),
         ("/settings/add/open_router/limits", "day=9&month=9"),
@@ -360,7 +370,7 @@ async fn models_need_a_price_and_stay_on_while_a_step_uses_them(pool: PgPool) {
     let shown = panel.page(&back).await;
     assert!(shown.contains("New Model") && !shown.contains("Free Small"));
 
-    let find = "/prompts/steps/find";
+    let find = "/agent-setup/prompts/steps/find";
     let models = "model=open_router+acme%2Fcoder&backup=open_router+acme%2Fnew";
     let step = panel.step_form("find", models).await;
     panel.send(find, &step).await;
@@ -414,8 +424,8 @@ async fn models_need_a_price_and_stay_on_while_a_step_uses_them(pool: PgPool) {
             .contains("deletes the key")
     );
     let gone = panel.send(&format!("{page}/remove"), "").await;
-    assert_eq!(gone, "/settings?done=removed");
-    assert_eq!(panel.leads(page).await, "/settings");
+    assert_eq!(gone, "/settings/providers?done=removed");
+    assert_eq!(panel.leads(page).await, "/settings/providers");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -454,14 +464,14 @@ async fn a_saved_key_wins_over_the_environment_which_comes_back_when_it_is_remov
     let refused = panel
         .refused("/settings/mesh_api/switch", "switch=off")
         .await;
-    assert!(refused.contains("Used by Find, Verify and 12 more."));
+    assert!(refused.contains("Used by Find, Verify and 15 more."));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn without_a_secret_only_a_server_without_a_key_can_be_added(pool: PgPool) {
     let panel = Panel::open_with(pool, |app, _| app.vault = None).await;
     let how = "set KNIGHTSABER_SECRET_KEY in .env and restart Knightsaber";
-    assert!(panel.page("/settings").await.contains(how));
+    assert!(panel.page("/settings/providers").await.contains(how));
     let add = "/settings/add/open_router";
     let page = panel.page(add).await;
     assert!(page.contains(how) && !page.contains(r#"name="key""#));
@@ -534,38 +544,60 @@ async fn going_live_is_asked_and_limits_must_fit_together(pool: PgPool) {
     panel.send("/settings/mode", "mode=silent").await;
     assert_eq!(panel.settings().load().await.unwrap().mode, Mode::Silent);
 
+    let agent_setup = "/settings/agent-setup";
+    let low = "proof_usd=1&reading_usd=0.5&runner=auto";
+    panel.send(agent_setup, low).await;
     let before = panel.settings().load().await.unwrap();
     for (body, reason) in [
         (
-            "daily_usd=1&review_usd=2&reading_usd=1",
+            "daily_usd=1&review_usd=2",
             "cannot have a higher limit than a day",
         ),
-        (
-            "daily_usd=1&review_usd=1&reading_usd=2",
-            "cannot have a higher limit than a day",
-        ),
-        (
-            "daily_usd=NaN&review_usd=1&reading_usd=1",
-            "Enter an amount between",
-        ),
-        (
-            "daily_usd=5&review_usd=&reading_usd=1",
-            "Enter an amount between",
-        ),
-        (
-            "daily_usd=5&review_usd=0.1&reading_usd=1",
-            "Enter an amount between",
-        ),
+        ("daily_usd=NaN&review_usd=1", "Enter an amount between"),
+        ("daily_usd=5&review_usd=", "Enter an amount between"),
+        ("daily_usd=5&review_usd=0.1", "Enter an amount between"),
     ] {
-        let refused = panel.refused("/settings/limits", body).await;
+        let body = format!("{body}&answers_usd=1");
+        let refused = panel.refused("/settings/limits", &body).await;
         assert!(refused.contains(reason), "{body}");
     }
+    let body = "daily_usd=5&review_usd=1&answers_usd=0.1";
+    let refused = panel.refused("/settings/limits", body).await;
+    assert!(refused.contains("Enter an amount between"));
     assert_eq!(panel.settings().load().await.unwrap(), before);
-    let body = "daily_usd=25&review_usd=1.5&reading_usd=0.75";
-    panel.send("/settings/limits", body).await;
+    for (body, reason) in [
+        ("proof_usd=1&reading_usd=100000", "Enter an amount between"),
+        ("proof_usd=0&reading_usd=1", "The limit for a proof has to"),
+        (
+            "proof_usd=NaN&reading_usd=1",
+            "The limit for a proof has to",
+        ),
+        ("proof_usd=1&reading_usd=", "Enter an amount between"),
+    ] {
+        let body = format!("{body}&runner=auto");
+        let refused = panel.refused(agent_setup, &body).await;
+        assert!(refused.contains(reason), "{body}");
+    }
+    let saved = "proof_usd=2&reading_usd=0.75&runner=auto";
+    panel.send(agent_setup, saved).await;
+    panel
+        .send(
+            "/settings/limits",
+            "daily_usd=25&review_usd=1.5&answers_usd=0.75",
+        )
+        .await;
+    // Both limits are checked against the day, whichever of them changes.
+    let high = "proof_usd=2&reading_usd=26&runner=auto";
+    let refused = panel.refused(agent_setup, high).await;
+    assert!(refused.contains("cannot have a higher limit than a day"));
+    let low = "daily_usd=0.6&review_usd=0.5&answers_usd=0.5";
+    let refused = panel.refused("/settings/limits", low).await;
+    assert!(refused.contains("Lower it under Agent Setup first."));
     let saved = panel.settings().load().await.unwrap();
     assert_eq!(saved.limits, Limits::new(25.0, 1.5).unwrap());
-    assert!((saved.reading_usd - 0.75).abs() < f64::EPSILON);
+    for usd in [saved.reading_usd, saved.answers_usd] {
+        assert!((usd - 0.75).abs() < f64::EPSILON);
+    }
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -631,7 +663,7 @@ async fn an_older_server_keeps_its_settings_spending_and_calls(pool: PgPool) {
         page.contains(r#"value="10000.00""#) && page.contains("$1.25"),
         "{page}"
     );
-    let settings = panel.page("/settings").await;
+    let settings = panel.page("/settings/spending").await;
     assert!(settings.contains("Claude") && settings.contains("$3.25"));
     assert!(!settings.contains("cannot run"), "{settings}");
     assert!(

@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 use tokio::sync::Notify;
 
 use crate::queue::Failure;
+use crate::repos::KnownRepo;
 use crate::reviewer::MAX_ATTEMPTS;
 
 /// More places than this are not an exception but another way of doing things.
@@ -51,13 +52,6 @@ pub(crate) struct Reading {
     pub finished_at: Option<OffsetDateTime>,
 }
 
-#[derive(Debug, Clone, sqlx::FromRow)]
-pub(crate) struct KnownRepo {
-    pub installation_id: i64,
-    pub repo_id: i64,
-    pub repo: String,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "rule_decision", rename_all = "snake_case")]
 pub(crate) enum Decision {
@@ -84,7 +78,7 @@ pub(crate) enum Paused {
     Missing,
 }
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct StoredRule {
     pub id: i64,
     pub claim: Json<Claim>,
@@ -155,12 +149,28 @@ impl KnowledgeStore {
         }
     }
 
+    pub(super) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     /// Lists the repositories that the App is installed on.
     pub async fn repos(&self) -> sqlx::Result<Vec<KnownRepo>> {
         sqlx::query_as(
             "SELECT installation_id, repo_id, repo FROM sweeps
              WHERE repo IS NOT NULL AND repo_id NOT IN (SELECT repo_id FROM missing_repos)
              ORDER BY lower(repo), repo_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Counts the rules that need an answer in each repository that the App is installed on.
+    pub async fn questions(&self) -> sqlx::Result<Vec<(i64, String, i64)>> {
+        sqlx::query_as(
+            "SELECT repo_id, sweeps.repo, count(*) FROM rules JOIN sweeps USING (repo_id)
+             WHERE decision = 'open' AND evidence IS NOT NULL AND sweeps.repo IS NOT NULL
+               AND repo_id NOT IN (SELECT repo_id FROM missing_repos)
+             GROUP BY repo_id, sweeps.repo ORDER BY lower(sweeps.repo), repo_id",
         )
         .fetch_all(&self.pool)
         .await

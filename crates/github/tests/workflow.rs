@@ -209,6 +209,17 @@ async fn sums_up_what_other_checks_say() {
             3,
             CiState::Failed { count: 1 },
         ),
+        (json!([check("e2e", json!("skipped"))]), 1, CiState::None),
+        (
+            json!([good, check("e2e", json!("skipped"))]),
+            2,
+            CiState::Passed,
+        ),
+        (
+            json!([good, check("e2e", json!("cancelled"))]),
+            2,
+            CiState::None,
+        ),
         // There are more than one answer holds.
         (json!([good]), 200, CiState::None),
     ];

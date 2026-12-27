@@ -1,7 +1,10 @@
 //! What the pages of the panel show. The look comes from `knightsaber-ui`.
 
 pub(super) mod add_provider;
+pub(super) mod agent_setup;
+pub(super) mod answers;
 mod calls;
+pub(super) mod columns;
 pub(super) mod file_icon;
 mod file_tree;
 pub(super) mod files;
@@ -19,6 +22,7 @@ pub(super) mod provider;
 mod provider_parts;
 pub(super) mod review;
 pub(super) mod reviews;
+mod scans;
 pub(super) mod settings;
 pub(super) mod setup;
 pub(super) mod sign_in;
@@ -35,6 +39,7 @@ use knightsaber_ui::parts::ButtonLink;
 use proa::WebRenderSync;
 
 use super::PageError;
+use super::agent_setup::PROMPTS;
 
 pub(super) static SCRIPT: Asset = Asset::new(
     "/assets/pages.js",
@@ -47,20 +52,16 @@ pub(super) static SCRIPT: Asset = Asset::new(
 pub(super) enum Nav {
     Home,
     Reviews,
-    Proofs,
-    Knowledge,
-    Prompts,
+    AgentSetup,
     Logs,
     Settings,
 }
 
 impl Nav {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 5] = [
         Self::Home,
         Self::Reviews,
-        Self::Proofs,
-        Self::Knowledge,
-        Self::Prompts,
+        Self::AgentSetup,
         Self::Logs,
         Self::Settings,
     ];
@@ -70,9 +71,7 @@ impl Nav {
             Self::Home => "Home",
             Self::Settings => "Settings",
             Self::Reviews => "Reviews",
-            Self::Proofs => "Proofs",
-            Self::Knowledge => "Knowledge",
-            Self::Prompts => "Prompts",
+            Self::AgentSetup => "Agent Setup",
             Self::Logs => "Logs",
         }
     }
@@ -82,9 +81,7 @@ impl Nav {
             Self::Home => ("/", icons::HOME),
             Self::Settings => ("/settings", icons::SETTINGS),
             Self::Reviews => ("/reviews", icons::REVIEWS),
-            Self::Proofs => ("/proofs", icons::PROOFS),
-            Self::Knowledge => ("/knowledge", icons::KNOWLEDGE),
-            Self::Prompts => ("/prompts", icons::PROMPTS),
+            Self::AgentSetup => (PROMPTS, icons::PROMPTS),
             Self::Logs => ("/logs", icons::LOGS),
         };
         NavLink {
@@ -129,6 +126,7 @@ pub(super) fn link_button<'a>(
     aria_label: Option<&'a str>,
 ) -> ButtonLink<'a, &'a str> {
     ButtonLink {
+        id: None,
         href,
         size: Some(ButtonSize::Sm),
         color: Some(ButtonColor::Primary),

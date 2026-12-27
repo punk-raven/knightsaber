@@ -34,9 +34,12 @@ impl Role {
             | CallStep::JudgeRules
             | CallStep::DoubtBreaks
             | CallStep::WeighRules
+            | CallStep::DoubtMustFix
             | CallStep::CheckComments
             | CallStep::DoubtComments
-            | CallStep::DoubtProof => Self::Verifier,
+            | CallStep::DoubtProof
+            | CallStep::AnswerComment
+            | CallStep::DoubtAnswer => Self::Verifier,
             CallStep::Summarize => Self::Summarizer,
         }
     }
@@ -49,7 +52,7 @@ pub struct Crew {
     verifier: ModelClient,
     summarizer: ModelClient,
     own: HashMap<CallStep, ModelClient>,
-    pub(crate) prompts: Prompts,
+    pub prompts: Prompts,
     pub(crate) custom: Vec<CustomPrompt>,
 }
 
