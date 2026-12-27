@@ -263,6 +263,8 @@ cargo run --release -p knightsaber-server
 
 `cargo test --workspace` runs the tests. They need the database from the first command, but no key of an AI provider.
 
+Want to help? The [contribution guide](CONTRIBUTING.md) explains how to report a bug and how to send a change.
+
 ## License
 
 [MIT](LICENSE). The image contains the licences of all libraries, fonts and icons in `/licenses`. The fonts Inter and Chakra Petch are under the SIL Open Font License, which lies [beside them](crates/ui/assets/fonts). The icons for types of files are from Material Icon Theme 5.41.0, under the [MIT License](crates/server/assets/file-icons/LICENSE.txt). The components of Proa UI are under the [Apache License](crates/ui/src/components/_proa/LICENSE-APACHE), with [their own notices](crates/ui/src/components/_proa/THIRD_PARTY_NOTICES.md). An image whose version ends in `-scanners`, or that was built with `SCANNERS=yes`, also has Opengrep under the LGPL 2.1 and Trivy under the Apache License, unchanged and as programs of their own.
