@@ -35,8 +35,10 @@ use crate::tickets::{self, TicketCheck};
 use models::Change;
 
 mod models;
+mod once;
 
 pub(crate) use models::fetch_codebase;
+pub use once::{ReviewModels, ReviewedOnce, review_once};
 
 pub(crate) const LEASE: Duration = Duration::from_secs(120);
 const LEASE_CHECK: Duration = Duration::from_secs(15);
@@ -546,7 +548,9 @@ impl Reviewer {
                 let error = format!("{error:#}");
                 tracing::warn!(error, "could not post the summary");
             }
-            post_findings(job, repo, findings, summary.is_ok()).await?;
+            let marker = review_marker(job.id, &job.head_sha);
+            let commit = (job.number, job.head_sha.as_str());
+            post_findings(repo, commit, &marker, findings, summary.is_ok()).await?;
         } else {
             summary?;
         }
@@ -692,17 +696,17 @@ impl Reviewer {
     }
 }
 
+/// Posts a review of a pull request and its commit. The `marker` ends it.
 async fn post_findings(
-    job: &Job,
     repo: &RepoClient,
+    (number, head_sha): (i64, &str),
+    marker: &str,
     findings: &DraftFindings,
     has_summary: bool,
 ) -> Result<(), GitHubError> {
-    let marker = review_marker(job.id, &job.head_sha);
     let post = async |comments: &[ReviewComment], has_comments| {
-        let body = findings.body(has_comments, has_summary, &marker);
-        repo.post_review(job.number, &job.head_sha, &body, comments)
-            .await
+        let body = findings.body(has_comments, has_summary, marker);
+        repo.post_review(number, head_sha, &body, comments).await
     };
     let mut result = post(&findings.comments, true).await;
     // GitHub refuses the whole review over one comment, so fall back to plain text.
@@ -715,8 +719,7 @@ async fn post_findings(
         result = post(&[], false).await;
     }
     let Err(error) = result else { return Ok(()) };
-    if !error.is_refusal() && matches!(repo.has_marked_review(job.number, &marker).await, Ok(true))
-    {
+    if !error.is_refusal() && matches!(repo.has_marked_review(number, marker).await, Ok(true)) {
         return Ok(());
     }
     Err(error)

@@ -366,6 +366,14 @@ impl Limits {
     }
 }
 
+impl Limits {
+    /// What one review may cost.
+    #[must_use]
+    pub fn review_usd(&self) -> f64 {
+        self.review_usd
+    }
+}
+
 impl TryFrom<(f64, f64)> for Limits {
     type Error = InvalidLimits;
 
@@ -689,17 +697,9 @@ impl ModelChoice {
             return Err(Unusable::ProviderOff);
         }
         let model = provider.model(&self.model).ok_or(Unusable::ModelOff)?;
-        let most = model
-            .max_output
-            .map(|most| u32::try_from(most).unwrap_or(u32::MAX));
         let retention = provider.promise.for_model(&self.model);
-        Ok(GatewayConfig {
-            connection,
-            model: self.model.clone(),
-            price: model.price().cloned(),
-            max_output_tokens: most.filter(|most| *most > 0),
-            retention: retention.map_err(Unusable::KeepsData)?,
-        })
+        let retention = retention.map_err(Unusable::KeepsData)?;
+        Ok(model.gateway(connection, retention))
     }
 }
 

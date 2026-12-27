@@ -50,8 +50,10 @@ pub use github_app::{EnvApp, GitHubUrls};
 pub use health::check_health;
 pub use look::PublicUrl;
 pub use panics::hide_panic_messages;
-pub use providers::{EnvKeys, ZeroRetentionSettings};
+pub use providers::{EnvKeys, PickedModels, ZeroRetentionSettings, pick_models};
 pub use queue::{NewReview, Queue};
+pub use requests::asks_for_review;
+pub use reviewer::{ReviewModels, ReviewedOnce, review_once};
 pub use scans::ScanSettings;
 pub use settings::{
     AnswersMode, InvalidStep, Limits, MissingModel, Mode, ModelChoice, Settings, SettingsStore,

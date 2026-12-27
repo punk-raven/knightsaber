@@ -161,9 +161,34 @@ struct CachedToken {
     renew_at: SystemTime,
 }
 
-pub struct GitHubApp {
+/// Where GitHub is, and how to reach it.
+#[derive(Clone)]
+struct Api {
     http: reqwest::Client,
     base_url: String,
+}
+
+impl Api {
+    fn new(base_url: impl Into<String>) -> Result<Self, GitHubError> {
+        Ok(Self {
+            http: reqwest::Client::builder()
+                .timeout(REQUEST_TIMEOUT)
+                .build()?,
+            base_url: base_url.into(),
+        })
+    }
+
+    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        self.http
+            .request(method, format!("{}{path}", self.base_url))
+            .header(USER_AGENT, "knightsaber")
+            .header(ACCEPT, JSON)
+            .header("X-GitHub-Api-Version", API_VERSION)
+    }
+}
+
+pub struct GitHubApp {
+    api: Api,
     client_id: String,
     key: EncodingKey,
     tokens: Mutex<HashMap<Scope, CachedToken>>,
@@ -183,10 +208,7 @@ impl GitHubApp {
         private_key_pem: &SecretString,
     ) -> Result<Arc<Self>, GitHubError> {
         Ok(Arc::new(Self {
-            http: reqwest::Client::builder()
-                .timeout(REQUEST_TIMEOUT)
-                .build()?,
-            base_url: base_url.into(),
+            api: Api::new(base_url)?,
             client_id: client_id.into(),
             key: EncodingKey::from_rsa_pem(private_key_pem.expose_secret().as_bytes())
                 .map_err(GitHubError::PrivateKey)?,
@@ -206,8 +228,8 @@ impl GitHubApp {
     ) -> Result<RepoClient, GitHubError> {
         let client = self.client(Scope::Repo(installation, repo.clone()));
         // Without access, nothing else about the repository can work.
-        self.token(&client.scope).await?;
-        Ok(RepoClient { client, repo })
+        client.access.token().await?;
+        Ok(RepoClient::new(client, repo))
     }
 
     /// Fails when the installation has not granted the App write access to Actions.
@@ -217,14 +239,14 @@ impl GitHubApp {
         repo: RepoName,
     ) -> Result<WorkflowClient, GitHubError> {
         let client = self.client(Scope::Workflows(installation, repo.clone()));
-        self.token(&client.scope).await?;
-        Ok(WorkflowClient(RepoClient { client, repo }))
+        client.access.token().await?;
+        Ok(WorkflowClient(RepoClient::new(client, repo)))
     }
 
     pub(crate) fn client(self: &Arc<Self>, scope: Scope) -> Client {
         Client {
-            app: Arc::clone(self),
-            scope,
+            api: self.api.clone(),
+            access: Access::App(Arc::clone(self), scope),
         }
     }
 
@@ -269,6 +291,7 @@ impl GitHubApp {
             token: SecretString,
         }
         let response = self
+            .api
             .request(
                 Method::POST,
                 &format!("/app/installations/{}/access_tokens", installation.0),
@@ -312,29 +335,110 @@ impl GitHubApp {
         jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &self.key)
             .map_err(GitHubError::PrivateKey)
     }
+}
 
-    fn request(&self, method: Method, path: &str) -> RequestBuilder {
-        self.http
-            .request(method, format!("{}{path}", self.base_url))
-            .header(USER_AGENT, "knightsaber")
-            .header(ACCEPT, JSON)
-            .header("X-GitHub-Api-Version", API_VERSION)
+/// Who asks GitHub.
+enum Access {
+    /// An App, which makes itself a token for each scope and renews it.
+    App(Arc<GitHubApp>, Scope),
+    /// Whoever the token belongs to. Nobody here can renew it.
+    Token(Arc<SecretString>),
+}
+
+impl Access {
+    async fn token(&self) -> Result<Arc<SecretString>, GitHubError> {
+        match self {
+            Self::App(app, scope) => app.token(scope).await,
+            Self::Token(token) => Ok(Arc::clone(token)),
+        }
+    }
+
+    /// Returns a new token for one that GitHub did not accept, where there can be one.
+    async fn renew(
+        &self,
+        refused: &Arc<SecretString>,
+    ) -> Result<Option<Arc<SecretString>>, GitHubError> {
+        let Self::App(app, scope) = self else {
+            return Ok(None);
+        };
+        app.forget(refused).await;
+        app.token(scope).await.map(Some)
+    }
+
+    /// Whether this is background work, which has to leave a part of the quota to the reviews.
+    fn is_background(&self) -> bool {
+        matches!(self, Self::App(_, Scope::Installation(_)))
     }
 }
 
-/// Sends requests with the access that `scope` gives.
+/// Sends requests with the access that it was given.
 pub(crate) struct Client {
-    app: Arc<GitHubApp>,
-    scope: Scope,
+    api: Api,
+    access: Access,
 }
 
 /// Acts on one repository.
 pub struct RepoClient {
     client: Client,
     repo: RepoName,
+    /// Who writes the comments. An App does not say, and then every bot may have been it.
+    login: Option<String>,
 }
 
 impl RepoClient {
+    fn new(client: Client, repo: RepoName) -> Self {
+        Self {
+            client,
+            repo,
+            login: None,
+        }
+    }
+
+    /// Acts with a ready-made token, like the one of a workflow. Only comments of the account that
+    /// the token belongs to count as its own.
+    ///
+    /// # Errors
+    ///
+    /// Fails when GitHub does not accept the token.
+    pub async fn with_token(
+        base_url: impl Into<String>,
+        token: SecretString,
+        repo: RepoName,
+    ) -> Result<Self, GitHubError> {
+        #[derive(Deserialize)]
+        struct Answer {
+            data: Data,
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            viewer: Viewer,
+        }
+        #[derive(Deserialize)]
+        struct Viewer {
+            login: String,
+        }
+        let client = Client {
+            api: Api::new(base_url)?,
+            access: Access::Token(Arc::new(token)),
+        };
+        let mut client = Self::new(client, repo);
+        // The other API only tells people who they are, and refuses the token of an App.
+        let answer = client
+            .query(
+                "asking whose token this is",
+                "query { viewer { login } }",
+                &json!({}),
+            )
+            .await?;
+        let Answer { data } = answer.json().await?;
+        client.login = Some(data.viewer.login);
+        Ok(client)
+    }
+
+    pub(crate) fn login(&self) -> Option<&str> {
+        self.login.as_deref()
+    }
+
     pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.client.request(method, &self.full_path(path))
     }
@@ -378,7 +482,7 @@ impl RepoClient {
 
 impl Client {
     pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {
-        self.app.request(method, path)
+        self.api.request(method, path)
     }
 
     pub(crate) async fn list<T: DeserializeOwned>(
@@ -414,7 +518,9 @@ impl Client {
             if !take(response.json().await?) {
                 break;
             }
-            if let (Scope::Installation(_), Some(wait)) = (&self.scope, quota_wait) {
+            if self.access.is_background()
+                && let Some(wait) = quota_wait
+            {
                 return Err(GitHubError::RateLimited { wait });
             }
         }
@@ -455,11 +561,11 @@ impl Client {
         action: &'static str,
         request: &Request,
     ) -> Result<Response, GitHubError> {
-        let token = self.app.token(&self.scope).await?;
+        let token = self.access.token().await?;
         let mut response = self.execute(request, &token).await?;
-        if response.status() == StatusCode::UNAUTHORIZED {
-            self.app.forget(&token).await;
-            let token = self.app.token(&self.scope).await?;
+        if response.status() == StatusCode::UNAUTHORIZED
+            && let Some(token) = self.access.renew(&token).await?
+        {
             response = self.execute(request, &token).await?;
         }
         accept(action, response).await
@@ -473,7 +579,7 @@ impl Client {
         let request = request
             .try_clone()
             .expect("request bodies are kept in memory, not streamed");
-        RequestBuilder::from_parts(self.app.http.clone(), request)
+        RequestBuilder::from_parts(self.api.http.clone(), request)
             .bearer_auth(token.expose_secret())
             .send()
             .await

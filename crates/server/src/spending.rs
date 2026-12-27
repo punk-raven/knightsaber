@@ -18,7 +18,7 @@ pub(crate) const LOCK: i64 = 0x7370_656e_6469_6e67;
 /// Notices calls that another server has settled.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// What the finder leaves of the limit of one review, so that its findings can still be checked.
-const SHARE_FOR_FINDING: f64 = 0.8;
+pub(crate) const SHARE_FOR_FINDING: f64 = 0.8;
 /// Custom prompts begin no more work after this, because the search for bugs comes first.
 const SHARE_FOR_CUSTOM: f64 = 0.5;
 

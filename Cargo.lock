@@ -1477,6 +1477,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "knightsaber-action"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "knightsaber",
+ "knightsaber-github",
+ "knightsaber-llm",
+ "knightsaber-server",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing-subscriber",
+ "wiremock",
+]
+
+[[package]]
 name = "knightsaber-core"
 version = "0.1.0"
 dependencies = [

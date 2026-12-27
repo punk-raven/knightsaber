@@ -1,0 +1,29 @@
+name: knightsaber
+description: Reviews pull requests with inline comments, one-click fixes and a summary
+branding:
+  icon: shield
+  color: yellow
+
+# The key of a model provider comes from env, such as OPENROUTER_API_KEY. README.md lists them all.
+inputs:
+  github-token:
+    description: Reads the pull request and writes the comments, which carry the name of its owner
+    default: ${{ github.token }}
+  max-usd:
+    description: The most that the models may cost in one run, in US dollars
+    default: "3"
+
+runs:
+  using: composite
+  steps:
+    - name: Download knightsaber
+      id: download
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/action/download.sh"'
+    - name: Review the pull request
+      shell: bash
+      run: '"$PROGRAM"'
+      env:
+        PROGRAM: ${{ steps.download.outputs.program }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        MAX_USD: ${{ inputs.max-usd }}

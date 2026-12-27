@@ -43,8 +43,8 @@ const MAX_COMPARED_BYTES: usize = 1 << 20;
 
 /// The files of a pull request, sorted by what the models have to read.
 pub(super) struct Change {
-    info: PullRequestInfo,
-    files: Vec<PatchFile>,
+    pub info: PullRequestInfo,
+    pub files: Vec<PatchFile>,
     /// Files that no model reads.
     pub skipped: Vec<SkippedFile>,
     /// How many files GitHub does not list.
@@ -180,15 +180,16 @@ impl Reviewer {
             .await?;
         let mut notes = Vec::new();
         let docs = settings.docs;
-        let changed = listed.iter().filter(|file| !is_reviewed(&file.diff.path));
-        let whole = docs.needs_whole_repository(changed.map(|file| file.diff.path.as_str()));
-        let (files, instructions, codebase, known) = future::try_join4(
-            download(repo, listed, |file| is_reviewed(&file.diff.path)),
-            repo.branch_file(&job.base_ref, INSTRUCTIONS_PATH, MAX_INSTRUCTIONS_BYTES),
-            async {
-                let callers = settings.shows_callers;
-                Ok(fetch_codebase(repo, &job.head_sha, whole, callers).await)
-            },
+        let (read, known) = future::try_join(
+            read(
+                repo,
+                info,
+                listed,
+                skipped,
+                settings,
+                is_reviewed,
+                &mut notes,
+            ),
             async {
                 Ok(
                     knowledge_for_review(&self.knowledge, repo, job.installation_id, job.repo_id)
@@ -197,49 +198,15 @@ impl Reviewer {
             },
         )
         .await?;
-        let codebase = match codebase {
-            Err(ArchiveError::TooLarge) if settings.shows_callers => {
-                fetch_users(
-                    repo,
-                    &job.head_sha,
-                    files.clone(),
-                    skipped.clone(),
-                    &mut notes,
-                )
-                .await
-            }
-            other => other,
-        };
-        let codebase = codebase.unwrap_or_else(|error| {
-            let error = format!("{:#}", anyhow::Error::from(error));
-            tracing::warn!(error, "reviewing without the rest of the repository");
-            notes.push(format!(
-                "Reviewed without the rest of the repository: {error}."
-            ));
-            Codebase::default()
-        });
-        let instructions = match instructions {
-            BranchFile::Text(text) => text.trim().to_owned(),
-            BranchFile::Missing => String::new(),
-            BranchFile::Unusable => {
-                notes.push(format!(
-                    "{INSTRUCTIONS_PATH} was ignored, because it is over {} KB or not text.",
-                    MAX_INSTRUCTIONS_BYTES / 1024
-                ));
-                String::new()
-            }
-        };
-        let changed = changed_since(repo, job, &history, &files).await?;
+        let Read {
+            pull_request,
+            instructions,
+        } = read;
+        let files = &pull_request.files;
+        let changed = changed_since(repo, job, &history, files).await?;
         let texts = files.iter().filter_map(|file| file.content.as_ref());
-        let held = codebase.size() + texts.map(String::len).sum::<usize>();
+        let held = pull_request.codebase.size() + texts.map(String::len).sum::<usize>();
         drop(room.split(room.num_permits().saturating_sub(held.div_ceil(1 << 20))));
-        let pull_request = PullRequest {
-            title: info.title,
-            description: info.description,
-            files,
-            skipped,
-            codebase,
-        };
         // A minor finding whose code has changed may be reported again.
         let mut open = still_open(history.listed, &pull_request.files, is_reviewed);
         let mut already_reported: HashSet<Fingerprint> = history.reported.keys().cloned().collect();
@@ -284,27 +251,7 @@ impl Reviewer {
                 ));
             }
         };
-        remove_nul(&mut review);
-        if unlisted > 0 {
-            review.not_reviewed.push(NotReviewed {
-                path: format!("{unlisted} more files"),
-                reason: "GitHub does not list them",
-            });
-        }
-        let unchecked = review.unchecked.iter();
-        notes.extend(unchecked.map(|NotReviewed { path, reason }| {
-            format!("{path} was not compared with the code: {reason}.")
-        }));
-        let gaps: Vec<String> = review
-            .prompt_gaps
-            .iter()
-            .map(|gap| prompt_gap(gap, names))
-            .collect();
-        notes.extend_from_slice(&gaps);
-        let texts = settings.prompts.texts();
-        let without = review.unanswered.iter().map(|step| without(*step, &texts));
-        let without: Vec<String> = without.collect();
-        notes.extend_from_slice(&without);
+        let Missing { gaps, without } = complete(&mut review, unlisted, settings, &mut notes);
         let covered = of(&versions, |path| {
             is_reviewed(path) || review.reviewed.contains(path)
         });
@@ -319,6 +266,106 @@ impl Reviewer {
             without,
         })
     }
+}
+
+/// What a review reads.
+pub(super) struct Read {
+    pub pull_request: PullRequest,
+    pub instructions: String,
+}
+
+/// Fetches the changed files, the code around them and the instructions of the base branch. What is
+/// missing afterwards is told in the `notes`.
+pub(super) async fn read(
+    repo: &RepoClient,
+    info: PullRequestInfo,
+    listed: Vec<PatchFile>,
+    skipped: Vec<SkippedFile>,
+    settings: &Settings,
+    is_reviewed: impl Fn(&String) -> bool,
+    notes: &mut Vec<String>,
+) -> Result<Read, GitHubError> {
+    let callers = settings.shows_callers;
+    let changed = listed.iter().filter(|file| !is_reviewed(&file.diff.path));
+    let changed = changed.map(|file| file.diff.path.as_str());
+    let whole = settings.docs.needs_whole_repository(changed);
+    let (files, instructions, codebase) = future::try_join3(
+        download(repo, listed, |file| is_reviewed(&file.diff.path)),
+        repo.branch_file(&info.base_ref, INSTRUCTIONS_PATH, MAX_INSTRUCTIONS_BYTES),
+        async { Ok(fetch_codebase(repo, &info.head_sha, whole, callers).await) },
+    )
+    .await?;
+    let codebase = match codebase {
+        Err(ArchiveError::TooLarge) if callers => {
+            fetch_users(repo, &info.head_sha, files.clone(), skipped.clone(), notes).await
+        }
+        other => other,
+    };
+    let codebase = codebase.unwrap_or_else(|error| {
+        let error = format!("{:#}", anyhow::Error::from(error));
+        tracing::warn!(error, "reviewing without the rest of the repository");
+        notes.push(format!(
+            "Reviewed without the rest of the repository: {error}."
+        ));
+        Codebase::default()
+    });
+    let instructions = match instructions {
+        BranchFile::Text(text) => text.trim().to_owned(),
+        BranchFile::Missing => String::new(),
+        BranchFile::Unusable => {
+            notes.push(format!(
+                "{INSTRUCTIONS_PATH} was ignored, because it is over {} KB or not text.",
+                MAX_INSTRUCTIONS_BYTES / 1024
+            ));
+            String::new()
+        }
+    };
+    Ok(Read {
+        pull_request: PullRequest {
+            title: info.title,
+            description: info.description,
+            files,
+            skipped,
+            codebase,
+        },
+        instructions,
+    })
+}
+
+/// What a review went without, for its summary.
+pub(super) struct Missing {
+    pub gaps: Vec<String>,
+    pub without: Vec<String>,
+}
+
+/// Prepares the answer of the models for the comments. `unlisted` files are named in it, and all that
+/// is missing is added to the `notes`.
+pub(super) fn complete(
+    review: &mut Review,
+    unlisted: usize,
+    settings: &Settings,
+    notes: &mut Vec<String>,
+) -> Missing {
+    remove_nul(review);
+    if unlisted > 0 {
+        review.not_reviewed.push(NotReviewed {
+            path: format!("{unlisted} more files"),
+            reason: "GitHub does not list them",
+        });
+    }
+    let unchecked = review.unchecked.iter();
+    notes.extend(unchecked.map(|NotReviewed { path, reason }| {
+        format!("{path} was not compared with the code: {reason}.")
+    }));
+    let names = &settings.prompts.used().names;
+    let gaps = review.prompt_gaps.iter().map(|gap| prompt_gap(gap, names));
+    let gaps: Vec<String> = gaps.collect();
+    notes.extend_from_slice(&gaps);
+    let texts = settings.prompts.texts();
+    let without = review.unanswered.iter().map(|step| without(*step, &texts));
+    let without: Vec<String> = without.collect();
+    notes.extend_from_slice(&without);
+    Missing { gaps, without }
 }
 
 /// Finds out who does what. The search, the checks and the summary need a model. Everything else is

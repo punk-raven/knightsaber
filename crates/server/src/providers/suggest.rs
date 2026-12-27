@@ -1,6 +1,8 @@
 //! Picks the models that a new server starts with from what its provider offers.
 
-use knightsaber_llm::GatewayKind;
+use knightsaber_llm::{
+    Catalog, Connection, GatewayConfig, GatewayKind, HttpClient, LlmError, Retention,
+};
 
 use super::Model;
 use crate::settings::ModelChoice;
@@ -60,6 +62,49 @@ pub(crate) fn suggest(kind: GatewayKind, models: &[Model]) -> Option<Suggestion>
         finder: finder.id.clone(),
         helper: helper.unwrap_or(&finder.id).to_owned(),
     })
+}
+
+/// What [`pick_models`] has picked.
+#[derive(Debug, Clone)]
+pub struct PickedModels {
+    pub finder: GatewayConfig,
+    /// Checks what was found, and writes the summary.
+    pub helper: GatewayConfig,
+}
+
+/// Picks from what a provider offers right now, without keeping the list. Returns nothing when none
+/// of its models has a known price.
+///
+/// # Errors
+///
+/// Fails when the provider does not take the key or gives no list. Without the prices from
+/// `catalog_url` it goes on with those that the provider tells.
+pub async fn pick_models(
+    http: &HttpClient,
+    connection: &Connection,
+    catalog_url: Option<&str>,
+) -> Result<Option<PickedModels>, LlmError> {
+    let kind = connection.kind;
+    let listed = http.list_models(connection).await?;
+    let catalog = match catalog_url {
+        Some(url) => http.fetch_catalog(url).await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not read the prices");
+            Catalog::default()
+        }),
+        None => Catalog::default(),
+    };
+    let models = catalog.complete(kind, listed);
+    let models: Vec<Model> = models.into_iter().map(Model::from).collect();
+    let gateway = |id: &str| {
+        let model = models.iter().find(|model| model.id == id)?;
+        Some(model.gateway(connection.clone(), Retention::Any))
+    };
+    Ok(suggest(kind, &models).and_then(|picked| {
+        Some(PickedModels {
+            finder: gateway(&picked.finder)?,
+            helper: gateway(&picked.helper)?,
+        })
+    }))
 }
 
 #[cfg(test)]
