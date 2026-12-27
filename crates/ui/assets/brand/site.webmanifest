@@ -3,8 +3,8 @@
   "short_name": "Knightsaber",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#541cb2",
-  "theme_color": "#541cb2",
+  "background_color": "#fbe806",
+  "theme_color": "#fbe806",
   "icons": [
     { "src": "/assets/brand/icon-192x192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "/assets/brand/icon-512x512.png", "sizes": "512x512", "type": "image/png" }
