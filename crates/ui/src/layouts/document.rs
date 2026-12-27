@@ -71,7 +71,7 @@ pub struct Brand;
 impl<L: DataLoader> WebRenderSync<L> for Brand {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         html_sync! {
-            <span class="pb-brand">{StaticRaw(LOGO)} "Knightsaber"</span>
+            <span class="pb-brand">{StaticRaw(LOGO)} "knightsaber"</span>
         }
         .render(cx)
     }
