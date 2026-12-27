@@ -143,7 +143,7 @@ docker compose up -d --wait
 
 This downloads the image `ghcr.io/punk-raven/knightsaber`, for x64 and arm64. The script makes a `.env` with random passwords and never changes a value that is already there. Keep both files in this folder, and run every `docker compose` command below there. The panel is then at `http://localhost:8080`, and only this machine can reach it. `PORT` in `.env` changes the port.
 
-GitHub cannot send events to `localhost`. The server looks for new pull requests once an hour, and "Review a pull request" in the panel starts a review at once.
+GitHub cannot send events to `localhost`. The server looks for new pull requests once an hour, and "Review a pull request" in the panel starts a review at once. [With an https address](#on-a-server-or-a-hosting-service), reviews start by themselves right away.
 
 ### 2. Sign in and follow the setup
 
@@ -155,12 +155,16 @@ grep ADMIN_PASSWORD .env
 
 The setup has four steps. You can go back, switch between them and skip any of them.
 
-1. **GitHub App.** The server makes an App of its own on your GitHub account or organization. It is private, and its key is saved encrypted. You can also enter an App that you made yourself. If GitHub asks you to confirm it is you, come back to the setup afterwards and press Create again. Do not fill in an empty form on GitHub.
+1. **GitHub App.** The server makes an App of its own on your GitHub account or organization, with its name, description and permissions. It is private, and its key is saved encrypted. Leave the address empty if the server has no public one. You can also enter an App that you made yourself. If GitHub asks you to confirm it is you, come back to the setup afterwards and press Create again. Do not fill in an empty form on GitHub.
 2. **Repositories.** Install the App and choose the repositories to review.
 3. **AI provider.** Enter the key of a model provider. The server tests it and proposes models.
 4. **Start.** Choose the mode and the spending limit.
 
-A new App has no picture, and only you can upload one. If you want to, step 1 then has a [picture](crates/ui/assets/brand/icon-512x512.png) to download and a link to the settings of the App. Upload it there under Display information.
+The App is called `knightsaber` and the name of your account, and you can change that on GitHub. Its logo is the one thing that GitHub takes only from you. The setup leads you through it once the App exists, and Settings > GitHub has the same steps:
+
+1. Download the [logo](crates/ui/assets/brand/icon-512x512.png).
+2. In the settings of the App on GitHub, find Display information. Press "Upload a logo", choose the file, then press "Set new avatar".
+3. Enter `#fbe806` as the badge background color. The field appears after the upload.
 
 The account that owns the App is allowed by itself. Add others under Settings > GitHub. Everything from accounts that are not allowed is ignored and costs nothing.
 
@@ -180,7 +184,7 @@ Put these into `.env`, then run `docker compose up -d`. [.env.example](.env.exam
 | `KNIGHTSABER_SECRET_KEY` | Encrypts the GitHub App and the API keys that are saved in the panel. At least 32 characters. Keep a copy, because they cannot be read without it | `setup.sh` makes one. Without it nothing secret can be saved in the panel |
 | `POSTGRES_PASSWORD` | Only for Docker. Letters and digits | Required there. `setup.sh` makes one |
 | `DATABASE_URL` | Postgres 18. `compose.yaml` sets it | Required |
-| `PUBLIC_URL` | The https address of this server, such as `https://reviews.example.com`, without a path. Comments then show its pictures for the score, severities and types. Without an address they use emoji | The address from the setup |
+| `PUBLIC_URL` | The https address of this server, such as `https://reviews.example.com`, without a path. Comments then show its pictures for the score, severities and types. Without an address they use emoji | The address from the setup, if you entered one |
 | `TRUSTED_PROXIES` | Addresses or networks of your HTTPS proxy, such as `172.16.0.0/12`. Only these may say in `X-Forwarded-For` who is calling. Set it behind a proxy, or everyone shares one limit for failed sign-ins | None. Docker's networks in `compose.yaml` |
 | `GITHUB_CLIENT_ID`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_PRIVATE_KEY_PATH` | [An App from the environment](#an-app-from-the-environment). Set all of them or none | None. The setup makes an App |
 | `ALLOWED_ACCOUNTS` | GitHub users and organizations to work for, with commas in between, besides those allowed in the panel. Change it when an account is renamed | None. Required with an App from the environment |
@@ -260,7 +264,7 @@ docker compose up -d --wait
 
 With an https address, GitHub tells the server about a new pull request at once.
 
-- **Your own machine or a virtual one.** The port is open to that machine alone. Put your HTTPS proxy or tunnel in front of `http://127.0.0.1:8080`, and enter its address in the setup.
+- **Your own machine or a virtual one.** The port is open to that machine alone. Put your HTTPS proxy or tunnel in front of `http://127.0.0.1:8080`, and enter its address in the setup. If the App already exists, set `PUBLIC_URL` instead, then follow the steps under Settings > GitHub to switch on the webhook of the App.
 - **A service that runs containers.** Start the image `ghcr.io/punk-raven/knightsaber` with a Postgres 18 database. Set `ADMIN_PASSWORD`, `KNIGHTSABER_SECRET_KEY`, `DATABASE_URL`, `PUBLIC_URL` and `TRUSTED_PROXIES`, and send traffic to port 8080. Run one copy of it that never sleeps.
 
 ### Build the image yourself

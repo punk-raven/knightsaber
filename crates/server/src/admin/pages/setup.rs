@@ -733,11 +733,11 @@ impl<L: DataLoader> WebRenderSync<L> for AppReady {
                     }}
                 </dl>
             })}
+            {self.settings_url.as_deref().map(|settings_url| LogoBox { settings_url })}
             <div class="ob-act">
                 {go(REPOS, "Continue")}
                 {Link { href: "/setup/github?replace=ask", text: "Use another App" }}
             </div>
-            {self.settings_url.as_deref().map(|settings_url| LogoBox { settings_url })}
         }
         .render(cx)
     }
@@ -1045,11 +1045,11 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                                    under GitHub.",
                         }.render(cx)?;
                     }}
+                    {LogoBox { settings_url: &settings_url }}
                     <div class="ob-act">
                         {go(&install_url, "Install on GitHub")}
                         {quiet(PROVIDER, "Skip for now")}
                     </div>
-                    {LogoBox { settings_url: &settings_url }}
                 }
                 .render(cx)
             }

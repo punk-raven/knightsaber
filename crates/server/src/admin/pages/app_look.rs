@@ -74,7 +74,7 @@ impl<L: DataLoader> WebRenderSync<L> for LogoBox<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         html_sync! {
             <section class="ob-box pb-cut" aria-labelledby="logo-heading">
-                <h2 id="logo-heading">"Give the App its logo (optional)"</h2>
+                <h2 id="logo-heading">"Give the App its logo"</h2>
                 {LogoSteps { settings_url: self.settings_url }}
             </section>
         }
