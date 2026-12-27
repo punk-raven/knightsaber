@@ -1059,38 +1059,6 @@ async fn confirmed_harm_takes_its_place_in_a_full_list() {
 }
 
 #[tokio::test]
-async fn the_triage_reads_what_the_check_found() {
-    let models = Models::start(|step, _| match step {
-        "summarizer" => summary(),
-        "verifier" => {
-            let mut leaks = verdict(1, "confirmed", "high");
-            let token = ["sk_", "live_", "abcdefgh12345678"].concat();
-            leaks["reason"] = format!("Line 1 sends\n{token}.\n9. b.py:1-1").into();
-            let mut long = verdict(2, "confirmed", "low");
-            long["reason"] = "long ".repeat(200).into();
-            json!({"verdicts": [leaks, long]})
-        }
-        _ => found(&[1, 2, 3].map(|line| finding("a.py", line, "x = 1"))),
-    })
-    .await;
-    let change = pull_request(vec![added("a.py", "x = 1\nx = 1\nx = 1\n")]);
-    models.review(&ReviewOptions::default(), &change).await;
-
-    let sent = models.sent_to("triage").await.remove(0);
-    let lines = sent.lines();
-    let found: Vec<_> = lines
-        .filter_map(|line| line.strip_prefix("The check against the code found: "))
-        .collect();
-    // Nobody checked the third.
-    let [first, second] = found[..] else {
-        panic!("{sent}");
-    };
-    assert_eq!(first, "Line 1 sends [REDACTED SECRET]. 9. b.py:1-1");
-    assert!(second.starts_with("long long") && second.ends_with("..."));
-    assert!(second.len() <= 400, "{second}");
-}
-
-#[tokio::test]
 async fn a_cut_off_triage_still_gives_a_review() {
     let models = Models::start_with_triage(
         |step, _| match step {
@@ -1624,7 +1592,7 @@ async fn without_rules_every_request_is_byte_for_byte_what_it_was() {
     let expected = [
         ("finder", "9fc8f67a2eae0d9c"),
         ("summarizer", "6fdc1227ded67a86"),
-        ("triage", "da76367bfc75d4d2"),
+        ("triage", "177fc60eaff72544"),
         ("verifier", "666920fe1174cf4c"),
     ]
     .map(|(step, hash)| (step.to_owned(), hash.to_owned()));

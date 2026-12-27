@@ -178,7 +178,6 @@ pub(crate) fn checked(finding: Finding, calls: FindingCalls) -> Checked {
         ruling: Ruling::Confirmed,
         impact,
         is_checked: true,
-        check_reason: None,
         prompt: None,
         is_from_docs: true,
         must_stop: false,

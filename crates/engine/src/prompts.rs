@@ -136,8 +136,8 @@ mod tests {
             ),
             (
                 "sort",
-                "d47c05e08d9b5f492913b68d05f1a534d07a2d68a4852aa2c37200a9b3d1e6b3",
-                Some("ec2d9a96f7b4714f0ed95c9f024f9a71c8f7ba989ae8db3c15d5a4c2af07cb0d"),
+                "c82b5bc5da0609c34ed39a08c06890419c082f402670af1e1d4652bdffa2d6f6",
+                Some("5d8df94d8fbce9647c2eb23d59b7cf40b47f84b7a41bac391df4edec41878f59"),
             ),
             (
                 "doubt_must_fix",

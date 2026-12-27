@@ -10,7 +10,6 @@ use serde::Deserialize;
 
 use crate::again::{EarlierFinding, Fate};
 use crate::crew::Crew;
-use crate::knowledge::tidy;
 use crate::prompt::{AGAIN_FOR_TRIAGE, ASKED_FOR_TRIAGE, TRIAGE, describe, user_prompt};
 use crate::redact::{hide_tokens, show_line};
 use crate::review::{DropCause, DroppedFinding, PullRequest, ReviewOptions, file_list};
@@ -22,8 +21,6 @@ const MAX_OUTPUT_TOKENS: u32 = 32_000;
 /// Every change may get this many comments, and one more for each `LINES_PER_COMMENT` lines.
 const MIN_COMMENTS: usize = 3;
 const LINES_PER_COMMENT: usize = 150;
-/// Room for the two sentences that the verifier is asked for.
-const MAX_CHECK_CHARS: usize = 400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -122,11 +119,6 @@ pub async fn triage(
             known_harm(checked),
         );
         names_rules |= describe(&mut changes, finding, &options.rules);
-        let found = checked.check_reason.as_deref().unwrap_or_default();
-        let found = tidy(found, MAX_CHECK_CHARS);
-        if !found.is_empty() {
-            let _ = writeln!(changes, "The check against the code found: {found}");
-        }
         if checked.prompt.is_some() {
             changes.push_str("The team asked for this kind of finding.\n");
         }

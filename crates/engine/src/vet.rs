@@ -128,8 +128,6 @@ pub struct Checked {
     pub impact: Impact,
     /// Somebody looked at it. Otherwise the ruling and the impact are only the most careful guess.
     pub is_checked: bool,
-    /// What the verifier found out about it. Findings about texts tell it themselves.
-    pub check_reason: Option<String>,
     /// The custom prompt that found it.
     pub prompt: Option<PromptId>,
     /// It is about a text that does not fit the code, and that check has its own rule for labels.

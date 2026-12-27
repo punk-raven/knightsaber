@@ -212,7 +212,6 @@ impl Look<'_> {
                 ruling: Ruling::Unclear,
                 impact: Impact::Low,
                 is_checked: false,
-                check_reason: None,
                 prompt: Some(self.prompt.id),
                 is_from_docs: false,
                 must_stop: false,
