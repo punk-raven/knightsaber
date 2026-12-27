@@ -219,15 +219,11 @@ The price depends on the models and the size of the change. The server never spe
 
 ## How it works
 
-```mermaid
-flowchart LR
-    A[Pull request] --> B[Find problems]
-    A --> C[Security checks]
-    B --> D[Check each finding<br/>with a second model]
-    D --> E[Sort and leave out<br/>what is not worth it]
-    C --> F[Summary, comments<br/>and score]
-    E --> F
-```
+1. A model reads the change and the code around it, and lists possible problems.
+2. A second model checks each one against the code. What it cannot confirm is dropped or marked as not certain.
+3. A last step sorts the rest and keeps only what is worth interrupting someone for.
+4. Beside that, the security checks run without a model. No model can drop what they find.
+5. The server posts the summary, the comments and the score.
 
 knightsaber is one program written in Rust, with a Postgres database. The code is in [`crates`](crates), split by job, and the [development guide](docs/development.md) explains each part.
 
