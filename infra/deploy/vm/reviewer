@@ -105,6 +105,13 @@ app_key() {
   chmod 0400 "$here/github-app.pem"
 }
 
+# Keeps the data of a server that moves here until its first start. The server must never see an empty
+# database instead, or it would review everything again.
+database() {
+  touch "$root/waits-for-data"
+  cat >"$here/first.dump"
+}
+
 activate() {
   local old
   lock
@@ -117,6 +124,13 @@ activate() {
   if [ -z "$old" ]; then
     # Caddy does not run as root, and a new volume belongs to root.
     compose "$here" run --rm --no-deps -T --user 0 --cap-add CHOWN --entrypoint chown caddy 1000:1000 /data
+    if [ -e "$root/waits-for-data" ]; then
+      [ -s "$here/first.dump" ] || fail "the data of the old server is not here yet. Deploy with --database"
+      compose "$here" up -d --wait --wait-timeout 120 postgres
+      echo "reviewer: loading the data. If this fails, the server does not start. Then try --database again"
+      load "$here" "$here/first.dump"
+      rm "$here/first.dump" "$root/waits-for-data"
+    fi
   fi
   if ! start "$here"; then
     echo "reviewer: the new release is not healthy, its last lines were:" >&2
@@ -185,7 +199,7 @@ restore() {
 command=${1:-}
 shift || true
 case $command in
-  prepare | settings | app_key | activate | rollback | backup | restore) "$command" "$@" ;;
+  prepare | settings | app_key | database | activate | rollback | backup | restore) "$command" "$@" ;;
   list) ls -lh "$backups" ;;
   fetch) cat "$(path_of "$1")" ;;
   *) fail "unknown command" ;;

@@ -1,15 +1,16 @@
 use knightsaber_llm::GatewayKind;
 use knightsaber_ui::components::{Button, ButtonSize, ButtonType, Card, TableCell, TableRow};
 use knightsaber_ui::parts::{
-    ActionButton, AmountStepper, ButtonLink, Checkbox, Column, EmptyState, FramedTable, PhoneLabel,
-    SwitchButton, TextField, TextKind,
+    ActionButton, AmountStepper, AmountUnit, ButtonLink, Checkbox, Column, EmptyState, FramedTable,
+    PhoneLabel, SwitchButton, TextField, TextKind,
 };
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use super::provider_parts::{
-    Meter, Note, PriceText, SaveWithoutScript, State, UsedBy, quiet_button, tile, tokens,
+    ConfirmData, DataPromise, KeepsDataTag, Meter, Note, PriceText, SaveWithoutScript, State,
+    UsedBy, quiet_button, tile, tokens,
 };
 use super::settings::{Labeled, PageAlert, RefusedTag, RemoveOrSwitch};
 use super::{age, amount, dollars};
@@ -89,6 +90,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
                         can_save_keys: self.can_save_keys,
                     }}
                     {LimitsCard { provider: &self.provider, base: &base, spent: self.spent }}
+                    {self.provider.is_usable().then_some(DataCard { provider: &self.provider })}
                 </div>
                 {ModelsSection { page: &self, base: &base }}
             </div>
@@ -313,6 +315,26 @@ impl<L: DataLoader> WebRenderSync<L> for LimitsCard<'_> {
     }
 }
 
+/// What the provider promises about code, whether or not the switch for it is on.
+struct DataCard<'a> {
+    provider: &'a Provider,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for DataCard<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let provider = self.provider;
+        Card {
+            children: Some(html_sync! {
+                <h2 class="pb-panel-title">"Zero data retention"</h2>
+                <div class="pb-data">{DataPromise(provider)}</div>
+                {ConfirmData { provider, back: None }}
+            }),
+            ..Card::default()
+        }
+        .render(cx)
+    }
+}
+
 struct AtLimitOption {
     value: &'static str,
     label: &'static str,
@@ -356,6 +378,7 @@ impl<L: DataLoader> WebRenderSync<L> for LimitRow {
                         name: self.name,
                         label: self.label,
                         value: &amount(self.limit_usd),
+                        unit: AmountUnit::Dollars,
                         min: Limits::LOWEST_USD,
                         max: self.max,
                         autofocus: false,
@@ -558,6 +581,7 @@ impl<L: DataLoader> WebRenderSync<L> for ModelRow<'_> {
                             " " <span class="pb-tag" data-tone="minor">"Thinks"</span>
                         })}
                         {model.is_refused.then_some(RefusedTag)}
+                        {page.provider.promise.leaves_out(&model.id).then_some(KeepsDataTag)}
                         {(!model.is_listed).then(|| html_sync! {
                             " " <span class="pb-tag" data-tone="should">"Not listed any more"</span>
                         })}

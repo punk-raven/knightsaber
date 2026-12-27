@@ -3,7 +3,9 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use knightsaber_scan::{NotSearched, PackageReport, ScanReport, SecretReport, Unchecked};
+use knightsaber_scan::{
+    NotSearched, PackageReport, ProgramReport, ScanReport, SecretReport, Unchecked, WhyUnseen,
+};
 use serde::{Deserialize, Serialize};
 
 use super::Scanner;
@@ -19,6 +21,8 @@ pub(crate) enum ScanState {
     /// The notes say what it has not looked at.
     Partial,
     Failed,
+    /// It is on, but its program is not on this server.
+    NotInstalled,
 }
 
 /// One scanner in one attempt of a review.
@@ -71,6 +75,11 @@ pub(crate) struct Scans {
     pub claim: i32,
     pub secrets: Scan,
     pub packages: Scan,
+    /// Missing in reviews from before there was this check, like the one below.
+    #[serde(default)]
+    pub patterns: Scan,
+    #[serde(default)]
+    pub setup: Scan,
 }
 
 impl Scans {
@@ -79,13 +88,17 @@ impl Scans {
             claim,
             secrets: Scan::default(),
             packages: Scan::default(),
+            patterns: Scan::default(),
+            setup: Scan::default(),
         }
     }
 
-    pub fn each(&self) -> [(Scanner, &Scan); 2] {
+    pub fn each(&self) -> [(Scanner, &Scan); 4] {
         [
             (Scanner::Secrets, &self.secrets),
             (Scanner::Packages, &self.packages),
+            (Scanner::Patterns, &self.patterns),
+            (Scanner::Setup, &self.setup),
         ]
     }
 
@@ -101,17 +114,19 @@ impl Scans {
     }
 }
 
-/// One line, like `Secret check: nothing found. Package check: off.`
+/// One line, like `Secret check: nothing found. Package check: off.` The checks that need a program
+/// from elsewhere are only in it when they are on.
 impl fmt::Display for Scans {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let [(first, secrets), (second, packages)] = self.each();
-        let [secrets, packages] = [secrets, packages].map(|scan| scan.result().to_lowercase());
-        write!(
-            formatter,
-            "{}: {secrets}. {}: {packages}.",
-            first.name(),
-            second.name()
-        )
+        let is_told = |(scanner, scan): &(Scanner, &Scan)| {
+            matches!(scanner, Scanner::Secrets | Scanner::Packages) || scan.state != ScanState::Off
+        };
+        for (index, (scanner, scan)) in self.each().into_iter().filter(is_told).enumerate() {
+            let space = if index == 0 { "" } else { " " };
+            let result = scan.result().to_lowercase();
+            write!(formatter, "{space}{}: {result}.", scanner.name())?;
+        }
+        Ok(())
     }
 }
 
@@ -147,6 +162,30 @@ impl Scan {
             ..ScanReport::default()
         };
         Self::of(&report, has_failed, found, took)
+    }
+
+    pub(super) fn of_program(
+        scanner: Scanner,
+        report: &ProgramReport,
+        unknown: usize,
+        is_cut_off: bool,
+        took: Took,
+    ) -> Self {
+        let failure = report.failure();
+        let found = report.findings.len() + report.more + unknown;
+        let mut whole = ScanReport {
+            is_cut_off,
+            ..ScanReport::default()
+        };
+        match scanner {
+            Scanner::Setup => whole.setup = Some(report.clone()),
+            _ => whole.patterns = Some(report.clone()),
+        }
+        let mut scan = Self::of(&whole, failure.is_some(), found, took);
+        if failure == Some(WhyUnseen::NotInstalled) {
+            scan.state = ScanState::NotInstalled;
+        }
+        scan
     }
 
     fn of(report: &ScanReport, has_failed: bool, found: usize, took: Took) -> Self {
@@ -186,6 +225,8 @@ impl Scan {
             (ScanState::Partial, _) => format!("{found} found, not everything looked at"),
             (ScanState::Failed, 0) => "Failed".to_owned(),
             (ScanState::Failed, _) => format!("Failed, {found} known from before"),
+            (ScanState::NotInstalled, 0) => "Not installed".to_owned(),
+            (ScanState::NotInstalled, _) => format!("Not installed, {found} known from before"),
         }
     }
 }
@@ -255,7 +296,15 @@ mod tests {
             Scans::off(1).to_string(),
             "Secret check: off. Package check: off."
         );
-        let stored = serde_json::to_value(&scans).unwrap();
+        let mut stored = serde_json::to_value(&scans).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Scans>(stored.clone()).unwrap(),
+            scans
+        );
+        // Reviews from before the checks with programs.
+        let fields = stored.as_object_mut().unwrap();
+        fields.remove("patterns");
+        fields.remove("setup");
         assert_eq!(serde_json::from_value::<Scans>(stored).unwrap(), scans);
     }
 }

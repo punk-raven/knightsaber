@@ -4,6 +4,7 @@
 //! what to try, starts and follows the workflow, judges what comes back and reports it. Nothing that
 //! comes from a workflow is ever run or trusted here.
 
+mod automatic;
 mod budget;
 mod comment;
 mod own;
@@ -14,6 +15,7 @@ mod worker;
 use anyhow::Result;
 use aws_lc_rs::rand;
 
+pub(crate) use automatic::AutomaticProofs;
 pub(crate) use comment::{ci_row, clock, short, word};
 pub(crate) use own::{MAX_TEXT_CHARS, PROOF, ProofDraft, ProofField, StoredOwn};
 pub(crate) use runner::RunnerChoice;

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::app::{GitHubError, RepoClient};
-use crate::pull_request::CHECK_NAME;
+use crate::pull_request::{Account, Author, CHECK_NAME};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
@@ -57,6 +57,9 @@ pub struct ProposedChange {
     pub head_sha: String,
     pub base_sha: String,
     pub is_open: bool,
+    pub is_draft: bool,
+    /// Missing when the account was deleted.
+    pub author: Option<Author>,
     /// It comes from another repository, or from one that was deleted.
     pub is_fork: bool,
     pub default_branch: String,
@@ -187,8 +190,13 @@ impl RepoClient {
             title: String,
             body: Option<String>,
             state: String,
+            #[serde(default)]
+            draft: bool,
             head: Side,
             base: Side,
+            user: Option<Account>,
+            #[serde(default)]
+            author_association: String,
         }
         #[derive(Deserialize)]
         struct Side {
@@ -214,6 +222,10 @@ impl RepoClient {
             head_sha: pull.head.sha,
             base_sha: pull.base.sha,
             is_open: pull.state == "open",
+            is_draft: pull.draft,
+            author: pull
+                .user
+                .map(|user| user.into_author(&pull.author_association)),
             is_fork: !is_same,
             default_branch: pull
                 .base

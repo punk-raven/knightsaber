@@ -71,17 +71,17 @@ struct Doubt {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Label {
-    place: usize,
+pub(super) struct Label {
+    pub place: usize,
     // Before the verdict, so that the model thinks first.
     reason: String,
     line: u32,
-    verdict: Verdict,
+    pub verdict: Verdict,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum Verdict {
+pub(super) enum Verdict {
     Follows,
     Breaks,
     Unrelated,

@@ -1,12 +1,15 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
+use knightsaber::budget::{RunBudget, dollars};
+use knightsaber::mcp::{self, McpArgs};
 use knightsaber::models::{ModelArgs, VerifierArgs};
-use knightsaber::{git, rules};
+use knightsaber::{ReviewSettings, git, rules};
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_core::placement::Placement;
-use knightsaber_engine::{FinderMemory, NotReviewed, Review, ReviewOptions, plan, review};
+use knightsaber_engine::{FinderMemory, NotReviewed, Review, plan, review};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -22,6 +25,11 @@ enum Command {
     Review(ReviewArgs),
     /// Read the written rules of a local repository and print how its code compares with them.
     Rules(RulesArgs),
+    /// Look for rules that the code of a local repository keeps to although nobody wrote them down.
+    Unwritten(RulesArgs),
+    /// Let a coding tool ask for reviews, over the Model Context Protocol on standard input and
+    /// output.
+    Mcp(McpArgs),
 }
 
 #[derive(Args)]
@@ -36,13 +44,6 @@ struct RulesArgs {
     max_usd: f64,
 }
 
-fn dollars(text: &str) -> Result<f64, String> {
-    match text.parse::<f64>() {
-        Ok(amount) if amount.is_finite() && amount > 0.0 => Ok(amount),
-        _ => Err("expected an amount above zero".to_owned()),
-    }
-}
-
 #[derive(Args)]
 struct ReviewArgs {
     #[arg(long, default_value = ".")]
@@ -53,15 +54,8 @@ struct ReviewArgs {
     head: String,
     #[command(flatten)]
     models: ModelArgs,
-    #[arg(long, default_value_t = ReviewOptions::default().batch_chars)]
-    batch_chars: usize,
-    #[arg(long, default_value_t = ReviewOptions::default().max_batches)]
-    max_batches: usize,
-    #[arg(long, default_value_t = ReviewOptions::default().max_findings)]
-    max_findings: usize,
-    /// File with review instructions, such as what to look at hardest.
-    #[arg(long)]
-    instructions: Option<PathBuf>,
+    #[command(flatten)]
+    settings: ReviewSettings,
     /// Show what would be sent, without calling a model.
     #[arg(long)]
     dry_run: bool,
@@ -77,9 +71,17 @@ async fn main() -> Result<()> {
         Command::Review(args) => run_review(args).await,
         Command::Rules(args) => {
             let model = args.model.connect()?;
-            print!("{}", rules::read(&args.repo, model, args.max_usd).await?);
+            let budget = Arc::new(RunBudget::new(args.max_usd));
+            print!("{}", rules::read(&args.repo, model, budget).await?);
             Ok(())
         }
+        Command::Unwritten(args) => {
+            let model = args.model.connect()?;
+            let found = rules::find_unwritten(&args.repo, model, args.max_usd).await?;
+            print!("{found}");
+            Ok(())
+        }
+        Command::Mcp(args) => mcp::serve(args).await,
     }
 }
 
@@ -87,7 +89,12 @@ async fn run_review(args: ReviewArgs) -> Result<()> {
     let filter = ReviewFilter::new(&[])?;
     let pull_request = git::load(&args.repo, &args.base, &args.head, &filter).await?;
     if args.dry_run {
-        let plan = plan(&pull_request.files, args.batch_chars, args.max_batches);
+        let settings = &args.settings;
+        let plan = plan(
+            &pull_request.files,
+            settings.batch_chars,
+            settings.max_batches,
+        );
         println!(
             "files={} batches={} chars={} not_reviewed={}",
             pull_request.files.len(),
@@ -100,13 +107,7 @@ async fn run_review(args: ReviewArgs) -> Result<()> {
         );
         return Ok(());
     }
-    let options = ReviewOptions {
-        instructions: knightsaber::read_instructions(args.instructions.as_deref())?,
-        batch_chars: args.batch_chars,
-        max_batches: args.max_batches,
-        max_findings: args.max_findings,
-        ..ReviewOptions::default()
-    };
+    let options = args.settings.options()?;
     let crew = args.models.connect()?;
     let result = review(&crew, &options, &pull_request, &FinderMemory::default()).await?;
     print_review(&result);

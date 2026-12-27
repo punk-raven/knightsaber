@@ -37,6 +37,7 @@ mod settings;
 mod spending;
 mod steps;
 mod summary;
+mod tickets;
 mod vault;
 mod webhook;
 
@@ -48,7 +49,7 @@ pub use github_app::{EnvApp, GitHubUrls};
 pub use health::check_health;
 pub use look::PublicUrl;
 pub use panics::hide_panic_messages;
-pub use providers::EnvKeys;
+pub use providers::{EnvKeys, ZeroRetentionSettings};
 pub use queue::{NewReview, Queue};
 pub use scans::ScanSettings;
 pub use settings::{

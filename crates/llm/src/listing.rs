@@ -191,12 +191,23 @@ impl HttpClient {
         Ok(entries)
     }
 
-    async fn ask(
+    pub(crate) async fn ask(
         &self,
         connection: &Connection,
         endpoint: Endpoint,
         query: &[(&str, String)],
     ) -> Result<Value, LlmError> {
+        let (_, answer) = self.fetch(connection, endpoint, query).await?;
+        Ok(answer)
+    }
+
+    /// Like [`Self::ask`], with the headers of the answer.
+    pub(crate) async fn fetch(
+        &self,
+        connection: &Connection,
+        endpoint: Endpoint,
+        query: &[(&str, String)],
+    ) -> Result<(HeaderMap, Value), LlmError> {
         let url = endpoint.on(&connection.base_url)?;
         let request = self.get(url)?.query(query).timeout(TIMEOUT);
         let provider = connection.kind.provider();
@@ -207,6 +218,7 @@ impl HttpClient {
             .await
             .map_err(LlmError::Transport)?;
         let status = response.status();
+        let headers = response.headers().clone();
         let text = read_text(response).await?;
         if status == StatusCode::FORBIDDEN {
             // Here it can only be about the key, because nothing else was sent.
@@ -225,7 +237,8 @@ impl HttpClient {
                 error => error,
             });
         }
-        serde_json::from_str(&text).map_err(|_| LlmError::NotAList)
+        let answer = serde_json::from_str(&text).map_err(|_| LlmError::NotAList)?;
+        Ok((headers, answer))
     }
 }
 

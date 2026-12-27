@@ -1,4 +1,4 @@
-//! Runs the scanners for secrets and packages beside the models of a review.
+//! Runs the scanners beside the models of a review.
 //!
 //! What they find goes into the review by plain code, so no model can drop or change it. They never
 //! fail a review: what went wrong is part of the [`Scans`] that are stored with it.
@@ -13,10 +13,11 @@ use std::time::Instant;
 
 use futures_util::future::OptionFuture;
 use knightsaber_core::diff::FileDiff;
-use knightsaber_github::RepoClient;
+use knightsaber_github::{BranchFile, RepoClient};
 use knightsaber_scan::{
-    Changes, FindingKind, History, NotChecked, NotSearched, Osv, PackageReport, PrivateNames,
-    QuietSecret, ScanFinding, ScanOptions, SecretReport, Unchecked, scan,
+    Changes, FindingKind, History, NotChecked, NotSearched, OWN_RULES_PATH, Osv, PackageReport,
+    PrivateNames, ProgramReport, Programs, QuietSecret, ScanFinding, ScanOptions, SecretReport,
+    Unchecked, Unseen, scan,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -33,6 +34,7 @@ pub(crate) use place::Placed;
 /// The most patterns for names of private packages, and the most characters in one of them.
 const MAX_PRIVATE_NAMES: usize = 200;
 const MAX_NAME_CHARS: usize = 200;
+const MAX_OWN_RULES_BYTES: usize = 64 * 1024;
 
 /// A check that asks no model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -40,6 +42,8 @@ const MAX_NAME_CHARS: usize = 200;
 pub(crate) enum Scanner {
     Secrets,
     Packages,
+    Patterns,
+    Setup,
 }
 
 impl Scanner {
@@ -47,6 +51,8 @@ impl Scanner {
         match self {
             Self::Secrets => "Secret check",
             Self::Packages => "Package check",
+            Self::Patterns => "Code pattern check",
+            Self::Setup => "Setup file check",
         }
     }
 
@@ -55,6 +61,8 @@ impl Scanner {
         match self {
             Self::Secrets => "Found by the secret check, not by a model.",
             Self::Packages => "Found by the package check, not by a model.",
+            Self::Patterns => "Found by the code pattern check, not by a model.",
+            Self::Setup => "Found by the setup file check, not by a model.",
         }
     }
 }
@@ -64,6 +72,8 @@ impl From<FindingKind> for Scanner {
         match kind {
             FindingKind::LeakedSecret => Self::Secrets,
             FindingKind::VulnerablePackage | FindingKind::MaliciousPackage => Self::Packages,
+            FindingKind::CodePattern => Self::Patterns,
+            FindingKind::InsecureSetup => Self::Setup,
         }
     }
 }
@@ -77,6 +87,10 @@ pub struct ScanSettings {
     pub packages: bool,
     /// Patterns for packages whose names are never sent there.
     pub private_packages: Vec<String>,
+    /// Runs Opengrep, if it is installed.
+    pub patterns: bool,
+    /// Runs Trivy, if it is installed.
+    pub setup: bool,
 }
 
 impl Default for ScanSettings {
@@ -89,6 +103,8 @@ impl Default for ScanSettings {
             secrets,
             packages,
             private_packages: Vec::new(),
+            patterns: false,
+            setup: false,
         }
     }
 }
@@ -153,17 +169,24 @@ pub(crate) struct Scanned {
 pub(crate) struct Scanners {
     searches: SecretSearches,
     osv: Osv,
+    programs: Programs,
 }
 
 impl Scanners {
-    pub fn new(pool: PgPool, osv: Osv) -> Self {
+    pub fn new(pool: PgPool, osv: Osv, programs: Programs) -> Self {
         Self {
             searches: SecretSearches::new(pool),
             osv,
+            programs,
         }
     }
 
-    /// Looks for secrets and packages with known holes, and ends within a few minutes.
+    /// The scanners that need a program from elsewhere.
+    pub fn programs(&self) -> &Programs {
+        &self.programs
+    }
+
+    /// Runs the scanners that are switched on, and ends within a few minutes.
     ///
     /// `listed` are the scanner findings of the last review.
     pub async fn run(
@@ -178,7 +201,8 @@ impl Scanners {
             unknown: Vec::new(),
             quiet: Vec::new(),
         };
-        if !settings.secrets && !settings.packages {
+        let uses_programs = settings.patterns || settings.setup;
+        if !settings.secrets && !settings.packages && !uses_programs {
             return scanned;
         }
         let branch = Branch::read(subject).await;
@@ -195,17 +219,32 @@ impl Scanners {
                 .await;
             (report, took.end())
         });
-        let (secrets, packages) =
-            tokio::join!(OptionFuture::from(secrets), OptionFuture::from(packages));
+        let patterns = settings.patterns.then_some(async {
+            let took = Took::start(subject.start);
+            let report = self.patterns(subject, &branch).await;
+            (Scanner::Patterns, report, took.end())
+        });
+        let setup = settings.setup.then_some(async {
+            let took = Took::start(subject.start);
+            let texts = branch.texts();
+            let report = self.programs.check_setup(subject.files, &texts).await;
+            (Scanner::Setup, report, took.end())
+        });
+        let (secrets, packages, patterns, setup) = tokio::join!(
+            OptionFuture::from(secrets),
+            OptionFuture::from(packages),
+            OptionFuture::from(patterns),
+            OptionFuture::from(setup),
+        );
         if let Some((found, took)) = secrets {
             let SecretsFound { report, kept } = found;
             scanned.scans.secrets = Scan::of_secrets(&report, kept.len(), subject.is_cut_off, took);
             scanned.findings.extend(report.findings);
             scanned.findings.extend(kept);
-            scanned.quiet = report.quiet;
+            scanned.quiet.extend(report.quiet);
         }
         if let Some((report, took)) = packages {
-            let unknown = still_unknown(&report, listed, subject);
+            let unknown = unknown_packages(&report, listed, subject);
             scanned.scans.packages = match &report {
                 Ok(report) => Scan::of_packages(report, unknown.len(), subject.is_cut_off, took),
                 Err(UnreadableNames) => Scan::with_unreadable_names(unknown.len(), took),
@@ -215,7 +254,48 @@ impl Scanners {
                 .findings
                 .extend(report.into_iter().flat_map(|report| report.findings));
         }
+        for (scanner, report, took) in patterns.into_iter().chain(setup) {
+            let unknown = unknown_to_program(scanner, &report, listed, subject);
+            let cut_off = subject.is_cut_off;
+            let scan = Scan::of_program(scanner, &report, unknown.len(), cut_off, took);
+            match scanner {
+                Scanner::Setup => scanned.scans.setup = scan,
+                _ => scanned.scans.patterns = scan,
+            }
+            scanned.unknown.extend(unknown);
+            scanned.findings.extend(report.findings);
+            scanned.quiet.extend(report.quiet);
+        }
         scanned
+    }
+
+    async fn patterns(&self, subject: Subject<'_>, branch: &Branch<'_>) -> ProgramReport {
+        let Subject { job, repo, .. } = subject;
+        let own = if self.programs.can_check_patterns() {
+            let base = &job.base_ref;
+            repo.branch_file(base, OWN_RULES_PATH, MAX_OWN_RULES_BYTES)
+                .await
+        } else {
+            Ok(BranchFile::Missing)
+        };
+        let (own, is_unusable) = match own {
+            Ok(BranchFile::Text(rules)) => (Some(rules), false),
+            Ok(BranchFile::Missing) => (None, false),
+            Ok(BranchFile::Unusable) => (None, true),
+            Err(error) => {
+                tracing::warn!(%error, "the rules of the repository could not be read");
+                (None, true)
+            }
+        };
+        let texts = branch.texts();
+        let report = self
+            .programs
+            .check_patterns(subject.files, &texts, own.as_deref());
+        let mut report = report.await;
+        if is_unusable {
+            report.not_checked.push(Unseen::OwnRules);
+        }
+        report
     }
 
     async fn secrets(
@@ -301,39 +381,87 @@ struct SecretsFound {
 
 /// Lists the findings about packages that were not looked at again, so that no answer does not read
 /// like a repair.
-fn still_unknown(
+fn unknown_packages(
     report: &Result<PackageReport, UnreadableNames>,
     listed: &[StoredFinding],
     subject: Subject<'_>,
 ) -> Vec<StoredFinding> {
-    let changed: HashSet<&str> = subject
-        .files
-        .iter()
-        .map(|file| file.path.as_str())
-        .collect();
     let is_unknown = |path: &str| {
         let Ok(report) = report else { return true };
-        if !changed.contains(path) {
-            return subject.is_cut_off;
-        }
         let mut missing = report.not_checked.iter();
         missing.any(|NotChecked { what, .. }| match what {
             Unchecked::Everything | Unchecked::Packages(_) => true,
             Unchecked::File(file) => file == path,
         })
     };
-    let found: HashSet<_> = report
-        .iter()
-        .flat_map(|report| &report.findings)
-        .map(place::fingerprint)
-        .collect();
-    let packages = listed
-        .iter()
-        .filter(|finding| finding.scanner == Some(Scanner::Packages));
-    packages
-        .filter(|finding| !found.contains(&finding.fingerprint) && is_unknown(&finding.path))
-        .cloned()
-        .collect()
+    let is_always_unknown = report.is_err();
+    let found = report.iter().flat_map(|report| &report.findings);
+    let earlier = Earlier {
+        scanner: Scanner::Packages,
+        listed,
+        subject,
+    };
+    earlier.unknown(found, is_always_unknown, is_unknown)
+}
+
+/// The same for the findings of a program.
+fn unknown_to_program(
+    scanner: Scanner,
+    report: &ProgramReport,
+    listed: &[StoredFinding],
+    subject: Subject<'_>,
+) -> Vec<StoredFinding> {
+    let has_failed = report.failure().is_some();
+    let is_unknown = |path: &str| {
+        let mut missing = report.not_checked.iter();
+        report.more > 0
+            || missing.any(|unseen| matches!(unseen, Unseen::File(file) if file == path))
+    };
+    // An excused one is not open any more.
+    let excused = report.quiet.iter().map(|quiet| &quiet.finding);
+    let found = report.findings.iter().chain(excused);
+    let earlier = Earlier {
+        scanner,
+        listed,
+        subject,
+    };
+    earlier.unknown(found, has_failed, is_unknown)
+}
+
+/// What a scanner found in the last review.
+struct Earlier<'a> {
+    scanner: Scanner,
+    listed: &'a [StoredFinding],
+    subject: Subject<'a>,
+}
+
+impl Earlier<'_> {
+    /// Leaves out what was `found` again, and what is gone together with its file. `is_unknown`
+    /// tells for a changed file whether it was not looked at.
+    fn unknown<'f>(
+        &self,
+        found: impl Iterator<Item = &'f ScanFinding>,
+        is_all_unknown: bool,
+        is_unknown: impl Fn(&str) -> bool,
+    ) -> Vec<StoredFinding> {
+        let files = self.subject.files.iter();
+        let changed: HashSet<&str> = files.map(|file| file.path.as_str()).collect();
+        let found: HashSet<_> = found.map(place::fingerprint).collect();
+        let own = self.listed.iter();
+        let own = own.filter(|finding| finding.scanner == Some(self.scanner));
+        own.filter(|finding| !found.contains(&finding.fingerprint))
+            .filter(|finding| {
+                let path = finding.path.as_str();
+                is_all_unknown
+                    || if changed.contains(path) {
+                        is_unknown(path)
+                    } else {
+                        self.subject.is_cut_off
+                    }
+            })
+            .cloned()
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -363,5 +491,6 @@ mod tests {
         assert!(read(r#"{"packages": true, "new": 1}"#).packages);
         let default = ScanSettings::default();
         assert!(default.secrets && !default.packages);
+        assert!(!default.patterns && !default.setup);
     }
 }

@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, LOCATION, ORIGIN};
+use axum::http::header::{
+    CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, HOST, LOCATION, ORIGIN, SET_COOKIE,
+};
 use axum::http::{Method, Request, Response, StatusCode};
 use knightsaber_github::test_util::private_key;
 use knightsaber_llm::{CallStep, GatewayKind};
@@ -183,6 +185,8 @@ async fn a_server_without_an_app_gets_one_and_reviews_without_a_restart(pool: Pg
     assert!(health.is_success(), "{health}");
     assert_eq!(location(&setup.get("/").await), "/setup");
     assert_eq!(location(&setup.get("/setup").await), "/setup/github");
+    let html = setup.page("/setup/start").await;
+    assert!(html.contains("<span aria-hidden=\"true\">USD</span>"));
     // Every step opens at any time.
     for (page, title) in [
         ("/setup/github", "Connect GitHub"),
@@ -201,6 +205,13 @@ async fn a_server_without_an_app_gets_one_and_reviews_without_a_restart(pool: Pg
     assert!(html.contains("Install on GitHub") && html.contains("/apps/knightsaber-acme/"));
     let html = setup.page("/setup/github").await;
     assert!(html.contains("Knightsaber acme") && html.contains(ADDRESS));
+    // GitHub takes the picture only from a person.
+    assert!(html.contains("https://github.com/organizations/Acme/settings/apps/knightsaber-acme"));
+    let start = html.find("/assets/app-picture.png").unwrap();
+    let picture = html[start..].split('"').next().unwrap();
+    let picture = setup.send(page_at(picture, "")).await;
+    assert_eq!(picture.status(), StatusCode::OK);
+    assert_eq!(picture.headers()[CONTENT_TYPE], "image/png");
 
     {
         let mut world = setup.fake.world();
@@ -265,6 +276,11 @@ async fn the_form_for_github_asks_for_what_a_review_needs_and_nothing_else(pool:
         manifest["redirect_url"],
         "http://localhost:9/setup/github/created"
     );
+    // The panel can be open at another address than the one for GitHub.
+    assert_eq!(
+        manifest["setup_url"],
+        "http://localhost:9/setup/repositories"
+    );
     let hook = &manifest["hook_attributes"]["url"];
     assert_eq!(*hook, format!("{ADDRESS}/webhooks/github"));
     let events = json!([
@@ -278,6 +294,21 @@ async fn the_form_for_github_asks_for_what_a_review_needs_and_nothing_else(pool:
         json!({"checks": "write", "contents": "read", "issues": "write", "metadata": "read",
                "pull_requests": "write"})
     );
+    // GitHub does not show them before it creates the App.
+    let html = setup.page("/setup/github").await;
+    for (name, access) in manifest["default_permissions"].as_object().unwrap() {
+        let name = name.replace('_', " ");
+        let name = name[..1].to_uppercase() + &name[1..];
+        let access = match access.as_str() {
+            Some("write") => "read and write",
+            _ => "read",
+        };
+        let mut lines = html.split("<li").filter(|line| line.contains(&name));
+        assert!(
+            lines.any(|line| line.contains(&format!(": {access}<"))),
+            "{name}"
+        );
+    }
 
     for page in ["/setup/github", "/setup/provider", "/settings"] {
         let response = setup.get(page).await;
@@ -295,6 +326,64 @@ async fn the_form_for_github_asks_for_what_a_review_needs_and_nothing_else(pool:
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
         assert!(!text(response).await.contains("settings/apps/new"), "{bad}");
     }
+}
+
+/// What the field for the address holds.
+fn address_field(html: &str) -> &str {
+    let fields = html.split("<input").skip(1);
+    let mut fields = fields.map(|field| field.split('>').next().unwrap());
+    let field = fields.find(|field| field.contains("name=\"address\""));
+    let value = field.unwrap().split("value=\"").nth(1);
+    value.unwrap_or_default().split('"').next().unwrap()
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn nobody_is_told_off_before_they_have_entered_an_address(pool: PgPool) {
+    let setup = Setup::start(pool).await;
+    for (host, suggested) in [
+        ("localhost:8080", ""),
+        ("127.0.0.1:8080", ""),
+        ("192.168.1.5", ""),
+        ("reviews.example.com", ADDRESS),
+    ] {
+        let mut request = page_at("/setup/github", &setup.cookie);
+        request.headers_mut().insert(HOST, host.parse().unwrap());
+        let html = text(setup.send(request).await).await;
+        assert_eq!(address_field(&html), suggested, "{host}");
+        assert!(html.contains("data-state=\"unknown\""), "{host}");
+        assert!(!html.contains("aria-invalid=\"true\""), "{host}");
+    }
+    let empty = setup.post("/setup/github", "owner=me&address=").await;
+    assert_eq!(empty.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = text(empty).await;
+    assert!(html.contains("Enter the address of this server."));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn whoever_comes_back_without_an_app_finds_what_they_entered(pool: PgPool) {
+    let setup = Setup::start(pool).await;
+    let again = "come back here afterwards and press Create again";
+    assert!(setup.page("/setup/github").await.contains(again));
+    let body = format!("owner=organization&organization=acme&address={ADDRESS}&checked={ADDRESS}");
+    let sent = setup.post("/setup/github", &body).await;
+    let cookie = sent.headers()[SET_COOKIE].to_str().unwrap().to_owned();
+    assert!(cookie.contains("Secure; HttpOnly; SameSite=Strict"));
+    assert!(text(sent).await.contains(again));
+
+    let back = async |draft: &str| {
+        let cookies = format!("{}; {draft}", setup.cookie);
+        text(setup.send(page_at("/setup/github", &cookies)).await).await
+    };
+    let draft = cookie.split(';').next().unwrap();
+    let html = back(draft).await;
+    assert_eq!(address_field(&html), ADDRESS);
+    assert!(html.contains("value=\"acme\"") && html.contains("Create GitHub App"));
+    // Nothing that this server would not have saved.
+    let name = draft.split('=').next().unwrap();
+    let forged = format!("{name}=owner=me&organization=a%2Fb&address=http%3A%2F%2F10.0.0.1");
+    let html = back(&forged).await;
+    assert_eq!(address_field(&html), "");
+    assert!(!html.contains("a/b"));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

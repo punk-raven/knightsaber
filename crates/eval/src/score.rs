@@ -60,6 +60,8 @@ pub struct Report {
     pub bug_cases: usize,
     pub clean_cases: usize,
     pub bugs: Tally,
+    /// Of those, the ones that cannot be seen without code outside the change.
+    pub needs_outside: Tally,
     /// Missed bugs in files that did not fit into the review.
     pub missed_unseen: usize,
     pub by_confidence: BTreeMap<Confidence, Tally>,
@@ -136,6 +138,9 @@ impl Report {
         for (number, bug) in (1..).zip(bugs) {
             let state = self.judge(case, number, bug, review, verdicts, near);
             self.bugs.add(state);
+            if bug.outside.is_some() {
+                self.needs_outside.add(state);
+            }
             self.by_confidence
                 .entry(bug.confidence)
                 .or_default()
@@ -238,6 +243,7 @@ impl fmt::Display for Report {
             self.cases, self.bug_cases, self.clean_cases, self.failed
         )?;
         writeln!(f, "\nKnown bugs: {}", self.bugs)?;
+        writeln!(f, "  Need code outside the change: {}", self.needs_outside)?;
         writeln!(
             f,
             "  Missed in files that were left out: {}",
@@ -309,6 +315,7 @@ impl fmt::Display for Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::Outside;
     use crate::results::SavedFinding;
     use knightsaber_core::finding::{Category, Severity};
 
@@ -321,6 +328,7 @@ mod tests {
             fix: "abc".into(),
             category: BugCategory::State,
             confidence: Confidence::Medium,
+            outside: None,
         }
     }
 
@@ -365,6 +373,30 @@ mod tests {
             assert_eq!(report.bugs.possible, possible, "line {line}");
             assert_eq!(report.to_judge.len(), possible, "line {line}");
         }
+    }
+
+    #[test]
+    fn bugs_that_need_code_outside_the_change_are_counted_apart() {
+        let outside = Bug {
+            outside: Some(Outside {
+                path: "shop.py".into(),
+                line: 4,
+                why: "The caller is not shown.".into(),
+                fix_url: "https://example.org/fix".into(),
+            }),
+            ..bug("shop.py")
+        };
+        let review = SavedReview {
+            findings: vec![finding(21, true)],
+            ..SavedReview::default()
+        };
+        let report = report(&[bug("till.py"), outside], &review, &[]);
+        assert_eq!((report.bugs.possible, report.bugs.missed), (1, 1));
+        let missed = Tally {
+            missed: 1,
+            ..Tally::default()
+        };
+        assert_eq!(report.needs_outside, missed);
     }
 
     #[test]

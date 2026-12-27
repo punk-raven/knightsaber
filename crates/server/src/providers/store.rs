@@ -11,6 +11,7 @@ use sqlx::PgPool;
 use sqlx::types::Json;
 
 use super::env::{EnvKeys, key_end};
+use super::retention::{Promise, Promises};
 use super::{KeySource, Model, Provider, ProviderLimits, ProviderRow};
 use crate::settings::Settings;
 use crate::vault::Vault;
@@ -28,6 +29,7 @@ pub(crate) struct Providers {
     env: Arc<EnvKeys>,
     /// Missing without `KNIGHTSABER_SECRET_KEY`. Then no key can be saved.
     vault: Option<Vault>,
+    promises: Arc<Promises>,
 }
 
 /// What came of switching a model.
@@ -45,6 +47,7 @@ impl Providers {
             http,
             env: Arc::new(env),
             vault,
+            promises: Arc::default(),
         }
     }
 
@@ -117,6 +120,18 @@ impl Providers {
             })
             .collect();
         found.sort_by_key(|provider| provider.kind);
+        let settings = Promises::settings(&self.pool).await?;
+        for provider in &mut found {
+            // Nobody else is ever called.
+            if provider.is_on
+                && let Some(connection) = &provider.connection
+            {
+                let promise =
+                    self.promises
+                        .of(&self.http, &settings, connection, &provider.key_end);
+                provider.promise = promise.await;
+            }
+        }
         Ok(found)
     }
 
@@ -172,7 +187,13 @@ impl Providers {
             listed_at: row.listed_at,
             model_count: row.model_count,
             models,
+            promise: Promise::NotOffered,
         })
+    }
+
+    /// Lets the next list ask a provider again what it promises about data.
+    pub async fn ask_again(&self, kind: GatewayKind) {
+        self.promises.forget(kind).await;
     }
 
     /// How to reach a provider with a key that is not saved yet.

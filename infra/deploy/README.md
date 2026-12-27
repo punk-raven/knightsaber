@@ -15,7 +15,7 @@ Before tax. Models are billed by their providers.
 
 Needs `tofu` 1.12 or newer, `oci`, `jq`, Docker, an SSH key, and a filled-in `.env` in the repository root ([settings](../../README.md#host-it-yourself)). If the key has a passphrase, run `ssh-add` first.
 
-`.env` must have `ALLOWED_ACCOUNTS`, `ADMIN_PASSWORD`, `GITHUB_CLIENT_ID`, `GITHUB_PRIVATE_KEY_PATH`, `GITHUB_WEBHOOK_SECRET` and one model key. Addresses in it, such as `DATABASE_URL`, are not used on the VM.
+`.env` must have `ALLOWED_ACCOUNTS`, `ADMIN_PASSWORD`, `GITHUB_CLIENT_ID`, `GITHUB_PRIVATE_KEY_PATH`, `GITHUB_WEBHOOK_SECRET` and one model key. The other settings are sent too, except `DATABASE_URL`, `LISTEN_ADDR` and `TRUSTED_PROXIES`, which the VM sets itself. The address of an own model server must be one that the VM can reach. A relative `GITHUB_PRIVATE_KEY_PATH` starts at the folder of the `.env`.
 
 ```sh
 cd infra/deploy
@@ -42,6 +42,23 @@ tofu apply server.tfplan
 7. Open `https://<your host>` and sign in. The server starts in Silent mode and posts nothing until you change that.
 
 Keep `terraform.tfstate`. It is the only record of what was created. It holds no secrets.
+
+## Move an existing server here
+
+**Never let two servers with the same GitHub App run together.** Both would review the same pull requests, pay for them and comment twice. A server that starts with an empty database also reviews again what the old one has done, so the data comes first:
+
+1. Do steps 1 to 3 from above. Use the `.env` of the old server, above all the same `KNIGHTSABER_SECRET_KEY`. Without it, the keys saved in the panel cannot be read. Set `PUBLIC_URL` to the new address.
+2. Stop the old server, but not its database, and save the data. On the old machine, in the folder of its `compose.yaml`:
+
+   ```sh
+   docker compose stop server
+   docker compose exec -T postgres pg_dump -U reviewer -Fc reviewer > knightsaber.dump
+   ```
+3. Do step 4 from above, so that the name leads to the VM.
+4. Run `./deploy.sh --database knightsaber.dump`. It loads the data and only then starts the server. If that fails, the server stays off, and the same command can be run again.
+5. Do steps 6 and 7 from above. Keep the old server off. To go back to it, stop the new one first: `./vm.sh sudo docker compose -p knightsaber stop server`.
+
+Pull requests that change in between are found by the search that runs at every start.
 
 ## Every day
 
@@ -85,7 +102,8 @@ The first `apply` lifts the protection, the third puts it back.
 ## How it is protected
 
 - The internet reaches ports 80 and 443. SSH is open to one address only, with a key. Both the cloud network and the VM enforce the ports. Oracle's own firewall rules on the VM stay in place.
-- Caddy passes on only the paths the server has, refuses webhooks over 25 MB, and replaces any `X-Forwarded-For` that a client sends.
+- The panel is open to the internet behind one password. The server alone decides what needs the sign-in, and a test calls every route without one. `ADMIN_PASSWORD` must be a random one: `openssl rand -hex 16`.
+- Caddy refuses webhooks over 25 MB, everything else over 256 KiB, and requests that arrive too slowly. It replaces any `X-Forwarded-For` that a client sends and tells browsers to use only HTTPS.
 - Postgres is on a network without a way in or out. Only the server is on it too. Its password is made on the VM and never leaves it.
 - Settings and the App's key travel over SSH and are stored in files that only root and the server can read. They are not in cloud-init, in OpenTofu's state or in command arguments. Someone with root on the VM can read them.
 - All three containers run without root, with a read-only file system, and cannot reach Oracle's metadata service.

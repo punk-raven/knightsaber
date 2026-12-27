@@ -162,19 +162,15 @@ pub fn judge(items: &[Item], evidence: &Evidence) -> Vec<Judged> {
     let report = &evidence.report;
     let old = report.old.clone().unwrap_or_default();
     let is_old_fine = report.old.is_some() && old.problem.is_none();
-    let new_problem = report.new.as_ref().and_then(|side| side.problem);
+    let new_on_time = report.new.as_ref().filter(|side| !side.late);
+    let new_problem = new_on_time.and_then(|side| side.problem);
     let mut judged = Vec::new();
     if let (true, Some(problem)) = (is_old_fine, new_problem) {
         judged.extend(does_not_start(problem));
     }
     let blocked = match (&report.old, &report.new) {
-        (Some(side), _) if side.problem.is_some() => {
-            Some(blocked("old", side.problem.unwrap_or(Problem::Start)))
-        }
-        (Some(_), Some(side)) if side.problem.is_some() => {
-            Some(blocked("new", side.problem.unwrap_or(Problem::Start)))
-        }
-        (Some(_), Some(_)) => None,
+        (Some(old), Some(new)) => blocked("old", old).or_else(|| blocked("new", new)),
+        (Some(old), None) if old.problem.is_some() => blocked("old", old),
         _ => Some("It was not tried, because the time ran out.".to_owned()),
     };
     judged.extend(items.iter().map(|item| match &blocked {
@@ -187,14 +183,16 @@ pub fn judge(items: &[Item], evidence: &Evidence) -> Vec<Judged> {
     judged
 }
 
-fn blocked(side: &str, problem: Problem) -> String {
-    let what = match problem {
+/// Why a version could not be tried, if so.
+fn blocked(name: &str, side: &SideReport) -> Option<String> {
+    let what = match side.problem? {
+        _ if side.late => "was not ready before the time limit",
         Problem::Install => "could not be installed",
         Problem::Start => "did not start",
         Problem::SignIn => "did not let the test user sign in",
         Problem::Busy => "could not be tried, because something else answered at its address",
     };
-    format!("The {side} version {what}.")
+    Some(format!("The {name} version {what}."))
 }
 
 /// An app that no longer starts is worse than any broken page.

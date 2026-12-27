@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::settings::{HIGHEST_PROOF_USD, LOWEST_PROOF_USD};
 use crate::draft::{Invalid, Refused, Thing};
+use crate::proofs::{AutomaticProofs, ProofSettings};
 use crate::scans::InvalidNames;
 use crate::settings::{InvalidStep, Limits, names};
 
@@ -44,8 +45,12 @@ pub(super) enum Refusal {
     NoKey,
     BadAddress(knightsaber_llm::AddressError),
     NoSecret,
+    /// The provider itself says that the account has no zero data retention.
+    KeepsData(GatewayKind),
     Amount,
     ProofAmount,
+    ProofMinutes,
+    ProofsADay,
     /// The amounts are fine alone, but not together.
     Limits,
     /// The limit for a reading is on another page than the one for a day.
@@ -74,7 +79,7 @@ impl fmt::Display for Done {
             Self::CreatedOff => "Prompt added, but it is off. Too many are on already.",
             Self::KnowledgeAdded => "Added. The next review knows it.",
             Self::KnowledgeAddedOff => "Added, but it is off. Too many are on already.",
-            Self::ProofAdded => "Proof added. It runs with the next /prove.",
+            Self::ProofAdded => "Proof added. It runs with the next proof.",
             Self::Dismissed => "Dismissed. It does not come up again.",
             Self::Deleted => "Deleted",
             Self::Reset => "The default is in use again",
@@ -96,6 +101,10 @@ impl fmt::Display for Refusal {
             Self::NoKey => formatter.write_str("Paste a key first."),
             Self::BadAddress(error) => write!(formatter, "{error}"),
             Self::NoSecret => formatter.write_str(NO_SECRET),
+            Self::KeepsData(kind) => write!(
+                formatter,
+                "{kind} says that your account does not have zero data retention. Switch it on there first."
+            ),
             Self::Amount => write!(
                 formatter,
                 "Enter an amount between {} and {} dollars.",
@@ -105,6 +114,17 @@ impl fmt::Display for Refusal {
             Self::ProofAmount => write!(
                 formatter,
                 "The limit for a proof has to be between {LOWEST_PROOF_USD} and {HIGHEST_PROOF_USD} dollars.",
+            ),
+            Self::ProofMinutes => write!(
+                formatter,
+                "The time limit has to be between {} and {} whole minutes.",
+                ProofSettings::LOWEST_MINUTES,
+                ProofSettings::HIGHEST_MINUTES
+            ),
+            Self::ProofsADay => write!(
+                formatter,
+                "Enter a whole number between 1 and {}.",
+                AutomaticProofs::HIGHEST_A_DAY
             ),
             Self::Limits => formatter
                 .write_str("One review or one reading cannot have a higher limit than a day."),

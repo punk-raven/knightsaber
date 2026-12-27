@@ -38,6 +38,8 @@ pub(crate) enum Meaning {
     NoCredit,
     WrongKey,
     NoModel,
+    /// Nobody can answer without keeping what is sent.
+    NoZeroRetention,
     /// The content was blocked, so sending it again cannot help.
     Blocked,
 }
@@ -126,6 +128,11 @@ impl Rejection {
             },
             Some(Meaning::WrongKey) => LlmError::KeyRefused { gateway },
             Some(Meaning::NoModel) => LlmError::ModelUnavailable {
+                gateway,
+                model: model.to_owned(),
+                message,
+            },
+            Some(Meaning::NoZeroRetention) => LlmError::NoZeroRetention {
                 gateway,
                 model: model.to_owned(),
                 message,

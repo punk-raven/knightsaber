@@ -11,7 +11,7 @@ use sqlx::types::Json;
 use sqlx::{PgExecutor, PgPool};
 
 use crate::prompts::OwnPrompts;
-use crate::providers::Provider;
+use crate::providers::{NoPromise, Provider, ZeroRetentionSettings};
 use crate::scans::ScanSettings;
 use crate::steps::{self, Switching};
 
@@ -191,6 +191,8 @@ enum Unusable {
     ProviderOff,
     UnreadableKey,
     ModelOff,
+    /// Zero data retention is on, and the provider does not promise it.
+    KeepsData(NoPromise),
 }
 
 impl fmt::Display for MissingModel {
@@ -208,7 +210,40 @@ impl fmt::Display for MissingModel {
                 write!(formatter, "the saved key for {provider} cannot be read")
             }
             Unusable::ModelOff => write!(formatter, "{model} is switched off at {provider}"),
+            Unusable::KeepsData(reason) => {
+                formatter.write_str("zero data retention is on, and ")?;
+                match reason {
+                    NoPromise::NoRoute => {
+                        write!(formatter, "{provider} cannot give it for {model}")
+                    }
+                    NoPromise::NoList => {
+                        write!(formatter, "{provider} did not say which models have it")
+                    }
+                    NoPromise::NotConfirmed => {
+                        write!(formatter, "nobody confirmed it for {provider}")
+                    }
+                    NoPromise::Denied => {
+                        write!(
+                            formatter,
+                            "{provider} says that your account does not have it"
+                        )
+                    }
+                    NoPromise::NotOffered => write!(formatter, "{provider} does not offer it"),
+                }
+            }
         }
+    }
+}
+
+impl MissingModel {
+    /// Whether it is only missing because zero data retention is on.
+    pub(crate) fn is_about_data(&self) -> bool {
+        matches!(self.reason, Unusable::KeepsData(_))
+    }
+
+    /// Whether it can work again without anyone changing anything.
+    pub(crate) fn can_recover(&self) -> bool {
+        self.reason == Unusable::KeepsData(NoPromise::NoList)
     }
 }
 
@@ -314,6 +349,12 @@ pub struct Settings {
     /// Which texts of a pull request are compared with the code.
     #[serde(default)]
     pub docs: DocChecks,
+    /// Whether the search for bugs also sees who uses the changed code.
+    #[serde(default)]
+    pub shows_callers: bool,
+    /// Whether the change is compared with the issues that it closes.
+    #[serde(default)]
+    pub checks_ticket: bool,
     /// What the steps of each role use that have no choice of their own.
     pub finder: StepModels,
     pub verifier: StepModels,
@@ -324,6 +365,9 @@ pub struct Settings {
     /// Steps that are left out. The checks in `docs` are switched there.
     #[serde(default, deserialize_with = "known_steps")]
     pub off: BTreeSet<CallStep>,
+    /// Whether code may only go to providers that do not keep it.
+    #[serde(default)]
+    pub zero_retention: ZeroRetentionSettings,
     /// What is looked for without a model.
     #[serde(default)]
     pub scans: ScanSettings,
@@ -374,11 +418,14 @@ impl Default for Settings {
             answers: AnswersMode::default(),
             answers_usd: default_answers_usd(),
             docs: DocChecks::default(),
+            shows_callers: false,
+            checks_ticket: false,
             finder: only(GatewayKind::OpenRouter, "openai/gpt-6.2-sol"),
             verifier: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),
             summarizer: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),
             models: BTreeMap::new(),
             off: BTreeSet::new(),
+            zero_retention: ZeroRetentionSettings::default(),
             scans: ScanSettings::default(),
             prompts: OwnPrompts::default(),
         }
@@ -413,6 +460,7 @@ impl Settings {
         match step {
             CallStep::WeighRules => self.docs.rules,
             CallStep::CheckComments | CallStep::DoubtComments => self.docs.comments,
+            CallStep::CheckTicket => self.checks_ticket,
             CallStep::AnswerComment | CallStep::DoubtAnswer => self.answers != AnswersMode::Off,
             _ => !self.off.contains(&step),
         }
@@ -429,6 +477,7 @@ impl Settings {
             (_, Switching::Never(_)) => {}
             (CallStep::WeighRules, _) => self.docs.rules = is_on,
             (CallStep::CheckComments, _) => self.docs.comments = is_on,
+            (CallStep::CheckTicket, _) => self.checks_ticket = is_on,
             _ if is_on => {
                 self.off.remove(&step);
             }
@@ -522,11 +571,13 @@ impl ModelChoice {
         let most = model
             .max_output
             .map(|most| u32::try_from(most).unwrap_or(u32::MAX));
+        let retention = provider.promise.for_model(&self.model);
         Ok(GatewayConfig {
             connection,
             model: self.model.clone(),
             price: model.price().cloned(),
             max_output_tokens: most.filter(|most| *most > 0),
+            retention: retention.map_err(Unusable::KeepsData)?,
         })
     }
 }
@@ -627,7 +678,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::providers::{KeySource, Model, ProviderLimits};
+    use crate::providers::{KeySource, Model, Promise, ProviderLimits};
 
     fn choice(provider: GatewayKind, model: &str) -> ModelChoice {
         ModelChoice::new(provider, model).unwrap()
@@ -654,6 +705,7 @@ mod tests {
             listed_at: None,
             model_count: 1,
             models: vec![Model::named(model)],
+            promise: Promise::NotNeeded,
         }
     }
 
@@ -779,17 +831,20 @@ mod tests {
             CallStep::SearchRules,
             CallStep::JudgeRules,
             CallStep::DoubtBreaks,
+            CallStep::FindUnwritten,
+            CallStep::CheckUnwritten,
             CallStep::WeighRules,
             CallStep::CheckComments,
             CallStep::DoubtComments,
             CallStep::DoubtProof,
+            CallStep::CheckTicket,
         ] {
             assert_eq!(models(step), ["vendor/b"]);
         }
         assert_eq!(models(CallStep::Summarize), ["gemini-x"]);
-        // The two checks of the settings page are the switches of their prompts.
+        // The checks of the settings page are the switches of their prompts.
         let off: Vec<_> = steps::all().filter(|step| !read.is_on(*step)).collect();
-        assert_eq!(off, [CallStep::WeighRules]);
+        assert_eq!(off, [CallStep::CheckTicket, CallStep::WeighRules]);
     }
 
     #[test]
@@ -836,7 +891,7 @@ mod tests {
         let reason = "cannot run: OpenRouter has no API key";
         let expected = [
             format!("Find, Sort and 2 more {reason}"),
-            format!("Verify, Check Must fix again and 11 more {reason}"),
+            format!("Verify, Check Must fix again and 13 more {reason}"),
         ];
         assert_eq!(missing(&settings), expected);
         for step in [CallStep::Summarize, CallStep::CheckComments, CallStep::Find] {
@@ -846,7 +901,7 @@ mod tests {
         assert!(!settings.is_on(CallStep::DoubtComments));
         assert_eq!(
             missing(&settings)[1],
-            format!("Verify, Check Must fix again and 8 more {reason}")
+            format!("Verify, Check Must fix again and 10 more {reason}")
         );
         let users = settings.users_of(GatewayKind::OpenRouter, Some("openai/gpt-6.2-sol"));
         assert_eq!(names(&users[..3]), "Find, Sort and Plan the proof");

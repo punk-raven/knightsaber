@@ -16,7 +16,7 @@ use knightsaber_engine::{
 };
 use knightsaber_llm::{
     CallId, CallLog, CallRecord, CallStep, Connection, GatewayConfig, GatewayKind, HttpClient,
-    ModelClient, Pending, PromptId,
+    ModelClient, Pending, PromptId, Retention,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::method;
@@ -144,6 +144,7 @@ impl Fake {
             model: name.into(),
             price: None,
             max_output_tokens: None,
+            retention: Retention::Any,
         };
         ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
             .with_retry_delay(Duration::from_millis(1))

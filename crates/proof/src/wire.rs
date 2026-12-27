@@ -80,6 +80,9 @@ pub struct Report {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SideReport {
     pub problem: Option<Problem>,
+    /// It was still getting ready when the time ran out. Older runner programs do not say so.
+    #[serde(default)]
+    pub late: bool,
     pub seconds: u32,
     pub log: String,
 }

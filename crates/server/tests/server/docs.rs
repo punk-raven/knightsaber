@@ -14,7 +14,7 @@ use crate::faults::Site;
 const RULE: &str = "- Handlers call a service.";
 
 /// Opens a pull request that adds a rule and a comment, in a repository with three handlers.
-fn open(site: &Site, head: &str, in_archive: bool) {
+pub fn open(site: &Site, head: &str, in_archive: bool) {
     let mut world = site.fake.world();
     let comment = "wait(6)  # five seconds";
     let own = if in_archive { "AGENTS.md" } else { "OTHER.txt" };
@@ -122,4 +122,61 @@ async fn a_check_that_is_switched_off_says_nothing(pool: PgPool) {
     let world = site.fake.world();
     let paths: Vec<_> = world.inline.iter().map(|own| &own["path"]).collect();
     assert_eq!(paths, ["src/d.py"]);
+}
+
+/// Switches the look at callers on, and reviews a change of `total`, which app.py uses.
+async fn review_with_callers(site: &Site, cookie: &str, is_on: bool, more: &[(String, String)]) {
+    let body = format!("callers={is_on}");
+    let switch = form("/settings/checks", cookie, "same-origin", &body);
+    let response = site.router.clone().oneshot(switch).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let shop = "def total(price):\n    return price\n";
+    let mut change = file("shop.py", shop);
+    change["status"] = json!("modified");
+    let head = if is_on { "bbb" } else { "aaa" };
+    change["sha"] = json!(format!("shop-{head}"));
+    // A patch that was reviewed before is not reviewed again.
+    change["patch"] = json!(format!(
+        "@@ -1,2 +1,2 @@\n def total(price):\n-    return {head}\n+    return price"
+    ));
+    {
+        let mut world = site.fake.world();
+        let user = "from shop import total\n\nprint(total(1))\n";
+        let own = [("app.py", user), ("shop.py", shop)];
+        let own = own.map(|(path, text)| (path.to_owned(), text.to_owned()));
+        for (path, text) in own.iter().chain(more) {
+            let place = (head.to_owned(), path.clone());
+            world.tree.insert(place, text.clone());
+        }
+        world.prompts.clear();
+        world.open(7, head, vec![change]);
+    }
+    site.push(head).await;
+    site.outcome(head).await;
+    let world = site.fake.world();
+    let mut prompts = world.prompts.iter();
+    let sees = prompts.any(|text| text.contains("=== app.py (uses total) ==="));
+    assert_eq!(sees, is_on, "{:?}", world.prompts);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_finder_sees_callers_once_it_is_switched_on(pool: PgPool) {
+    let site = Site::with_finding(pool.clone()).await;
+    let cookie = sign_in(&site.router).await;
+    for is_on in [false, true] {
+        review_with_callers(&site, &cookie, is_on, &[]).await;
+    }
+    let stored = SettingsStore::new(pool).load().await.unwrap();
+    assert!(stored.shows_callers && stored.docs.rules);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn callers_are_found_in_a_repository_over_the_size_limit(pool: PgPool) {
+    let site = Site::with_finding(pool).await;
+    let cookie = sign_in(&site.router).await;
+    let text = "x = 1\n".repeat(160_000);
+    let more: Vec<_> = (0..36)
+        .map(|number| (format!("big/{number}.py"), text.clone()))
+        .collect();
+    review_with_callers(&site, &cookie, true, &more).await;
 }

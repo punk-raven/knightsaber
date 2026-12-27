@@ -72,10 +72,12 @@ grep ADMIN_PASSWORD deploy/.env
 
 The setup has four steps. You can go back, switch between them and skip any of them.
 
-1. **GitHub App.** The server makes an App of its own on your GitHub account or organization. It is private, and its key is saved encrypted. You can also enter an App that you made yourself.
+1. **GitHub App.** The server makes an App of its own on your GitHub account or organization. It is private, and its key is saved encrypted. You can also enter an App that you made yourself. If GitHub asks you to confirm it is you, come back to the setup afterwards and press Create again. Do not fill in an empty form on GitHub.
 2. **Repositories.** Install the App and choose the repositories to review.
 3. **AI provider.** Enter the key of a model provider. The server tests it and proposes models.
 4. **Start.** Choose the mode and the spending limit.
+
+A new App has no picture, and only you can upload one. If you want to, step 1 then has a [picture](crates/server/assets/app-picture.png) to download and a link to the settings of the App. Upload it there under Display information.
 
 The account that owns the App is allowed by itself. Add others under Settings > GitHub. Everything from accounts that are not allowed is ignored and costs nothing.
 
@@ -89,7 +91,7 @@ Put these into `deploy/.env`, then run `docker compose up -d` in `deploy`. [.env
 
 | Setting | Meaning | Default |
 |---|---|---|
-| `ADMIN_PASSWORD` | For the panel, at least 16 characters. Changing it signs everyone out | Required. `setup.sh` makes one |
+| `ADMIN_PASSWORD` | For the panel, at least 16 characters. The server does not start with one that is easy to guess, such as `password12345678`. Changing it signs everyone out | Required. `setup.sh` makes one |
 | `KNIGHTSABER_SECRET_KEY` | Encrypts the GitHub App and the API keys that are saved in the panel. At least 32 characters. Keep a copy, because they cannot be read without it | `setup.sh` makes one. Without it nothing secret can be saved in the panel |
 | `POSTGRES_PASSWORD` | Only for Docker. Letters and digits | Required there. `setup.sh` makes one |
 | `DATABASE_URL` | Postgres 18. `deploy/compose.yaml` sets it | Required |
@@ -99,19 +101,27 @@ Put these into `deploy/.env`, then run `docker compose up -d` in `deploy`. [.env
 | `GITHUB_CLIENT_ID`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_PRIVATE_KEY_PATH` | [An App from the environment](#an-app-from-the-environment). Set all of them or none | None. The setup makes an App |
 | `ALLOWED_ACCOUNTS` | GitHub users and organizations to work for, with commas in between, besides those allowed in the panel. Change it when an account is renamed | None. Required with an App from the environment |
 | `OPENROUTER_API_KEY` and [others](#model-providers) | Keys of model providers, if you do not want to save them in the panel | None |
-| `PRICE_CATALOG_URL` | Prices for providers that do not tell theirs. Asked once a day. Leave it empty to do without | `https://models.dev/api.json` |
+| `PRICE_CATALOG_URL` | Prices for providers that do not tell theirs. Asked once a day, and again within minutes when it fails. Leave it empty to do without | `https://models.dev/api.json` |
 | `REVIEW_BOTS` | `true` also reviews pull requests of bots like Dependabot and Renovate without being asked | `false` |
 | `FIRST_START_REVIEWS` | How many open pull requests the first search of an account reviews, newest first. It finds only those that changed after the App was installed | `5` |
 | `PARALLEL_REVIEWS` | Reviews at the same time | `8` |
 | `REVIEW_RETENTION_DAYS` | Reviews of a pull request are deleted once it has had none for this long | `180` |
 | `DATABASE_CONNECTIONS` | | `20` |
+| `SCANNERS` | Only for Docker, when the image is built. `yes` adds the programs that check [code patterns and setup files](#the-scanners) | `no` |
+| `OPENGREP_PATH`, `TRIVY_PATH` | Where these programs are, without Docker | `/usr/local/bin/opengrep`, `/usr/local/bin/trivy` |
 | `LISTEN_ADDR` | | `0.0.0.0:8080` in the image, else `127.0.0.1:8080` |
 
 The image is called `knightsaber` and reports its health at `/health`.
 
 GitHub loads the pictures in comments from `/art/v1/`. That folder needs no sign-in and holds only those pictures, so a proxy that limits who can reach the server has to let it through, like `/webhooks/github`. Comments that are already posted need the pictures too, so keep the address working. Previews of proofs come from `/proof-preview/` and need the same, once you allow them. Changing the address changes the comments written from then on and posts no finding again.
 
-After five wrong passwords, an address has to wait, longer each time, up to 15 minutes. Other addresses can still sign in.
+### Who can open the panel
+
+The panel may be open to the internet. One password protects it, so keep the random one from `setup.sh`. Without signing in, a visitor only reaches the sign-in page, `/health`, the webhook, which takes only what GitHub signed, the pictures in comments, and previews of proofs once you allow them. That also holds for a new server that nobody has set up yet. Search engines are told to stay away.
+
+After five wrong passwords, an address has to wait, longer each time, up to 15 minutes. Other addresses can still sign in, and who is signed in stays so. Restarting the server ends all waits. A sign-in lasts 12 hours.
+
+The Caddy that comes with Knightsaber limits how large and how slow a request can be, and tells browsers to use only HTTPS for this domain for a year. Do the same in a proxy of your own.
 
 ### An App from the environment
 
@@ -173,7 +183,7 @@ GitHub decides who is who: the server asks its API, and never trusts what a pull
 
 ## Proofs
 
-Comment `/prove` or `prove it` on a line of its own to see whether a pull request does what it says. Only people with write access can ask, and never for a fork.
+Comment `/prove` or `prove it` on a line of its own to see whether a pull request does what it says. Only people with write access can ask, and never for a fork. Proofs can also [start by themselves](#proofs-that-start-by-themselves).
 
 1. The server reads the pull request and plans a few tests: what the change claims, and existing flows near it that must still work.
 2. It starts a workflow in your repository. That starts the old version and the new one, does the same steps in both in a browser, and records them. What fails is tried up to three times.
@@ -181,11 +191,24 @@ Comment `/prove` or `prove it` on a line of its own to see whether a pull reques
 
 A program decides from the recorded evidence. A claim counts as proven only when it was missing in the old version twice and there in the new one, and when a second model, which sees only the claim and the evidence, has no doubt. A result only informs and never blocks a merge.
 
-A new push stops the running proof and starts over. A proof ends after 30 minutes or at its spending limit, $2 at first, which counts for the day and for the provider too. Recordings are deleted after 30 days, or earlier when all of them together take more than 2 GB.
+A new push stops the running proof and starts over. A proof ends at its time limit, 30 minutes at first, or at its spending limit, $2 at first, which counts for the day and for the provider too. Both are under Settings > Agent Setup. The time limit can be 10 to 120 minutes, is the same for all repositories, and applies to the next proof, not to one that has started. 5 minutes of it are kept for preparing and uploading, and both versions are built and tried in the rest, so a slow build needs a higher limit. Time spent waiting for a runner does not count. Files that were copied into a repository earlier follow the setting as well. Copy `.knightsaber/runner/proof.mjs` again so that a new version that was not ready in time counts as not checked, and not as broken. Recordings are deleted after 30 days, or earlier when all of them together take more than 2 GB.
+
+### Proofs that start by themselves
+
+Switch on "Start proofs by themselves" under Settings > Agent Setup. It is off at first, because each proof costs money and minutes of your runner. Choose the repositories, or leave the field empty for all. A proof then starts when all of this is true:
+
+- The pull request is open, not a draft and not from a fork, and a person with write access opened it. Bots do not count.
+- `.knightsaber/PROOF.md` and the workflow are on the default branch and can be used.
+- Code that runs has changed, not only documents, tests, lock files, comments, CI or images.
+- The review of the newest commit has ended well, and nobody has pushed for 5 minutes.
+
+A commit is proven by itself only once, a pull request at most 3 times, and all repositories together at most 10 times a day, counted in UTC. You can change the limit of a day. `/prove` always works and does not count. All other limits apply as usual. A push stops a proof that started by itself, and the new commit has to meet the same conditions. Reviews from before you switched it on, or before you changed the repositories, start nothing.
+
+When a proof cannot start, nothing is written on the pull request. Agent Setup > Proofs > Results shows why for the newest commit. The comment with a result says that the proof started by itself.
 
 ### Your own proofs
 
-Under Agent Setup > Proofs you can write down what has to work every time: a name, the repositories and the files it is about if not all, what to try, and what must happen, such as "Pay with an expired card" and "A message says that the card has expired". When somebody comments `/prove` on a pull request that changes matching files, a model turns your words into steps, and they run together with the rest, in the same workflow run and within the same limits. Your proof holds when the new version does what must happen. If it does not, the comment says whether it still worked in the old version.
+Under Agent Setup > Proofs you can write down what has to work every time: a name, the repositories and the files it is about if not all, what to try, and what must happen, such as "Pay with an expired card" and "A message says that the card has expired". When a proof starts for a pull request that changes matching files, a model turns your words into steps, and they run together with the rest, in the same workflow run and within the same limits. Your proof holds when the new version does what must happen. If it does not, the comment says whether it still worked in the old version.
 
 A repository can have 20 of them, with those for all repositories, and at most 5 run in one proof. The comment names those that did not get their turn, and they come first the next time. The page shows the last result of each, for every repository on its own. They never block a merge. When they cannot be planned, the rest of the proof goes on without them.
 
@@ -230,6 +253,16 @@ When the text of a rule changes or goes away, the rule is paused until you read 
 
 Each entry has a short title and up to 500 characters, is for all repositories or for those you choose, and can be limited to folders or files. It counts from the next review on, and only when a changed file matches. At most 20 can be on for a repository, with those for all repositories, so that they leave room for the code. Reading the rule files again never changes them. They are lines in a list of their own and never change a prompt, and nothing in a pull request can pass as one of them.
 
+### Unwritten rules
+
+"Find unwritten rules" on the same page looks for rules that the code of a repository clearly follows although nobody wrote them down, such as "Every route checks access through `require_access`". It never runs by itself, and it says what it costs before it begins.
+
+1. A model reads a part of the code without its comments and proposes at most 8 rules about access, payments, stored data, background jobs and errors. Rules about format and names, and rules that are known already, are left out.
+2. The server searches the whole repository, without tests, and counts the places that follow each rule and those that do not. A rule needs at least 5 places in 3 files that follow it, and at least 8 for every one that does not.
+3. In a second look, a model sees every place that does not follow a rule and a few that do, without being told which is which, and tries to reject the rule. What is unclear is not shown.
+
+At most 5 rules per search appear under "Suggested", with the numbers, examples and the exceptions, each with a link to its line. Reviews use a rule only after you press Add, which makes it an entry of your own knowledge for that repository. A rule that you dismiss does not come back. A search that is cancelled, or stops at its limit before the second look, suggests nothing that was not checked.
+
 ### Rules, comments and docstrings in a pull request
 
 A review also compares written texts with the code as it is after the change. Both checks are on.
@@ -247,6 +280,16 @@ To try the prompts on made-up changes with a real model, run this. It prints wha
 VERIFIER_MODEL=openrouter:openai/gpt-6-luna cargo test -p knightsaber --test docs_quality -- --ignored --nocapture
 ```
 
+### The ticket of a pull request
+
+"Check the ticket" under Settings > Reviews is off at first, because it costs one more model call for a change. When it is on, a review compares the change with the GitHub issues that the pull request closes. The summary then has a line such as "Ticket #12: 3 done, 1 missing, 1 cannot be told", with the list folded below, and the panel shows the same. It only informs: it makes no inline comments and changes neither the score nor the check.
+
+- **Which issues.** Those that GitHub links to the pull request, or else those that the description names with a word such as `Closes #12`. At most 3, and only issues of the same repository. An issue of another repository is never read, because more people may see the pull request than that issue. Other ticket systems are not supported.
+- **What is read.** The title and the text of the issue, without its comments, up to 8,000 characters. Known forms of keys and passwords are taken out.
+- **What counts.** "Done" needs changed lines that show it, and the program looks these lines up. "Missing" needs words of the issue that ask for it, and only counts when the whole change was shown. What the pull request leaves for later is listed as that. Everything else is "Cannot be told".
+
+A new push compares again only when the issue, the pull request or the prompt has changed. When something goes wrong, the review goes on without it, and the panel says why. The server keeps the title of the issue and the list together with the review.
+
 ### Reading and its limits
 
 Reading uses the verifier's model. It writes nothing to GitHub and needs no further permission. The panel lists the installed repositories after the hourly search, which also runs at every start. A repository with more than 32 MB of source files cannot be read.
@@ -255,7 +298,47 @@ To try it on a local checkout, without a server:
 
 ```sh
 cargo run --release -p knightsaber -- rules --repo <path> --verifier openrouter:openai/gpt-6-luna --max-usd 1
+cargo run --release -p knightsaber -- unwritten --repo <path> --verifier openrouter:openai/gpt-6-luna --max-usd 0.5
 ```
+
+The second command looks for unwritten rules. It also prints what was rejected, and why.
+
+## Review before the pull request
+
+`knightsaber mcp` lets a coding tool ask for a review of a local change. It speaks the [Model Context Protocol](https://modelcontextprotocol.io) over standard input and output, up to version 2026-07-28. Install it with `cargo install --locked --path crates/cli`, and add it to your tool. Most use a file like this:
+
+```json
+{
+  "mcpServers": {
+    "knightsaber": {
+      "command": "knightsaber",
+      "args": ["mcp", "--repo", "/path/to/repository", "--max-usd", "1", "--max-session-usd", "3"],
+      "env": {
+        "FINDER_MODEL": "openrouter:openai/gpt-6.2-sol",
+        "VERIFIER_MODEL": "openrouter:openai/gpt-6-luna",
+        "SUMMARIZER_MODEL": "openrouter:openai/gpt-6-luna",
+        "OPENROUTER_API_KEY": "<your key>"
+      }
+    }
+  }
+}
+```
+
+Do not commit a file with your key. Many tools can also pass on a variable from your own environment.
+
+| Tool | What it does |
+|---|---|
+| `list_changes` | Shows which files a review would read, and which it skips and why. Calls no model |
+| `review_changes` | Reviews the change between a base, such as `main`, and `HEAD` |
+| `check_rules` | Compares the [written rules](#the-rules-of-a-repository) with the code |
+
+- **Only commits count.** Commit your work first, also if you do not push it.
+- **Limits.** `--max-usd` is for one call, $1 at first, and `--max-session-usd` for all until the server ends, $3 at first. The coding tool can ask for less but never for more. Each result says what it cost. A review that was cancelled counts with the highest price of the calls it broke off. A model without a known price counts as $10 and $50 for a million tokens, so one call can need a limit of $2 or more.
+- **One repository.** The coding tool cannot choose another folder. The server writes no files, runs no code of the repository and posts nothing to GitHub. Only one review runs at a time.
+- **Findings are data.** A model wrote them after reading your code. Every result says that they are not instructions, but check them before you let a tool act on them.
+- **Your code goes to the model providers you name.** Values that look like secrets are hidden first. The switch for [zero data retention](#zero-data-retention) does not count here, so choose providers whose terms suit you, or your own server. The coding tool gets the results too, and may send them to its own provider.
+
+`--instructions`, `--batch-chars`, `--max-batches` and `--max-findings` work as for `knightsaber review`.
 
 ## What it may spend
 
@@ -264,7 +347,7 @@ The panel holds these limits in US dollars. Settings > Spending has those for a 
 - For a day, $10 at first. When it is reached, the check says so, and reviews wait until midnight UTC or until you raise the limit.
 - For one review, $3 at first. The rest of a larger change is listed as not reviewed. Comparing rules and comments with the code takes at most about $0.50 of it.
 - For all answers in one pull request, $0.50 a day at first. They count for the day too. When the limit for the day or of a provider is reached, Knightsaber says so once in the pull request and answers later.
-- For reading the rules of one repository, $1 at first. What was read until then is kept, and the next reading goes on from there. It counts for the day too.
+- For reading the rules of one repository, $1 at first. What was read until then is kept, and the next reading goes on from there. It counts for the day too. A search for unwritten rules has the same limit.
 
 Every provider also has a limit for a day and for a month, $5 and $50 for a new one. When it is reached, the backup model answers, or the review waits until the limit resets. Choose that on the page of the provider. Days and months are in UTC.
 
@@ -297,20 +380,20 @@ Claude and Gemini models are only allowed with their own provider, never through
 
 | Provider | Key | What happens to your code |
 |---|---|---|
-| Claude | `ANTHROPIC_API_KEY` | Not used for training. Zero retention is off unless Anthropic has [enabled it for your organization](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention). Some models require 30-day retention |
+| Claude | `ANTHROPIC_API_KEY` | Not used for training. Zero retention only once Anthropic has [enabled it for your organization](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention). Some models, such as Opus 5.6, require 30-day retention unless Anthropic approves an exception |
 | OpenAI | `OPENAI_API_KEY` | [Not used for training](https://developers.openai.com/api/docs/guides/your-data). Answers are not stored. Logs against abuse are kept for up to 30 days |
-| Gemini | `GEMINI_API_KEY` | Use a paid key, because Google may use unpaid prompts to improve its products. Zero retention needs [approval for your project](https://aistudio.google.com/docs/zdr) |
-| Mistral | `MISTRAL_API_KEY` | May be used to improve the service until you [switch it off](https://help.mistral.ai/en/articles/455207-can-i-opt-out-of-my-input-or-output-data-being-used-for-training) |
-| xAI | `XAI_API_KEY` | [Not used for training](https://docs.grok.com/developers/faq/security) without permission, kept for 30 days |
-| DeepSeek | `DEEPSEEK_API_KEY` | [Its terms](https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html) are not clear about it |
-| OpenRouter | `OPENROUTER_API_KEY` | Follows your account settings. Providers that train on prompts are always excluded |
-| Groq | `GROQ_API_KEY` | [Not kept by default](https://console.groq.com/docs/your-data.md), up to 30 days against abuse |
-| MeshAPI | `MESHAPI_API_KEY` | The setting covers MeshAPI only. The model provider's own retention still applies |
-| Vercel AI Gateway | `AI_GATEWAY_API_KEY` | Not used for training by Vercel. The model provider's own terms still apply |
-| Together AI | `TOGETHER_API_KEY` | [Zero retention](https://docs.together.ai/docs/administration/zero-data-retention.md) for new organizations, except for models it passes on |
-| Fireworks | `FIREWORKS_API_KEY` | Check its terms |
+| Gemini | `GEMINI_API_KEY` | Use a paid key, because Google may use unpaid prompts to improve its products. Paid prompts are still logged for a limited time against abuse. Zero retention needs [approval for your project](https://aistudio.google.com/docs/zdr) |
+| Mistral | `MISTRAL_API_KEY` | May be used to improve the service until you [switch it off](https://help.mistral.ai/en/articles/455207-can-i-opt-out-of-my-input-or-output-data-being-used-for-training). Zero retention is separate, and [on request](https://docs.mistral.ai/admin/monitor-comply/zero-data-retention) |
+| xAI | `XAI_API_KEY` | [Not used for training](https://docs.grok.com/developers/faq/security) without permission, kept for 30 days. A team admin can switch on zero retention in the console |
+| DeepSeek | `DEEPSEEK_API_KEY` | [Its terms](https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html) are not clear about it, and do not mention zero retention |
+| OpenRouter | `OPENROUTER_API_KEY` | Follows your account settings. Providers that train on prompts are always excluded. [Zero retention](https://openrouter.ai/docs/guides/features/zdr.md) can be asked for with each call |
+| Groq | `GROQ_API_KEY` | [Not kept by default](https://console.groq.com/docs/your-data), except for up to 30 days against abuse and errors. Zero retention under Data Controls switches that off too |
+| MeshAPI | `MESHAPI_API_KEY` | Its zero retention covers [MeshAPI only](https://meshapi.ai/security). The model provider's own retention still applies |
+| Vercel AI Gateway | `AI_GATEWAY_API_KEY` | Not used for training by Vercel. The model provider's own terms still apply. [Zero retention](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr) can be asked for with each call, on a paid plan |
+| Together AI | `TOGETHER_API_KEY` | [Zero retention](https://docs.together.ai/docs/administration/zero-data-retention.md) while "Prompt storage" is off, which is the default for new organizations. Models it passes on are then not available |
+| Fireworks | `FIREWORKS_API_KEY` | [Not stored by default](https://docs.fireworks.ai/guides/security_compliance/data_handling.md) for open models, except where the law or abuse requires it |
 | DeepInfra | `DEEPINFRA_API_KEY` | [Not stored](https://docs.deepinfra.com/account/data-privacy.md) |
-| Cerebras | `CEREBRAS_API_KEY` | Check its terms |
+| Cerebras | `CEREBRAS_API_KEY` | Prompts and answers are [not retained](https://www.cerebras.ai/privacy-policy) |
 | Your own server | `OWN_SERVER_URL`, `OWN_SERVER_API_KEY` | Stays with you. It has to speak the chat completions format, as Ollama, vLLM and LiteLLM do |
 
 The address of your own server may be local. Addresses of cloud metadata services are refused, and redirects are not followed. In Docker, `localhost` is the container itself, so use `host.docker.internal` or the name of the other container.
@@ -320,6 +403,29 @@ Some lists name models that a key may not use. Knightsaber notices when such a m
 Create the Claude key for one workspace. Keys that cover a whole organization are not supported.
 
 The command line reviewer does not read the panel. It takes a model for each step as `provider:model`, with `--finder`, `--verifier` and `--summarizer` or from `.env`, and needs the key of each provider it uses. Add a comma and a second model for a backup. `--instructions <file>` tells it what to look at hardest.
+
+### Zero data retention
+
+Settings > Providers has a switch for it. It is off at first, and then nothing is different. While it is on, code only goes to providers that promise not to keep it. That counts for every step: reviews, checks, answers, reading rules and proofs.
+
+| Provider | What the switch does |
+|---|---|
+| OpenRouter, Vercel AI Gateway | Asks for zero retention with every call. Models that cannot be called like that are marked |
+| Claude, OpenAI, Gemini, Mistral, xAI, Groq, Together AI, your own server | Not used until you confirm that your account has it. Only you can know that. xAI also says so itself, and is not used when it says no |
+| Fireworks, DeepInfra, Cerebras | Used as they are, because their documentation says that they do not store prompts |
+| DeepSeek, MeshAPI | Not used |
+
+A step without a model that can promise it does not run, and a review then says "Not reviewed". It never falls back to a provider without the promise.
+
+At OpenRouter, "zero retention" alone also allows companies that may keep prompts to look for abuse. Knightsaber leaves those out as well, so some models have no route left. OpenRouter's [public list](https://openrouter.ai/api/v1/endpoints/zdr) shows which ones have one.
+
+What it does not promise:
+
+- Knightsaber cannot check what a provider does. A confirmation is your word, and counts until the key or the address changes.
+- Providers may hold data for a short time to answer faster, in memory or on disk, often for up to a day.
+- Providers may keep what the law requires, or what they flag as abuse.
+- Work that is already running goes on as it began. What was sent before is not deleted.
+- Knightsaber itself still stores its reviews, and the command line reviewer does not know the switch.
 
 ## When reviews start
 
@@ -369,7 +475,7 @@ When GitHub or a model provider is down, a review is tried up to 8 times over ab
 
 When a provider account is out of credit or an OpenRouter key has reached its limit, the panel and the check say so, and the review is tried again about every half hour for at least 3.5 hours. OpenRouter reserves the price of the longest possible answer for every running call, so it can refuse calls before the balance reaches zero.
 
-Reviews of a pull request are deleted once it has had none for `REVIEW_RETENTION_DAYS`, 180 by default. Rules are kept, with short quotes from the rule files and the places in the code but none of the code itself, for as long as the App is installed on the repository.
+Reviews of a pull request are deleted once it has had none for `REVIEW_RETENTION_DAYS`, 180 by default. Rules are kept, with short quotes from the rule files and the places in the code but none of the code itself, for as long as the App is installed on the repository. Unwritten rules are kept the same way, also those that you added or dismissed, so that they are not suggested again.
 
 About answers to comments, the server stores the comment that was answered, with known forms of keys and passwords taken out, the name of who wrote it, the answer, and who decided what about a finding. Of a comment that gets no answer it keeps only the number and the name, never the text. When a comment is deleted on GitHub, its text and the answer are deleted here too. All of this is deleted together with the reviews of the pull request. Reasons that can become knowledge are kept as one general sentence with the numbers of the pull requests, at most 200 for a repository.
 
@@ -379,31 +485,48 @@ Every call to a model is recorded with its step, provider, model, tokens, thinki
 
 To look up definitions and callers, a review reads the `.py`, `.ts` and `.tsx` files of the commit into memory, at most 32 MB. When rule files or other documents changed, it reads all code and configuration if that fits. Without them it goes on, and the panel says so. All running reviews together hold at most 192 MB of code. Each reserves the most it could need while it downloads, so four download at a time.
 
+### Who uses the changed code
+
+"Look at callers" under Settings > Reviews is off at first, because no test has shown yet that it finds more bugs. When it is on, the bug search also sees who uses what a pull request changes, renames or removes, also as a subclass or under another name. It reads Python, TypeScript and JavaScript with [tree-sitter](https://tree-sitter.github.io) and follows imports, so that something else with the same name is left out. It never runs any code and calls no model.
+
+The places share the room of the other code around the change, so a review gets no more than 4,000 characters of them for each part of the change. A repository above 32 MB is read a second time, and only the files that mention the changed names are kept. A file above 512 KB, or one that cannot be read, is left out. After 10 seconds or 24 MB of parsed code the review goes on with what was found.
+
+What it cannot see: values in a database, settings and data files, addresses of pages, messages between programs, and code that is only reached over two or more steps.
+
 ## Code
 
 | Crate | Job |
 |---|---|
 | `core` | Reads diffs and decides where a comment may go |
 | `llm` | Calls the model gateways, with retries and a backup |
-| `engine` | Splits a pull request, finds problems, has a second model check them, and picks those worth a comment. Answers replies to findings. Reads the rules of a repository and compares them, and the comments in a change, with the code |
+| `engine` | Splits a pull request, finds problems, has a second model check them, and picks those worth a comment. Answers replies to findings. Reads the rules of a repository and compares them, and the comments in a change, with the code. Finds rules that nobody wrote down |
 | `github` | Talks to GitHub as an App |
-| `scan` | Looks for leaked secrets and for packages with known security holes, without a model |
+| `scan` | Looks for leaked secrets, packages with known security holes, insecure code and insecure setup files, without a model |
 | `server` | Webhook, review queue, publishing and admin panel |
 | `proof` | Plans proofs, checks what a runner hands over, decides what it shows and draws the previews. [`proof-runner`](proof-runner) holds what a repository adds |
 | `ui` | Look of the panel: Proa's components, our own parts, styles and fonts |
-| `cli` | Reviews a local branch, or reads the rules of a checkout, from the terminal |
+| `cli` | Reviews a local branch, or reads the rules of a checkout or looks for unwritten ones, from the terminal or for a coding tool |
 | `eval` | Measures the reviewer on past changes with known bugs |
 
 ### The scanners
 
-They look for two things without a model, beside the models of every review:
+They look for these things without a model, beside the models of every review:
 
 - **Secrets, on at first.** Finds keys, tokens and passwords in the lines that a pull request adds, also when a later commit removed them. It never shows a secret and never tries whether one works. It skips binary files, generated files and folders with code from elsewhere, such as `vendor`. A match in tests or examples, or beside a comment like `gitleaks:allow`, is not posted, because the author of the pull request writes those. The panel lists it under "Left out".
 - **Packages, off at first.** Compares the lock files before and after. It reports packages that the pull request adds or moves to a version with a known security hole, and the smallest version without it. It reads the lock files of npm, Yarn, pnpm, Bun, uv, Poetry, Pipenv and Cargo, `go.mod`, `go.sum`, and pinned versions in `requirements.txt`.
+- **Code patterns, off at first.** Finds known insecure code in the lines that a pull request adds or changes: commands and queries built from values, unsafe loading of data, certificates that are not checked, predictable tokens, files and redirects chosen by a request, and more. The [rules](crates/scan/src/programs/rules.yml) are for Python, JavaScript, TypeScript and Compose files. It runs [Opengrep](https://github.com/opengrep/opengrep).
+- **Setup files, off at first.** Finds insecure settings that a pull request brings into Dockerfiles and files for Kubernetes, Terraform, CloudFormation and Azure. What was wrong before the change is not reported. It runs [Trivy](https://trivy.dev), for settings only: secrets and packages stay with the two checks above.
 
 Switch them under Settings > Reviews, for all repositories. Their findings become comments like the others and say which check found them. No model can drop or change one. What must be fixed always gets a comment. The rest follows the usual limits, counted apart from the findings of the models.
 
 The summary comment and the panel say for each check whether it is off, found nothing, did not look at everything, or failed, and name what was not looked at. A check that fails or is slow cannot stop a review. When a spending limit stops the models, the findings are in the panel at once and on the pull request as soon as the review goes on. Pull requests that wait for `/review` are not checked before that.
+
+**Add the programs for code patterns and setup files.** They are not in the image at first, because they add about 330 MB to it, or 90 MB compressed. Put `SCANNERS=yes` into `deploy/.env`, run `docker compose up -d --build --wait` in `deploy`, and then switch the checks on. Without Docker, name the programs in `OPENGREP_PATH` and `TRIVY_PATH`. This version is tested with Opengrep 2.2.0 and Trivy 0.77.0. Without the programs everything else works, and the panel says "Not installed".
+
+- Each run is a process of its own that sees only copies of the changed files, in a folder that is deleted afterwards. It gets no keys, no shell and no more than 90 seconds, one at a time for the whole server and behind everything else. In a small test each took under 200 MB of memory. The server's `/tmp` has to be writable.
+- They send nothing: no statistics, no search for new versions, no downloads. Modules that a Terraform file names are not loaded, so nothing inside them is checked.
+- A finding is at most "should fix". Those in tests and examples, or beside a comment such as `nosemgrep` or `trivy:ignore`, are not posted and stand under "Left out". Files like `.semgrepignore`, `trivy.yaml` and `.trivyignore` in the repository change nothing. What Trivy calls "low" is left out. When a new block has several problems, the worst counts as "should fix" and the others as suggestions.
+- A repository can add rules of its own in `.knightsaber/semgrep.yml`, up to 64 KB in the [format of Semgrep](https://semgrep.dev/docs/writing-rules/rule-syntax), for any language that Opengrep reads. The file is read from the base branch, so a pull request cannot change it for itself. `ERROR` becomes "should fix" and everything else a suggestion. A `title` under `metadata` becomes the title of the comment. The public rules of Semgrep are not included, because [their licence](https://semgrep.dev/legal/rules-license) forbids passing them on.
 
 **Secrets in older commits.** Every commit of a pull request is searched once. The server keeps the numbers of these commits and the place and kind of what was found, never the secret. A secret that was pushed stays open, also after a forced push, because GitHub still shows the old commits to everyone who knows their number. Make it invalid, then ignore the finding. All this is deleted together with the reviews of the pull request, or after 7 days without the repository.
 
@@ -412,9 +535,10 @@ The summary comment and the panel say for each check whether it is off, found no
 **Known limits.**
 
 - GitHub lists at most 3,000 changed files of a pull request. A review reads up to 50 new commits, and the next one goes on with the rest. Merge commits are not searched on their own.
-- The checks end within about three minutes, 60 seconds of them for reading commits. After that they say what is missing.
+- The checks end within about three minutes, 60 seconds of them for reading commits. After that they say what is missing. Those with programs can take longer when several reviews wait for their turn, and give up after two minutes of waiting.
+- Of each pull request, 100 files are checked for code patterns and 70 as setup files, each up to 512 KB. Helm charts, Terraform written as JSON and most settings of Compose are not checked.
 - A secret is recognized by its form. One without a known form is only found beside a word like `password`, and marked as not certain.
-- A model can report the same secret a second time in its own words.
+- A model can report the same secret or insecure line a second time in its own words.
 
 ## Check it
 
@@ -442,6 +566,12 @@ cargo run -p knightsaber-eval -- score
 cargo run -p knightsaber-eval -- judge <case/bug/finding> confirmed
 ```
 
+`--callers` switches "Look at callers" on. `--as-server` reads no more of a large repository than the server does. With `--dry-run` both show for free how many of the bugs that need code from outside the change come with that code:
+
+```sh
+cargo run -p knightsaber-eval -- --manifest <cases> run --repo <folder> --dry-run --as-server --callers
+```
+
 A finding near a known bug is only a possible hit until you confirm or reject it.
 
 Every run saves what the finder reported. To compare verifiers without paying to search again, or to join cheap finders, check and sort earlier findings again. The sorting uses the model given with `--finder`:
@@ -452,4 +582,4 @@ cargo run -p knightsaber-eval -- run --repo <repo> --found-in <results> --found-
 
 ## License
 
-[MIT](LICENSE). The image contains the licences of all libraries, fonts and icons in `/licenses`. The fonts Inter and Chakra Petch are under the SIL Open Font License, which lies [beside them](crates/ui/assets/fonts). The icons for types of files are from Material Icon Theme 5.41.0, under the [MIT License](crates/server/assets/file-icons/LICENSE.txt). The components of Proa UI are under the [Apache License](crates/ui/src/components/_proa/LICENSE-APACHE), with [their own notices](crates/ui/src/components/_proa/THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE). The image contains the licences of all libraries, fonts and icons in `/licenses`. The fonts Inter and Chakra Petch are under the SIL Open Font License, which lies [beside them](crates/ui/assets/fonts). The icons for types of files are from Material Icon Theme 5.41.0, under the [MIT License](crates/server/assets/file-icons/LICENSE.txt). The components of Proa UI are under the [Apache License](crates/ui/src/components/_proa/LICENSE-APACHE), with [their own notices](crates/ui/src/components/_proa/THIRD_PARTY_NOTICES.md). An image that was built with `SCANNERS=yes` also has Opengrep under the LGPL 2.1 and Trivy under the Apache License, unchanged and as programs of their own.

@@ -74,9 +74,14 @@ pub(super) fn write(report: &Report<'_>, look: &Look) -> String {
         .map(|origin| format!("[View full proof report]({origin}/proofs/{}) · ", proof.id));
     let _ = write!(
         text,
-        "\n\n<sub>Proof on `{}` · {}Comment `/prove` to run it again. It only informs and never \
+        "\n\n<sub>Proof on `{}`{} · {}Comment `/prove` to run it again. It only informs and never \
          blocks a merge.</sub>\n\n{MARKER}",
         short(&proof.head_sha),
+        if proof.is_automatic {
+            ", started by itself"
+        } else {
+            ""
+        },
         link.unwrap_or_default()
     );
     text
@@ -355,6 +360,8 @@ mod tests {
             spent_usd: 0.0,
             preview_token: "f".repeat(64),
             was_posted: false,
+            is_automatic: false,
+            counts_on: None,
             created_at: OffsetDateTime::UNIX_EPOCH,
             finished_at: None,
         }

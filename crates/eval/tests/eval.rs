@@ -9,9 +9,9 @@ use knightsaber_engine::{Crew, ReviewOptions};
 use knightsaber_eval::manifest::Manifest;
 use knightsaber_eval::prices::StepPrices;
 use knightsaber_eval::results::{HitId, RunDir, Settings, Verdict};
-use knightsaber_eval::run::{Limits, Progress, Setup, Steps, preview, run};
+use knightsaber_eval::run::{Limits, Progress, Setup, Source, Steps, preview, run};
 use knightsaber_eval::score::{Tally, score};
-use knightsaber_llm::{Connection, GatewayConfig, GatewayKind, HttpClient, ModelClient};
+use knightsaber_llm::{Connection, GatewayConfig, GatewayKind, HttpClient, ModelClient, Retention};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_partial_json, body_string_contains, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -105,6 +105,8 @@ fn settings(model: &str) -> Settings {
         max_batches: 1,
         max_findings: 1,
         instructions: String::new(),
+        shows_callers: false,
+        as_server: false,
     }
 }
 
@@ -114,6 +116,13 @@ fn limits(max_usd: f64) -> Limits {
         max_cases: usize::MAX,
         max_usd,
         call_usd: 1.0,
+    }
+}
+
+fn whole(repo: &Path) -> Source<'_> {
+    Source {
+        repo,
+        as_server: false,
     }
 }
 
@@ -193,6 +202,7 @@ async fn fake_models() -> (MockServer, Clients) {
             model: model.into(),
             price: None,
             max_output_tokens: None,
+            retention: Retention::Any,
         };
         ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
             .with_retry_delay(Duration::from_millis(1))
@@ -217,11 +227,83 @@ async fn check_reports_lines_the_change_does_not_add() {
     );
 }
 
+/// The change makes the total a pair, which breaks the till, and the fix repairs only the till.
+#[tokio::test]
+async fn a_case_can_name_the_code_outside_that_breaks() {
+    let mut shop = Shop::new("outside");
+    let till = "from shop import total\n\nPAID = total(1, 2)\n";
+    shop.commit("till.py", till, "Import the total");
+    shop.commit(
+        "shop.py",
+        "def total(price, tax):\n    return price, tax\n",
+        "Split the total",
+    );
+    let fixed = "from shop import total\n\nPAID = sum(total(1, 2))\n";
+    shop.commit("till.py", fixed, "Fix the till");
+    let [.., base, head, fix] = &shop.commits[..] else {
+        panic!("expected more commits");
+    };
+    let load = |outside_path: &str| {
+        let outside = json!({
+            "path": outside_path, "line": 3, "why": "The till is not shown.",
+            "fix_url": "https://example.org/fix",
+        });
+        let bug = json!({
+            "path": "shop.py", "start_line": 2, "end_line": 2, "description": "The till expects a sum.",
+            "fix": fix, "category": "logic", "confidence": "high", "outside": outside,
+        });
+        // The repository lies below the folder of the run.
+        let case = json!({
+            "id": "pair", "repo": "repo", "url": "https://example.org/change", "date": "2026-12-01",
+            "base": base, "head": head, "bugs": [bug],
+        });
+        let path = shop.folder.join("manifest.json");
+        std::fs::write(&path, json!({"cases": [case]}).to_string()).unwrap();
+        Manifest::load(&path).unwrap()
+    };
+    let problems = load("shop.py").check(&shop.folder).await;
+    assert!(
+        problems[0].contains("the change itself touches shop.py"),
+        "{problems:?}"
+    );
+    let manifest = load("till.py");
+    assert_eq!(manifest.check(&shop.folder).await, [""; 0]);
+
+    for shows_callers in [false, true] {
+        let options = ReviewOptions {
+            shows_callers,
+            ..ReviewOptions::default()
+        };
+        let previews = preview(whole(&shop.folder), &manifest, &options, 1)
+            .await
+            .unwrap();
+        assert_eq!(previews[0].needs_outside, 1);
+        assert_eq!(previews[0].outside_shown, usize::from(shows_callers));
+    }
+}
+
+#[test]
+fn a_run_from_before_callers_could_be_shown_can_go_on() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("earlier");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut earlier = serde_json::to_value(settings("reviewer")).unwrap();
+    earlier.as_object_mut().unwrap().remove("shows_callers");
+    std::fs::write(folder.join("run.json"), earlier.to_string()).unwrap();
+    let results = RunDir::new(folder);
+    results.start(&settings("reviewer")).unwrap();
+    let with_callers = Settings {
+        shows_callers: true,
+        ..settings("reviewer")
+    };
+    assert!(results.start(&with_callers).is_err());
+}
+
 #[tokio::test]
 async fn preview_counts_every_call() {
     let shop = Shop::new("preview");
     let options = options();
-    let previews = preview(&shop.repo(), &shop.manifest(2), &options, usize::MAX)
+    let previews = preview(whole(&shop.repo()), &shop.manifest(2), &options, usize::MAX)
         .await
         .unwrap();
     assert_eq!(previews.iter().map(|p| p.calls).collect::<Vec<_>>(), [4, 4]);
@@ -235,7 +317,7 @@ async fn a_run_stops_at_the_limit_resumes_and_is_scored() {
     let options = options();
 
     let first = run(
-        &repo,
+        whole(&repo),
         &manifest,
         models.setup(),
         &options,
@@ -245,7 +327,7 @@ async fn a_run_stops_at_the_limit_resumes_and_is_scored() {
     .await
     .unwrap();
     let second = run(
-        &repo,
+        whole(&repo),
         &manifest,
         models.setup(),
         &options,
@@ -315,7 +397,7 @@ async fn failed_reviews_are_charged_and_tried_again() {
     let nowhere = ModelClient::new(HttpClient::new().unwrap(), Vec::new());
     let offline = Clients(Crew::from(nowhere));
     let failed = run(
-        &repo,
+        whole(&repo),
         &manifest,
         offline.setup(),
         &options,
@@ -329,7 +411,7 @@ async fn failed_reviews_are_charged_and_tried_again() {
 
     let (_server, models) = fake_models().await;
     let retried = run(
-        &repo,
+        whole(&repo),
         &manifest,
         models.setup(),
         &options,

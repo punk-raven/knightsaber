@@ -11,11 +11,12 @@ use knightsaber_engine::knowledge::{Background, ConfirmedRule, Fact, RuleBook, S
 use knightsaber_engine::{
     ChangedFile, Codebase, Crew, DropCause, Earlier, EarlierFinding, Fate, FinderMemory,
     Fingerprint, PlacedFinding, Prompts, PullRequest, Review, ReviewError, ReviewOptions, Ruling,
-    SkippedFile, SourceFile, recheck, review,
+    SkippedFile, SourceFile, finder_requests, recheck, review,
 };
 use knightsaber_llm::{
     Budget, CallId, CallLog, CallProblem, CallRecord, CallStep, Connection, Cost, GatewayConfig,
     GatewayKind, HttpClient, LlmError, ModelClient, Pending, PlannedCall, Purpose, ReservationId,
+    Retention,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -88,6 +89,7 @@ impl Models {
                 model: model.into(),
                 price: None,
                 max_output_tokens: None,
+                retention: Retention::Any,
             };
             ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
                 .with_retry_delay(Duration::from_millis(1))
@@ -295,6 +297,51 @@ async fn keeps_grounded_findings_and_never_sends_secrets() {
     assert!(sent.iter().all(|text| !text.contains(&secret)));
 }
 
+#[test]
+fn the_finder_sees_callers_only_when_asked_and_within_the_same_room() {
+    let diff = "diff --git a/cart.py b/cart.py\n--- a/cart.py\n+++ b/cart.py\n@@ -1,2 +1,2 @@\n def total(price):\n-    return price\n+    return add_tax(price)\n";
+    let content = "def total(price):\n    return add_tax(price)\n";
+    let file = |path: &str, content: &str| SourceFile {
+        path: path.into(),
+        content: content.into(),
+    };
+    let bill = "from cart import total\n\nprint(total(1))\n";
+    let bills = (0..99).map(|n| file(&format!("bill{n}.py"), bill));
+    let change = PullRequest {
+        codebase: Codebase::new(bills.chain([
+            file("cart.py", content),
+            file("tax.py", "def add_tax(price):\n    return price * 2\n"),
+        ])),
+        ..pull_request(vec![ChangedFile {
+            diff: parse(diff).unwrap().remove(0),
+            content: Some(content.into()),
+            already_reviewed: false,
+        }])
+    };
+    let ask = |shows_callers, related_chars| {
+        let options = ReviewOptions {
+            shows_callers,
+            related_chars,
+            ..ReviewOptions::default()
+        };
+        finder_requests(&Prompts::default(), &options, &change).remove(0)
+    };
+
+    let without = ask(false, 2_000);
+    assert!(!without.user.contains("bill") && without.user.contains("def add_tax"));
+    let with = ask(true, 2_000);
+    assert!(
+        with.user.contains("=== bill0.py (uses total) ==="),
+        "{}",
+        with.user
+    );
+    assert!(with.user.contains("def add_tax"));
+    assert_eq!(with.system, without.system);
+    let nothing = ask(false, 0).user.len();
+    assert!(with.user.len() <= nothing + 2_000 + "\nRelated code:\n".len());
+    assert_eq!(ask(true, 0).user.len(), nothing);
+}
+
 #[tokio::test]
 async fn the_verifier_decides_what_is_reported_and_what_is_uncertain() {
     let models = Models::start(|step, _| match step {
@@ -383,6 +430,7 @@ async fn what_another_part_can_contain_is_not_reported_as_missing() {
     let skipped = |path: &str, is_deleted| SkippedFile {
         path: path.into(),
         is_deleted,
+        old: None,
     };
     let change = PullRequest {
         skipped: vec![skipped("catalog.tsv", false), skipped("old.py", true)],
@@ -691,6 +739,7 @@ async fn the_walkthrough_names_only_files_of_the_pull_request() {
         skipped: vec![SkippedFile {
             path: "old.py".into(),
             is_deleted: true,
+            old: None,
         }],
         ..pull_request(vec![added("a.py", "x = 1\n"), odd])
     };
@@ -1576,6 +1625,7 @@ async fn without_rules_every_request_is_byte_for_byte_what_it_was() {
         skipped: vec![SkippedFile {
             path: "uv.lock".into(),
             is_deleted: false,
+            old: None,
         }],
         ..pull_request(vec![added("a.py", "x = 1\nx = 1\n")])
     };

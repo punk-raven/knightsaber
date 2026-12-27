@@ -43,6 +43,8 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
 reqwest = { version = "0.13.5", features = ["json", "query"] }
+rmcp = { version = "3.16.0", default-features = false, features = ["macros", "server", "transport-io"] }
+rustix = { version = "1.1.6", features = ["process"] }
 schemars = "1.2.3"
 secrecy = { version = "0.10.3", features = ["serde"] }
 semver = "1.0.28"
@@ -54,6 +56,7 @@ similar = { version = "3.2.1", default-features = false, features = ["std"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["json", "macros", "migrate", "postgres", "runtime-tokio", "time", "tls-rustls-aws-lc-rs"] }
 subtle = "2.6.1"
 tar = { version = "0.4", default-features = false }
+tempfile = "3.27.0"
 thiserror = "2.0.24"
 time = "0.3"
 tokio = { version = "1.55.0", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
@@ -61,6 +64,9 @@ tokio-util = "0.7"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1.45"
+tree-sitter = "0.27.3"
+tree-sitter-python = "0.25.0"
+tree-sitter-typescript = "0.23.2"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 wiremock = "0.6.5"
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
@@ -73,6 +79,8 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
+# A stack that is too small ends the whole server.
+large_futures = "deny"
 unwrap_used = "deny"
 
 [profile.release]

@@ -79,6 +79,10 @@ impl RepoName {
     pub fn owner(&self) -> &str {
         &self.owner
     }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 impl fmt::Display for RepoName {
@@ -341,6 +345,22 @@ impl RepoClient {
         path: &str,
     ) -> Result<Vec<T>, GitHubError> {
         self.client.list(action, &self.full_path(path)).await
+    }
+
+    /// Asks the GraphQL API, which knows a few things that the other one does not.
+    pub(crate) async fn query(
+        &self,
+        action: &'static str,
+        query: &str,
+        variables: &serde_json::Value,
+    ) -> Result<Response, GitHubError> {
+        let request = self.client.request(Method::POST, "/graphql");
+        let request = request.json(&json!({"query": query, "variables": variables}));
+        self.client.send(action, request).await
+    }
+
+    pub(crate) fn name(&self) -> &RepoName {
+        &self.repo
     }
 
     fn full_path(&self, path: &str) -> String {

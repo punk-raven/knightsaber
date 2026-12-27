@@ -2,11 +2,14 @@
 
 mod env;
 mod refresh;
+mod retention;
 mod store;
 mod suggest;
 
 pub use env::EnvKeys;
 pub(crate) use refresh::Refresher;
+pub use retention::ZeroRetentionSettings;
+pub(crate) use retention::{NoPromise, Promise};
 pub(crate) use store::{Providers, Switched};
 pub(crate) use suggest::{Suggestion, suggest};
 
@@ -42,6 +45,7 @@ pub(crate) struct Provider {
     pub model_count: i64,
     /// Only those that are switched on.
     pub models: Vec<Model>,
+    pub promise: Promise,
 }
 
 /// What one provider may cost, in US dollars.

@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1
 
+# With SCANNERS=yes, the image also has the programs that check code patterns and setup files.
+ARG SCANNERS=no
+
 FROM --platform=$BUILDPLATFORM rust:1-slim-trixie AS licenses
 RUN cargo install --locked --features cli cargo-about@0.9.3
 WORKDIR /src
@@ -33,8 +36,35 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && cargo build --release --locked -p knightsaber-server \
     && cp target/release/knightsaber-server /knightsaber-server
 
+# Official releases, by their checksums. Change the version and all its checksums together.
+FROM scratch AS scanners-amd64
+ADD --checksum=sha256:c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74 \
+    https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_x86 /opengrep
+ADD --checksum=sha256:c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 \
+    https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz /trivy.tar.gz
+
+FROM scratch AS scanners-arm64
+ADD --checksum=sha256:135a399a546e555f386dec49fd66ccd4a569245d0e304b0109974c98d97470ca \
+    https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_aarch64 /opengrep
+ADD --checksum=sha256:fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595 \
+    https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-ARM64.tar.gz /trivy.tar.gz
+
+FROM scanners-$TARGETARCH AS downloads
+
+FROM --platform=$BUILDPLATFORM rust:1-slim-trixie AS scanners
+ADD --checksum=sha256:20c17d8b8c48a600800dfd14f95d5cb9ff47066a9641ddeab48dc54aec96e331 \
+    https://raw.githubusercontent.com/opengrep/opengrep/v2.2.0/LICENSE /licenses/opengrep.txt
+COPY --from=downloads / /downloads
+RUN mkdir /programs \
+    && install -m 755 /downloads/opengrep /programs/opengrep \
+    && tar -xzf /downloads/trivy.tar.gz -C /programs --no-same-owner trivy \
+    && tar -xzOf /downloads/trivy.tar.gz LICENSE > /licenses/trivy.txt \
+    && echo "Source code: https://github.com/opengrep/opengrep/tree/v2.2.0" \
+        > /licenses/opengrep-source.txt \
+    && chmod 644 /licenses/*
+
 # Has no shell and no package manager, and runs as user 65532.
-FROM gcr.io/distroless/cc-debian13:nonroot
+FROM gcr.io/distroless/cc-debian13:nonroot AS server-no
 COPY --from=licenses /licenses /licenses
 COPY --from=build /knightsaber-server /usr/local/bin/knightsaber-server
 ENV LISTEN_ADDR=0.0.0.0:8080
@@ -43,3 +73,9 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --start-interval=1s --retries=3 \
     CMD ["/usr/local/bin/knightsaber-server", "--health"]
 ENTRYPOINT ["/usr/local/bin/knightsaber-server"]
+
+FROM server-no AS server-yes
+COPY --from=scanners /licenses /licenses
+COPY --from=scanners /programs /usr/local/bin
+
+FROM server-$SCANNERS

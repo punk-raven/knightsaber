@@ -38,6 +38,13 @@ pub enum LlmError {
         model: String,
         message: String,
     },
+    /// Only for calls that demand zero data retention.
+    #[error("{gateway} cannot answer with {model} without keeping data: {message}")]
+    NoZeroRetention {
+        gateway: GatewayKind,
+        model: String,
+        message: String,
+    },
     #[error("another model answered in place of {model}, which is probably retired")]
     ModelReplaced { model: String },
     /// Nothing was sent. The same call can go through once the limit starts anew.
@@ -111,6 +118,7 @@ impl LlmError {
             | Self::ReviewLimit { .. }
             | Self::KeyRefused { .. }
             | Self::ModelUnavailable { .. }
+            | Self::NoZeroRetention { .. }
             | Self::ModelReplaced { .. }
             | Self::ProviderLimit { .. }
             | Self::NotAList
@@ -153,7 +161,10 @@ impl LlmError {
                 CallProblem::ModelUnavailable
             }
             Self::Accounting(_) => CallProblem::Accounting,
-            Self::NotAList | Self::BadAddress => CallProblem::Rejected,
+            // It says nothing about the model for calls without that demand.
+            Self::NoZeroRetention { .. } | Self::NotAList | Self::BadAddress => {
+                CallProblem::Rejected
+            }
             Self::Refused { .. } => CallProblem::Declined,
             Self::Incomplete { .. } => CallProblem::CutOff,
             Self::SchemaNotFollowed | Self::InvalidOutput(_) => CallProblem::BadAnswer,

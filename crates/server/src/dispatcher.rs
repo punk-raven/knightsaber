@@ -97,6 +97,7 @@ impl Dispatcher {
             self.review_queued(&stop),
             self.read_rules(&stop),
             self.prove(&stop),
+            stop.run_until_cancelled(self.queue_automatic_proofs()),
             self.answer_replies(&stop),
             stop.run_until_cancelled(self.stop_leftover_runs()),
             stop.run_until_cancelled(self.settle_ended()),
@@ -187,6 +188,20 @@ impl Dispatcher {
                 Some(finished) = running.join_next() => log_panic(finished),
                 () = self.prover.store.wait_for_one() => {}
                 _ = sweep.tick() => {}
+            }
+        }
+    }
+
+    async fn queue_automatic_proofs(&self) {
+        let mut sweep = tokio::time::interval(SWEEP_EVERY);
+        loop {
+            sweep.tick().await;
+            if !self.reviewer.github.is_ready() {
+                continue;
+            }
+            if let Err(error) = self.prover.store.queue_automatic().await {
+                let error = format!("{error:#}");
+                tracing::error!(error, "could not look for proofs that start by themselves");
             }
         }
     }

@@ -25,7 +25,8 @@ pub(crate) fn plain(text: &str, max_chars: usize) -> String {
 
 fn plain_word(word: &str) -> String {
     let mut plain = String::with_capacity(word.len());
-    for c in word.chars() {
+    let mut chars = word.chars().peekable();
+    while let Some(c) = chars.next() {
         // GitHub makes a link of "//" after a scheme and of "www.".
         let makes_link = match c {
             '/' => plain.ends_with('/'),
@@ -37,7 +38,12 @@ fn plain_word(word: &str) -> String {
             }
             _ => false,
         };
-        if !makes_link && (c.is_alphanumeric() || "/.,;'()%+=-".contains(c)) {
+        // Between letters it belongs to a name, and Markdown leaves it alone.
+        let is_in_name = c == '_'
+            && plain.ends_with(char::is_alphanumeric)
+            && chars.peek().is_some_and(|next| next.is_alphanumeric());
+        let is_plain = c.is_alphanumeric() || "/.,;'()%+=-".contains(c);
+        if is_in_name || (is_plain && !makes_link) {
             plain.push(c);
         }
     }
@@ -72,6 +78,10 @@ mod tests {
             "Bad x click(https/evil.test) img src=x acme/team wwwevil.test 12 b"
         );
         assert_eq!(plain("one two three", 8), "one two ...");
+        assert_eq!(
+            plain("_a_ __b__ yaml.safe_load c_", 80),
+            "a b yaml.safe_load c"
+        );
         assert_eq!(plain("(www.www.x", 80), "(wwwwwwx");
     }
 

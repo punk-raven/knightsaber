@@ -27,7 +27,7 @@ use crate::proofs::{
 };
 
 const WHEN_IT_RUNS: &str =
-    "Together with every proof that is started with /prove. It never blocks a merge.";
+    "Together with every proof of a matching pull request. It never blocks a merge.";
 const NOT_TRIED: &str = "Not tried yet. Comment /prove on a pull request to start.";
 
 pub(in crate::admin) fn own_page(id: i64) -> String {
@@ -91,8 +91,16 @@ pub(in crate::admin) fn result_row(
     Row {
         href: with_before(page, before),
         name: format!("#{} {}", proof.number, CodeText(&proof.title).plain()),
-        about: format!("{} · {ago}", proof.repo),
-        tag: Some(state(proof.status, result)),
+        about: if proof.is_automatic && !proof.never_ran {
+            format!("{} · {ago} · by itself", proof.repo)
+        } else {
+            format!("{} · {ago}", proof.repo)
+        },
+        tag: Some(if proof.never_ran {
+            NOT_STARTED
+        } else {
+            state(proof.status, result)
+        }),
         is_current: current == Some(proof.id),
         ..Row::default()
     }
@@ -103,7 +111,8 @@ pub(in crate::admin) fn ask_delete(own: &StoredOwn, place: Place) -> Question {
     let page = own_page(own.id);
     Question {
         title: format!("Delete {}?", words::name(&own.name)),
-        text: "It is no longer tried. Earlier results stay.",
+        text: "It is no longer tried. Earlier results stay.".into(),
+        is_danger: true,
         button: "Delete",
         action: place.at(&format!("{page}/delete")),
         back: place.at(&page),
@@ -307,7 +316,12 @@ impl<L: DataLoader> WebRenderSync<L> for ResultDetail {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let Self { proof, files } = &self;
         let result = proof.result.as_ref().map(|Json(result)| result);
-        let (variant, status) = state(proof.status, result);
+        let never_ran = proof.never_ran();
+        let (variant, status) = if never_ran {
+            NOT_STARTED
+        } else {
+            state(proof.status, result)
+        };
         let title = format!("#{} {}", proof.number, CodeText(&proof.title).plain());
         let full = format!("{}/full", result_page(proof.id));
         let ago = age(OffsetDateTime::now_utc() - proof.created_at);
@@ -316,11 +330,16 @@ impl<L: DataLoader> WebRenderSync<L> for ResultDetail {
                 title: &title,
                 children: html_sync! {
                     {tag_of(variant, status)}
-                    {link_button(&full, "Open the full result", None)}
+                    {(!never_ran).then(|| link_button(&full, "Open the full result", None))}
                 },
             }}
             <p class="tc-quiet">
                 {proof.repo.as_str()} ", " {ago}
+                {proof.is_automatic.then_some(if never_ran {
+                    ". It did not start by itself"
+                } else {
+                    ". Started by itself"
+                })}
                 {result.map(counts).filter(|counts| !counts.is_empty()).map(|counts| html_sync! { ". " {counts} "." })}
             </p>
             {if let Some(result) = result {
@@ -333,6 +352,7 @@ impl<L: DataLoader> WebRenderSync<L> for ResultDetail {
     }
 }
 
+const NOT_STARTED: (BadgeVariant, &str) = (BadgeVariant::Secondary, "Not started");
 const SOON: &str = "This page shows the result as soon as there is one.";
 
 struct Summary<'a> {
@@ -448,8 +468,13 @@ impl<L: DataLoader> WebRenderSync<L> for ProofPage {
         let Self { proof, files, spot } = &self;
         let nothing = ProofResult::default();
         let result = proof.result.as_ref().map(|Json(result)| result);
-        let (variant, status) = state(proof.status, result);
-        let is_done = result.is_some();
+        let never_ran = proof.never_ran();
+        let (variant, status) = if never_ran {
+            NOT_STARTED
+        } else {
+            state(proof.status, result)
+        };
+        let is_done = result.is_some() && !never_ran;
         let result = result.unwrap_or(&nothing);
         let pull = format!("https://github.com/{}/pull/{}", proof.repo, proof.number);
         let counts = result.counts();
@@ -489,8 +514,11 @@ impl<L: DataLoader> WebRenderSync<L> for ProofPage {
             <p class="pb-lead">
                 <a class="pb-link" href={pull}>{proof.repo.as_str()} " #" {proof.number}</a>
                 " at " <span class="pb-mono">{short(&proof.head_sha)}</span>
-                ", compared with " <span class="pb-mono">{short(&proof.base_sha)}</span>
-                ". Started " {age(OffsetDateTime::now_utc() - proof.created_at)}
+                {(!proof.base_sha.is_empty()).then(|| html_sync! {
+                    ", compared with " <span class="pb-mono">{short(&proof.base_sha)}</span>
+                })}
+                {if never_ran { ". Not started " } else if proof.is_automatic { ". Started by itself " } else { ". Started " }}
+                {age(OffsetDateTime::now_utc() - proof.created_at)}
                 ". The model calls cost " {dollars(proof.spent_usd)} "."
                 {if let Some(run) = proof.run_url.as_deref() {
                     html_sync! { " " <a class="pb-link" href={run}>"Workflow run"</a> }.render(cx)?;
@@ -504,7 +532,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProofPage {
                         }}
                     </dl>
                 }.render(cx)?;
-            } else {
+            } else if !never_ran {
                 html_sync! {
                     <p class="pb-lead" role="status">{SOON}</p>
                 }.render(cx)?;

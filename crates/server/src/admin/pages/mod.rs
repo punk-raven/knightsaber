@@ -26,6 +26,7 @@ mod scans;
 pub(super) mod settings;
 pub(super) mod setup;
 pub(super) mod sign_in;
+mod tickets;
 mod words;
 
 use std::borrow::Cow;

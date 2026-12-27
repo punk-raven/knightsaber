@@ -49,11 +49,24 @@ impl RepoClient {
         limits: ArchiveLimits,
         is_wanted: impl Fn(&str) -> bool + Send + 'static,
     ) -> Result<Vec<ArchivedFile>, ArchiveError> {
+        self.files_with(commit, limits, is_wanted, |_, _| true)
+            .await
+    }
+
+    /// Like [`RepoClient::source_files`], and keeps only files whose path and text `has_use`
+    /// accepts. The others do not count towards the limit for what is kept.
+    pub async fn files_with(
+        &self,
+        commit: &str,
+        limits: ArchiveLimits,
+        is_wanted: impl Fn(&str) -> bool + Send + 'static,
+        has_use: impl Fn(&str, &str) -> bool + Send + 'static,
+    ) -> Result<Vec<ArchivedFile>, ArchiveError> {
         let request = self.request(Method::GET, &format!("/tarball/{commit}"));
         let response = self.send("downloading the repository", request).await?;
         let body = StreamReader::new(response.bytes_stream().map_err(io::Error::other));
         let body = SyncIoBridge::new(Box::pin(body));
-        tokio::task::spawn_blocking(move || read_files(body, limits, is_wanted))
+        tokio::task::spawn_blocking(move || read_files(body, limits, is_wanted, has_use))
             .await
             .map_err(|error| ArchiveError::Unreadable(error.into()))?
     }
@@ -63,6 +76,7 @@ fn read_files(
     compressed: impl Read,
     limits: ArchiveLimits,
     is_wanted: impl Fn(&str) -> bool,
+    has_use: impl Fn(&str, &str) -> bool,
 ) -> Result<Vec<ArchivedFile>, ArchiveError> {
     let compressed = Limited::new(compressed, limits.compressed_bytes);
     let unpacked = Limited::new(GzDecoder::new(compressed), limits.unpacked_bytes);
@@ -84,6 +98,9 @@ fn read_files(
         let Ok(content) = String::from_utf8(content) else {
             continue;
         };
+        if !has_use(&path, &content) {
+            continue;
+        }
         kept_bytes += content.len();
         if files.len() == limits.files || kept_bytes > limits.kept_bytes {
             return Err(ArchiveError::TooLarge);
@@ -183,7 +200,12 @@ mod tests {
     }
 
     fn read(entries: &[(&str, EntryType, &[u8])]) -> Result<Vec<ArchivedFile>, ArchiveError> {
-        read_files(&archive(entries)[..], LIMITS, |path| path.ends_with(".py"))
+        read_files(
+            &archive(entries)[..],
+            LIMITS,
+            |path| path.ends_with(".py"),
+            |_, _| true,
+        )
     }
 
     fn paths(files: Vec<ArchivedFile>) -> Vec<String> {
@@ -220,21 +242,38 @@ mod tests {
         // Two megabytes of zeros take up two kilobytes in the archive.
         let bomb = archive(&[("r/zeros.bin", file, &vec![0; 2_000_000])]);
         assert!(bomb.len() < 10_000);
-        let unpacked = read_files(&bomb[..], LIMITS, |_| true);
+        let unpacked = read_files(&bomb[..], LIMITS, |_| true, |_, _| true);
         assert!(matches!(unpacked, Err(ArchiveError::TooLarge)));
         let tight = ArchiveLimits {
             compressed_bytes: 20,
             ..LIMITS
         };
-        let compressed = read_files(&archive(&many)[..], tight, |_| true);
+        let compressed = read_files(&archive(&many)[..], tight, |_| true, |_, _| true);
         assert!(matches!(compressed, Err(ArchiveError::TooLarge)));
+    }
+
+    #[test]
+    fn files_without_use_take_no_room() {
+        let file = EntryType::Regular;
+        let entries = [
+            ("r/1.py", file, &[b'x'; 900][..]),
+            ("r/2.py", file, &[b'x'; 900]),
+            ("r/3.py", file, b"total()"),
+        ];
+        let found = read_files(
+            &archive(&entries)[..],
+            LIMITS,
+            |_| true,
+            |_, text| text.contains("total"),
+        );
+        assert_eq!(paths(found.unwrap()), ["3.py"]);
     }
 
     #[test]
     fn a_damaged_archive_is_an_error() {
         let whole = archive(&[("r/a.py", EntryType::Regular, &[b'x'; 900])]);
         for damaged in [&whole[..whole.len() / 2], b"not an archive", b""] {
-            let result = read_files(damaged, LIMITS, |_| true);
+            let result = read_files(damaged, LIMITS, |_| true, |_, _| true);
             assert!(matches!(result, Err(ArchiveError::Unreadable(_))));
         }
     }

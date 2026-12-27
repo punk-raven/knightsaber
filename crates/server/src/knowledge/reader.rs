@@ -4,13 +4,13 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use knightsaber_core::filter::ReviewFilter;
-use knightsaber_engine::knowledge::{LeftOut, Repository, RuleFiles};
+use knightsaber_engine::knowledge::{LeftOut, Repository, RuleFiles, Unwritten};
 use knightsaber_engine::{Crew, SourceFile};
 use knightsaber_github::{InstallationId, RepoName};
-use knightsaber_llm::{CallStep, LlmError, ModelClient};
+use knightsaber_llm::{LlmError, ModelClient};
 use tokio_util::sync::CancellationToken;
 
-use super::store::{KnowledgeStore, Outline, ReadingJob};
+use super::store::{KnowledgeStore, Outline, ReadingJob, ReadingKind};
 use crate::calls::{AttemptLog, Payer, Work};
 use crate::panics::without_message;
 use crate::prompts::explained;
@@ -19,12 +19,11 @@ use crate::reviewer::{
     AccountNotAllowed, CODEBASE_LIMITS, LEASE, REVIEW_MIB, Reviewer, retry_wait,
 };
 use crate::settings::MissingModel;
-use crate::steps::StepGroup;
 
 /// Also how long a cancelled reading can go on.
 const LEASE_CHECK: Duration = Duration::from_secs(5);
 
-/// Reads the rules of one repository after the other.
+/// Reads the rules of one repository after the other, and looks for unwritten ones.
 pub(crate) struct Reader {
     pub store: KnowledgeStore,
     /// Readings use the same accounts, limits and share of memory as reviews.
@@ -118,8 +117,10 @@ impl Reader {
                 .with_budget(Arc::clone(&budget))
                 .with_log(Arc::clone(&log)))
         };
-        let mut crew = Crew::from(client(CallStep::ExtractRules)?);
-        for step in StepGroup::Knowledge.steps() {
+        // The others do not run, so nothing is missing when they have no model.
+        let steps = job.kind.steps();
+        let mut crew = Crew::from(client(steps[0])?);
+        for step in steps {
             crew = crew.with_model(*step, client(*step)?);
         }
         let crew = crew.with_prompts(settings.prompts.texts());
@@ -129,10 +130,17 @@ impl Reader {
             .repo(InstallationId(job.installation_id), name)
             .await?;
         let Some(commit) = repo.default_commit().await? else {
-            let nothing = RuleFiles::default();
-            self.store
-                .finish(job, &nothing, &Outline::default())
-                .await?;
+            match job.kind {
+                ReadingKind::Written => {
+                    let nothing = RuleFiles::default();
+                    let outline = Outline::default();
+                    self.store.finish(job, &nothing, &outline).await?;
+                }
+                ReadingKind::Unwritten => {
+                    let nothing = Unwritten::default();
+                    self.store.finish_search(job, "", &nothing, None).await?;
+                }
+            }
             return Ok(());
         };
         let commit = self.store.pin_commit(job, &commit).await?;
@@ -153,14 +161,46 @@ impl Reader {
             .map_err(|error| without_message(&error))
             .context("could not look through the repository")?;
 
+        match job.kind {
+            ReadingKind::Written => self.read_written(job, &crew, &repository).await,
+            ReadingKind::Unwritten => self.find_unwritten(job, &crew, &repository, &commit).await,
+        }
+    }
+
+    async fn find_unwritten(
+        &self,
+        job: &ReadingJob,
+        crew: &Crew,
+        repository: &Repository,
+        commit: &str,
+    ) -> Result<()> {
+        let known = self.store.known_rules(job).await?;
+        let found = repository.find_unwritten(crew, &known).await;
+        let found = found.map_err(|error| explained(&crew.prompts, job.kind.steps(), error))?;
+        for (rule, reason) in &found.dropped {
+            tracing::debug!(rule, reason, "an unwritten rule did not hold");
+        }
+        let cut_short = found.stopped_by.as_ref().map(explain);
+        let cut_short = cut_short.as_deref();
+        self.store
+            .finish_search(job, commit, &found, cut_short)
+            .await?;
+        Ok(())
+    }
+
+    async fn read_written(
+        &self,
+        job: &ReadingJob,
+        crew: &Crew,
+        repository: &Repository,
+    ) -> Result<()> {
         let known = self.store.known_blocks(job).await?;
         let open = self.store.open_claims(job).await?;
         let mut outline = Outline::default();
-        let mut parts = std::pin::pin!(repository.read(&crew, &known, &open));
+        let mut parts = std::pin::pin!(repository.read(crew, &known, &open));
         while let Some(part) = parts.next().await {
             // Reviews and readings fail in the same ways, and wait in the same way.
-            let part = part
-                .map_err(|error| explained(&crew.prompts, StepGroup::Knowledge.steps(), error))?;
+            let part = part.map_err(|error| explained(&crew.prompts, job.kind.steps(), error))?;
             if !self.store.save_part(job, &part).await? {
                 return Ok(());
             }

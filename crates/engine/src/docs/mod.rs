@@ -19,7 +19,7 @@ use knightsaber_core::finding::{Finding, Severity};
 use knightsaber_llm::{CallStep, GatewayKind, LlmError, Usage, UsedUp};
 use serde::{Deserialize, Serialize};
 
-use self::language::Language;
+pub(crate) use self::language::Language;
 use crate::batch::NotReviewed;
 use crate::crew::Crew;
 use crate::knowledge::{is_document, is_limit, is_rule_file};
@@ -35,11 +35,11 @@ const MAX_TIME: Duration = Duration::from_secs(240);
 const MAX_FINDINGS: usize = 3;
 
 const TOO_MANY: &str = "there is too much new text for one review";
-const NO_MONEY: &str = "the spending limit was reached";
+pub(crate) const NO_MONEY: &str = "the spending limit was reached";
 const NO_TIME: &str = "it took too long";
-const NO_MODEL: &str = "its model cannot be used";
-const NO_ANSWER: &str = "the model gave no usable answer";
-const EDITED_PROMPT: &str = "the model gave no usable answer, and its prompt was edited";
+pub(crate) const NO_MODEL: &str = "its model cannot be used";
+pub(crate) const NO_ANSWER: &str = "the model gave no usable answer";
+pub(crate) const EDITED_PROMPT: &str = "the model gave no usable answer, and its prompt was edited";
 
 /// Whether nothing but a comment or a docstring stands on a line, which is counted from 1.
 pub(crate) fn is_only_comment(path: &str, content: &str, line: u32) -> bool {

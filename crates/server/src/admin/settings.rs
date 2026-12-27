@@ -8,7 +8,7 @@ use axum::routing::{get, post};
 use knightsaber_llm::GatewayKind;
 use serde::Deserialize;
 
-use super::agent_setup::refused;
+use super::agent_setup::{Fields, refused};
 use super::notice::{Done, Refusal};
 use super::pages::add_provider::Dialog;
 use super::pages::columns::Told;
@@ -18,7 +18,8 @@ use super::pages::settings::{
 };
 use super::pages::{Nav, Page};
 use super::{Admin, PageError};
-use crate::proofs::RunnerChoice;
+use crate::proofs::{AutomaticProofs, ProofSettings, RunnerChoice};
+use crate::repos::ChosenRepos;
 use crate::scans::read_private_packages;
 use crate::settings::{AnswersMode, Limits, Mode};
 
@@ -90,6 +91,12 @@ pub(super) fn routes() -> Router<Admin> {
         .route("/settings/checks", post(switch_check))
         .route("/settings/private-packages", post(save_private_packages))
         .route("/settings/previews", post(switch_previews))
+        .route("/settings/automatic-proofs", post(switch_automatic_proofs))
+        .route(
+            "/settings/automatic-proofs/scope",
+            post(save_automatic_proofs),
+        )
+        .route("/settings/zero-retention", post(switch_zero_retention))
 }
 
 #[derive(Deserialize)]
@@ -197,8 +204,12 @@ async fn save_answers(
 struct ChecksForm {
     rules: Option<bool>,
     comments: Option<bool>,
+    callers: Option<bool>,
+    ticket: Option<bool>,
     secrets: Option<bool>,
     packages: Option<bool>,
+    patterns: Option<bool>,
+    setup: Option<bool>,
 }
 
 async fn switch_check(
@@ -211,9 +222,13 @@ async fn switch_check(
             let docs = &mut settings.docs;
             docs.rules = form.rules.unwrap_or(docs.rules);
             docs.comments = form.comments.unwrap_or(docs.comments);
+            settings.shows_callers = form.callers.unwrap_or(settings.shows_callers);
+            settings.checks_ticket = form.ticket.unwrap_or(settings.checks_ticket);
             let scans = &mut settings.scans;
             scans.secrets = form.secrets.unwrap_or(scans.secrets);
             scans.packages = form.packages.unwrap_or(scans.packages);
+            scans.patterns = form.patterns.unwrap_or(scans.patterns);
+            scans.setup = form.setup.unwrap_or(scans.setup);
         })
         .await?;
     tracing::info!(?form, "checks switched");
@@ -289,6 +304,7 @@ async fn save_limits(
 #[derive(Deserialize)]
 struct AgentSetupForm {
     proof_usd: String,
+    proof_minutes: String,
     reading_usd: String,
     runner: RunnerChoice,
 }
@@ -303,6 +319,11 @@ async fn save_agent_setup(
     let Some(limit_usd) = proof else {
         return admin.refuse(section, Refusal::ProofAmount).await;
     };
+    let allowed = ProofSettings::LOWEST_MINUTES..=ProofSettings::HIGHEST_MINUTES;
+    let minutes = form.proof_minutes.trim().parse::<u32>().ok();
+    let Some(limit_minutes) = minutes.filter(|minutes| allowed.contains(minutes)) else {
+        return admin.refuse(section, Refusal::ProofMinutes).await;
+    };
     let Some(reading) = dollars(&form.reading_usd, Limits::HIGHEST_USD) else {
         return admin.refuse(section, Refusal::Amount).await;
     };
@@ -314,6 +335,7 @@ async fn save_agent_setup(
         .proofs
         .change_settings(|settings| {
             settings.limit_usd = limit_usd;
+            settings.limit_minutes = limit_minutes;
             settings.runner = runner;
         })
         .await?;
@@ -324,6 +346,7 @@ async fn save_agent_setup(
     admin.queue.resume_over_limit().await?;
     tracing::info!(
         limit_usd,
+        limit_minutes,
         reading,
         ?runner,
         "settings for Agent Setup changed"
@@ -346,6 +369,70 @@ async fn switch_previews(
         .await?;
     tracing::info!(previews, "previews in comments switched");
     Ok(done(Section::AgentSetup.page(), Done::Saved))
+}
+
+#[derive(Deserialize)]
+struct AutomaticForm {
+    automatic: bool,
+}
+
+async fn switch_automatic_proofs(
+    State(admin): State<Admin>,
+    Form(AutomaticForm { automatic }): Form<AutomaticForm>,
+) -> Result<Response, PageError> {
+    admin
+        .proofs
+        .change_settings(|settings| settings.automatic.switch(automatic))
+        .await?;
+    tracing::info!(automatic, "proofs that start by themselves switched");
+    Ok(done(Section::AgentSetup.page(), Done::Saved))
+}
+
+/// Saves how many proofs start by themselves, and in which repositories.
+async fn save_automatic_proofs(
+    State(admin): State<Admin>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Result<Response, PageError> {
+    let section = Section::AgentSetup;
+    let fields = Fields(fields);
+    let a_day = fields.one("a_day").trim().parse::<u32>().ok();
+    let Some(a_day) = a_day.filter(|a_day| (1..=AutomaticProofs::HIGHEST_A_DAY).contains(a_day))
+    else {
+        return admin.refuse(section, Refusal::ProofsADay).await;
+    };
+    let known = admin.knowledge.repos().await?;
+    let stored = admin.proofs.settings().await?.automatic.repos;
+    let repos = match ChosenRepos::read(&fields.picked("repos"), &known, &stored) {
+        Ok(repos) => repos,
+        Err(reason) => return admin.refuse(section, Refusal::Invalid(reason)).await,
+    };
+    tracing::info!(a_day, repos = ?repos.ids(), "scope of proofs that start by themselves changed");
+    admin
+        .proofs
+        .change_settings(|settings| {
+            settings.automatic.a_day = a_day;
+            settings.automatic.choose(repos);
+        })
+        .await?;
+    Ok(done(section.page(), Done::Saved))
+}
+
+#[derive(Deserialize)]
+struct ZeroRetentionForm {
+    is_on: bool,
+}
+
+async fn switch_zero_retention(
+    State(admin): State<Admin>,
+    Form(ZeroRetentionForm { is_on }): Form<ZeroRetentionForm>,
+) -> Result<Response, PageError> {
+    admin
+        .settings
+        .change(|settings| settings.zero_retention.is_on = is_on)
+        .await?;
+    admin.queue.resume_over_limit().await?;
+    tracing::info!(is_on, "zero data retention switched");
+    Ok(done(Section::Providers.page(), Done::Saved))
 }
 
 /// Reads an amount that is a sensible limit.
@@ -404,15 +491,20 @@ impl Admin {
                 asks_live_answers: extra.asks_live_answers,
                 misses_replies: settings.answers != AnswersMode::Off && self.misses_replies().await,
                 docs: settings.docs,
+                shows_callers: settings.shows_callers,
+                checks_ticket: settings.checks_ticket,
                 has_bad_names: extra.private_packages.is_some(),
                 private_packages: extra
                     .private_packages
                     .unwrap_or_else(|| settings.scans.private_packages.join("\n")),
                 scans: settings.scans,
+                has_opengrep: self.reviewer.scanners.programs().can_check_patterns(),
+                has_trivy: self.reviewer.scanners.programs().can_check_setup(),
             }),
             Section::AgentSetup => SectionContent::AgentSetup(AgentSettings {
                 reading_usd: settings.reading_usd,
                 proofs: self.proofs.settings().await?,
+                known: self.knowledge.repos().await?,
                 can_be_public: self.github.look().origin().is_some(),
             }),
             Section::Spending => SectionContent::Spending(SpendingSettings {

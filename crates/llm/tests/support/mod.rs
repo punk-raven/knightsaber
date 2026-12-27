@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use knightsaber_llm::{
     CallStep, Connection, GatewayConfig, GatewayKind, HttpClient, ModelClient, Price, Prompt,
-    Purpose,
+    Purpose, Retention,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -40,6 +40,7 @@ pub fn gateway_for(model: &str, kind: GatewayKind, server: &MockServer) -> Gatew
         model: model.into(),
         price: Price::of(model),
         max_output_tokens: None,
+        retention: Retention::Any,
     }
 }
 

@@ -27,7 +27,7 @@ use crate::scan::History;
 use crate::texts::{FileTexts, with_added_lines};
 use crate::words::{count, list};
 
-pub(crate) use path::FileKind;
+pub(crate) use path::{FileKind, is_test_or_example};
 
 /// More than anybody reads. What is over the limit is counted.
 const MAX_FINDINGS: usize = 50;
@@ -131,7 +131,7 @@ impl SecretReport {
     }
 }
 
-fn some_of(paths: &[&str]) -> String {
+pub(crate) fn some_of(paths: &[&str]) -> String {
     const MAX_NAMED: usize = 10;
     let named = paths.iter().take(MAX_NAMED).map(|path| (*path).to_owned());
     let mut named: Vec<String> = named.collect();
@@ -561,7 +561,7 @@ fn finding(path: &str, line: Option<u32>, found: &Found<'_>) -> ScanFinding {
 
 /// Tells two secrets in one file apart. It is the same on every run and has only 16 bits, so it is
 /// useless for checking a guess.
-fn mark(secret: &str) -> u16 {
+pub(crate) fn mark(secret: &str) -> u16 {
     // FNV-1a, folded to its half twice.
     let hash = secret
         .bytes()

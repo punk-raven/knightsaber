@@ -112,7 +112,10 @@ pub struct World {
     pub judgement: Value,
     /// What the texts of a change are said to get wrong about their code.
     pub mismatches: Value,
-    /// What the model was sent when it read rules.
+    /// The unwritten rules that the model proposes. Its second look finds `require_access` in each
+    /// place that keeps to them.
+    pub unwritten: Value,
+    /// What the model was sent when it read rules, or looked for them.
     pub rule_prompts: Vec<String>,
     /// The repositories of the installation, and those among them that are archived.
     pub repos: Vec<(i64, &'static str)>,
@@ -130,10 +133,23 @@ pub struct World {
     pub app: Value,
     /// New Apps by the code that hands out their keys once.
     pub new_apps: HashMap<String, Value>,
+    /// The description of every pull request.
+    pub description: Option<String>,
+    /// The issues that GitHub links to every pull request, as numbers and repositories.
+    pub linked: Vec<(i64, &'static str)>,
+    /// Issues of `acme/web` by their number, as GitHub shows them.
+    pub issues: HashMap<i64, Value>,
+    /// What the model says about the requirements of issues, and what it was sent.
+    pub requirements: Value,
+    pub ticket_prompts: Vec<String>,
     /// A model that is in no list of this key.
     pub missing_model: Option<&'static str>,
     /// What the quota headers say is left of 5,000 requests.
     pub quota_left: Option<u64>,
+    /// Models that OpenRouter can call without anything being kept.
+    pub zero_routes: Vec<&'static str>,
+    /// Everything that a model was asked, as it was sent.
+    pub model_calls: Vec<Value>,
     pub prompts: Vec<String>,
     pub sort_prompts: Vec<String>,
     /// What a custom prompt with the model `custom` finds, and everything that it was sent.
@@ -299,6 +315,25 @@ impl World {
         } else if schema.contains("\"holds\"") {
             self.answer_prompts.push(request["messages"].to_string());
             self.doubt.clone()
+        } else if schema.contains("\"keeps\"") {
+            self.rule_prompts.push(prompt.to_owned());
+            json!({"rules": self.unwritten})
+        } else if schema.contains("\"objection\"") {
+            self.rule_prompts.push(prompt.to_owned());
+            let rules = (1..).zip(prompt.split("\nRule ").skip(1));
+            let rules = rules.map(|(rule, text)| {
+                let places = (1..).zip(text.split("\nPlace ").skip(1));
+                let places = places.map(|(place, text)| {
+                    let is_kept = text.contains("require_access");
+                    let verdict = if is_kept { "follows" } else { "breaks" };
+                    json!({"place": place, "reason": "", "line": 0, "verdict": verdict})
+                });
+                json!({"rule": rule, "places": places.collect::<Value>(), "objection": "none"})
+            });
+            json!({"rules": rules.collect::<Value>()})
+        } else if schema.contains("\"asked\"") {
+            self.ticket_prompts.push(prompt.to_owned());
+            json!({"requirements": self.requirements})
         } else if schema.contains("\"mismatches\"") {
             json!({"mismatches": self.mismatches})
         } else if schema.contains("\"misleads\"") {
@@ -361,6 +396,7 @@ impl World {
 
     fn answer(&mut self, verb: &Method, path: &str, query: &str, body: &Value) -> Response {
         if path == "/chat/completions" {
+            self.model_calls.push(body.clone());
             return axum::Json(self.model(body)).into_response();
         }
         if path.ends_with("/access_tokens") {
@@ -404,6 +440,16 @@ impl World {
             });
             let repos: Vec<Value> = repos.collect();
             return axum::Json(json!({"repositories": repos})).into_response();
+        }
+        if path == "/graphql" {
+            let nodes = self.linked.iter().map(
+                |(number, repo)| json!({"number": number, "repository": {"nameWithOwner": repo}}),
+            );
+            return axum::Json(json!({"data": {"repository": {
+                "nameWithOwner": "acme/web",
+                "pullRequest": {"closingIssuesReferences": {"nodes": nodes.collect::<Value>()}},
+            }}}))
+            .into_response();
         }
         let default_branch = match path.split('/').nth(3) {
             Some("web") | None => "main",
@@ -467,7 +513,7 @@ impl World {
             }
             ("GET", ["pulls", number]) => match self.pulls.get(&id(number)) {
                 Some(pull) => axum::Json(json!({
-                    "title": "Add totals", "body": null, "draft": pull.is_draft,
+                    "title": "Add totals", "body": self.description, "draft": pull.is_draft,
                     "state": if pull.is_open { "open" } else { "closed" },
                     "head": {"sha": pull.head, "ref": "totals"}, "base": {"ref": pull.base, "sha": "base"},
                     "changed_files": pull.changed_files,
@@ -570,6 +616,10 @@ impl World {
                     .map(|(index, (_, body))| json!({"id": index + 1, "body": body, "user": bot}))
                     .collect(),
             ),
+            ("GET", ["issues", number]) => match self.issues.get(&id(number)) {
+                Some(issue) => axum::Json(issue.clone()).into_response(),
+                None => not_found(),
+            },
             ("PATCH", ["issues", "comments", number]) => {
                 match self.summaries.get_mut(id(number) as usize - 1) {
                     Some(stored) => {
@@ -694,6 +744,7 @@ impl Fake {
             searches: json!([]),
             judgement: json!([]),
             mismatches: json!([]),
+            requirements: json!([]),
             answer: said("question", "stands", "The code still does it."),
             doubt: json!({"proof": "", "reason": "", "verdict": "unclear"}),
             repos: vec![(9, "acme/web")],
@@ -723,6 +774,16 @@ async fn handle(State(world): State<Arc<Mutex<World>>>, request: Request) -> Res
     let body = to_bytes(body, usize::MAX).await.unwrap();
     let body: Value = serde_json::from_slice(&body).unwrap_or_default();
     let path = head.uri.path();
+    if path == "/endpoints/zdr" {
+        let world = world.lock().unwrap();
+        let routes = world.zero_routes.iter().map(|model| {
+            json!({
+                "model_id": model, "tag": "strict", "safety_retention": false,
+                "supported_parameters": ["response_format", "structured_outputs", "max_tokens"],
+            })
+        });
+        return axum::Json(json!({"data": routes.collect::<Value>()})).into_response();
+    }
     // The server looks for models at its start. It is not counted, because it can come at any time.
     if ["/models", "/key", "/balance"]
         .iter()

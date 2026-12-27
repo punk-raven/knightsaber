@@ -8,7 +8,7 @@ use knightsaber_engine::{DocChecks, ReviewOptions};
 use knightsaber_eval::manifest::Manifest;
 use knightsaber_eval::prices::StepPrices;
 use knightsaber_eval::results::{HitId, RunDir, Settings, Verdict};
-use knightsaber_eval::run::{Limits, Progress, Setup, Steps, preview, run};
+use knightsaber_eval::run::{Limits, Progress, Setup, Source, Steps, preview, run};
 use knightsaber_eval::score::score;
 use knightsaber_llm::Price;
 use tracing_subscriber::EnvFilter;
@@ -84,6 +84,12 @@ struct RunArgs {
     /// Set aside for each model call before a case starts, and charged when its price is unknown.
     #[arg(long, default_value_t = 1.0)]
     call_usd: f64,
+    /// Also show the finder who uses what a change alters.
+    #[arg(long, conflicts_with = "found_in")]
+    callers: bool,
+    /// Read no more of a large repository than the server does.
+    #[arg(long)]
+    as_server: bool,
     /// Show what would be sent, without calling a model.
     #[arg(long)]
     dry_run: bool,
@@ -122,8 +128,9 @@ async fn main() -> Result<()> {
 
 /// The cases are about bugs and not about labels, and their results have to stay comparable with
 /// earlier ones.
-fn options() -> ReviewOptions {
+fn options(shows_callers: bool) -> ReviewOptions {
     ReviewOptions {
+        shows_callers,
         docs: DocChecks {
             rules: false,
             comments: false,
@@ -134,16 +141,24 @@ fn options() -> ReviewOptions {
 }
 
 async fn print_preview(manifest: &Manifest, args: &RunArgs) -> Result<()> {
-    let previews = preview(&args.repo, manifest, &options(), args.max_cases).await?;
+    let source = Source {
+        repo: &args.repo,
+        as_server: args.as_server,
+    };
+    let previews = preview(source, manifest, &options(args.callers), args.max_cases).await?;
     for preview in &previews {
         println!("{preview}");
     }
     println!(
-        "cases={} calls={} code_chars={} bugs_left_out={}",
+        "cases={} calls={} code_chars={} bugs_left_out={} finder_chars={} needs_outside={} \
+         outside_shown={}",
         previews.len(),
         previews.iter().map(|p| p.calls).sum::<u32>(),
         previews.iter().map(|p| p.code_chars).sum::<usize>(),
-        previews.iter().map(|p| p.bugs_left_out).sum::<usize>()
+        previews.iter().map(|p| p.bugs_left_out).sum::<usize>(),
+        previews.iter().map(|p| p.finder_chars).sum::<usize>(),
+        previews.iter().map(|p| p.needs_outside).sum::<usize>(),
+        previews.iter().map(|p| p.outside_shown).sum::<usize>()
     );
     Ok(())
 }
@@ -151,13 +166,17 @@ async fn print_preview(manifest: &Manifest, args: &RunArgs) -> Result<()> {
 async fn run_reviews(manifest: &Manifest, args: RunArgs) -> Result<Progress> {
     let options = ReviewOptions {
         instructions: knightsaber::read_instructions(args.instructions.as_deref())?,
-        ..options()
+        ..options(args.callers)
     };
     let limits = Limits {
         parallel: args.parallel,
         max_cases: args.max_cases,
         max_usd: args.max_usd.context("set --max-usd")?,
         call_usd: args.call_usd,
+    };
+    let source = Source {
+        repo: &args.repo,
+        as_server: args.as_server,
     };
     let results = RunDir::new(args.results.results);
     let settings = |finder: String, verifier: &ModelChoice, summarizer: String| Settings {
@@ -168,6 +187,8 @@ async fn run_reviews(manifest: &Manifest, args: RunArgs) -> Result<Progress> {
         max_batches: options.max_batches,
         max_findings: options.max_findings,
         instructions: options.instructions.clone(),
+        shows_callers: options.shows_callers,
+        as_server: args.as_server,
     };
     let finder = only_model(&args.models.finder)?;
     let verifier = only_model(&args.models.verifier)?;
@@ -183,8 +204,8 @@ async fn run_reviews(manifest: &Manifest, args: RunArgs) -> Result<Progress> {
             .iter()
             .map(|run| run.display().to_string())
             .collect();
-        let source = format!("{}, sorted by {finder}", names.join(" + "));
-        results.start(&settings(source, verifier, "none".into()))?;
+        let searched = format!("{}, sorted by {finder}", names.join(" + "));
+        results.start(&settings(searched, verifier, "none".into()))?;
         let crew = args.models.connect_without_summary()?;
         let found_in: Vec<_> = args.found_in.into_iter().map(RunDir::new).collect();
         let steps = Steps::Recheck {
@@ -192,7 +213,7 @@ async fn run_reviews(manifest: &Manifest, args: RunArgs) -> Result<Progress> {
             found_in: &found_in,
         };
         let setup = Setup { steps, prices };
-        return run(&args.repo, manifest, setup, &options, limits, &results).await;
+        return run(source, manifest, setup, &options, limits, &results).await;
     }
 
     let summarizer = only_model(&args.models.summarizer)?;
@@ -205,7 +226,7 @@ async fn run_reviews(manifest: &Manifest, args: RunArgs) -> Result<Progress> {
     let crew = args.models.connect()?;
     let steps = Steps::All(&crew);
     let setup = Setup { steps, prices };
-    run(&args.repo, manifest, setup, &options, limits, &results).await
+    run(source, manifest, setup, &options, limits, &results).await
 }
 
 /// A backup would mix the results and prices of two models.

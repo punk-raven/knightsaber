@@ -357,6 +357,28 @@ fn an_app_that_no_longer_starts_got_worse() {
 }
 
 #[test]
+fn a_version_that_ran_out_of_time_did_not_get_worse() {
+    for (side, reason) in [
+        (
+            "new",
+            "The new version was not ready before the time limit.",
+        ),
+        (
+            "old",
+            "The old version was not ready before the time limit.",
+        ),
+    ] {
+        let mut late = report((vec![], vec![]), (vec![], vec![]));
+        late[side]["problem"] = json!("install");
+        late[side]["late"] = json!(true);
+        let result = result(&late);
+        assert_eq!(result.outcome(), Outcome::NotChecked, "{side}");
+        assert_eq!(result.items.len(), 2);
+        assert!(result.items.iter().all(|one| one.reason == reason));
+    }
+}
+
+#[test]
 fn a_result_belongs_to_exactly_one_run() {
     for (field, value) in [
         ("proof", "another"),

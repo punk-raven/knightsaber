@@ -69,24 +69,24 @@ fn prepare(world: &mut World) {
     world.judgement = json!([judged(1, &["follows", "follows", "breaks"])]);
 }
 
-fn write(world: &mut World, branch: &str, files: &[(&str, &str)]) {
+pub fn write(world: &mut World, branch: &str, files: &[(&str, &str)]) {
     for (path, content) in files {
         let place = (branch.to_owned(), (*path).to_owned());
         world.tree.insert(place, (*content).to_owned());
     }
 }
 
-struct Panel {
-    site: Site,
-    cookie: String,
+pub struct Panel {
+    pub site: Site,
+    pub cookie: String,
 }
 
 impl Panel {
-    async fn start(pool: PgPool) -> Self {
+    pub async fn start(pool: PgPool) -> Self {
         Self::start_with(pool, |_| {}).await
     }
 
-    async fn start_with(pool: PgPool, change: impl FnOnce(&mut World)) -> Self {
+    pub async fn start_with(pool: PgPool, change: impl FnOnce(&mut World)) -> Self {
         let fake = Fake::start().await;
         prepare(&mut fake.world());
         change(&mut fake.world());
@@ -105,11 +105,11 @@ impl Panel {
         Self { site, cookie }
     }
 
-    fn world(&self) -> MutexGuard<'_, World> {
+    pub fn world(&self) -> MutexGuard<'_, World> {
         self.site.fake.world()
     }
 
-    async fn page(&self) -> String {
+    pub async fn page(&self) -> String {
         let (status, html) = self.get("/agent-setup/knowledge?repo=9").await;
         assert_eq!(status, StatusCode::OK);
         html
@@ -130,7 +130,7 @@ impl Panel {
         self.get("/agent-setup/knowledge?repo=9&show=ask").await.1
     }
 
-    async fn get(&self, url: &str) -> (StatusCode, String) {
+    pub async fn get(&self, url: &str) -> (StatusCode, String) {
         let request = Request::get(url).header(COOKIE, &self.cookie);
         let request = request.body(Body::empty()).unwrap();
         let response = self.site.router.clone().oneshot(request).await.unwrap();
@@ -138,7 +138,7 @@ impl Panel {
     }
 
     /// Sends a form and returns where the browser is sent next.
-    async fn post(&self, action: &str, body: &str) -> String {
+    pub async fn post(&self, action: &str, body: &str) -> String {
         let url = format!("/agent-setup/knowledge/{action}");
         let request = form(&url, &self.cookie, "same-origin", body);
         let response = self.site.router.clone().oneshot(request).await.unwrap();
@@ -152,7 +152,7 @@ impl Panel {
         self.reading_ends(9).await
     }
 
-    async fn reading_ends(&self, repo: i64) -> String {
+    pub async fn reading_ends(&self, repo: i64) -> String {
         for _ in 0..1200 {
             let ended: Option<String> = sqlx::query_scalar(
                 "SELECT status::text FROM rule_readings
@@ -199,7 +199,7 @@ impl Panel {
     }
 
     /// Reviews a change to `src/c.py` and returns what the finder was sent.
-    async fn review(&self, head: &str) -> String {
+    pub async fn review(&self, head: &str) -> String {
         let line = format!("db.put({head})");
         self.world().open(7, head, vec![file("src/c.py", &line)]);
         self.site.push(head).await;
@@ -219,7 +219,7 @@ impl Panel {
     }
 }
 
-async fn number(pool: &PgPool, query: &'static str) -> i64 {
+pub async fn number(pool: &PgPool, query: &'static str) -> i64 {
     sqlx::query_scalar(query).fetch_one(pool).await.unwrap()
 }
 

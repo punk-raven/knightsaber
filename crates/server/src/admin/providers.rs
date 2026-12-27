@@ -16,8 +16,8 @@ use super::pages::settings::providers_page;
 use super::pages::{Nav, Page};
 use super::settings::{Extra, Section, dollars, done, open_in};
 use super::{Admin, PageError};
-use crate::providers::{KeySource, Provider, ProviderLimits, Switched};
-use crate::settings::{Limits, Mode};
+use crate::providers::{KeySource, Promise, Provider, ProviderLimits, Switched};
+use crate::settings::{Limits, Mode, Settings};
 
 /// The provider that the address names.
 pub(super) struct Kind(GatewayKind);
@@ -185,6 +185,50 @@ pub(super) async fn switch(
     Ok(done(&page, Done::Saved))
 }
 
+#[derive(Deserialize)]
+pub(super) struct RetentionForm {
+    /// Whether the account has zero data retention, as the operator says.
+    has_it: bool,
+    /// The list of providers, when the form stands there.
+    #[serde(default)]
+    back: String,
+}
+
+pub(super) async fn confirm_retention(
+    State(admin): State<Admin>,
+    Kind(kind): Kind,
+    Form(form): Form<RetentionForm>,
+) -> Result<Response, PageError> {
+    let open = open_in(&form.back);
+    let provider = admin.providers.find(kind).await?;
+    if let Some(provider) = provider
+        && let Some(connection) = &provider.connection
+    {
+        let change = |settings: &mut Settings| {
+            let settings = &mut settings.zero_retention;
+            if form.has_it {
+                settings.confirm(connection, &provider.key_end);
+            } else {
+                settings.withdraw(kind);
+            }
+        };
+        admin.settings.change(change).await?;
+        admin.providers.ask_again(kind).await;
+        tracing::info!(provider = %kind, has_it = form.has_it, "zero data retention confirmed");
+    }
+    let provider = admin.providers.find(kind).await?;
+    if provider.is_some_and(|provider| matches!(provider.promise, Promise::Denied)) {
+        let refusal = Refusal::KeepsData(kind);
+        return match open {
+            Some(open) => admin.refuse_in_list(open, refusal).await,
+            None => admin.refuse_plainly(kind, refusal).await,
+        };
+    }
+    admin.queue.resume_over_limit().await?;
+    let page = open.map_or_else(|| page_of(kind), |open| providers_page(&open));
+    Ok(done(&page, Done::Saved))
+}
+
 /// Has the name of the model under what should happen to it.
 #[derive(Deserialize)]
 pub(super) struct ModelForm {
@@ -333,14 +377,20 @@ pub(super) async fn show_models(
     State(admin): State<Admin>,
     Kind(kind): Kind,
 ) -> Result<Response, PageError> {
-    if admin.providers.find(kind).await?.is_none() {
+    let Some(Provider { promise, .. }) = admin.providers.find(kind).await? else {
         return Ok(Redirect::to("/settings/add").into_response());
-    }
+    };
     let settings = admin.settings.load().await?;
     let used = settings.used_models(kind).map(str::to_owned).collect();
     let mut models = admin.providers.models(kind).await?;
     models.retain(|model| model.is_listed || model.is_on);
-    admin.dialog(Dialog::Models { kind, models, used }).await
+    let dialog = Dialog::Models {
+        kind,
+        models,
+        used,
+        promise,
+    };
+    admin.dialog(dialog).await
 }
 
 pub(super) async fn choose_models(

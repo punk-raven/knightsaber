@@ -1,7 +1,7 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use knightsaber_core::diff;
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_engine::knowledge::Repository;
@@ -12,6 +12,42 @@ use tokio::process::Command;
 /// Larger source files are usually generated.
 const MAX_SOURCE_BYTES: u64 = 200_000;
 const SYMLINK: &str = "120000";
+
+/// The top folder of the checkout that a folder belongs to.
+pub async fn root(folder: &Path) -> Result<PathBuf> {
+    let output = run(folder, &["rev-parse", "--show-toplevel"]).await?;
+    let path = String::from_utf8(output).context("the path of the repository is not UTF-8")?;
+    let path = path.strip_suffix('\n').unwrap_or(&path);
+    ensure!(!path.is_empty(), "there is no repository in this folder");
+    Ok(path.into())
+}
+
+/// The full id of the commit that a revision names. Everything else is refused, such as an option
+/// of git, a range or a path.
+pub async fn commit(repo: &Path, revision: &str) -> Result<String> {
+    let name = format!("{revision}^{{commit}}");
+    let is_plain = !revision.is_empty() && !revision.starts_with('-');
+    let found = if is_plain {
+        let args = [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &name,
+        ];
+        run(repo, &args).await.ok()
+    } else {
+        None
+    };
+    let id = found.and_then(|id| String::from_utf8(id).ok());
+    let id = id.as_deref().unwrap_or_default().trim();
+    let is_id = id.len() >= 40 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+    ensure!(
+        is_id,
+        "{revision:?} does not name a commit of this repository"
+    );
+    Ok(id.to_owned())
+}
 
 pub async fn load(
     repo: &Path,
@@ -56,7 +92,8 @@ pub async fn load(
         .collect();
     let contents = read_blobs(repo, &names).await?;
     let whole = DocChecks::default().needs_whole_repository(diffs.iter().map(|d| d.path.as_str()));
-    let reads = |path: &str| Codebase::reads(path) || (whole && Repository::reads(path, filter));
+    let reads =
+        |path: &str| Codebase::reads_callers(path) || (whole && Repository::reads(path, filter));
     Ok(PullRequest {
         title: title.trim().to_owned(),
         description: description.trim().to_owned(),

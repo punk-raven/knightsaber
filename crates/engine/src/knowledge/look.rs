@@ -119,6 +119,14 @@ impl Code {
         look
     }
 
+    pub fn files(&self) -> &[Arc<SourceFile>] {
+        &self.files
+    }
+
+    pub fn shown(&self, spot: &Spot) -> Shown {
+        show(&self.files[spot.file], &self.readable(spot.file), spot)
+    }
+
     /// Shows a place that was found before.
     pub fn show(&self, place: &Place) -> Option<String> {
         let file = self.files.iter().position(|file| file.path == place.path)?;
@@ -131,7 +139,7 @@ impl Code {
             line,
             excerpt,
         };
-        Some(show(source, &self.readable(file), &spot).text)
+        Some(self.shown(&spot).text)
     }
 
     /// The whole file, because a secret can begin far above the line that is shown.

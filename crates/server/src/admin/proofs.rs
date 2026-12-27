@@ -72,7 +72,7 @@ async fn list(
     let Some(first) = own.first() else {
         let explained = Explained {
             title: "No own proofs yet",
-            text: "Write what a person would do in the app and what must happen. It is then tried with every /prove on a matching pull request.".to_owned(),
+            text: "Write what a person would do in the app and what must happen. It is then tried with every proof of a matching pull request.".to_owned(),
         };
         let detail = ProofDetail::Explained(explained);
         let shown = Listed::Own { own, current: None };
@@ -311,7 +311,7 @@ impl Admin {
             }
             None => ProofDetail::Explained(Explained {
                 title: "No results yet",
-                text: "A proof tries a pull request in the real app, the old version against the new one. Someone with write access starts it with the comment /prove.".to_owned(),
+                text: "A proof tries a pull request in the real app, the old version against the new one. Someone with write access starts it with the comment /prove. It can also start by itself, see Settings > Agent Setup.".to_owned(),
             }),
         };
         let proofs = self.proofs.recent(place.repo, before, RECENT_PROOFS + 1);

@@ -184,6 +184,14 @@ impl Look {
         self.heading(section, &format!(" ({count})"))
     }
 
+    /// `text` must not come from a model.
+    pub fn ticket_title(&self, text: &str) -> String {
+        match self {
+            Self::Emoji => format!("🎫 {text}"),
+            Self::Pictures(_) => format!("<b>{text}</b>"),
+        }
+    }
+
     fn heading(&self, section: Section, count: &str) -> String {
         let name = section.name();
         match self {

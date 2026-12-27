@@ -92,7 +92,12 @@ fn needs(settings: &Settings, providers: &[Provider]) -> Vec<Need> {
         needs.push(bad(text, format!("/settings/{}", kind.id())));
     }
     for missing in settings.missing(providers) {
-        needs.push(bad(missing.to_string(), PROMPTS.to_owned()));
+        let page = if missing.is_about_data() {
+            Section::Providers.page()
+        } else {
+            PROMPTS
+        };
+        needs.push(bad(missing.to_string(), page.to_owned()));
     }
     for provider in providers.iter().filter(|provider| provider.is_usable()) {
         for model in provider.models.iter().filter(|model| model.is_refused) {

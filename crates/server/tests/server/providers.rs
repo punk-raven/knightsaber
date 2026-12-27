@@ -292,7 +292,7 @@ async fn forms_of_other_sites_and_of_strangers_change_nothing(pool: PgPool) {
         ("/settings/limits", "daily_usd=9&review_usd=9"),
         (
             "/settings/agent-setup",
-            "proof_usd=9&reading_usd=9&runner=github",
+            "proof_usd=9&proof_minutes=30&reading_usd=9&runner=github",
         ),
         ("/settings/previews", "previews=true"),
         ("/settings/checks", "rules=false"),
@@ -464,7 +464,7 @@ async fn a_saved_key_wins_over_the_environment_which_comes_back_when_it_is_remov
     let refused = panel
         .refused("/settings/mesh_api/switch", "switch=off")
         .await;
-    assert!(refused.contains("Used by Find, Verify and 15 more."));
+    assert!(refused.contains("Used by Find, Verify and 17 more."));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -545,7 +545,7 @@ async fn going_live_is_asked_and_limits_must_fit_together(pool: PgPool) {
     assert_eq!(panel.settings().load().await.unwrap().mode, Mode::Silent);
 
     let agent_setup = "/settings/agent-setup";
-    let low = "proof_usd=1&reading_usd=0.5&runner=auto";
+    let low = "proof_usd=1&proof_minutes=30&reading_usd=0.5&runner=auto";
     panel.send(agent_setup, low).await;
     let before = panel.settings().load().await.unwrap();
     for (body, reason) in [
@@ -566,19 +566,32 @@ async fn going_live_is_asked_and_limits_must_fit_together(pool: PgPool) {
     assert!(refused.contains("Enter an amount between"));
     assert_eq!(panel.settings().load().await.unwrap(), before);
     for (body, reason) in [
-        ("proof_usd=1&reading_usd=100000", "Enter an amount between"),
-        ("proof_usd=0&reading_usd=1", "The limit for a proof has to"),
         (
-            "proof_usd=NaN&reading_usd=1",
+            "proof_usd=1&proof_minutes=30&reading_usd=100000",
+            "Enter an amount between",
+        ),
+        (
+            "proof_usd=0&proof_minutes=30&reading_usd=1",
             "The limit for a proof has to",
         ),
-        ("proof_usd=1&reading_usd=", "Enter an amount between"),
+        (
+            "proof_usd=NaN&proof_minutes=30&reading_usd=1",
+            "The limit for a proof has to",
+        ),
+        (
+            "proof_usd=1&proof_minutes=30&reading_usd=",
+            "Enter an amount between",
+        ),
+        (
+            "proof_usd=1&proof_minutes=5&reading_usd=1",
+            "between 10 and 120 whole minutes",
+        ),
     ] {
         let body = format!("{body}&runner=auto");
         let refused = panel.refused(agent_setup, &body).await;
         assert!(refused.contains(reason), "{body}");
     }
-    let saved = "proof_usd=2&reading_usd=0.75&runner=auto";
+    let saved = "proof_usd=2&proof_minutes=30&reading_usd=0.75&runner=auto";
     panel.send(agent_setup, saved).await;
     panel
         .send(
@@ -587,7 +600,7 @@ async fn going_live_is_asked_and_limits_must_fit_together(pool: PgPool) {
         )
         .await;
     // Both limits are checked against the day, whichever of them changes.
-    let high = "proof_usd=2&reading_usd=26&runner=auto";
+    let high = "proof_usd=2&proof_minutes=30&reading_usd=26&runner=auto";
     let refused = panel.refused(agent_setup, high).await;
     assert!(refused.contains("cannot have a higher limit than a day"));
     let low = "daily_usd=0.6&review_usd=0.5&answers_usd=0.5";

@@ -17,6 +17,7 @@ use crate::client::{Prompt, Usage};
 use crate::error::LlmError;
 use crate::gateway::GatewayGroup;
 use crate::listing::{Endpoint, List};
+use crate::retention::{Retention, ZeroRetention};
 
 pub(crate) use rejection::Rejection;
 
@@ -41,6 +42,7 @@ pub(crate) struct Provider {
     pub lists: &'static [List],
     /// The name in the price catalog.
     pub catalog_id: Option<&'static str>,
+    pub zero_retention: ZeroRetention,
 }
 
 pub(crate) enum Format {
@@ -78,13 +80,21 @@ impl Provider {
         }
     }
 
-    pub fn body(&self, model: &str, prompt: &Prompt<'_>, schema: Value) -> Value {
-        match &self.format {
+    pub fn body(
+        &self,
+        model: &str,
+        prompt: &Prompt<'_>,
+        schema: Value,
+        retention: &Retention,
+    ) -> Value {
+        let mut body = match &self.format {
             Format::Messages => anthropic::body(model, prompt, schema),
             Format::Interactions => gemini::body(model, prompt, schema),
             Format::Responses(style) => responses::body(style, model, prompt, schema),
             Format::Chat(style) => chat::body(style, model, prompt, schema),
-        }
+        };
+        retention.demand(&mut body);
+        body
     }
 
     /// Takes the answer out of a successful response.

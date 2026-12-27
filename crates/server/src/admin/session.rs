@@ -95,7 +95,7 @@ impl Sessions {
         session_token(headers).map(|token| self.token_hash(token))
     }
 
-    async fn is_valid(&self, headers: &HeaderMap) -> sqlx::Result<bool> {
+    pub async fn is_valid(&self, headers: &HeaderMap) -> sqlx::Result<bool> {
         let Some(token) = session_token(headers) else {
             return Ok(false);
         };
@@ -124,8 +124,9 @@ pub(super) async fn require_session(
     }
 }
 
-/// Links in comments lead to a proof. The cookie does not come along from another website, so the
-/// page first leads to itself, and then the browser sends it.
+/// Links in comments lead to a proof. The cookie does not come along from another website, so a page
+/// first leads to the sign-in, to which the browser sends it. It cannot lead to the proof itself: a
+/// browser that is asked for the address it is at, with a `#` in it, loads nothing.
 fn ask_to_sign_in(request: &Request) -> Response {
     if let Some(page) = way_back(request) {
         return page;
@@ -134,11 +135,11 @@ fn ask_to_sign_in(request: &Request) -> Response {
     let Some(link) = ProofLink::read(&address).filter(|_| request.method().is_safe()) else {
         return Redirect::to("/sign-in").into_response();
     };
+    let sign_in = format!("/sign-in?next={}", url_encode(&link.to_string()));
     if is_cross_site(request) {
-        return lead_to(&link.to_string(), "Proof", "Open the proof");
+        return lead_to(&sign_in, "Proof", "Open the proof");
     }
-    let next: String = url_encode(&link.to_string());
-    Redirect::to(&format!("/sign-in?next={next}")).into_response()
+    Redirect::to(&sign_in).into_response()
 }
 
 /// GitHub sends the browser back to the setup, also without the cookie. The page leads to itself in
@@ -199,12 +200,16 @@ fn cookie(token: &str, lifetime: Duration) -> String {
 }
 
 fn session_token(headers: &HeaderMap) -> Option<&str> {
+    cookie_value(headers, COOKIE_NAME)
+}
+
+pub(super) fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|cookies| cookies.split("; "))
-        .find_map(|pair| pair.strip_prefix(COOKIE_NAME)?.strip_prefix('='))
+        .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
 }
 
 fn hash(text: &str) -> TokenHash {

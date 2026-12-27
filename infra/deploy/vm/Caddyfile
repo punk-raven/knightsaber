@@ -23,14 +23,13 @@
 
 {$SITE_HOSTNAME} {
 	log
-	header -Server
-
-	@webhook {
-		method POST
-		path /webhooks/github
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
 	}
-	@pages path / /reviews /marks /knowledge /knowledge/* /sign-in /sign-out /health /assets/* /art/*
 
+	# Which pages need the sign-in is decided by the server alone. A list here would only go out of date.
+	@webhook path /webhooks/github
 	handle @webhook {
 		# GitHub sends at most 25 MB.
 		request_body {
@@ -38,14 +37,12 @@
 		}
 		import server
 	}
-	handle @pages {
+	handle {
+		# The largest form of the panel is a prompt.
 		request_body {
-			max_size 64KiB
+			max_size 256KiB
 		}
 		import server
-	}
-	handle {
-		respond 404
 	}
 }
 

@@ -40,9 +40,7 @@ const MAX_WORKFLOW_BYTES: usize = 256 * 1024;
 /// How many workflow files are searched for the runners that a repository uses.
 const MAX_WORKFLOWS: usize = 20;
 
-/// For all runs of one proof together.
-const TIME_LIMIT: time::Duration = time::Duration::minutes(30);
-/// A second run needs at least this much of it.
+/// A second run needs at least this much of the time limit.
 const SECOND_RUN_NEEDS: time::Duration = time::Duration::minutes(10);
 /// What a runner may take to upload its result after its time is up.
 const LATE: time::Duration = time::Duration::minutes(3);
@@ -51,6 +49,9 @@ const GITHUB_WAIT: time::Duration = time::Duration::minutes(15);
 /// GitHub shows a new run in its list after a moment.
 const LOST_AFTER: time::Duration = time::Duration::minutes(1);
 const GENTLE_CANCELS: i32 = 4;
+/// GitHub has ended every run by itself by then, also one that waited before it took the longest
+/// time limit.
+const LONGEST_RUN: time::Duration = time::Duration::hours(3);
 
 const LEASE_CHECK: Duration = Duration::from_secs(5);
 /// Also decides how soon a new push or request is noticed by the server that stores it elsewhere.
@@ -68,7 +69,7 @@ const NO_CLAIM: &str =
 #[error("{0}")]
 struct Unprovable(String);
 
-fn unprovable(reason: impl Into<String>) -> anyhow::Error {
+pub(super) fn unprovable(reason: impl Into<String>) -> anyhow::Error {
     Unprovable(reason.into()).into()
 }
 
@@ -166,6 +167,8 @@ impl Prover {
                 return self.store.release(&proof, wait).await.map(drop);
             }
         }
+        // Nobody waits for a proof that could not start by itself, so only the panel says why.
+        let is_unasked = proof.is_automatic && proof.run_id.is_none() && proof.result.is_none();
         match proof.status {
             // Nobody has been found to be allowed to ask, so nobody gets an answer.
             ProofStatus::Queued if proof.head_sha.is_empty() => {
@@ -185,7 +188,11 @@ impl Prover {
                     });
                 }
                 proof.result = result.map(Json);
-                proof.status = ProofStatus::Posting;
+                proof.status = if is_unasked {
+                    ProofStatus::Done
+                } else {
+                    ProofStatus::Posting
+                };
             }
         }
         proof.attempts = 0;
@@ -198,7 +205,7 @@ impl Prover {
         Ok(github.repo(installation, proof.repo.parse()?).await?)
     }
 
-    async fn workflows(&self, proof: &Proof) -> Result<WorkflowClient> {
+    pub(super) async fn workflows(&self, proof: &Proof) -> Result<WorkflowClient> {
         let installation = InstallationId(proof.installation_id);
         let github = self.reviewer.github.client()?;
         match github.workflows(installation, proof.repo.parse()?).await {
@@ -237,10 +244,13 @@ impl Prover {
     async fn prepare(&self, proof: &mut Proof) -> Result<Next> {
         let name: RepoName = proof.repo.parse()?;
         if !self.reviewer.accounts.allows_repo(&name) {
+            if proof.is_automatic {
+                return Err(unprovable("The account is not allowed."));
+            }
             return Ok(Next::Forget);
         }
         let repo = self.repo(proof).await?;
-        if !repo.can_write(&proof.commenter).await? {
+        if !proof.is_automatic && !repo.can_write(&proof.commenter).await? {
             tracing::info!(
                 commenter = proof.commenter,
                 "only people with write access can ask for a proof"
@@ -248,11 +258,14 @@ impl Prover {
             return Ok(Next::Forget);
         }
         let change = repo.proposed_change(proof.number).await?;
+        proof.title = knightsaber_proof::clean_line(&change.title, 300);
+        if proof.is_automatic && !self.may_start_alone(proof, &repo, &change).await? {
+            return Ok(Next::Forget);
+        }
         if !change.is_open {
             return Ok(Next::Forget);
         }
         self.store.replace_older(proof).await?;
-        proof.title = knightsaber_proof::clean_line(&change.title, 300);
         proof.head_sha = change.head_sha;
         proof.base_sha = change.base_sha;
         proof.workflow_branch = change.default_branch;
@@ -265,7 +278,10 @@ impl Prover {
         if !self.store.save(proof).await? {
             return Ok(Next::Done);
         }
-        self.comment(proof, &repo, &running(proof)).await?;
+        // Nobody waits for one that started by itself, and it may still find nothing to try.
+        if !proof.is_automatic {
+            self.comment(proof, &repo, &running(proof)).await?;
+        }
 
         let commit = repo.default_commit().await?;
         proof.workflow_sha = commit.context("the repository is empty")?;
@@ -320,7 +336,7 @@ impl Prover {
     }
 
     /// Reads `PROOF.md` from the default branch, never from the pull request.
-    async fn guide(&self, proof: &Proof, repo: &RepoClient) -> Result<Guide> {
+    pub(super) async fn guide(&self, proof: &Proof, repo: &RepoClient) -> Result<Guide> {
         let commit = &proof.workflow_sha;
         let workflow = format!("{WORKFLOWS}/{WORKFLOW}");
         let has_workflow = repo
@@ -385,7 +401,14 @@ impl Prover {
         proof.run_id = None;
         proof.dispatching = true;
         proof.dispatched_at = Some(now);
-        let deadline = *proof.deadline.get_or_insert(now + TIME_LIMIT);
+        let deadline = match proof.deadline {
+            Some(deadline) => deadline,
+            None => {
+                let minutes = self.store.settings().await?.limit_minutes;
+                now + time::Duration::minutes(minutes.into())
+            }
+        };
+        proof.deadline = Some(deadline);
         // Written down first, so that a run cannot get lost.
         if !self.store.save(proof).await? {
             return Ok(Next::Done);
@@ -402,9 +425,7 @@ impl Prover {
         let order = order
             .to_input()
             .map_err(|error| unprovable(error.to_string()))?;
-        let minutes = (deadline - now)
-            .whole_minutes()
-            .clamp(5, TIME_LIMIT.whole_minutes());
+        let minutes = (deadline - now).whole_minutes().max(5);
         let inputs = json!({
             "proof": proof.run_name,
             "runner": proof.runner,
@@ -483,10 +504,16 @@ impl Prover {
                 self.stop_run(proof, &workflows).await?;
                 return Err(unprovable("No runner was free within 15 minutes."));
             }
+            // Waiting for a runner does not count. The job's own time limit begins with the job.
+            proof.deadline = proof.deadline.map(|deadline| deadline + LOOK_AGAIN);
+            return Ok(Next::After(LOOK_AGAIN));
         }
         if proof.deadline.is_some_and(|deadline| now > deadline + LATE) {
             self.stop_run(proof, &workflows).await?;
-            return Err(unprovable("It was stopped after 30 minutes."));
+            return Err(unprovable(
+                "It was stopped at its time limit. An admin can change it under Settings > Agent \
+                 Setup.",
+            ));
         }
         Ok(Next::After(LOOK_AGAIN))
     }
@@ -764,8 +791,8 @@ impl Prover {
                 tracing::warn!(error, proof = proof.id, "could not stop a workflow run");
                 proof.cancels += 1;
             }
-            // GitHub ends every run by itself after its time limit.
-            let is_old = OffsetDateTime::now_utc() - proof.created_at > time::Duration::hours(3);
+            let since = proof.dispatched_at.unwrap_or(proof.created_at);
+            let is_old = OffsetDateTime::now_utc() - since > LONGEST_RUN;
             if is_old {
                 (proof.run_open, proof.dispatching) = (false, false);
             }

@@ -4,7 +4,18 @@ use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use super::NUMBER_FIELD_ANATOMY;
 use crate::icons::{MINUS, PLUS};
 
-/// An amount in US dollars between two buttons, for a setting that is saved as soon as it changes.
+/// What an [`AmountStepper`] counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmountUnit {
+    /// US dollars, with cents.
+    Dollars,
+    /// Whole minutes, in steps of five.
+    Minutes,
+    /// Things, one by one.
+    Count,
+}
+
+/// An amount between two buttons, for a setting that is saved as soon as it changes.
 /// It behaves like [`NumberField`](super::NumberField), which has more room for units.
 #[derive(Debug, Clone, Copy)]
 pub struct AmountStepper<'a> {
@@ -14,6 +25,7 @@ pub struct AmountStepper<'a> {
     pub label: &'a str,
     /// The amount as the person will see it, such as `10.00`.
     pub value: &'a str,
+    pub unit: AmountUnit,
     pub min: f64,
     pub max: f64,
     pub autofocus: bool,
@@ -23,7 +35,12 @@ impl<L: DataLoader> WebRenderSync<L> for AmountStepper<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let scope = NUMBER_FIELD_ANATOMY.scope();
         let (min, max) = (self.min.to_string(), self.max.to_string());
-        let label = format!("{}, US dollars", self.label);
+        let (unit, step_by, inputmode, [less, more]) = match self.unit {
+            AmountUnit::Dollars => ("US dollars", "any", "decimal", ["-1", "1"]),
+            AmountUnit::Minutes => ("minutes", "1", "numeric", ["-5", "5"]),
+            AmountUnit::Count => ("a number", "1", "numeric", ["-1", "1"]),
+        };
+        let label = format!("{}, {unit}", self.label);
         let step = |by, name, icon| Step {
             by,
             label: format!("{name}: {}", self.label),
@@ -32,13 +49,13 @@ impl<L: DataLoader> WebRenderSync<L> for AmountStepper<'_> {
         };
         html_sync! {
             <div data-scope={scope} data-part="root" data-look="stepper">
-                {step("-1", "Less", MINUS)}
+                {step(less, "Less", MINUS)}
                 <input
                     type="number"
-                    step="any"
+                    step={step_by}
                     min={min}
                     max={max}
-                    inputmode="decimal"
+                    inputmode={inputmode}
                     autocomplete="off"
                     data-scope={scope}
                     data-part="input"
@@ -49,7 +66,7 @@ impl<L: DataLoader> WebRenderSync<L> for AmountStepper<'_> {
                     autofocus={self.autofocus}
                     required
                 />
-                {step("1", "More", PLUS)}
+                {step(more, "More", PLUS)}
             </div>
         }
         .render(cx)

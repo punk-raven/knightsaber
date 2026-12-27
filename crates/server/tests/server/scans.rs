@@ -1,7 +1,7 @@
 //! What a person sees of the checks for secrets and packages, on the pull request and in the panel.
 
 use axum::http::{Method, StatusCode};
-use knightsaber_scan::Osv;
+use knightsaber_scan::{Osv, Programs};
 use knightsaber_server::{MIGRATIONS, Mode, ScanSettings, SettingsStore};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -380,7 +380,7 @@ async fn a_check_that_is_off_sends_and_reads_nothing(pool: PgPool) {
         |path: &&String| path.contains("/compare/") || path.contains("/contents/Cargo");
     assert_eq!(asked.iter().find(of_scanners), None);
     let overview = stage.overview("aaa").await;
-    assert_eq!(overview.matches("<dd>Off</dd>").count(), 2, "{overview}");
+    assert_eq!(overview.matches("<dd>Off</dd>").count(), 4, "{overview}");
 
     // The default checks secrets and still asks nobody else.
     let store = SettingsStore::new(stage.site.pool.clone());
@@ -589,4 +589,65 @@ async fn what_cannot_be_loaded_is_not_overwritten_and_not_called_nothing(pool: P
         .await
         .unwrap();
     assert_eq!(rows, [json!({"new": 1})]);
+}
+
+/// A program that answers with this text.
+fn program(folder: &std::path::Path, name: &str, answer: &Value) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = folder.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\necho '{answer}'\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn programs_report_beside_the_models_and_can_be_missing(pool: PgPool) {
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("scan-programs");
+    std::fs::create_dir_all(&folder).unwrap();
+    let found = |path: &str| {
+        json!({
+            "check_id": "python-eval", "path": path, "start": {"line": 1}, "end": {"line": 1},
+            "extra": {"severity": "ERROR", "message": "Do not.", "metadata": {"title": "Runs text"}},
+        })
+    };
+    let opengrep = json!({"results": [found("new/a.py"), found("new/tests/a.py")]});
+    let opengrep = program(&folder, "opengrep", &opengrep);
+    let site = Site::start_with(pool.clone(), Mode::Live, |app| {
+        app.programs = Programs::new(opengrep, folder.join("missing"));
+    });
+    let stage = Stage {
+        site: site.await,
+        osv: osv().await,
+    };
+    let page = stage.panel("/settings").await;
+    assert!(page.contains("aria-label=\"Check code patterns\""));
+    assert!(!page.contains("aria-label=\"Check setup files\""));
+    assert_eq!(page.matches("Not installed").count(), 1, "{page}");
+
+    let router = &stage.site.router;
+    let cookie = sign_in(router).await;
+    for body in ["patterns=true", "setup=true"] {
+        let request = form("/settings/checks", &cookie, "same-origin", body);
+        let saved = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    }
+    let page = stage.panel("/settings").await;
+    assert!(page.contains("aria-label=\"Check setup files\""), "{page}");
+
+    let files = vec![file("a.py", "eval(x)"), file("tests/a.py", "eval(x)")];
+    stage.show(files.clone(), vec![commit("aaa", files)]);
+    assert_eq!(stage.review("aaa").await, "posted");
+    let inline = stage.inline();
+    assert_eq!(inline.len(), 1, "{inline:?}");
+    assert!(inline[0].contains("Runs text") && inline[0].contains("Rule: python-eval."));
+    assert!(inline[0].contains("Found by the code pattern check, not by a model."));
+    let summary = stage.summary();
+    let line = "Code pattern check: 1 found. Setup file check: not installed.";
+    assert!(summary.contains(line), "{summary}");
+    let dropped = stage.column("dropped", "aaa").await;
+    assert_eq!(dropped[0]["path"], "tests/a.py");
+    assert_eq!(dropped[0]["scanner"], "patterns");
+    let marks = stage.panel("/reviews").await;
+    assert!(marks.contains("<b>Code pattern check</b>"), "{marks}");
+    assert!(stage.overview("aaa").await.contains("Not installed"));
 }

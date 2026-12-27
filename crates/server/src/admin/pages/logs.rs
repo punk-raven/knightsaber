@@ -87,7 +87,7 @@ impl<L: DataLoader> WebRenderSync<L> for LogsPage {
             }}
             <p class="pb-lead">
                 "A " <b>"rule reading"</b>
-                " is when Knightsaber reads files such as AGENTS.md and compares their rules with your code."
+                " is when Knightsaber reads files such as AGENTS.md and compares their rules with your code, or looks for rules that nobody wrote down."
             </p>
         }
         .render(cx)
@@ -168,6 +168,7 @@ fn log_path(work: Work) -> String {
 /// What a run is about, in one line.
 fn subject(run: &Run) -> String {
     match (run.work(), &run.title) {
+        (Work::Reading(_), _) if run.is_search => "Unwritten rules".to_owned(),
         (Work::Reading(_), _) => "Rules of the repository".to_owned(),
         (Work::Review(_), Some(title)) => name(title).into_owned(),
         (Work::Review(_), None) => "Pull request".to_owned(),

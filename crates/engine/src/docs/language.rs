@@ -9,7 +9,7 @@ const MAX_HEAD_LINES: usize = 100;
 
 /// How a language writes strings and comments, as far as it takes to tell them from code.
 #[derive(Debug)]
-pub(super) struct Language {
+pub(crate) struct Language {
     endings: &'static [&'static str],
     line_comment: &'static str,
     block_comment: Option<(&'static str, &'static str)>,
@@ -78,7 +78,7 @@ static LANGUAGES: [Language; 2] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Form {
+pub(crate) enum Form {
     /// Text up to the end of the line.
     Line,
     Block,
@@ -88,7 +88,7 @@ pub(super) enum Form {
 
 /// A comment in a file. Lines are counted from 0.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Comment {
+pub(crate) struct Comment {
     pub form: Form,
     pub lines: Range<usize>,
     /// Whether nothing else stands on its lines.

@@ -1,4 +1,33 @@
 # Used by the profile "https" in compose.yaml. Caddy gets and renews the certificate itself.
+{
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 60s
+			idle 2m
+		}
+	}
+}
+
 {$DOMAIN} {
-	reverse_proxy server:8080
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+	}
+
+	@webhook path /webhooks/github
+	handle @webhook {
+		# GitHub sends at most 25 MB.
+		request_body {
+			max_size 25MiB
+		}
+		reverse_proxy server:8080
+	}
+	handle {
+		# The largest form of the panel is a prompt.
+		request_body {
+			max_size 256KiB
+		}
+		reverse_proxy server:8080
+	}
 }

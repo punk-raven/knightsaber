@@ -1998,6 +1998,12 @@ svg {
   font: 400 11px/1.5 var(--font-mono);
   color: var(--ink-2);
 }
+.pb-promise {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
 .pb-hint {
   font-size: 13px;
   font-weight: 400;

@@ -13,7 +13,7 @@ use knightsaber_engine::{
 };
 use knightsaber_llm::{
     CallId, CallLog, CallRecord, CallStep, Connection, GatewayConfig, GatewayKind, HttpClient,
-    ModelClient, Pending,
+    ModelClient, Pending, Retention,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::method;
@@ -153,6 +153,7 @@ impl Models {
             model: "m".into(),
             price: None,
             max_output_tokens: None,
+            retention: Retention::Any,
         };
         let calls = Arc::new(Log::default());
         let client = ModelClient::new(HttpClient::new().unwrap(), vec![gateway])

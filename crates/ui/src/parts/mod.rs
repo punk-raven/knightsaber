@@ -29,7 +29,7 @@ mod value_select;
 
 pub use action_button::ActionButton;
 pub use alert_content::AlertContent;
-pub use amount_stepper::AmountStepper;
+pub use amount_stepper::{AmountStepper, AmountUnit};
 pub use button_link::ButtonLink;
 pub use checkbox::{CHECKBOX_ANATOMY, Checkbox};
 pub use code_text::CodeText;

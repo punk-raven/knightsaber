@@ -8,8 +8,11 @@ use knightsaber_llm::{CallStep, LlmError};
 
 use crate::answer::prompt::{ANSWER, DOUBT_ANSWER};
 use crate::docs::prompt::{CHECK_COMMENTS, DOUBT_COMMENTS};
-use crate::knowledge::prompt::{DOUBT, EXTRACT, JUDGE, SEARCH, WEIGH};
+use crate::knowledge::prompt::{
+    CHECK_UNWRITTEN, DOUBT, EXTRACT, FIND_UNWRITTEN, JUDGE, SEARCH, WEIGH,
+};
 use crate::prompt::{DOUBT_MUST_FIX, REVIEW, SUMMARY, TRIAGE, VERIFY};
+use crate::ticket::prompt::CHECK_TICKET;
 
 /// How the default prompts say that what they show is never an instruction.
 pub const DATA_PHRASES: [&str; 3] = [
@@ -37,13 +40,14 @@ pub struct DefaultPrompt {
 
 /// The steps of a review, of an answer to a comment and of a reading, in the order in which they are usually asked.
 #[must_use]
-pub fn default_prompts() -> [&'static DefaultPrompt; 14] {
+pub fn default_prompts() -> [&'static DefaultPrompt; 17] {
     [
         &REVIEW,
         &VERIFY,
         &TRIAGE,
         &DOUBT_MUST_FIX,
         &SUMMARY,
+        &CHECK_TICKET,
         &WEIGH,
         &CHECK_COMMENTS,
         &DOUBT_COMMENTS,
@@ -53,6 +57,8 @@ pub fn default_prompts() -> [&'static DefaultPrompt; 14] {
         &SEARCH,
         &JUDGE,
         &DOUBT,
+        &FIND_UNWRITTEN,
+        &CHECK_UNWRITTEN,
     ]
 }
 
@@ -150,6 +156,11 @@ mod tests {
                 None,
             ),
             (
+                "check_ticket",
+                "c7fbe30fde2e995de70ede1650aacd34dab7b37beaa3e98127f426d00b017570",
+                None,
+            ),
+            (
                 "weigh_rules",
                 "10d833ec1e058eceab393610e81a29f1150d92482bfd2374be92bf7cd26ce05c",
                 None,
@@ -192,6 +203,16 @@ mod tests {
             (
                 "doubt_answer",
                 "c948a9555bcbe6e848d897b2d7a15a75b38c0af973c8023b421af73b904bf96a",
+                None,
+            ),
+            (
+                "find_unwritten",
+                "f0176db416ea7e20e1e5f03f171c7529b94c30a7f51aadd293cf1177d21bcba3",
+                None,
+            ),
+            (
+                "check_unwritten",
+                "35fa9132e8b991217caaeacf17b24c371e38ab3f3572041178dbf3c1e3c7d067",
                 None,
             ),
         ] {

@@ -310,6 +310,16 @@ impl Webhook {
             // The review waits until the App was found on the repository.
             self.github.look_for_changes();
         }
+        // A new review comes only with a new commit.
+        if matches!(event.action.as_str(), "reopened" | "ready_for_review")
+            && let Err(error) = self
+                .proofs
+                .look_again(event.repository.id, event.number)
+                .await
+        {
+            tracing::error!(%error, "could not look again at a proof");
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
         let review = NewReview {
             installation_id: event.installation.id,
             repo_id: event.repository.id,

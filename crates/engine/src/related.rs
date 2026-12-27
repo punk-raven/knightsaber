@@ -8,6 +8,7 @@ use knightsaber_core::diff::{FileDiff, LineKind};
 use knightsaber_core::finding::Finding;
 use regex::Regex;
 
+use crate::code_map::Family;
 use crate::redact::{Syntax, show_line, show_lines};
 
 /// Names defined more often than this say little about which definition is meant.
@@ -60,6 +61,12 @@ struct Place {
 }
 
 impl Codebase {
+    /// The files in which the users of changed code are looked up. More than [`Codebase::reads`].
+    #[must_use]
+    pub fn reads_callers(path: &str) -> bool {
+        Family::of(path).is_some()
+    }
+
     /// The files this can read, so a host can leave out the rest.
     #[must_use]
     pub fn reads(path: &str) -> bool {
@@ -100,6 +107,22 @@ impl Codebase {
     #[must_use]
     pub fn size(&self) -> usize {
         self.all().map(|file| file.content.len()).sum()
+    }
+
+    /// What a host with room for `max_bytes` would have read: all of it, or only the files that
+    /// `has_use` accepts, or nothing when those are too much as well.
+    #[must_use]
+    pub fn within(self, max_bytes: usize, has_use: impl Fn(&str, &str) -> bool) -> Self {
+        if self.size() <= max_bytes {
+            return self;
+        }
+        let files = self.all().filter(|file| has_use(&file.path, &file.content));
+        let kept = Self::new(files.map(|file| SourceFile::clone(file)));
+        if kept.size() <= max_bytes {
+            kept
+        } else {
+            Self::default()
+        }
     }
 
     /// Every file it was given.

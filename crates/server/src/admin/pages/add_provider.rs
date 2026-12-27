@@ -2,16 +2,18 @@
 
 use knightsaber_llm::{GatewayGroup, GatewayKind};
 use knightsaber_ui::components::{Button, ButtonColor, ButtonType, ButtonVariant};
-use knightsaber_ui::parts::{AmountStepper, ButtonLink, Overlay, TextField, TextKind, TileTone};
+use knightsaber_ui::parts::{
+    AmountStepper, AmountUnit, ButtonLink, Overlay, TextField, TextKind, TileTone,
+};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::provider::HIGHEST_MONTH_USD;
-use super::provider_parts::{PriceText, tile};
+use super::provider_parts::{KeepsDataTag, PriceText, tile};
 use super::settings::{Labeled, PageAlert};
 use super::{amount, counted};
 use crate::admin::notice::{NO_SECRET, Refusal};
 use crate::admin::settings::Section;
-use crate::providers::{Model, ProviderLimits};
+use crate::providers::{Model, Promise, ProviderLimits};
 use crate::settings::{Limits, names};
 
 const STEPS: [&str; 4] = ["Provider", "Key", "Models", "Limits"];
@@ -34,6 +36,8 @@ pub(in crate::admin) enum Dialog {
         models: Vec<Model>,
         /// The ids of those that the steps already use, which stay on.
         used: Vec<String>,
+        /// Marks those that cannot be called while zero data retention is on.
+        promise: Promise,
     },
     Limits {
         kind: GatewayKind,
@@ -79,7 +83,18 @@ impl<L: DataLoader> WebRenderSync<L> for Content {
                 refusal,
             }
             .render(cx),
-            Dialog::Models { kind, models, used } => Models { kind, models, used }.render(cx),
+            Dialog::Models {
+                kind,
+                models,
+                used,
+                promise,
+            } => Models {
+                kind,
+                models,
+                used,
+                promise,
+            }
+            .render(cx),
             Dialog::Limits {
                 kind,
                 limits,
@@ -328,6 +343,7 @@ struct Models {
     kind: GatewayKind,
     models: Vec<Model>,
     used: Vec<String>,
+    promise: Promise,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for Models {
@@ -361,6 +377,7 @@ impl<L: DataLoader> WebRenderSync<L> for Models {
                                 model,
                                 is_chosen: is_chosen(model),
                                 is_used: self.used.contains(&model.id),
+                                keeps_data: self.promise.leaves_out(&model.id),
                             }.render(cx)?;
                         }}
                     </div>
@@ -382,6 +399,7 @@ struct Pick<'a> {
     model: &'a Model,
     is_chosen: bool,
     is_used: bool,
+    keeps_data: bool,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for Pick<'_> {
@@ -406,6 +424,7 @@ impl<L: DataLoader> WebRenderSync<L> for Pick<'_> {
                 />
                 <span>
                     {model.name.as_str()}
+                    {self.keeps_data.then_some(KeepsDataTag)}
                     <small>{note}</small>
                 </span>
                 <span class="is-number">{PriceText(rates.map(|rates| rates.input))}</span>
@@ -475,6 +494,7 @@ impl<L: DataLoader> WebRenderSync<L> for LimitRow {
                     name: self.name,
                     label: self.label,
                     value: &amount(self.usd),
+                    unit: AmountUnit::Dollars,
                     min: Limits::LOWEST_USD,
                     max: self.max,
                     autofocus: self.name == "day",

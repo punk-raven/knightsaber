@@ -177,6 +177,8 @@ impl CatchUp<'_> {
         let kept_since = OffsetDateTime::now_utc() - kept;
         let mut missed = Vec::new();
         for pull in updated.iter().filter(|pull| !pull.draft) {
+            // It may have been a draft or closed when its proof was to start by itself.
+            self.proofs.look_again(repo.id, pull.number).await?;
             // Its reviews may have been deleted by now, and a comment is enough to list it here.
             if pull.created_at < kept_since && !self.queue.knows(repo.id, pull.number).await? {
                 continue;

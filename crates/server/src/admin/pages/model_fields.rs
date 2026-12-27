@@ -1,9 +1,12 @@
 //! The choice of a model and its backup.
 
+use std::borrow::Cow;
+
 use knightsaber_llm::GatewayKind;
 use knightsaber_ui::parts::{ValueGroup, ValueOption, ValueSelect};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
+use super::provider_parts::NO_ROUTE;
 use super::settings::Labeled;
 use crate::providers::{Model, Provider};
 use crate::settings::{ModelChoice, StepModels};
@@ -12,7 +15,7 @@ use crate::settings::{ModelChoice, StepModels};
 pub(super) struct Offered<'a> {
     provider: GatewayKind,
     /// Value and name.
-    models: Vec<(String, &'a str)>,
+    models: Vec<(String, Cow<'a, str>)>,
 }
 
 impl<'a> Offered<'a> {
@@ -25,8 +28,14 @@ impl<'a> Offered<'a> {
                 let is_allowed =
                     |model: &&Model| ModelChoice::new(provider.kind, &model.id).is_ok();
                 let models = provider.models.iter().filter(is_allowed);
-                let models =
-                    models.map(|model| (value(provider.kind, &model.id), model.name.as_str()));
+                let models = models.map(|model| {
+                    let name = if provider.promise.leaves_out(&model.id) {
+                        format!("{} - {NO_ROUTE}", model.name).into()
+                    } else {
+                        model.name.as_str().into()
+                    };
+                    (value(provider.kind, &model.id), name)
+                });
                 Self {
                     provider: provider.kind,
                     models: models.collect(),
