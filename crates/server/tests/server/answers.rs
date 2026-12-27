@@ -253,7 +253,7 @@ async fn a_question_gets_one_answer_however_often_it_arrives(pool: PgPool) {
     let answers = stage.answers();
     assert_eq!(answers.len(), 1);
     assert!(
-        answers[0].starts_with("**Answer: Stays open. Here is why**"),
+        answers[0].contains("alt=\"Answer: Stays open. Here is why\""),
         "{answers:?}"
     );
     assert!(answers[0].contains("The code still does it."));
@@ -291,7 +291,7 @@ async fn several_comments_in_a_row_get_one_answer(pool: PgPool) {
 async fn wont_fix_sets_a_finding_aside_and_keeps_the_score(pool: PgPool) {
     let stage = Stage::set(pool, AnswersMode::Live).await;
     let score = |summary: &str| {
-        let line = summary.lines().find(|line| line.contains("/5"));
+        let line = summary.lines().find(|line| line.contains("Review score"));
         line.map(str::to_owned)
             .unwrap_or_else(|| panic!("no score in {summary}"))
     };
@@ -368,11 +368,11 @@ async fn a_finding_that_was_wrong_goes_and_raises_the_score(pool: PgPool) {
         before.contains("Wrong total") && !after.contains("Wrong total"),
         "{after}"
     );
-    assert!(!before.contains("5/5"), "{before}");
-    assert!(after.contains("5/5"), "{after}");
+    assert!(!before.contains("score 5 of 5"), "{before}");
+    assert!(after.contains("score 5 of 5"), "{after}");
     stage.push_more("bbb").await;
     assert_eq!(stage.site.fake.world().inline.len(), 1, "it came back");
-    assert!(stage.summary().contains("5/5"));
+    assert!(stage.summary().contains("score 5 of 5"));
 }
 
 #[sqlx::test(migrator = "MIGRATIONS")]

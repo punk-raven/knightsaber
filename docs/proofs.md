@@ -31,7 +31,7 @@ These files always come from the default branch, so a pull request cannot change
 
 The workflow runs on Blacksmith where a workflow of the repository already does, and on GitHub's runners elsewhere. When no Blacksmith runner takes the job within 3 minutes, it moves to GitHub. The panel can fix one of them.
 
-In Silent mode nothing is posted, and results are only in the panel. In Live mode, comments show pictures only when "Show previews in comments" is on under Settings > Proofs and rules and the server knows its public address, from the setup or from `PUBLIC_URL`. Whoever has the secret link of a preview can then see it. Videos always need the sign-in.
+In Silent mode nothing is posted, and results are only in the panel. In Live mode, comments show pictures of the proof only when "Show previews in comments" is on under Settings > Proofs and rules and the server knows its public address, from the setup or from `PUBLIC_URL`. Whoever has the secret link of a preview can then see it. Videos always need the sign-in.
 
 ## Proofs that start by themselves
 

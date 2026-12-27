@@ -71,7 +71,8 @@ async fn another_look_keeps_the_comments_that_are_already_there(pool: PgPool) {
     router.oneshot(event).await.unwrap();
     assert_eq!(outcome(&pool, "aaa").await, "posted");
     let summary = fake.world().summaries[0].1.clone();
-    assert!(!summary.contains("<img"), "{summary}");
+    let released = "<img src=\"https://raw.githubusercontent.com/punk-raven/knightsaber/";
+    assert!(summary.contains(released), "{summary}");
     drop(stop);
 
     let (router, _stop) = serve_with(pool.clone(), Mode::Live, &fake.url, |app| {

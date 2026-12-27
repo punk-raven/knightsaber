@@ -65,7 +65,8 @@ pub struct App {
     pub admin_password: SecretString,
     /// Who may say in a header which address is calling.
     pub trusted_proxies: TrustedProxies,
-    /// Where GitHub loads the pictures for comments. Without it, comments use emoji.
+    /// Where GitHub loads the pictures for comments. Without it, they come from the public
+    /// repository of this project.
     pub public_url: Option<PublicUrl>,
     pub parallel_reviews: usize,
     pub review_retention_days: u32,

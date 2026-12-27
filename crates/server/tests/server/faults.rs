@@ -523,11 +523,11 @@ async fn an_unproven_finding_is_posted_as_not_certain(pool: PgPool) {
     let world = site.fake.world();
     let comment = |index: usize| world.inline[index]["body"].as_str().unwrap();
     // Without proof it cannot be a must fix.
-    let unproven = "🟠 **Should fix** · **Functional correctness** · _Not certain_\n\n**Wrong total**\n\nDrops tax.\n\nExample: A cart of $10 costs $10.";
-    assert!(comment(0).starts_with(unproven), "{}", comment(0));
+    let unproven = "alt=\"Should fix. Functional correctness\"></picture> · _Not certain_\n\n**Wrong total**\n\nDrops tax.\n\nExample: A cart of $10 costs $10.";
+    assert!(comment(0).contains(unproven), "{}", comment(0));
     assert!(comment(0).contains("does not prove this"));
-    let proven = "🔴 **Must fix** · **Functional correctness**\n\n**Wrong total**\n\nDrops tax.\n\nExample: A cart of $10 costs $10.";
-    assert!(comment(1).starts_with(proven), "{}", comment(1));
+    let proven = "alt=\"Must fix. Functional correctness\"></picture>\n\n**Wrong total**\n\nDrops tax.\n\nExample: A cart of $10 costs $10.";
+    assert!(comment(1).contains(proven), "{}", comment(1));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -541,11 +541,14 @@ async fn a_minor_finding_is_only_listed_in_the_summary_and_never_posted_later(po
     }
     site.push("aaa").await;
     assert_eq!(site.outcome("aaa").await, "posted");
-    let list = "<details>\n<summary>🧹 Minor (1)</summary>\n\n\
-                - 🟠 **Functional correctness** · Small &lt;/details> slip for @\u{200b}acme \
+    let list = "**Functional correctness** · Small &lt;/details> slip for @\u{200b}acme \
                 `a.py:1`\n\n</details>";
     let summary = site.fake.world().summaries[0].1.clone();
-    assert!(summary.contains(list), "{summary}");
+    let fold = "<details>\n<summary><b>Minor (1)</b></summary>\n\n- ";
+    assert!(
+        summary.contains(fold) && summary.contains(list),
+        "{summary}"
+    );
     assert_eq!(site.review_count(), 0);
 
     let mut changed = file("a.py", "wrong()");
@@ -636,10 +639,10 @@ async fn the_summary_follows_a_finding_until_its_code_changes(pool: PgPool) {
     }
     let summary = push("aaa", vec![wrong.clone(), tangled.clone()]).await;
     let link = format!("· [Wrong total]({})", comment_url(1));
-    let architecture = "🔴 **Must fix** · **Architecture**<br>**Wrong total** `b.py:1`\n\nDrops tax.\n\nExample: A cart of $10 costs $10.";
+    let architecture = "**Architecture**<br>**Wrong total** `b.py:1`\n\nDrops tax.\n\nExample: A cart of $10 costs $10.";
     assert!(summary.contains(&link), "{summary}");
     assert!(summary.contains(architecture), "{summary}");
-    assert!(summary.contains("Review score 1/5"), "{summary}");
+    assert!(summary.contains("Review score 1 of 5"), "{summary}");
     assert!(
         summary.contains("| **Totals**<br>`a.py` | New. |"),
         "{summary}"
@@ -657,7 +660,7 @@ async fn the_summary_follows_a_finding_until_its_code_changes(pool: PgPool) {
     site.fake.world().findings = json!([]);
     let summary = push("bbb", vec![wrong, tangled.clone(), file("c.py", "fine()")]).await;
     assert!(summary.contains(&link) && summary.contains(architecture));
-    assert!(summary.contains("Review score 1/5"), "{summary}");
+    assert!(summary.contains("Review score 1 of 5"), "{summary}");
 
     // The line changes, but the finder still sees the problem in it.
     let mut touched = file("a.py", "wrong() # sorry");
@@ -669,13 +672,13 @@ async fn the_summary_follows_a_finding_until_its_code_changes(pool: PgPool) {
         summary.contains(&format!("{} · _Not certain_", &link[..])),
         "{summary}"
     );
-    assert!(summary.contains("Review score 2/5"), "{summary}");
+    assert!(summary.contains("Review score 2 of 5"), "{summary}");
     assert_eq!(site.review_count(), 1, "a known finding came back");
 
     site.fake.world().findings = json!([]);
     let files = vec![file("a.py", "right()"), file("b.py", "simple()")];
     let summary = push("ddd", files).await;
-    assert!(summary.contains("Review score 5/5"), "{summary}");
+    assert!(summary.contains("Review score 5 of 5"), "{summary}");
     assert!(summary.contains("No problems found."), "{summary}");
 }
 

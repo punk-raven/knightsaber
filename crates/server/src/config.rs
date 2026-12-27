@@ -82,7 +82,7 @@ pub struct Config {
     #[arg(long, env, default_value = "")]
     pub trusted_proxies: String,
     /// The https address at which GitHub reaches this server, for the pictures in comments. Without
-    /// it, comments use emoji.
+    /// it, they come from the public repository of this project.
     #[arg(long, env, default_value = "")]
     pub public_url: String,
 

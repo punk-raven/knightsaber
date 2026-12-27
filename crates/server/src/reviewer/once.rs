@@ -141,7 +141,7 @@ pub async fn review_once(
         .retain(|own| !told.contains(&own.fingerprint));
     let marker = told_marker(review.findings.iter().map(|own| &own.fingerprint));
     let marker = marker + &review_marker(run_id, &head_sha);
-    let draft = Draft::new(&review, report, open, &Look::Emoji);
+    let draft = Draft::new(&review, report, open, &Look::default());
 
     write_summary(repo, number, &draft, &links(&comments)).await?;
     if let Some(findings) = &draft.findings {
@@ -177,7 +177,7 @@ async fn write_summary(
     links: &Links,
 ) -> Result<(), GitHubError> {
     let Draft { report, open, .. } = draft;
-    let text = report.render(open, &Decisions::default(), links, &Look::Emoji);
+    let text = report.render(open, &Decisions::default(), links, &Look::default());
     if let Some(known) = repo.marked_comment(number, SUMMARY_MARKER).await?
         && repo.edit_comment(known, &text).await?
     {

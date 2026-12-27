@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 /// Room that [`fill`] keeps for the note about what did not fit.
-const NOTE_BYTES: usize = 48;
+pub(crate) const NOTE_BYTES: usize = 48;
 
 /// Stops model text from notifying people, linking issues, loading images or changing the layout of
 /// the comment around it.
@@ -129,7 +129,10 @@ impl Fold<'_> {
     /// `content` gets the room that is left for it. Returns nothing when that is too little.
     pub fn around(self, room: usize, content: impl FnOnce(usize) -> String) -> String {
         let open = if self.is_open { " open" } else { "" };
-        let start = format!("\n\n<details{open}>\n<summary>{}</summary>\n\n", self.title);
+        let start = format!(
+            "\n\n<details{open}>\n<summary><b>{}</b></summary>\n\n",
+            self.title
+        );
         let end = "\n\n</details>";
         match room.checked_sub(start.len() + end.len()) {
             Some(room) if room >= NOTE_BYTES => {
@@ -145,7 +148,8 @@ pub(crate) mod test_util {
     use proptest::prelude::*;
     use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
-    use crate::art::ICON_SIZE;
+    use crate::art::{FOLDER, ICON_SIZE};
+    use crate::look::RELEASED;
     use crate::look::test_util::ORIGIN;
 
     /// The only HTML that comments contain, apart from titles that no model writes.
@@ -161,7 +165,7 @@ pub(crate) mod test_util {
     ];
 
     /// A comment as GitHub would show it.
-    #[derive(Debug, Default)]
+    #[derive(Debug, Default, PartialEq)]
     pub struct Shown {
         /// Outside code blocks.
         pub text: String,
@@ -170,7 +174,7 @@ pub(crate) mod test_util {
         pub links: Vec<String>,
         /// The titles of the folds.
         pub folds: Vec<String>,
-        /// The files and alternative texts of the pictures from this server.
+        /// The files and alternative texts of the pictures.
         pub pictures: Vec<(String, String)>,
         pub table_rows: usize,
     }
@@ -178,8 +182,12 @@ pub(crate) mod test_util {
     impl Shown {
         /// Takes in a picture and returns the text that stands in for it.
         fn picture(&mut self, tag: &str) -> Option<String> {
-            let source = format!(r#"<img src="{ORIGIN}/art/v1/"#);
-            let (file, rest) = tag.strip_prefix(&source)?.split_once(r#"" alt=""#)?;
+            let own = format!("{ORIGIN}{FOLDER}");
+            let source = tag.strip_prefix(r#"<img src=""#)?;
+            let file = source
+                .strip_prefix(&own)
+                .or_else(|| source.strip_prefix(RELEASED))?;
+            let (file, rest) = file.split_once(r#"" alt=""#)?;
             let (alt, rest) = rest.split_once('"')?;
             let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.');
             let is_known = file.chars().all(is_plain) && !alt.contains(['<', '>', '&']);
@@ -216,10 +224,9 @@ pub(crate) mod test_util {
                 Event::Html(html) | Event::InlineHtml(html) => {
                     let html = html.trim();
                     if let Some(title) = html.strip_prefix("<summary>") {
-                        let title = title.strip_suffix("</summary>").unwrap();
-                        let bold = title.strip_prefix("<b>");
-                        let bold = bold.and_then(|title| title.strip_suffix("</b>"));
-                        shown.folds.push(bold.unwrap_or(title).to_owned());
+                        let title = title.strip_prefix("<b>").unwrap();
+                        let title = title.strip_suffix("</b></summary>").unwrap();
+                        shown.folds.push(title.to_owned());
                         continue;
                     }
                     if let Some(alt) = shown.picture(html) {
