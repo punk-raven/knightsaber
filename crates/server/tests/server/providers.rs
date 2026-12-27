@@ -518,7 +518,12 @@ async fn the_first_provider_answers_all_prompts_and_a_later_one_changes_nothing(
     let next = panel
         .send("/settings/add/own_server", &format!("address={address}"))
         .await;
-    assert!(panel.page(&next).await.contains("your only provider"));
+    assert!(
+        panel
+            .page(&next)
+            .await
+            .contains("All prompts will use the models you tick")
+    );
     panel.send(&next, "").await;
     let first = [(GatewayKind::OwnServer, "local-coder".to_owned())];
     assert_eq!(used_models(&panel).await, first);
@@ -526,7 +531,12 @@ async fn the_first_provider_answers_all_prompts_and_a_later_one_changes_nothing(
     let next = panel
         .send("/settings/add/open_router", &format!("key={KEY}"))
         .await;
-    assert!(!panel.page(&next).await.contains("your only provider"));
+    assert!(
+        !panel
+            .page(&next)
+            .await
+            .contains("All prompts will use the models you tick")
+    );
     panel.send(&next, "model=acme%2Fcoder").await;
     assert_eq!(used_models(&panel).await, first);
 }

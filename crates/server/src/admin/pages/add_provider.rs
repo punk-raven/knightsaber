@@ -39,7 +39,7 @@ pub(in crate::admin) enum Dialog {
         used: Vec<String>,
         /// Marks those that cannot be called while zero data retention is on.
         promise: Promise,
-        /// Whether the prompts that have no working model yet get one of these.
+        /// Whether all prompts still wait for a model and get theirs from here.
         is_first: bool,
     },
     Limits {
@@ -130,9 +130,6 @@ impl<L: DataLoader> WebRenderSync<L> for Content {
         }
     }
 }
-
-const FIRST_PROVIDER: &str = "This is your only provider, so prompts without a working model use the \
-    models you tick here. Tick none, and knightsaber picks them. ";
 
 struct Header<T> {
     title: T,
@@ -419,8 +416,13 @@ impl<L: DataLoader> WebRenderSync<L> for Models {
                             }.render(cx)?;
                         }}
                     </div>
+                    {self.is_first.then(|| html_sync! {
+                        <p class="pb-lead">
+                            "All prompts will use the models you tick. If you tick none, \
+                             knightsaber picks them for you."
+                        </p>
+                    })}
                     <p class="pb-lead">
-                        {self.is_first.then_some(FIRST_PROVIDER)}
                         "Prices in and out, for 1 million tokens. You can change this later."
                     </p>
                 </div>

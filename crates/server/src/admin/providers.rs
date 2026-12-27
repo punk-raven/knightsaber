@@ -406,7 +406,7 @@ pub(super) async fn show_models(
         models,
         used,
         promise,
-        is_first: admin.is_first(kind).await?,
+        is_first: admin.is_first(kind).await? && admin.has_no_models().await?,
     };
     admin.dialog(dialog).await
 }

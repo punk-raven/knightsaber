@@ -907,6 +907,13 @@ impl Admin {
         self.setup_page(Step::Provider, page).await
     }
 
+    /// Whether nothing that a review needs can run yet.
+    pub(super) async fn has_no_models(&self) -> Result<bool, PageError> {
+        let settings = self.settings.load().await?;
+        let open = open_roles(&settings, &self.providers.list().await?);
+        Ok(open.len() == ROLES.len())
+    }
+
     /// Switches on and saves the models that the page has shown. What works already stays.
     pub(super) async fn take_models(&self, kind: GatewayKind) -> Result<(), PageError> {
         let settings = self.settings.load().await?;

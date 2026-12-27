@@ -716,12 +716,13 @@ impl Admin {
             (None, None) if custom.is_some() => format!("{PROMPTS}/new"),
             (None, None) => PROMPTS.to_owned(),
         };
+        let providers = self.providers.list().await?;
         let shown = StepGroup::ALL.into_iter();
         let mut groups: Vec<_> = shown
             .filter(|group| spot.show.has(*group))
             .map(|group| Group {
                 title: group.title(),
-                rows: page::step_rows(&settings, group, step, spot),
+                rows: page::step_rows(&settings, &providers, group, step, spot),
                 bulk: None,
             })
             .collect();

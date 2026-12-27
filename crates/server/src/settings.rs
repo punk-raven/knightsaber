@@ -294,6 +294,11 @@ impl MissingModel {
         matches!(self.reason, Unusable::KeepsData(_))
     }
 
+    /// Whether the page with the providers is the place to change it.
+    pub(crate) fn is_about_provider(&self) -> bool {
+        self.is_about_data() || self.reason == Unusable::NoneYet
+    }
+
     /// Whether it can work again without anyone changing anything.
     pub(crate) fn can_recover(&self) -> bool {
         self.reason == Unusable::KeepsData(NoPromise::NoList)
@@ -628,7 +633,11 @@ impl Settings {
                 continue;
             };
             let mut known = missing.iter_mut();
-            match known.find(|known| known.first == models.first && known.reason == reason) {
+            let is_same = |known: &&mut MissingModel| {
+                let is_same_model = known.first == models.first || reason == Unusable::NoneYet;
+                is_same_model && known.reason == reason
+            };
+            match known.find(is_same) {
                 Some(known) => known.users.push(name.into_owned()),
                 None => missing.push(MissingModel::of(&name, models, reason)),
             }
@@ -1018,19 +1027,18 @@ mod tests {
             missing.iter().map(MissingModel::to_string).collect()
         };
         let reason = "cannot run: no AI provider is set up yet";
-        let expected = [
-            format!("Find, Sort and 2 more {reason}"),
-            format!("Verify, Check Must fix again and 13 more {reason}"),
-        ];
-        assert_eq!(missing(&settings), expected);
+        assert_eq!(
+            missing(&settings),
+            [format!("Find, Verify and 17 more {reason}")]
+        );
         for step in [CallStep::Summarize, CallStep::CheckComments, CallStep::Find] {
             settings.switch(step, false);
         }
         assert!(settings.is_on(CallStep::Find));
         assert!(!settings.is_on(CallStep::DoubtComments));
         assert_eq!(
-            missing(&settings)[1],
-            format!("Verify, Check Must fix again and 10 more {reason}")
+            missing(&settings),
+            [format!("Find, Verify and 14 more {reason}")]
         );
         let first = settings.finder.first();
         let users = settings.users_of(first.provider(), Some(first.model()));

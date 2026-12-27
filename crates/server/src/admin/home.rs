@@ -132,7 +132,7 @@ fn needs(settings: &Settings, providers: &[Provider]) -> Vec<Need> {
         needs.push(bad(text, format!("/settings/{}", kind.id())));
     }
     for missing in settings.missing(providers) {
-        let page = if missing.is_about_data() {
+        let page = if missing.is_about_provider() {
             Section::Providers.page()
         } else {
             PROMPTS

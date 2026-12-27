@@ -366,7 +366,7 @@ Any provider can be switched off, and its key, models and limits stay for later.
 
 Each step has its own model under Prompts in the panel, and can have a backup.
 
-The first provider you add becomes the default for all prompts, whichever it is. Find gets the strongest of the models you ticked, and the steps that check findings and write the summary get a cheaper one. When you tick none, knightsaber picks from everything the provider offers: a model that is known to do well, or else one by its price. Providers that you add later change nothing until you choose their models under Prompts.
+The first provider you add becomes the default for all prompts, whichever it is. Find gets the strongest of the models you ticked, and the steps that check findings and write the summary get a cheaper one. When you tick none, knightsaber picks from everything the provider offers: a model that is known to do well, or else one by its price. Providers that you add later change nothing until you choose their models under Prompts. When the first key comes from the environment, switch on one of its models under Settings > Providers.
 
 Claude and Gemini models are only allowed with their own provider, never through a platform that offers many models.
 
