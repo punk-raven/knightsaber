@@ -39,6 +39,8 @@ pub(in crate::admin) enum Dialog {
         used: Vec<String>,
         /// Marks those that cannot be called while zero data retention is on.
         promise: Promise,
+        /// Whether all prompts still wait for a model and get theirs from here.
+        is_first: bool,
     },
     Limits {
         kind: GatewayKind,
@@ -95,11 +97,13 @@ impl<L: DataLoader> WebRenderSync<L> for Content {
                 models,
                 used,
                 promise,
+                is_first,
             } => Models {
                 kind,
                 models,
                 used,
                 promise,
+                is_first,
             }
             .render(cx),
             Dialog::Limits {
@@ -336,7 +340,7 @@ impl<L: DataLoader> WebRenderSync<L> for Key {
                                 ..TextField::default()
                             },
                         }}
-                        <p class="pb-lead">"A local address is allowed. Knightsaber sends code there."</p>
+                        <p class="pb-lead">"A local address is allowed. knightsaber sends code there."</p>
                     })}
                     {if self.can_save_keys {
                         Labeled {
@@ -374,6 +378,7 @@ struct Models {
     models: Vec<Model>,
     used: Vec<String>,
     promise: Promise,
+    is_first: bool,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for Models {
@@ -411,6 +416,12 @@ impl<L: DataLoader> WebRenderSync<L> for Models {
                             }.render(cx)?;
                         }}
                     </div>
+                    {self.is_first.then(|| html_sync! {
+                        <p class="pb-lead">
+                            "All prompts will use the models you tick. If you tick none, \
+                             knightsaber picks them for you."
+                        </p>
+                    })}
                     <p class="pb-lead">
                         "Prices in and out, for 1 million tokens. You can change this later."
                     </p>
@@ -494,7 +505,7 @@ impl<L: DataLoader> WebRenderSync<L> for LimitsForm {
                     {ErrorText(self.refusal.as_ref())}
                     {row("day", "Per day, in US dollars", self.limits.day_usd, Limits::HIGHEST_USD)}
                     {row("month", "Per month, in US dollars", self.limits.month_usd, HIGHEST_MONTH_USD)}
-                    <p class="pb-lead">"Knightsaber stops using " {name} " when a limit is reached."</p>
+                    <p class="pb-lead">"knightsaber stops using " {name} " when a limit is reached."</p>
                 </div>
                 <footer class="pb-dialog-foot">
                     {quiet_link(&back, "Back")}
@@ -555,11 +566,11 @@ impl<L: DataLoader> WebRenderSync<L> for Remove {
         let action = format!("/settings/{}/remove", self.kind.id());
         let text = if self.is_in_env {
             format!(
-                "Knightsaber deletes the saved key and uses the key for {name} from .env again."
+                "knightsaber deletes the saved key and uses the key for {name} from .env again."
             )
         } else {
             format!(
-                "Knightsaber deletes the key and stops using {name}. Past reviews and logs stay."
+                "knightsaber deletes the key and stops using {name}. Past reviews and logs stay."
             )
         };
         html_sync! {

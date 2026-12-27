@@ -10,7 +10,7 @@ use axum::http::header::{
 use axum::http::{Method, Request, Response, StatusCode};
 use knightsaber_github::test_util::private_key;
 use knightsaber_llm::{CallStep, GatewayKind};
-use knightsaber_server::{AllowedAccounts, App, EnvKeys, Mode, SettingsStore, Vault};
+use knightsaber_server::{AllowedAccounts, App, EnvKeys, Mode, PublicUrl, SettingsStore, Vault};
 use secrecy::ExposeSecret;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -19,7 +19,7 @@ use tower::ServiceExt;
 
 use crate::admin::{form, page_at, sign_in, text};
 use crate::fake::{Fake, Trouble, app, file, findings};
-use crate::faults::wait_until;
+use crate::faults::{hours_ago, wait_until};
 use crate::providers::{Panel, encoded};
 use crate::support::{SECRET_KEY, WEBHOOK_SECRET, opened, outcome, serve_with, signed, webhook};
 
@@ -65,6 +65,20 @@ fn policy(response: &Response<Body>) -> &str {
     response.headers()[CONTENT_SECURITY_POLICY]
         .to_str()
         .unwrap()
+}
+
+/// What the page before GitHub sends there.
+fn manifest(html: &str) -> Value {
+    let field = "name=\"manifest\" value=\"";
+    let start = html.find(field).expect("the manifest is in the page") + field.len();
+    let manifest = html[start..].split('"').next().unwrap();
+    let manifest = manifest.replace("&quot;", "\"").replace("&#34;", "\"");
+    serde_json::from_str(&manifest).unwrap()
+}
+
+fn state_in(html: &str) -> String {
+    let start = html.find("?state=").expect("the form leads to GitHub") + 7;
+    html[start..start + 64].to_owned()
 }
 
 impl Setup {
@@ -115,8 +129,25 @@ impl Setup {
              &replaces={replaces}"
         );
         let html = text(self.post("/setup/github", &body).await).await;
-        let start = html.find("?state=").expect("the form leads to GitHub") + 7;
-        html[start..start + 64].to_owned()
+        state_in(&html)
+    }
+
+    /// The same without an address, in a browser on the machine of the server.
+    async fn begin_without_address(&self, replaces: &str) -> String {
+        let body = format!("owner=me&address=+&checked=&replaces={replaces}");
+        let mut request = form("/setup/github", &self.cookie, "same-origin", &body);
+        let origin = "http://localhost:8080".parse().unwrap();
+        request.headers_mut().insert(ORIGIN, origin);
+        let response = self.send(request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        text(response).await
+    }
+
+    async fn saved_address(&self) -> Option<String> {
+        sqlx::query_scalar("SELECT address FROM server_setup")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
     }
 
     async fn arrive(&self, code: &str, state: &str) -> Response<Body> {
@@ -199,12 +230,13 @@ async fn a_server_without_an_app_gets_one_and_reviews_without_a_restart(pool: Pg
     }
 
     setup
-        .connect("code-1", "Iv1.new", "Knightsaber acme", "")
+        .connect("code-1", "Iv1.new", "knightsaber-acme", "")
         .await;
     let html = setup.page("/setup/repositories").await;
     assert!(html.contains("Install on GitHub") && html.contains("/apps/knightsaber-acme/"));
+    assert!(html.contains("Give the App its logo") && html.contains("data-copy=\"#fbe806\""));
     let html = setup.page("/setup/github").await;
-    assert!(html.contains("Knightsaber acme") && html.contains(ADDRESS));
+    assert!(html.contains("knightsaber-acme") && html.contains(ADDRESS));
     // GitHub takes the picture only from a person.
     assert!(html.contains("https://github.com/organizations/Acme/settings/apps/knightsaber-acme"));
     let start = html.find("/assets/brand/icon-512x512.png").unwrap();
@@ -244,7 +276,7 @@ async fn a_server_without_an_app_gets_one_and_reviews_without_a_restart(pool: Pg
     let send = async |request| router.clone().oneshot(request).await.unwrap();
     assert_eq!(send(page_at("/", &cookie)).await.status(), StatusCode::OK);
     let html = text(send(page_at("/settings/github", &cookie)).await).await;
-    assert!(html.contains("Knightsaber acme") && html.contains("1 repository"));
+    assert!(html.contains("knightsaber-acme") && html.contains("1 repository"));
     assert_eq!(send(event()).await.status(), StatusCode::ACCEPTED);
 }
 
@@ -265,12 +297,8 @@ async fn the_form_for_github_asks_for_what_a_review_needs_and_nothing_else(pool:
     let target = format!("https://github.com/organizations/{name}/settings/apps/new?state=");
     assert!(html.contains(&target));
 
-    let field = "name=\"manifest\" value=\"";
-    let start = html.find(field).expect("the manifest is in the page") + field.len();
-    let manifest = html[start..].split('"').next().unwrap();
-    let manifest = manifest.replace("&quot;", "\"").replace("&#34;", "\"");
-    let manifest: Value = serde_json::from_str(&manifest).unwrap();
-    assert_eq!(manifest["name"], "Knightsaber a-very-long-organizati");
+    let manifest = manifest(&html);
+    assert_eq!(manifest["name"], "knightsaber-a-very-long-organizati");
     assert_eq!(manifest["public"], false);
     assert_eq!(
         manifest["redirect_url"],
@@ -294,8 +322,10 @@ async fn the_form_for_github_asks_for_what_a_review_needs_and_nothing_else(pool:
         json!({"checks": "write", "contents": "read", "issues": "write", "metadata": "read",
                "pull_requests": "write"})
     );
-    // GitHub does not show them before it creates the App.
+    // The page shows beforehand what GitHub does not show before it creates the App.
     let html = setup.page("/setup/github").await;
+    let description = manifest["description"].as_str().unwrap();
+    assert!(html.contains(description) && description.contains("never approves"));
     for (name, access) in manifest["default_permissions"].as_object().unwrap() {
         let name = name.replace('_', " ");
         let name = name[..1].to_uppercase() + &name[1..];
@@ -317,6 +347,7 @@ async fn the_form_for_github_asks_for_what_a_review_needs_and_nothing_else(pool:
     // A bad name or address never gets as far as GitHub.
     for bad in [
         format!("owner=organization&organization=a/b&address={ADDRESS}&checked={ADDRESS}"),
+        "owner=me&user=a/b&address=".to_owned(),
         "owner=me&address=http://localhost:8080".to_owned(),
         "owner=me&address=https://user:pw@reviews.example.com".to_owned(),
         "owner=me&address=https://reviews.example.com/path".to_owned(),
@@ -353,10 +384,101 @@ async fn nobody_is_told_off_before_they_have_entered_an_address(pool: PgPool) {
         assert!(html.contains("data-state=\"unknown\""), "{host}");
         assert!(!html.contains("aria-invalid=\"true\""), "{host}");
     }
-    let empty = setup.post("/setup/github", "owner=me&address=").await;
-    assert_eq!(empty.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let html = text(empty).await;
-    assert!(html.contains("Enter the address of this server."));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_server_that_github_cannot_reach_gets_an_app_and_waits_for_no_event(pool: PgPool) {
+    let setup = Setup::start(pool.clone()).await;
+    let html = setup.page("/setup/github").await;
+    assert!(html.contains("(optional)") && html.contains("once an hour"));
+
+    let html = setup.begin_without_address("").await;
+    let sent = manifest(&html);
+    assert_eq!(sent["hook_attributes"]["active"], false);
+    // GitHub refuses a manifest without these two.
+    for url in [&sent["url"], &sent["hook_attributes"]["url"]] {
+        assert!(url.as_str().unwrap().starts_with("https://"), "{url}");
+    }
+    let back = "http://localhost:8080/setup";
+    assert_eq!(sent["redirect_url"], format!("{back}/github/created"));
+    assert_eq!(sent["setup_url"], format!("{back}/repositories"));
+
+    // GitHub may leave out the secret of a webhook that is off, and may not let it be set.
+    let mut new = created("Iv1.new", "knightsaber-acme");
+    new["webhook_secret"] = Value::Null;
+    {
+        let mut world = setup.fake.world();
+        world.new_apps.insert("code-1".to_owned(), new);
+        world.app = app("Iv1.new", "knightsaber-acme");
+        world.app["events"] = json!([]);
+        let no = Trouble::Refuse(404, vec![], "Not Found");
+        world.go_wrong(Method::PATCH, "/app/hook/config", 1, no);
+        world.open(7, "aaa", vec![file("a.py", "wrong()")]);
+        let pull = world.pulls.get_mut(&7).unwrap();
+        pull.created_at = hours_ago(1);
+        pull.updated_at = hours_ago(1);
+        world.findings = findings(&[("a.py", "wrong()")]);
+    }
+    let arrived = setup.arrive("code-1", &state_in(&html)).await;
+    assert_eq!(location(&arrived), "/setup/repositories");
+    assert_eq!(setup.saved_address().await, None);
+    assert!(setup.page("/setup/github").await.contains("is ready"));
+
+    setup.install();
+    tokio::time::sleep(OUTDATED).await;
+    let html = setup.page("/setup/repositories").await;
+    assert!(html.contains("acme/web") && html.contains("once an hour"));
+    assert!(!html.contains("Waiting for the first event"), "{html}");
+    assert!(!html.contains("http-equiv=\"refresh\""));
+    // The search finds the pull request without any event.
+    assert_eq!(outcome(&pool, "aaa").await, "saved");
+
+    setup.post("/setup/start", "mode=silent&daily_usd=20").await;
+    assert!(setup.page("/").await.contains("acme/web"));
+    let html = setup.page("/settings/github").await;
+    assert!(html.contains("no public address") && html.contains("PUBLIC_URL"));
+    // An App from before there was a description can still get one, and the logo.
+    assert!(html.contains("Copy description") && html.contains("Set new avatar"));
+    assert!(!html.contains("None yet") && !html.contains("does not report replies"));
+
+    // With an address, the page says what GitHub still has to be told, until an event arrives.
+    let later = Setup::start_with(pool, |app| {
+        app.public_url = PublicUrl::parse(ADDRESS).unwrap();
+    })
+    .await;
+    let html = later.page("/settings/github").await;
+    assert!(html.contains(&format!("{ADDRESS}/webhooks/github")));
+    assert!(html.contains("None yet") && !html.contains("no public address"));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn an_app_without_an_address_takes_nothing_over_from_the_one_before(pool: PgPool) {
+    let setup = Setup::start(pool).await;
+    setup
+        .connect("code-1", "Iv1.old", "knightsaber-acme", "")
+        .await;
+    assert_eq!(setup.saved_address().await.as_deref(), Some(ADDRESS));
+    let html = setup.begin_without_address("Iv1.old").await;
+    let new = created("Iv1.new", "knightsaber two");
+    setup.fake.world().new_apps.insert("code-2".into(), new);
+    setup.arrive("code-2", &state_in(&html)).await;
+    assert_eq!(setup.saved_app().await.as_deref(), Some("Iv1.new"));
+    assert_eq!(setup.saved_address().await, None);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn what_stands_in_for_a_missing_address_is_not_taken_for_one(pool: PgPool) {
+    let setup = Setup::start(pool).await;
+    let sent = manifest(&setup.begin_without_address("").await);
+    {
+        let mut world = setup.fake.world();
+        world.hook_url = sent["hook_attributes"]["url"].as_str().unwrap().to_owned();
+        world.app = app("client", "Mine");
+    }
+    let key = private_key().unwrap();
+    let saved = setup.own_app("client", key.expose_secret(), "hush").await;
+    assert_eq!(location(&saved), "/setup/repositories");
+    assert_eq!(setup.saved_address().await, None);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -378,12 +500,51 @@ async fn whoever_comes_back_without_an_app_finds_what_they_entered(pool: PgPool)
     let html = back(draft).await;
     assert_eq!(address_field(&html), ADDRESS);
     assert!(html.contains("value=\"acme\"") && html.contains("Create GitHub App"));
+    // An address that was left out stays out, also where one could be suggested.
+    let draft_name = draft.split('=').next().unwrap();
+    let cookies = format!(
+        "{}; {draft_name}=owner=me&organization=&address=",
+        setup.cookie
+    );
+    let mut request = page_at("/setup/github", &cookies);
+    let host = "reviews.example.com".parse().unwrap();
+    request.headers_mut().insert(HOST, host);
+    let html = text(setup.send(request).await).await;
+    assert_eq!(address_field(&html), "");
     // Nothing that this server would not have saved.
     let name = draft.split('=').next().unwrap();
     let forged = format!("{name}=owner=me&organization=a%2Fb&address=http%3A%2F%2F10.0.0.1");
     let html = back(&forged).await;
     assert_eq!(address_field(&html), "");
     assert!(!html.contains("a/b"));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn an_app_for_the_own_account_is_named_after_it(pool: PgPool) {
+    let setup = Setup::start(pool).await;
+    let send = async |user: &str| {
+        let body = format!("owner=me&user={user}&address={ADDRESS}&checked={ADDRESS}");
+        setup.post("/setup/github", &body).await
+    };
+    let sent = send("+octocat+").await;
+    let cookie = sent.headers()[SET_COOKIE].to_str().unwrap().to_owned();
+    let html = text(sent).await;
+    assert!(html.contains("https://github.com/settings/apps/new?state="));
+    assert_eq!(manifest(&html)["name"], "knightsaber-octocat");
+
+    // Whoever comes back finds it, also in the preview.
+    let cookies = format!("{}; {}", setup.cookie, cookie.split(';').next().unwrap());
+    let html = text(setup.send(page_at("/setup/github", &cookies)).await).await;
+    assert!(html.contains("value=\"octocat\"") && html.contains(">knightsaber-octocat<"));
+
+    let html = text(send("").await).await;
+    assert_eq!(
+        manifest(&html)["name"],
+        format!("knightsaber-{}", &state_in(&html)[..6])
+    );
+
+    let html = text(send("not/a/name").await).await;
+    assert!(html.contains("id=\"user-about\"") && !html.contains("id=\"organization-about\""));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -404,7 +565,7 @@ async fn an_address_that_does_not_answer_warns_once_and_then_lets_go_on(pool: Pg
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn only_the_session_that_began_can_finish_and_only_once(pool: PgPool) {
     let setup = Setup::start(pool).await;
-    let new = created("Iv1.new", "Knightsaber acme");
+    let new = created("Iv1.new", "knightsaber-acme");
     setup.fake.world().new_apps.insert("code-1".into(), new);
     let state = setup.begin("").await;
     let other = sign_in(&setup.router).await;
@@ -490,14 +651,14 @@ async fn trouble_after_github_created_the_app_never_leaves_half_of_it(pool: PgPo
     change("UPDATE github_app_creations SET expires_at = now() WHERE finished_at IS NULL").await;
     said("late", &state, "took too long").await;
 
-    let mut broken = created("Iv1.new", "Knightsaber acme");
+    let mut broken = created("Iv1.new", "knightsaber-acme");
     broken["pem"] = json!("not a key");
     setup.fake.world().new_apps.insert("broken".into(), broken);
     let state = setup.begin("").await;
     said("broken", &state, "cannot be used").await;
 
     // GitHub is down right after it created the App. The same page works later.
-    let new = created("Iv1.new", "Knightsaber acme");
+    let new = created("Iv1.new", "knightsaber-acme");
     {
         let mut world = setup.fake.world();
         world.new_apps.insert("code-1".into(), new);
@@ -527,7 +688,7 @@ async fn trouble_after_github_created_the_app_never_leaves_half_of_it(pool: PgPo
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn two_tabs_at_once_fetch_the_keys_once(pool: PgPool) {
     let setup = Setup::start(pool).await;
-    let new = created("Iv1.new", "Knightsaber acme");
+    let new = created("Iv1.new", "knightsaber-acme");
     {
         let mut world = setup.fake.world();
         world.new_apps.insert("code-1".into(), new);
@@ -550,7 +711,7 @@ async fn two_tabs_at_once_fetch_the_keys_once(pool: PgPool) {
 async fn a_forged_installation_id_changes_nothing(pool: PgPool) {
     let setup = Setup::start(pool).await;
     setup
-        .connect("code-1", "Iv1.new", "Knightsaber acme", "")
+        .connect("code-1", "Iv1.new", "knightsaber-acme", "")
         .await;
     let html = setup
         .page("/setup/repositories?installation_id=5&setup_action=install")
@@ -568,7 +729,7 @@ async fn an_account_costs_nothing_until_the_panel_allows_it(pool: PgPool) {
     let setup = Setup::start(pool.clone()).await;
     setup.fake.world().account = "stranger".to_owned();
     setup
-        .connect("code-1", "Iv1.new", "Knightsaber acme", "")
+        .connect("code-1", "Iv1.new", "knightsaber-acme", "")
         .await;
     setup.install();
     let push = async |head: &str| {
@@ -610,7 +771,7 @@ async fn an_account_costs_nothing_until_the_panel_allows_it(pool: PgPool) {
 async fn a_new_app_takes_over_while_a_review_runs(pool: PgPool) {
     let setup = Setup::start(pool.clone()).await;
     setup
-        .connect("code-1", "Iv1.old", "Knightsaber acme", "")
+        .connect("code-1", "Iv1.old", "knightsaber-acme", "")
         .await;
     {
         let mut world = setup.fake.world();
@@ -642,7 +803,7 @@ async fn a_new_app_takes_over_while_a_review_runs(pool: PgPool) {
     let overtaken = setup.begin("Iv1.old").await;
     setup.fake.world().installed_at = None;
     setup
-        .connect("code-2", "Iv1.new", "Knightsaber two", "Iv1.old")
+        .connect("code-2", "Iv1.new", "knightsaber two", "Iv1.old")
         .await;
     let html = text(setup.arrive("code-3", &overtaken).await).await;
     assert!(html.contains("Another App is connected"));
@@ -674,7 +835,7 @@ async fn a_new_app_takes_over_while_a_review_runs(pool: PgPool) {
 async fn a_failed_replacement_does_not_look_like_a_new_app(pool: PgPool) {
     let setup = Setup::start(pool).await;
     setup
-        .connect("code-1", "Iv1.old", "Knightsaber acme", "")
+        .connect("code-1", "Iv1.old", "knightsaber-acme", "")
         .await;
     let state = setup.begin("Iv1.old").await;
     // Once from GitHub, and once more when the page is loaded again.
@@ -724,7 +885,7 @@ async fn an_own_app_is_checked_before_it_is_saved(pool: PgPool) {
 async fn saved_secrets_are_sealed_and_cannot_trade_places(pool: PgPool) {
     let setup = Setup::start(pool.clone()).await;
     setup
-        .connect("code-1", "Iv1.new", "Knightsaber acme", "")
+        .connect("code-1", "Iv1.new", "knightsaber-acme", "")
         .await;
     let (key, secret): (Vec<u8>, Vec<u8>) =
         sqlx::query_as("SELECT private_key, webhook_secret FROM github_app")
@@ -804,7 +965,7 @@ async fn open_steps_stay_visible_after_the_setup_was_left(pool: PgPool) {
     assert!(html.contains("The GitHub App is not set up yet"));
     assert!(html.contains("/setup/github"));
     setup
-        .connect("code-1", "Iv1.new", "Knightsaber acme", "")
+        .connect("code-1", "Iv1.new", "knightsaber-acme", "")
         .await;
     let html = setup.page("/").await;
     assert!(html.contains("No repository is connected yet"), "{html}");
@@ -814,7 +975,7 @@ async fn open_steps_stay_visible_after_the_setup_was_left(pool: PgPool) {
 async fn the_way_back_from_installing_leads_home_once_the_setup_is_over(pool: PgPool) {
     let setup = Setup::start(pool).await;
     setup
-        .connect("code-1", "Iv1.new", "Knightsaber acme", "")
+        .connect("code-1", "Iv1.new", "knightsaber-acme", "")
         .await;
     let back = "/setup/repositories?setup_action=install";
     // The first setup goes on with its next step.

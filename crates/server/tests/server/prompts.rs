@@ -68,7 +68,7 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
         .unwrap()
 }
 
-/// Makes `acme/web` a repository that Knightsaber is installed on.
+/// Makes `acme/web` a repository that knightsaber is installed on.
 async fn know_repo(pool: &PgPool) {
     sqlx::query(
         "INSERT INTO sweeps (repo_id, installation_id, repo, swept_until)

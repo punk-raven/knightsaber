@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn only_a_trusted_proxy_may_name_the_client() {
         let proxies = TrustedProxies::parse("192.0.2.1, 10.0.0.0/8,").unwrap();
-        assert!(TrustedProxies::parse("caddy").is_err());
+        assert!(TrustedProxies::parse("my-proxy").is_err());
         let client = |proxies: &TrustedProxies, socket: &str, named: &[&str]| {
             let mut headers = HeaderMap::new();
             for value in named {

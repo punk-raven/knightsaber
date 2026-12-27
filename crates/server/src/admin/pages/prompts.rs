@@ -134,7 +134,7 @@ fn kinds(group: StepGroup, is_custom: bool) -> [Kind; 2] {
     ]
 }
 
-/// Whether the text of a step is still the one that Knightsaber comes with.
+/// Whether the text of a step is still the one that knightsaber comes with.
 fn step_tag(settings: &Settings, step: CallStep) -> Option<(BadgeVariant, &'static str)> {
     if settings.has_new_default(step) {
         return Some((BadgeVariant::Warning, "New default"));
@@ -143,9 +143,19 @@ fn step_tag(settings: &Settings, step: CallStep) -> Option<(BadgeVariant, &'stat
     is_edited.then_some((BadgeVariant::Secondary, "Edited"))
 }
 
+/// Without any provider, the name of a model would look like a choice that somebody made.
+fn shown_model<'a>(settings: &'a Settings, step: CallStep, providers: &[Provider]) -> &'a str {
+    if providers.is_empty() {
+        "No model yet"
+    } else {
+        settings.models(step).first().model()
+    }
+}
+
 /// The rows of the steps of a group. With a repository, `settings` are what counts there.
 pub(in crate::admin) fn step_rows(
     settings: &Settings,
+    providers: &[Provider],
     group: StepGroup,
     current: Option<CallStep>,
     place: Spot,
@@ -167,7 +177,7 @@ pub(in crate::admin) fn step_rows(
             name: steps::name(*step).to_owned(),
             kinds: kinds(group, false).into(),
             mark,
-            about: settings.models(*step).first().model().to_owned(),
+            about: shown_model(settings, *step, providers).to_owned(),
             tag: step_tag(settings, *step),
             switch: Some(RowSwitch {
                 action: place.at(&format!("{page}/switch")),
@@ -377,6 +387,7 @@ impl<L: DataLoader> WebRenderSync<L> for StepDetail {
                 {(!is_version).then(|| ShareModels {
                     others: &others,
                     settings: &settings,
+                    providers: &providers,
                     checked: form.is_shared,
                 })}
                 {PromptEditor {
@@ -448,6 +459,7 @@ impl<L: DataLoader> WebRenderSync<L> for VersionLine<'_> {
 struct ShareModels<'a> {
     others: &'a [CallStep],
     settings: &'a Settings,
+    providers: &'a [Provider],
     checked: bool,
 }
 
@@ -473,7 +485,7 @@ impl<L: DataLoader> WebRenderSync<L> for ShareModels<'_> {
                         <span data-when="closed">"Show list"</span>
                         <span data-when="open">"Hide list"</span>
                     },
-                    children: SimilarPrompts { steps: self.others, settings: self.settings },
+                    children: SimilarPrompts { steps: self.others, settings: self.settings, providers: self.providers },
                 })}
             </div>
         }
@@ -485,6 +497,7 @@ impl<L: DataLoader> WebRenderSync<L> for ShareModels<'_> {
 struct SimilarPrompts<'a> {
     steps: &'a [CallStep],
     settings: &'a Settings,
+    providers: &'a [Provider],
 }
 
 impl<L: DataLoader> WebRenderSync<L> for SimilarPrompts<'_> {
@@ -492,7 +505,7 @@ impl<L: DataLoader> WebRenderSync<L> for SimilarPrompts<'_> {
         html_sync! {
             <ul class="tc-box tc-similar pb-cut" aria-label="Similar prompts">
                 {for step in self.steps {
-                    let model = self.settings.models(*step).first().model();
+                    let model = shown_model(self.settings, *step, self.providers);
                     html_sync! {
                         <li>{steps::name(*step)}<small>{model}</small></li>
                     }.render(cx)?;
@@ -557,7 +570,7 @@ impl<L: DataLoader> WebRenderSync<L> for NewDefault<'_> {
             <section class="pb-new-default" aria-label="New default">
                 <p>
                     <b>"The default has changed."</b>
-                    " Knightsaber comes with a new text for this step. Yours is still in use."
+                    " knightsaber comes with a new text for this step. Yours is still in use."
                 </p>
                 {Fold {
                     id: Some("new-default"),

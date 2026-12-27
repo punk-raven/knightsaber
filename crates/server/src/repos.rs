@@ -46,7 +46,7 @@ pub(crate) enum Scope {
 
 impl ChosenRepos {
     /// Finds the repositories that a form names. Those that were `stored` before can be kept when
-    /// Knightsaber is not installed there at the moment, but not when they are gone.
+    /// knightsaber is not installed there at the moment, but not when they are gone.
     pub fn read(names: &[String], known: &[KnownRepo], stored: &Self) -> Result<Self, Invalid> {
         let mut chosen: Vec<RepoRef> = Vec::new();
         for wanted in names.iter().map(|name| name.trim()) {

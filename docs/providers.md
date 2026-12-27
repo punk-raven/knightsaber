@@ -1,0 +1,75 @@
+# Providers and spending
+
+## Model providers
+
+Add a provider under Settings > Providers in the panel: choose one, paste its key, tick models and set limits. knightsaber tests the key before it saves it, encrypted with `KNIGHTSABER_SECRET_KEY`, and never shows it again. A key in the environment works too. A saved key wins over it, and it can only be switched off in the panel.
+
+Any provider can be switched off, and its key, models and limits stay for later. When prompts use it, a dialog lists them and proposes another model for all of them: the backup that most of them have already, or else the one whose price is closest to the most expensive model that goes. Choose another one there, or a different one for single prompts. Only models that can run are offered. The prompts change and the provider goes off in one step, so no review comes in between. The same dialog comes before you switch off a model that is in use, and before you remove a provider. When nothing else can take over, it says which prompts would stop, and you can still go on.
+
+Each step has its own model under Prompts in the panel, and can have a backup.
+
+The first provider you add becomes the default for all prompts, whichever it is. Find gets the strongest of the models you ticked, and the steps that check findings and write the summary get a cheaper one. When you tick none, knightsaber picks from everything the provider offers: a model that is known to do well, or else one by its price. Providers that you add later change nothing until you choose their models under Prompts. When the first key comes from the environment, switch on one of its models under Settings > Providers.
+
+Claude and Gemini models are only allowed with their own provider, never through a platform that offers many models.
+
+| Provider | Key | What happens to your code |
+|---|---|---|
+| Claude | `ANTHROPIC_API_KEY` | Not used for training. Zero retention only once Anthropic has [enabled it for your organization](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention). Some models, such as Opus 5.6, require 30-day retention unless Anthropic approves an exception |
+| OpenAI | `OPENAI_API_KEY` | [Not used for training](https://developers.openai.com/api/docs/guides/your-data). Answers are not stored. Logs against abuse are kept for up to 30 days |
+| Gemini | `GEMINI_API_KEY` | Use a paid key, because Google may use unpaid prompts to improve its products. Paid prompts are still logged for a limited time against abuse. Zero retention needs [approval for your project](https://aistudio.google.com/docs/zdr) |
+| Mistral | `MISTRAL_API_KEY` | May be used to improve the service until you [switch it off](https://help.mistral.ai/en/articles/455207-can-i-opt-out-of-my-input-or-output-data-being-used-for-training). Zero retention is separate, and [on request](https://docs.mistral.ai/admin/monitor-comply/zero-data-retention) |
+| xAI | `XAI_API_KEY` | [Not used for training](https://docs.grok.com/developers/faq/security) without permission, kept for 30 days. A team admin can switch on zero retention in the console |
+| DeepSeek | `DEEPSEEK_API_KEY` | [Its terms](https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html) are not clear about it, and do not mention zero retention |
+| OpenRouter | `OPENROUTER_API_KEY` | Follows your account settings. Providers that train on prompts are always excluded. [Zero retention](https://openrouter.ai/docs/guides/features/zdr.md) can be asked for with each call |
+| Groq | `GROQ_API_KEY` | [Not kept by default](https://console.groq.com/docs/your-data), except for up to 30 days against abuse and errors. Zero retention under Data Controls switches that off too |
+| MeshAPI | `MESHAPI_API_KEY` | Its zero retention covers [MeshAPI only](https://meshapi.ai/security). The model provider's own retention still applies |
+| Vercel AI Gateway | `AI_GATEWAY_API_KEY` | Not used for training by Vercel. The model provider's own terms still apply. [Zero retention](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr) can be asked for with each call, on a paid plan |
+| Together AI | `TOGETHER_API_KEY` | [Zero retention](https://docs.together.ai/docs/administration/zero-data-retention.md) while "Prompt storage" is off, which is the default for new organizations. Models it passes on are then not available |
+| Fireworks | `FIREWORKS_API_KEY` | [Not stored by default](https://docs.fireworks.ai/guides/security_compliance/data_handling.md) for open models, except where the law or abuse requires it |
+| DeepInfra | `DEEPINFRA_API_KEY` | [Not stored](https://docs.deepinfra.com/account/data-privacy.md) |
+| Cerebras | `CEREBRAS_API_KEY` | Prompts and answers are [not retained](https://www.cerebras.ai/privacy-policy) |
+| Your own server | `OWN_SERVER_URL`, `OWN_SERVER_API_KEY` | Stays with you. It has to speak the chat completions format, as Ollama, vLLM and LiteLLM do |
+
+The address of your own server may be local. Addresses of cloud metadata services are refused, and redirects are not followed. In Docker, `localhost` is the container itself, so use `host.docker.internal` or the name of the other container.
+
+Some lists name models that a key may not use. knightsaber notices when such a model is called, marks it as "Not available for this key", and uses the backup.
+
+Create the Claude key for one workspace. Keys that cover a whole organization are not supported.
+
+The command line reviewer does not read the panel. It takes a model for each step as `provider:model`, with `--finder`, `--verifier` and `--summarizer` or from `.env`, and needs the key of each provider it uses. Add a comma and a second model for a backup. `--instructions <file>` tells it what to look at hardest.
+
+### Zero data retention
+
+Settings > Providers has a switch for it. It is off at first, and then nothing is different. While it is on, code only goes to providers that promise not to keep it. That counts for every step: reviews, checks, answers, reading rules and proofs.
+
+| Provider | What the switch does |
+|---|---|
+| OpenRouter, Vercel AI Gateway | Asks for zero retention with every call. Models that cannot be called like that are marked |
+| Claude, OpenAI, Gemini, Mistral, xAI, Groq, Together AI, your own server | Not used until you confirm that your account has it. Only you can know that. xAI also says so itself, and is not used when it says no |
+| Fireworks, DeepInfra, Cerebras | Used as they are, because their documentation says that they do not store prompts |
+| DeepSeek, MeshAPI | Not used |
+
+A step without a model that can promise it does not run, and a review then says "Not reviewed". It never falls back to a provider without the promise.
+
+At OpenRouter, "zero retention" alone also allows companies that may keep prompts to look for abuse. knightsaber leaves those out as well, so some models have no route left. OpenRouter's [public list](https://openrouter.ai/api/v1/endpoints/zdr) shows which ones have one.
+
+What it does not promise:
+
+- knightsaber cannot check what a provider does. A confirmation is your word, and counts until the key or the address changes.
+- Providers may hold data for a short time to answer faster, in memory or on disk, often for up to a day.
+- Providers may keep what the law requires, or what they flag as abuse.
+- Work that is already running goes on as it began. What was sent before is not deleted.
+- knightsaber itself still stores its reviews, and the command line reviewer does not know the switch.
+
+## What it may spend
+
+The panel holds these limits in US dollars. Settings > Spending has those for a day, a review and answers, and shows what each model cost today. Settings > Proofs and rules has those for a reading and a [proof](proofs.md).
+
+- For a day, $10 at first. When it is reached, the check says so, and reviews wait until midnight UTC or until you raise the limit.
+- For one review, $3 at first. The rest of a larger change is listed as not reviewed. Comparing rules and comments with the code takes at most about $0.50 of it.
+- For all answers in one pull request, $0.50 a day at first. They count for the day too. When the limit for the day or of a provider is reached, knightsaber says so once in the pull request and answers later.
+- For reading the rules of one repository, $1 at first. What was read until then is kept, and the next reading goes on from there. It counts for the day too. A search for unwritten rules has the same limit.
+
+Every provider also has a limit for a day and for a month, $5 and $50 for a new one. When it is reached, the backup model answers, or the review waits until the limit resets. Choose that on the page of the provider. Days and months are in UTC.
+
+The highest possible price of a call is set aside before it is sent, so parallel reviews cannot overshoot. A review may therefore stop a little before the limit. What the provider reports for a call counts first, then the price that you entered, the provider's own list, and [models.dev](https://models.dev). A model without a price cannot be switched on. One that was in use before prices were known counts as $10 and $50 for a million input and output tokens until its price arrives. A call that a restart or a crash cut off counts at its highest price.

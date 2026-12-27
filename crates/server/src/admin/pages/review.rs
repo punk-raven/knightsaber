@@ -206,7 +206,7 @@ impl Asked {
                 "GitHub did not answer, so nothing was started. Try again in a moment."
             }
             Self::NoAccess => {
-                "Knightsaber cannot read this pull request on GitHub, so nothing was started."
+                "knightsaber cannot read this pull request on GitHub, so nothing was started."
             }
             Self::ProofQueued => "The proof is on its way. Its result appears with the proofs.",
         }

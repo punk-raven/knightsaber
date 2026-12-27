@@ -197,9 +197,9 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewSettings {
                 <form class="pb-ask" method="post" action="/settings/mode" role="alert" data-inplace>
                     <span>
                         {if self.is_manual {
-                            "Knightsaber will post every review that someone starts from now on."
+                            "knightsaber will post every review that someone starts from now on."
                         } else {
-                            "Knightsaber will post on every new pull request from now on."
+                            "knightsaber will post on every new pull request from now on."
                         }}
                     </span>
                     {ActionButton {
@@ -325,7 +325,7 @@ impl<L: DataLoader> WebRenderSync<L> for AnswersChoice {
             </form>
             {(asks_live && mode != AnswersMode::Live).then(|| html_sync! {
                 <form class="pb-ask" method="post" action="/settings/answers" role="alert" data-inplace>
-                    <span>"Knightsaber will answer people with write access from now on."</span>
+                    <span>"knightsaber will answer people with write access from now on."</span>
                     {ActionButton {
                         color: Some(ButtonColor::Primary),
                         variant: Some(ButtonVariant::Solid),
@@ -689,7 +689,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProofAndRuleSettings {
                     about: if self.can_be_public {
                         "A short preview by secret link. The full video needs sign-in."
                     } else {
-                        "GitHub cannot reach this server yet. Set PUBLIC_URL first."
+                        "This needs a public address. Set PUBLIC_URL in the .env file first."
                     },
                     control: SwitchForm {
                         action: "/settings/previews",
@@ -758,7 +758,7 @@ pub(in crate::admin) struct ProviderList {
     pub open: Vec<GatewayKind>,
 }
 
-const ZERO_RETENTION_LIMITS: &str = "Everything else is not used, not even as a backup. Knightsaber \
+const ZERO_RETENTION_LIMITS: &str = "Everything else is not used, not even as a backup. knightsaber \
     cannot check a promise. Most leave out short-lived caches, what the law requires, and what is \
     flagged as abuse.";
 

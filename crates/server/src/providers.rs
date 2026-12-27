@@ -12,8 +12,11 @@ pub use retention::ZeroRetentionSettings;
 pub(crate) use retention::{NoPromise, Promise};
 pub(crate) use store::{Providers, Switched};
 pub(crate) use suggest::{MOST_USD, Suggestion, suggest};
+pub use suggest::{PickedModels, pick_models};
 
-use knightsaber_llm::{CallProblem, Connection, GatewayKind, Price};
+use knightsaber_llm::{
+    CallProblem, Connection, GatewayConfig, GatewayKind, ListedModel, Price, Retention,
+};
 use sqlx::types::{Json, Text};
 use time::OffsetDateTime;
 
@@ -89,6 +92,19 @@ impl Model {
         }
     }
 
+    /// How to ask it.
+    pub fn gateway(&self, connection: Connection, retention: Retention) -> GatewayConfig {
+        let most = self.max_output;
+        let most = most.map(|most| u32::try_from(most).unwrap_or(u32::MAX));
+        GatewayConfig {
+            connection,
+            model: self.id.clone(),
+            price: self.price().cloned(),
+            max_output_tokens: most.filter(|most| *most > 0),
+            retention,
+        }
+    }
+
     /// What someone entered counts more than what the provider or the catalog says.
     pub fn price(&self) -> Option<&Price> {
         let price = self.own_price.as_ref().or(self.listed_price.as_ref());
@@ -101,6 +117,25 @@ impl Model {
 
     pub fn has_own_price(&self) -> bool {
         self.own_price.is_some()
+    }
+}
+
+impl From<ListedModel> for Model {
+    /// A model that nobody has changed or refused yet.
+    fn from(listed: ListedModel) -> Self {
+        let tokens = |count: Option<u64>| count.and_then(|count| i64::try_from(count).ok());
+        Self {
+            context: tokens(listed.context),
+            max_output: tokens(listed.max_output),
+            id: listed.id,
+            name: listed.name,
+            can_think: listed.can_think.unwrap_or(false),
+            listed_price: listed.price.map(Json),
+            own_price: None,
+            is_on: true,
+            is_listed: true,
+            is_refused: false,
+        }
     }
 }
 

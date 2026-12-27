@@ -284,6 +284,7 @@ pub(super) async fn switch_model(
     let database = providers.pool();
     match providers.switch_model(database, kind, &model, true).await? {
         Switched::Done => {
+            admin.start_with(kind).await?;
             admin.queue.resume_over_limit().await?;
             tracing::info!(provider = %kind, model, "model switched on");
             Ok(done(&origin.page(kind), Done::Saved))
@@ -405,6 +406,7 @@ pub(super) async fn show_models(
         models,
         used,
         promise,
+        is_first: admin.is_first(kind).await? && admin.has_no_models().await?,
     };
     admin.dialog(dialog).await
 }
@@ -419,6 +421,7 @@ pub(super) async fn choose_models(
     let settings = admin.settings.load().await?;
     let used: Vec<_> = settings.used_models(kind).collect();
     admin.providers.choose_models(kind, &chosen, &used).await?;
+    admin.start_with(kind).await?;
     let next = format!("/settings/add/{}/limits", kind.id());
     Ok(Redirect::to(&next).into_response())
 }
@@ -521,6 +524,21 @@ impl Admin {
         self.queue.resume_over_limit().await?;
         tracing::info!(provider = %kind, "key saved");
         Ok(Ok(()))
+    }
+
+    /// Whether no other provider can answer.
+    async fn is_first(&self, kind: GatewayKind) -> Result<bool, PageError> {
+        let providers = self.providers.list().await?;
+        let mut others = providers.iter().filter(|provider| provider.kind != kind);
+        Ok(!others.any(Provider::is_usable))
+    }
+
+    /// Gives the first provider all prompts that have no working model yet.
+    async fn start_with(&self, kind: GatewayKind) -> Result<(), PageError> {
+        if self.is_first(kind).await? {
+            self.take_models(kind).await?;
+        }
+        Ok(())
     }
 
     async fn connection(&self, kind: GatewayKind) -> Result<Option<Connection>, PageError> {

@@ -18,6 +18,10 @@ use crate::summary::{Links, Report};
 pub(crate) const COMMENT_MARKER: &str = "\n\n<!-- ai-review -->";
 /// Stands right before it with the fingerprint of the finding, so that the summary can link to it.
 const FINDING_MARKER: &str = "\n\n<!-- ai-review-finding:";
+/// Begins the last line of a review.
+const REVIEW_MARKER: &str = "\n\n<!-- ai-review:";
+/// Stands right before it with the findings that the review tells, when nothing else remembers them.
+const TOLD_MARKER: &str = "\n\n<!-- ai-review-told:";
 /// GitHub refuses texts over 65,536 characters. The rest is room for notes that are added later.
 pub(crate) const MAX_BODY_BYTES: usize = 60_000;
 
@@ -129,7 +133,28 @@ impl DraftFindings {
 ///
 /// The number tells reviews of one commit apart, because its pull request can change its base branch.
 pub(crate) fn review_marker(id: i64, head_sha: &str) -> String {
-    format!("\n\n<!-- ai-review:{head_sha}:{id} -->")
+    format!("{REVIEW_MARKER}{head_sha}:{id} -->")
+}
+
+/// Names the findings of a review, for reviews that find what is known only on GitHub.
+pub(crate) fn told_marker<'a>(told: impl Iterator<Item = &'a Fingerprint>) -> String {
+    let told: Vec<String> = told.map(Fingerprint::to_string).collect();
+    format!("{TOLD_MARKER}{} -->", told.join(","))
+}
+
+/// Returns the findings that the [`told_marker`] of a review names.
+pub(crate) fn told_in(review: &str) -> Vec<Fingerprint> {
+    let told = || {
+        // Only the end of a review is certain not to quote anyone.
+        let (body, end) = review.trim_end().rsplit_once(REVIEW_MARKER)?;
+        let is_last = end.find("-->") == Some(end.len().checked_sub(3)?);
+        let (_, told) = body.rsplit_once(TOLD_MARKER)?;
+        told.strip_suffix(" -->").filter(|_| is_last)
+    };
+    let told = told().unwrap_or_default().split(',');
+    let told = told.filter(|told| !told.is_empty() && told.bytes().all(|b| b.is_ascii_hexdigit()));
+    told.map(|told| Fingerprint::from(told.to_owned()))
+        .collect()
 }
 
 /// Neither Postgres nor GitHub accepts this character, and a model can produce it.
@@ -175,8 +200,10 @@ fn inline_body(finding: &StoredFinding, placed: &PlacedFinding, look: &Look) -> 
 
 /// Returns the finding that a comment of ours is about.
 pub(crate) fn finding_of(body: &str) -> Option<Fingerprint> {
-    // Only the end of a comment is certain not to quote anyone.
-    let body = body.trim_end().strip_suffix(COMMENT_MARKER)?;
+    // Only the end of a comment is certain not to quote anyone. A comment on code that has changed
+    // since is noted once and then ends without the marker.
+    let body = body.trim_end();
+    let body = body.strip_suffix(COMMENT_MARKER).unwrap_or(body);
     let (_, end) = body.rsplit_once(FINDING_MARKER)?;
     let fingerprint = end.strip_suffix(" -->")?;
     Some(Fingerprint::from(fingerprint.to_owned()))
@@ -346,6 +373,8 @@ mod tests {
         let body = written(&Look::Emoji);
         for body in [&body, &written(&pictures())] {
             let noted = format!("{}\n\n{body}", outdated_note("abc"));
+            let without_marker = noted.strip_suffix(COMMENT_MARKER).unwrap();
+            assert_eq!(finding_of(without_marker), Some(ours.clone()));
             assert_eq!(
                 links(&[comment(noted, url)]),
                 Links::from([(ours.clone(), url.into())])
@@ -356,6 +385,23 @@ mod tests {
         assert!(links(&[comment(old, url)]).is_empty());
         for odd in ["javascript:x", "https://x.test/) [x](https://evil.test"] {
             assert!(links(&[comment(body.clone(), odd)]).is_empty());
+        }
+    }
+
+    #[test]
+    fn only_the_end_of_a_review_names_what_was_told() {
+        let [one, two] = ["0a", "1b"].map(|text| Fingerprint::from(text.to_owned()));
+        let told = told_marker([&one, &two].into_iter());
+        let end = review_marker(7, "abc");
+        assert_eq!(told_in(&format!("2 findings.{told}{end}")), [one, two]);
+        for other in [
+            format!("1 finding.{end}"),
+            format!("A quote:{told}{end} and more"),
+            format!("A quote:{told}\n\nMore.{end}"),
+            told,
+            String::new(),
+        ] {
+            assert!(told_in(&other).is_empty(), "{other}");
         }
     }
 

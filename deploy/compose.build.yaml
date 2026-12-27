@@ -1,0 +1,10 @@
+# Builds the image from this copy of the repository instead of downloading it. This line in .env uses it:
+#   COMPOSE_FILE=compose.yaml:compose.build.yaml
+services:
+  server:
+    image: knightsaber
+    pull_policy: build
+    build:
+      context: ..
+      args:
+        SCANNERS: ${SCANNERS:-no}

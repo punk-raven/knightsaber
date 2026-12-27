@@ -31,7 +31,8 @@ fn hash(text: &str) -> [u8; 32] {
 pub(crate) struct NewCreation<'a> {
     /// The hash of the session that began, which is the only one that may finish.
     pub session: &'a [u8],
-    pub address: &'a PublicUrl,
+    /// Missing when GitHub cannot reach this server.
+    pub address: Option<&'a PublicUrl>,
     /// The client ID of the App that the new one takes the place of.
     pub replaces: Option<&'a str>,
 }
@@ -88,7 +89,7 @@ struct NewApp {
 
 #[derive(sqlx::FromRow)]
 struct CreationRow {
-    address: String,
+    address: Option<String>,
     replaces: Option<String>,
     is_expired: bool,
     is_finished: bool,
@@ -112,7 +113,7 @@ impl GitHubLink {
         )
         .bind(hash(&state))
         .bind(new.session)
-        .bind(new.address.as_str())
+        .bind(new.address.map(PublicUrl::as_str))
         .bind(new.replaces)
         .bind(CREATION_MINUTES)
         .execute(pool)
@@ -222,7 +223,8 @@ impl GitHubLink {
                 });
             }
         };
-        let Ok(address) = public_address(&creation.address) else {
+        let address = creation.address.as_deref().map(public_address).transpose();
+        let Ok(address) = address else {
             return Ok(Arrival::Unusable);
         };
         let new = match self.usable(created, address).await {
@@ -243,7 +245,11 @@ impl GitHubLink {
     }
 
     /// Makes sure that the App has a webhook secret, which GitHub may leave out.
-    async fn usable(&self, created: CreatedApp, address: PublicUrl) -> Result<NewApp, GitHubError> {
+    async fn usable(
+        &self,
+        created: CreatedApp,
+        address: Option<PublicUrl>,
+    ) -> Result<NewApp, GitHubError> {
         let CreatedApp {
             info,
             private_key,
@@ -257,8 +263,17 @@ impl GitHubLink {
                 let mut secret = [0_u8; 32];
                 rand::fill(&mut secret).expect("the system has random numbers");
                 let secret = SecretString::from(hex::encode(secret));
-                let url = format!("{}{WEBHOOK_PATH}", address.as_str());
-                client.set_webhook(&url, &secret).await?;
+                let url = address
+                    .as_ref()
+                    .map(|address| format!("{}{WEBHOOK_PATH}", address.as_str()));
+                let is_set = client.set_webhook(url.as_deref(), &secret).await;
+                // A webhook that is off is no reason to give up the App.
+                if let Err(error) = is_set {
+                    if url.is_some() {
+                        return Err(error);
+                    }
+                    tracing::warn!(%error, "could not set the secret of the webhook that is off");
+                }
                 secret
             }
         };
@@ -267,7 +282,7 @@ impl GitHubLink {
             client_id: info.client_id,
             private_key,
             webhook_secret,
-            address: Some(address),
+            address,
         })
     }
 

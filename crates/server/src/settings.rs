@@ -237,6 +237,8 @@ pub struct MissingModel {
 /// Why a model cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unusable {
+    /// There is no provider at all, so naming the one of the model would mislead.
+    NoneYet,
     NoProvider,
     ProviderOff,
     UnreadableKey,
@@ -254,6 +256,7 @@ impl fmt::Display for MissingModel {
         } = self;
         write!(formatter, "{} cannot run: ", names(users))?;
         match reason {
+            Unusable::NoneYet => formatter.write_str("no AI provider is set up yet"),
             Unusable::NoProvider => write!(formatter, "{provider} has no API key"),
             Unusable::ProviderOff => write!(formatter, "{provider} is switched off"),
             Unusable::UnreadableKey => {
@@ -289,6 +292,11 @@ impl MissingModel {
     /// Whether it is only missing because zero data retention is on.
     pub(crate) fn is_about_data(&self) -> bool {
         matches!(self.reason, Unusable::KeepsData(_))
+    }
+
+    /// Whether the page with the providers is the place to change it.
+    pub(crate) fn is_about_provider(&self) -> bool {
+        self.is_about_data() || self.reason == Unusable::NoneYet
     }
 
     /// Whether it can work again without anyone changing anything.
@@ -355,6 +363,14 @@ impl Limits {
         } else {
             Err(InvalidLimits)
         }
+    }
+}
+
+impl Limits {
+    /// What one review may cost.
+    #[must_use]
+    pub fn review_usd(&self) -> f64 {
+        self.review_usd
     }
 }
 
@@ -454,7 +470,7 @@ const fn default_answers_usd() -> f64 {
 }
 
 impl Default for Settings {
-    /// The only place that names the models a new server starts with.
+    /// Only holds the place until there is a provider: the first one gives its models to all prompts.
     fn default() -> Self {
         let only = |provider, model: &str| StepModels {
             first: ModelChoice {
@@ -625,7 +641,11 @@ impl Settings {
                 continue;
             };
             let mut known = missing.iter_mut();
-            match known.find(|known| known.first == models.first && known.reason == reason) {
+            let is_same = |known: &&mut MissingModel| {
+                let is_same_model = known.first == models.first || reason == Unusable::NoneYet;
+                is_same_model && known.reason == reason
+            };
+            match known.find(is_same) {
                 Some(known) => known.users.push(name.into_owned()),
                 None => missing.push(MissingModel::of(&name, models, reason)),
             }
@@ -665,6 +685,9 @@ impl MissingModel {
 
 impl ModelChoice {
     fn gateway(&self, providers: &[Provider]) -> Result<GatewayConfig, Unusable> {
+        if providers.is_empty() {
+            return Err(Unusable::NoneYet);
+        }
         let mut providers = providers.iter();
         let provider = providers
             .find(|provider| provider.kind == self.provider)
@@ -674,17 +697,9 @@ impl ModelChoice {
             return Err(Unusable::ProviderOff);
         }
         let model = provider.model(&self.model).ok_or(Unusable::ModelOff)?;
-        let most = model
-            .max_output
-            .map(|most| u32::try_from(most).unwrap_or(u32::MAX));
         let retention = provider.promise.for_model(&self.model);
-        Ok(GatewayConfig {
-            connection,
-            model: self.model.clone(),
-            price: model.price().cloned(),
-            max_output_tokens: most.filter(|most| *most > 0),
-            retention: retention.map_err(Unusable::KeepsData)?,
-        })
+        let retention = retention.map_err(Unusable::KeepsData)?;
+        Ok(model.gateway(connection, retention))
     }
 }
 
@@ -841,7 +856,7 @@ mod tests {
             let missing = settings.gateways(CallStep::Find, providers).unwrap_err();
             missing.to_string()
         };
-        assert_eq!(why(&[]), "Find cannot run: Claude has no API key");
+        assert_eq!(why(&[]), "Find cannot run: no AI provider is set up yet");
         both[0].models.clear();
         assert_eq!(kinds(&both), [GatewayKind::OpenRouter]);
         let alone = &mut both[..1];
@@ -1011,22 +1026,22 @@ mod tests {
             let missing = settings.missing(&[]);
             missing.iter().map(MissingModel::to_string).collect()
         };
-        let reason = "cannot run: OpenRouter has no API key";
-        let expected = [
-            format!("Find, Sort and 2 more {reason}"),
-            format!("Verify, Check Must fix again and 13 more {reason}"),
-        ];
-        assert_eq!(missing(&settings), expected);
+        let reason = "cannot run: no AI provider is set up yet";
+        assert_eq!(
+            missing(&settings),
+            [format!("Find, Verify and 17 more {reason}")]
+        );
         for step in [CallStep::Summarize, CallStep::CheckComments, CallStep::Find] {
             settings.switch(step, false);
         }
         assert!(settings.is_on(CallStep::Find));
         assert!(!settings.is_on(CallStep::DoubtComments));
         assert_eq!(
-            missing(&settings)[1],
-            format!("Verify, Check Must fix again and 10 more {reason}")
+            missing(&settings),
+            [format!("Find, Verify and 14 more {reason}")]
         );
-        let users = settings.users_of(GatewayKind::OpenRouter, Some("openai/gpt-6.2-sol"));
+        let first = settings.finder.first();
+        let users = settings.users_of(first.provider(), Some(first.model()));
         assert_eq!(names(&users[..3]), "Find, Sort and Plan the proof");
     }
 }

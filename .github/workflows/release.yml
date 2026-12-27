@@ -1,0 +1,184 @@
+# Builds the program that action.yml downloads and the image of the server, and makes a release. The
+# version in Cargo.toml and the tag have to be the same, because the action finds its release through
+# that version.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            name: knightsaber-action-linux-x64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            name: knightsaber-action-linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the tag with the version
+        run: grep -Fqx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      # Linked statically, so that it runs on every Linux, whatever its age.
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+          NAME: ${{ matrix.name }}
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
+          rustup toolchain install
+          rustup target add "$TARGET"
+          cargo build --release --locked --package knightsaber-action --target "$TARGET"
+          mkdir dist
+          cp "target/$TARGET/release/knightsaber-action" "dist/$NAME"
+          "dist/$NAME" --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: dist
+          if-no-files-found: error
+
+  licenses:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Collect the licences of the libraries
+        run: |
+          rustup toolchain install
+          cargo fetch --locked
+          cargo install --locked --features cli cargo-about@0.9.3
+          mkdir dist
+          cargo about generate --fail --manifest-path crates/action/Cargo.toml \
+            --config about.toml --output-file dist/licenses.txt about.hbs
+          cat "$HOME"/.cargo/registry/src/*/aws-lc-sys-*/LICENSE >> dist/licenses.txt
+          cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" \
+            dist/rust-standard-library.html
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: licenses
+          path: dist
+          if-no-files-found: error
+
+  # Each kind of processor builds its own image, because emulating one takes hours. They get no tag
+  # yet, so nobody downloads half a version.
+  image:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        scanners: ["no", "yes"]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the tag with the version
+        run: grep -Fqx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build and upload
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          build-args: SCANNERS=${{ matrix.scanners }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Start it once
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          docker run --rm "$IMAGE@$DIGEST" --help
+          mkdir digest
+          touch "digest/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.scanners }}-${{ matrix.runner }}
+          path: digest
+          if-no-files-found: error
+
+  tag:
+    needs: [build, licenses, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Join both processors under one tag
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          for scanners in no yes; do
+            suffix=
+            [ "$scanners" = no ] || suffix=-scanners
+            images=()
+            for file in "image-$scanners"-*/*; do
+              images+=("$IMAGE@sha256:${file##*/}")
+            done
+            [ "${#images[@]}" -eq 2 ]
+            docker buildx imagetools create \
+              --tag "$IMAGE:$version$suffix" --tag "$IMAGE:latest$suffix" "${images[@]}"
+          done
+
+  release:
+    needs: [build, licenses, tag]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: "{knightsaber-action-*,licenses}"
+          merge-multiple: true
+      # With these, nobody needs a copy of the repository to start a server.
+      - name: Add the files that start the server
+        run: cp deploy/compose.yaml deploy/compose.pem.yaml deploy/setup.sh dist
+      - name: Write the checksums and create the release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes -- *

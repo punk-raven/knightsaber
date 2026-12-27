@@ -335,6 +335,19 @@ async fn wont_fix_sets_a_finding_aside_and_keeps_the_score(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_reply_counts_after_the_code_below_the_comment_has_changed(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    stage.site.fake.world().outdate_comments();
+    stage.push_more("bbb").await;
+
+    stage.say("kim", "Won't fix.").await;
+    assert_eq!(
+        stage.last().await,
+        ("posted".into(), Some("set_aside".into()))
+    );
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
 async fn a_finding_that_was_wrong_goes_and_raises_the_score(pool: PgPool) {
     let stage = Stage::set(pool, AnswersMode::Live).await;
     {

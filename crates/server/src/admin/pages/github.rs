@@ -4,15 +4,17 @@ use knightsaber_ui::components::{
     Button, ButtonColor, ButtonSize, ButtonType, ButtonVariant, Card,
 };
 use knightsaber_ui::icons::{CHECK, CLOCK};
-use knightsaber_ui::parts::{ActionButton, ButtonLink, TextField, TextKind};
+use knightsaber_ui::parts::{ActionButton, ButtonLink, Fold, FoldLook, TextField, TextKind};
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
+use super::app_look::{DescriptionToCopy, LogoSteps};
 use super::columns::DetailHead;
 use super::connection::app_gone;
 use super::settings::{Labeled, MISSES_REPLIES, PageAlert};
-use super::setup::SETUP_CSS;
+use super::setup::{SEARCHES, SETUP_CSS};
 use super::{age, counted, link_button};
+use crate::github_app::WEBHOOK_PATH;
 
 pub(in crate::admin) struct GitHubSection {
     pub app: Option<AppRow>,
@@ -30,6 +32,10 @@ pub(in crate::admin) struct AppRow {
     pub is_from_env: bool,
     /// How long ago the last event arrived.
     pub last_event: Option<time::Duration>,
+    /// Whether GitHub reports nothing, because this server has no address.
+    pub has_no_address: bool,
+    /// Where GitHub should send events, as long as none has arrived.
+    pub silent_webhook: Option<String>,
     pub has_answer: bool,
     /// Whether GitHub says that it does not know the App.
     pub is_gone: bool,
@@ -128,7 +134,7 @@ impl<L: DataLoader> WebRenderSync<L> for GitHubSection {
                     Some(name) => format!(
                         "The saved keys of \"{name}\" cannot be read, because \
                          KNIGHTSABER_SECRET_KEY has changed or is missing. Put the old value back \
-                         and restart Knightsaber, or connect an App again."
+                         and restart knightsaber, or connect an App again."
                     ),
                     None => "No GitHub App is connected yet, so nothing is reviewed.".to_owned(),
                 };
@@ -155,21 +161,10 @@ impl<L: DataLoader> WebRenderSync<L> for AppRow {
                 })}
             </p>
             <div class="pb-row">
-                <span class="tc-quiet">"Last event"</span>
-                {if let Some(elapsed) = self.last_event {
-                    html_sync! {
-                        <span class="ob-mark" data-tone="good">
-                            {StaticRaw(CHECK)}
-                            <span>{age(elapsed)}</span>
-                        </span>
-                    }.render(cx)?;
+                {if self.has_no_address {
+                    html_sync! { <span class="tc-quiet">{SEARCHES}</span> }.render(cx)?;
                 } else {
-                    html_sync! {
-                        <span class="ob-mark" data-tone="wait">
-                            {StaticRaw(CLOCK)}
-                            <span>"None yet"</span>
-                        </span>
-                    }.render(cx)?;
+                    LastEvent(self.last_event).render(cx)?;
                 }}
                 <div class="pb-answers">
                     {self.url.as_deref().map(|url| {
@@ -180,6 +175,74 @@ impl<L: DataLoader> WebRenderSync<L> for AppRow {
                     })}
                 </div>
             </div>
+            {self.has_no_address.then_some(LaterAddress)}
+            {self.silent_webhook.map(|url| html_sync! {
+                <p class="tc-quiet">
+                    "On GitHub, open the App. Under Webhook, Active has to be ticked and the Webhook URL \
+                     has to be " <code>{url}</code> ". " {EVENTS}
+                </p>
+            })}
+            {self.url.as_deref().map(|settings_url| Fold {
+                id: Some("app-look"),
+                look: FoldLook::Box,
+                title: "Logo and description of the App",
+                children: html_sync! {
+                    <div class="pb-section">
+                        {LogoSteps { settings_url }}
+                        {DescriptionToCopy}
+                    </div>
+                },
+            })}
+        }
+        .render(cx)
+    }
+}
+
+/// GitHub shows these only while the webhook is on, and may not have kept them until then.
+const EVENTS: &str = "Under Permissions & events, tick Pull request, Issue comment and Pull request \
+    review comment";
+
+struct LastEvent(Option<time::Duration>);
+
+impl<L: DataLoader> WebRenderSync<L> for LastEvent {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let (tone, icon, text) = match self.0 {
+            Some(elapsed) => ("good", CHECK, age(elapsed)),
+            None => ("wait", CLOCK, "None yet".to_owned()),
+        };
+        html_sync! {
+            <span class="tc-quiet">"Last event"</span>
+            <span class="ob-mark" data-tone={tone}>
+                {StaticRaw(icon)}
+                <span>{text}</span>
+            </span>
+        }
+        .render(cx)
+    }
+}
+
+/// How a server gets an address after its App was created. GitHub lets nobody but a person switch the
+/// webhook on.
+struct LaterAddress;
+
+impl<L: DataLoader> WebRenderSync<L> for LaterAddress {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        html_sync! {
+            <p class="tc-quiet">
+                "This server has no public address. With one, GitHub reports new pull requests at once:"
+            </p>
+            <ol class="ob-todo">
+                <li>
+                    "Add the address to the .env file next to compose.yaml, like "
+                    <code>"PUBLIC_URL=https://reviews.example.com"</code>
+                </li>
+                <li>"Run " <code>"docker compose up -d"</code> " there"</li>
+                <li>
+                    "On GitHub, open the App. Under Webhook, tick Active and enter the address with "
+                    <code>{WEBHOOK_PATH}</code> " at the end as Webhook URL"
+                </li>
+                <li>{EVENTS}</li>
+            </ol>
         }
         .render(cx)
     }
@@ -369,7 +432,7 @@ impl<L: DataLoader> WebRenderSync<L> for AddAccountPage {
                         <p class="pb-lead">
                             {owner}
                             " On GitHub, open Advanced and choose Make public. Then anyone can install \
-                             it, but Knightsaber only works for accounts that you allow. You cannot make it \
+                             it, but knightsaber only works for accounts that you allow. You cannot make it \
                              private again while other accounts have it."
                         </p>
                         {settings_url.as_deref().map(|url| html_sync! {

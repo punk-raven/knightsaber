@@ -1,0 +1,81 @@
+# GitHub Action
+
+Any repository can have its pull requests reviewed in a workflow of its own, without a server and without a database.
+
+1. Save the key of a [model provider](providers.md#model-providers) as a secret of the repository, under Settings > Secrets and variables > Actions.
+2. Put this into `.github/workflows/knightsaber.yml` on the default branch. Replace `OPENROUTER_API_KEY` with the name of your key:
+
+```yaml
+name: knightsaber
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+# A new push stops the review of the last one.
+concurrency:
+  group: knightsaber-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request && contains(github.event.comment.body, '/review'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: punk-raven/knightsaber@v0.1.0
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+```
+
+It writes one summary comment, which later runs update, and comments on lines. Do not add a checkout step. The action reads everything from GitHub and never runs code of the pull request.
+
+| Input | Default | What it is |
+|---|---|---|
+| `github-token` | The token of the workflow | Reads the pull request and writes the comments |
+| `max-usd` | `3` | The most that the models may cost in one run, in US dollars |
+
+- **Models.** With the key of one provider and nothing else, knightsaber picks the models from what that provider offers. To choose them yourself, set `FINDER_MODEL`, `VERIFIER_MODEL` and `SUMMARIZER_MODEL` under `env`, each as `provider:model`. With the keys of several providers you have to choose. Your own server always needs all three.
+- **Permissions.** `contents: read` to read the code, and `pull-requests: write` to comment. Nothing else.
+- **Who gets a review.** Pull requests of people with write access. For everybody else and for bots, someone with write access writes `/review` on a line of its own in a comment. Drafts are left alone.
+- **Forks.** GitHub gives a `pull_request` run from a fork no secrets, so nothing happens there and the run stays green. `/review` works there too. If people with write access use forks, you can replace `pull_request` with `pull_request_target`, which has the secrets. Then never add a step to this workflow that checks out or runs the code of the pull request.
+- **Runners.** Linux on x64 or arm64. The program comes from the release of the version you use, and its checksum is checked before it runs.
+- **When something fails.** When the key is missing, a model fails or the limit is reached too early, the run turns red and says why.
+
+## Comment under the name of your own App
+
+The comments come from `github-actions`. To see your own name and picture there, [create a GitHub App](https://github.com/settings/apps/new) without a webhook. Give it "Contents: read" and "Pull requests: read and write", and install it on the repository. Save its client ID as the variable `APP_CLIENT_ID` and a private key as the secret `APP_PRIVATE_KEY`. Then use these steps:
+
+```yaml
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        # Runs from a fork or of Dependabot have no secrets, and get no review either.
+        if: >-
+          github.event_name != 'pull_request' ||
+          (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+      - uses: punk-raven/knightsaber@v0.1.0
+        with:
+          github-token: ${{ steps.app.outputs.token || github.token }}
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+```
+
+Do not change the name later in the life of a pull request: knightsaber only trusts comments of the account it writes with, so it would start a second summary.
+
+## What the server does and the action does not
+
+- There is no panel. Settings are those of a new server, and `.knightsaber/instructions.md` [counts here too](reviews.md#review-instructions).
+- Nothing is remembered between runs beyond the comments on the pull request. Every push reads the whole pull request again and costs the same again. A finding that has a comment gets no second one, as long as the model quotes the same code for it.
+- Replies to findings get no answer. There are no proofs, no rules or knowledge of a repository, and no checks for secrets, packages and insecure code.

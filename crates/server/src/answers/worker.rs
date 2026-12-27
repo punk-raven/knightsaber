@@ -256,7 +256,7 @@ impl Answerer {
         };
         let open: Vec<usize> = (1..thread.len()).filter(is_open).collect();
         let Some(&newest) = open.last() else {
-            return self.ignore(job, "Nobody has asked Knightsaber.").await;
+            return self.ignore(job, "Nobody has asked knightsaber.").await;
         };
         let pull = repo.pull_request(job.number).await?;
         if !pull.is_open {

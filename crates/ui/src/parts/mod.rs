@@ -1,4 +1,4 @@
-//! Knightsaber's own parts, next to the unchanged Proa ones in `crate::components`.
+//! knightsaber's own parts, next to the unchanged Proa ones in `crate::components`.
 //!
 //! They follow Proa's documented pattern for own parts: a typed struct, a fixed anatomy of
 //! `data-scope` and `data-part` names, and `WebRenderSync`. All text is borrowed, so it can come

@@ -46,14 +46,16 @@ impl EnvKeys {
         self
     }
 
-    pub(super) fn kinds(&self) -> impl Iterator<Item = GatewayKind> {
+    /// The providers that can be called.
+    pub fn kinds(&self) -> impl Iterator<Item = GatewayKind> {
         GatewayKind::ALL
             .into_iter()
             .filter(|kind| self.connection(*kind).is_some())
     }
 
     /// Returns `None` when the environment does not say enough to call this provider.
-    pub(super) fn connection(&self, kind: GatewayKind) -> Option<Connection> {
+    #[must_use]
+    pub fn connection(&self, kind: GatewayKind) -> Option<Connection> {
         let api_key = self.keys.get(&kind).cloned();
         let address = self.addresses.get(&kind);
         let is_known = match kind {

@@ -87,6 +87,7 @@ pub(super) async fn show(
             connection,
             repo,
             has_unknown_repo,
+            has_no_address: admin.github.has_no_address(),
             told: Told {
                 done: query.done,
                 refusal: None,
@@ -132,7 +133,7 @@ fn needs(settings: &Settings, providers: &[Provider]) -> Vec<Need> {
         needs.push(bad(text, format!("/settings/{}", kind.id())));
     }
     for missing in settings.missing(providers) {
-        let page = if missing.is_about_data() {
+        let page = if missing.is_about_provider() {
             Section::Providers.page()
         } else {
             PROMPTS

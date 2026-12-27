@@ -1,4 +1,0 @@
-# Copy to owner.auto.tfvars, which git ignores.
-hostname         = "reviews.example.com"
-ssh_allowed_cidr = "203.0.113.7/32"
-tenancy_ocid     = "ocid1.tenancy.oc1..example"

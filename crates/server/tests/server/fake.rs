@@ -142,6 +142,8 @@ pub struct World {
     pub app_requests: Vec<&'static str>,
     /// What GitHub tells about the App that calls.
     pub app: Value,
+    /// Where GitHub sends the events of the App.
+    pub hook_url: String,
     /// New Apps by the code that hands out their keys once.
     pub new_apps: HashMap<String, Value>,
     /// The description of every pull request.
@@ -238,6 +240,18 @@ impl World {
             "pull_request_url": pull_url(number),
         }));
         id
+    }
+
+    /// Changes the code below the inline comments, so that GitHub no longer shows them on a line.
+    pub fn outdate_comments(&mut self) {
+        for comment in self.line_comments() {
+            comment["line"] = Value::Null;
+        }
+    }
+
+    fn line_comments(&mut self) -> impl Iterator<Item = &mut Value> {
+        let reviews = self.reviews.iter_mut();
+        reviews.flat_map(|(_, review)| review["comments"].as_array_mut().unwrap())
     }
 
     /// Ends everything that [`Self::go_wrong`] started.
@@ -449,8 +463,7 @@ impl World {
             return axum::Json(self.app.clone()).into_response();
         }
         if path == "/app/hook/config" {
-            let url = "https://reviews.example.com/webhooks/github";
-            return axum::Json(json!({"url": url})).into_response();
+            return axum::Json(json!({"url": self.hook_url})).into_response();
         }
         if let Some(code) = path.strip_prefix("/app-manifests/") {
             let code = code.trim_end_matches("/conversions");
@@ -696,6 +709,11 @@ impl World {
                 let replies = self.replies.iter().filter(|reply| reply["pull_request_url"] == url);
                 page(posted.chain(replies.cloned()).collect())
             }
+            ("PATCH", ["pulls", "comments", number]) => {
+                let index = usize::try_from(id(number)).unwrap() - 1;
+                self.line_comments().nth(index).unwrap()["body"] = body["body"].clone();
+                axum::Json(json!({"id": id(number)})).into_response()
+            }
             ("POST", ["pulls", number, "comments", first, "replies"]) => {
                 let is_first = self.replies.iter().all(|reply| reply["id"] != id(first));
                 if !is_first {
@@ -760,6 +778,7 @@ impl Drop for Fake {
 impl Fake {
     pub async fn start() -> Self {
         let world = Arc::new(Mutex::new(World {
+            hook_url: "https://reviews.example.com/webhooks/github".to_owned(),
             findings: json!([]),
             custom_findings: json!([]),
             missing_tests: json!([]),
@@ -779,7 +798,7 @@ impl Fake {
             repos: vec![(9, "acme/web")],
             account: "acme".into(),
             installation_id: 5,
-            app: app("client", "Knightsaber acme"),
+            app: app("client", "knightsaber-acme"),
             ..World::default()
         }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

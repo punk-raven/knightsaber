@@ -14,6 +14,7 @@ use super::pages::{Nav, Page};
 use super::settings::{Section, done};
 use super::{Admin, PageError};
 use crate::accounts::is_account_name;
+use crate::github_app::WEBHOOK_PATH;
 use crate::settings::Mode;
 
 /// How old an answer of GitHub may be before it is asked again.
@@ -124,7 +125,7 @@ impl Admin {
     /// Whether GitHub does not tell the App about replies, as far as is known.
     pub(super) async fn misses_replies(&self) -> bool {
         let overview = self.github.last_overview(RECENT).await;
-        overview.is_some_and(|overview| overview.misses_replies)
+        !self.github.has_no_address() && overview.is_some_and(|overview| overview.misses_replies)
     }
 
     pub(super) async fn github_section(&self) -> GitHubSection {
@@ -180,19 +181,25 @@ impl Admin {
                 name,
             });
         }
+        let has_no_address = github.has_no_address();
         let last_event = github.last_event();
+        let address = github.address().filter(|_| last_event.is_none());
         GitHubSection {
             app: Some(AppRow {
                 name: identity.map(|app| app.name.clone()),
                 url: identity.map(|app| github.settings_url(app)),
                 is_from_env: app.is_from_env(),
                 last_event: last_event.map(|at| OffsetDateTime::now_utc() - at),
+                has_no_address,
+                silent_webhook: address
+                    .map(|address| format!("{}{WEBHOOK_PATH}", address.as_str())),
                 has_answer: overview.is_some(),
                 is_gone: github.is_app_gone(),
             }),
             unreadable: None,
             accounts,
-            misses_replies: overview.is_some_and(|overview| overview.misses_replies),
+            misses_replies: !has_no_address
+                && overview.is_some_and(|overview| overview.misses_replies),
         }
     }
 }

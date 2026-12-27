@@ -1,0 +1,31 @@
+# Security checks
+
+They look for these things without a model, beside the models of every review:
+
+- **Secrets, on at first.** Finds keys, tokens and passwords in the lines that a pull request adds, also when a later commit removed them. It never shows a secret and never tries whether one works. It skips binary files, generated files and folders with code from elsewhere, such as `vendor`. A match in tests or examples, or beside a comment like `gitleaks:allow`, is not posted, because the author of the pull request writes those. The panel lists it under "Left out".
+- **Packages, off at first.** Compares the lock files before and after. It reports packages that the pull request adds or moves to a version with a known security hole, and the smallest version without it. It reads the lock files of npm, Yarn, pnpm, Bun, uv, Poetry, Pipenv and Cargo, `go.mod`, `go.sum`, and pinned versions in `requirements.txt`.
+- **Code patterns, off at first.** Finds known insecure code in the lines that a pull request adds or changes: commands and queries built from values, unsafe loading of data, certificates that are not checked, predictable tokens, files and redirects chosen by a request, and more. The [rules](../crates/scan/src/programs/rules.yml) are for Python, JavaScript, TypeScript and Compose files. It runs [Opengrep](https://github.com/opengrep/opengrep).
+- **Setup files, off at first.** Finds insecure settings that a pull request brings into Dockerfiles and files for Kubernetes, Terraform, CloudFormation and Azure. What was wrong before the change is not reported. It runs [Trivy](https://trivy.dev), for settings only: secrets and packages stay with the two checks above.
+
+Switch them under Settings > Reviews, for all repositories. Their findings become comments like the others and say which check found them. No model can drop or change one. What must be fixed always gets a comment. The rest follows the usual limits, counted apart from the findings of the models.
+
+The summary comment and the panel say for each check whether it is off, found nothing, did not look at everything, or failed, and name what was not looked at. A check that fails or is slow cannot stop a review. When a spending limit stops the models, the findings are in the panel at once and on the pull request as soon as the review goes on. Pull requests that wait for `/review` are not checked before that.
+
+**Add the programs for code patterns and setup files.** They are not in the usual image, because they add about 330 MB to it, or 90 MB compressed. Put `KNIGHTSABER_VERSION=latest-scanners` into `.env`, run `docker compose up -d --wait`, and then switch the checks on. Without Docker, name the programs in `OPENGREP_PATH` and `TRIVY_PATH`. This version is tested with Opengrep 2.2.0 and Trivy 0.77.0. Without the programs everything else works, and the panel says "Not installed".
+
+- Each run is a process of its own that sees only copies of the changed files, in a folder that is deleted afterwards. It gets no keys, no shell and no more than 90 seconds, one at a time for the whole server and behind everything else. In a small test each took under 200 MB of memory. The server's `/tmp` has to be writable.
+- They send nothing: no statistics, no search for new versions, no downloads. Modules that a Terraform file names are not loaded, so nothing inside them is checked.
+- A finding is at most "should fix". Those in tests and examples, or beside a comment such as `nosemgrep` or `trivy:ignore`, are not posted and stand under "Left out". Files like `.semgrepignore`, `trivy.yaml` and `.trivyignore` in the repository change nothing. What Trivy calls "low" is left out. When a new block has several problems, the worst counts as "should fix" and the others as suggestions.
+- A repository can add rules of its own in `.knightsaber/semgrep.yml`, up to 64 KB in the [format of Semgrep](https://semgrep.dev/docs/writing-rules/rule-syntax), for any language that Opengrep reads. The file is read from the base branch, so a pull request cannot change it for itself. `ERROR` becomes "should fix" and everything else a suggestion. A `title` under `metadata` becomes the title of the comment. The public rules of Semgrep are not included, because [their licence](https://semgrep.dev/legal/rules-license) forbids passing them on.
+
+**Secrets in older commits.** Every commit of a pull request is searched once. The server keeps the numbers of these commits and the place and kind of what was found, never the secret. A secret that was pushed stays open, also after a forced push, because GitHub still shows the old commits to everyone who knows their number. Make it invalid, then ignore the finding. All this is deleted together with the reviews of the pull request, or after 7 days without the repository.
+
+**What leaves the server.** The secret check sends nothing. The package check asks the public database [OSV](https://osv.dev). It sends the name, the ecosystem and the version of each new package, and nothing else. For a package that has a hole it also sends the version from before. Packages from Git, folders, workspaces and private registries are not sent. A lock file of Go does not say which modules are private, and one of npm does not say which packages on npmjs.com are, so list their names under "Private packages", one on each line, as patterns such as `@acme/*`. Those names are never sent.
+
+**Known limits.**
+
+- GitHub lists at most 3,000 changed files of a pull request. A review reads up to 50 new commits, and the next one goes on with the rest. Merge commits are not searched on their own.
+- The checks end within about three minutes, 60 seconds of them for reading commits. After that they say what is missing. Those with programs can take longer when several reviews wait for their turn, and give up after two minutes of waiting.
+- Of each pull request, 100 files are checked for code patterns and 70 as setup files, each up to 512 KB. Helm charts, Terraform written as JSON and most settings of Compose are not checked.
+- A secret is recognized by its form. One without a known form is only found beside a word like `password`, and marked as not certain.
+- A model can report the same secret or insecure line a second time in its own words.

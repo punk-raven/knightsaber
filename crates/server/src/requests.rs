@@ -23,7 +23,8 @@ pub(crate) struct ReviewRequest {
     pub commenter: String,
 }
 
-pub(crate) fn asks_for_review(comment: &str) -> bool {
+/// Whether a comment has the command on a line of its own.
+pub fn asks_for_review(comment: &str) -> bool {
     comment.lines().any(|line| line.trim() == COMMAND)
 }
 

@@ -1,0 +1,93 @@
+# Reviews
+
+What knightsaber posts, when a review starts, and how to answer it.
+
+## What it posts
+
+One summary comment per pull request, updated on every push:
+
+- a score from 1 to 5 with the merge risk, and a verdict in one or two sentences
+- a table of what changed in which files, and what to look at first
+- the findings by type, with links to their inline comments. Architecture findings are explained here, because they rarely belong to one line
+- the files that were not reviewed, and why
+- one prompt that hands all findings to a coding agent
+
+Every other finding worth a comment is posted on its line, with a one-click fix where that is safe and a prompt for a coding agent.
+
+A finding has a severity (must fix, should fix or suggestion) and one type: functional correctness, security, access and privacy, data integrity, concurrency, reliability, performance, architecture, API contract, maintainability, tests or documentation. What the shown code does not prove is marked as not certain.
+
+"Must fix" is only for what should stop a merge. When the check and the sorting step agree on that, one more question to a model covers all such findings of the review: who sets the problem off, what it harms, what limits it, and which lines prove it. Plain code then decides. A finding is "must fix" when normal use or somebody without the rights sets it off, it does serious harm to the product, nothing shown limits it, and the quoted lines are real. Wrong money, access or stored data also counts when it takes unlucky timing. Everything else becomes "should fix" and stays an inline comment. The panel says why in one line. Findings of custom prompts, of the scanners and of the check of rules and comments keep their own rules. When this question fails, the labels stay as they were and the review says so.
+
+The score is not a model's opinion. It follows [a fixed rule](../crates/server/src/score.rs) from the open findings, so the same findings always score the same. A review that did not cover everything never scores above 3. Findings of earlier pushes stay in the summary, and count, until their code changes.
+
+## Who gets a review
+
+Pull requests of people with write access, and of everyone GitHub shows as an owner, member or collaborator, are reviewed at once. Anyone else could spend your money, so their pull requests wait until someone with write access writes a comment with `/review` on a line of its own. That covers the current commit. The next one waits again.
+
+GitHub decides who is who: the server asks its API, and never trusts what a pull request says. Bots count as strangers unless `REVIEW_BOTS` is on.
+
+`/review` also repeats a review that failed, and starts one for a pull request that was open before the server was. In the panel, "Review a pull request" under Reviews starts one too: choose the repository and enter the number.
+
+## When reviews start
+
+A review starts when a pull request is opened, reopened, pushed to or marked as ready, and when its base branch changes. At startup and every hour, the server also looks for open pull requests whose event was lost. It only considers those that changed since the App was installed, or since it last looked. When it looks at a repository for the first time, or again after more than a day without it, it takes `/review` and `/prove` only from comments of the last day. Replies to findings are found the same way, never older than a day.
+
+### Automatic or manual
+
+Settings > Automation sets reviews and proofs to Automatic or Manual, each on its own. Reviews are Automatic at first and proofs are Manual. The line at the top of every page in the panel says what is set and how to start one.
+
+While reviews are Manual, no event and no search starts one. An open pull request is listed under Reviews, costs nothing and gets no check on GitHub. Its review starts when someone with write access comments `/review`, or when you press "Start review" in the panel. The search still finds a `/review` whose event was lost. The next push waits again, but a push during a review that was started moves it on to the new commit. What was queued before the switch is still reviewed.
+
+After you switch back to Automatic, everything from before goes on waiting, so that it is not all reviewed at once. A new push or `/review` starts it.
+
+### Later reviews
+
+After a push, only files that changed are read again. A finding stays on the list while its code is there, and is not posted twice. The sorting step also gets what earlier reviews of the pull request found, and leaves out what says the same in other words. That counts for findings that are still open, for those that people decided about in a reply or marked as wrong or trivial in the panel, and for those that a review left out. One with such a mark also leaves the summary with the next review. What was left out can be reported again once its own lines change, or when you mark it as useful.
+
+A later review looks at the lines that changed since the last one, and at what they affect. A new finding that has nothing to do with them is only reported when it must stop the merge: the second check confirmed serious harm, and the sorting step would not let it merge. It is still told when the last look makes it "should fix". The panel lists the others under what was left out, and the summary counts them as less important.
+
+A file counts as all new when the last review did not read it, when its old version is no longer on GitHub, or when the pull request now goes to another branch. After a rebase, what came into a file from the base branch counts as changed too. A review that someone asks for with `/review` or "Review again" follows the same rules. Secrets and packages have their own checks, which these rules do not touch.
+
+## Reply to a finding
+
+Write below a finding, as you would to a colleague. knightsaber reads the newest code and answers in the same conversation.
+
+| You write | What happens |
+|---|---|
+| A question | It explains the finding. The finding stays |
+| Why the finding is wrong | It looks again. The finding is dropped only when lines of the code prove it and a second look agrees. The score goes up |
+| "fixed" | It checks the newest commit |
+| "won't fix" | The finding is set aside with your name. The score stays, because the risk does |
+| "reopen" | The finding counts again |
+
+What was decided does not come up again in the same pull request while the code of the finding stays the same. The summary comment and the panel list what was set aside, and "Bring it back" in the panel undoes it.
+
+- **Who gets an answer.** Only people with write access. Everybody else is told so once in a conversation. Bots never get an answer, and people who talk to each other are left alone until somebody replies to knightsaber or names it.
+- **Three modes.** Settings > Reviews has Off, Silent and Live. Silent is the start: the panel shows below each finding what would have been answered, and nothing is posted or changed. While reviews are silent, answers are too. "Try an answer" below a finding does the same with a text that you write there.
+- **What it never does.** It does not approve, merge, or close a conversation. A leaked secret stays on the list whatever anybody writes, and only the package check itself can tell that a package is fixed. A comment cannot change rules, prompts, settings or scores in any other way.
+- **When it stops.** After 5 answers of a model in one conversation, or $0.50 a day for a pull request, a person decides. "won't fix" and "reopen" cost nothing and always work.
+- **Suggested knowledge.** When people give the same reason in two pull requests of a repository, it appears as "Suggested" on the page Knowledge. Reviews use it only after you press Add.
+
+Only findings with a comment of their own on a line can be answered, not those that are only in the summary.
+
+## The ticket of a pull request
+
+"Check the ticket" under Settings > Reviews is off at first, because it costs one more model call for a change. When it is on, a review compares the change with the GitHub issues that the pull request closes. The summary then has a line such as "Ticket #12: 3 done, 1 missing, 1 cannot be told", with the list folded below, and the panel shows the same. It only informs: it makes no inline comments and changes neither the score nor the check.
+
+- **Which issues.** Those that GitHub links to the pull request, or else those that the description names with a word such as `Closes #12`. At most 3, and only issues of the same repository. An issue of another repository is never read, because more people may see the pull request than that issue. Other ticket systems are not supported.
+- **What is read.** The title and the text of the issue, without its comments, up to 8,000 characters. Known forms of keys and passwords are taken out.
+- **What counts.** "Done" needs changed lines that show it, and the program looks these lines up. "Missing" needs words of the issue that ask for it, and only counts when the whole change was shown. What the pull request leaves for later is listed as that. Everything else is "Cannot be told".
+
+A new push compares again only when the issue, the pull request or the prompt has changed. When something goes wrong, the review goes on without it, and the panel says why. The server keeps the title of the issue and the list together with the review.
+
+## Review instructions
+
+Put `.knightsaber/instructions.md` in a repository to say what to look at hardest, up to 16 KB of text. It is read from the base branch, so a pull request cannot change how it is reviewed.
+
+## Who uses the changed code
+
+"Look at callers" under Settings > Reviews is off at first, because no test has shown yet that it finds more bugs. When it is on, the bug search also sees who uses what a pull request changes, renames or removes, also as a subclass or under another name. It reads Python, TypeScript and JavaScript with [tree-sitter](https://tree-sitter.github.io) and follows imports, so that something else with the same name is left out. It never runs any code and calls no model.
+
+The places share the room of the other code around the change, so a review gets no more than 4,000 characters of them for each part of the change. A repository above 32 MB is read a second time, and only the files that mention the changed names are kept. A file above 512 KB, or one that cannot be read, is left out. After 10 seconds or 24 MB of parsed code the review goes on with what was found.
+
+What it cannot see: values in a database, settings and data files, addresses of pages, messages between programs, and code that is only reached over two or more steps.

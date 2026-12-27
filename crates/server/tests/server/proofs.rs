@@ -230,7 +230,7 @@ impl Hub {
             }])),
             ("GET", ["commits"]) => ok(json!([{"sha": self.default_commit}])),
             ("GET", ["commits", _, "check-runs"]) => ok(json!({"check_runs": [
-                {"id": 1, "name": "Knightsaber", "status": "completed", "conclusion": "neutral"},
+                {"id": 1, "name": "knightsaber", "status": "completed", "conclusion": "neutral"},
                 {"id": 2, "name": "ci", "status": "completed", "conclusion": "success"},
             ]})),
             // Only the default branch counts for the files of a proof.

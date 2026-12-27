@@ -2,7 +2,7 @@
 
 use axum::response::{Html, IntoResponse, Response};
 use knightsaber_llm::GatewayKind;
-use knightsaber_ui::assets::{Asset, ICON_512};
+use knightsaber_ui::assets::Asset;
 use knightsaber_ui::components::{Button, ButtonColor, ButtonSize, ButtonType, ButtonVariant};
 use knightsaber_ui::icons::{CHECK, CLOCK, CROSS};
 use knightsaber_ui::layouts::{Brand, Document};
@@ -10,6 +10,7 @@ use knightsaber_ui::parts::{AmountStepper, AmountUnit, ButtonLink, TextField, Te
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
+use super::app_look::{AppPreview, LogoBox};
 use super::provider_parts::tile;
 use super::{SCRIPT, counted};
 use crate::admin::PageError;
@@ -41,6 +42,9 @@ const FEATURED: [GatewayKind; 6] = [
     GatewayKind::Groq,
     GatewayKind::OwnServer,
 ];
+/// How a server without an address works.
+pub(super) const SEARCHES: &str =
+    "New pull requests are found once an hour. Under Reviews you can start a review at once.";
 const WHERE_APPS_ARE: &str =
     "You find it on GitHub under Settings, Developer settings, GitHub Apps.";
 
@@ -430,7 +434,7 @@ impl AddressState {
             Self::Unknown => String::new(),
             Self::Works => "This address works".to_owned(),
             Self::Unreachable => {
-                "Knightsaber could not reach itself there. Some networks do not allow \
+                "knightsaber could not reach itself there. Some networks do not allow \
                                   that. If the address is right, go on."
                     .to_owned()
             }
@@ -442,12 +446,25 @@ impl AddressState {
 pub(in crate::admin) struct CreateForm {
     pub owner: Owner,
     pub organization: String,
+    /// The name of the own account, for the name of the App.
+    pub user: String,
+    /// Whether the name for the chosen owner is wrong.
     pub has_bad_name: bool,
     pub address: String,
     /// Whether `PUBLIC_URL` sets the address.
     pub is_fixed: bool,
     pub state: AddressState,
     pub replaces: String,
+}
+
+impl CreateForm {
+    /// The account that the App is named after. Empty when none was entered.
+    pub fn account(&self) -> &str {
+        match self.owner {
+            Owner::Organization => &self.organization,
+            Owner::Me => &self.user,
+        }
+    }
 }
 
 pub(in crate::admin) struct AppPage {
@@ -462,7 +479,7 @@ impl<L: DataLoader> WebRenderSync<L> for AppPage {
         html_sync! {
             {Head {
                 title: "Connect GitHub",
-                lead: "Knightsaber needs its own GitHub App. GitHub creates it for you.",
+                lead: "knightsaber needs its own GitHub App. GitHub creates it for you.",
             }}
             {if !self.can_save {
                 NoSecretKey { app: self.unreadable.as_deref() }.render(cx)?;
@@ -472,7 +489,7 @@ impl<L: DataLoader> WebRenderSync<L> for AppPage {
                         tone: "warn",
                         title: &format!("The saved keys of \"{name}\" cannot be read"),
                         text: "KNIGHTSABER_SECRET_KEY has changed. Put the old value back and restart \
-                               Knightsaber, or connect an App again.",
+                               knightsaber, or connect an App again.",
                     }.render(cx)?;
                 }
                 self.form.render(cx)?;
@@ -493,10 +510,10 @@ impl<L: DataLoader> WebRenderSync<L> for NoSecretKey<'_> {
             None => "It encrypts the keys of the App before they are saved.".to_owned(),
         };
         html_sync! {
-            {Notice { tone: "warn", title: "Knightsaber needs a secret key first", text: &what }}
+            {Notice { tone: "warn", title: "knightsaber needs a secret key first", text: &what }}
             <ol class="ob-todo">
                 <li>"Create one with " <code>"openssl rand -hex 32"</code></li>
-                <li>"Add it to deploy/.env as " <code>"KNIGHTSABER_SECRET_KEY"</code></li>
+                <li>"Add it to the .env file next to compose.yaml as " <code>"KNIGHTSABER_SECRET_KEY"</code></li>
                 <li>"Run " <code>"docker compose up -d"</code> " there, then open this page again"</li>
             </ol>
             <div class="ob-act">
@@ -532,7 +549,8 @@ impl<L: DataLoader> WebRenderSync<L> for CreateForm {
         let hint = if self.is_fixed {
             "GitHub sends news about pull requests to it. PUBLIC_URL sets it."
         } else {
-            "GitHub sends news about pull requests to it."
+            "With a public https address, GitHub reports new pull requests right away. Without one, they \
+             are found once an hour, and you can start a review at once in the panel."
         };
         html_sync! {
             <form class="ob-form" method="post" action={APP} data-create>
@@ -545,38 +563,35 @@ impl<L: DataLoader> WebRenderSync<L> for CreateForm {
                         title: "Organization",
                         text: "",
                         is_on: self.owner == Owner::Organization,
-                        more: html_sync! {
-                            {TextField {
-                                kind: TextKind::Code,
-                                id: Some("organization"),
-                                name: Some("organization"),
-                                value: Some(&self.organization),
-                                placeholder: Some("Name on GitHub"),
-                                max_length: Some(39),
-                                invalid: self.has_bad_name,
-                                aria_label: Some("Organization name"),
-                                described_by: self.has_bad_name.then_some("organization-about"),
-                                ..TextField::default()
-                            }}
-                            {self.has_bad_name.then(|| html_sync! {
-                                <p class="ob-error" id="organization-about" role="alert">
-                                    "Enter the name as it stands in its GitHub address."
-                                </p>
-                            })}
+                        more: AccountName {
+                            id: "organization",
+                            value: &self.organization,
+                            placeholder: "Name on GitHub",
+                            label: "Organization name",
+                            is_bad: self.has_bad_name && self.owner == Owner::Organization,
                         },
                     }}
                     {Card {
                         name: "owner",
                         value: "me",
                         title: "My own account",
-                        text: "For your personal repositories",
+                        text: "",
                         is_on: self.owner == Owner::Me,
-                        more: (),
+                        more: AccountName {
+                            id: "user",
+                            value: &self.user,
+                            placeholder: "User name (optional)",
+                            label: "Your user name on GitHub (optional)",
+                            is_bad: self.has_bad_name && self.owner == Owner::Me,
+                        },
                     }}
                 </div>
                 <div class="ob-field" data-address data-state={self.state.name()}>
                     <div class="ob-label">
-                        <label for="address">"Address of this server"</label>
+                        <label for="address">
+                            "Address of this server"
+                            {(!self.is_fixed).then_some(" (optional)")}
+                        </label>
                         <span class="ob-mark" data-tone="good" data-works>
                             {StaticRaw(CHECK)}
                             "This address works"
@@ -587,7 +602,7 @@ impl<L: DataLoader> WebRenderSync<L> for CreateForm {
                         id: Some("address"),
                         name: Some("address"),
                         value: Some(&self.address),
-                        placeholder: Some("https://reviews.example.com"),
+                        placeholder: Some("Leave empty if there is none"),
                         disabled: self.is_fixed,
                         invalid: is_bad,
                         described_by: Some("address-state address-about"),
@@ -598,6 +613,7 @@ impl<L: DataLoader> WebRenderSync<L> for CreateForm {
                     </p>
                     <p class="ob-hint" id="address-about">{hint}</p>
                 </div>
+                {AppPreview { account: self.account() }}
                 <section class="ob-box pb-cut" aria-labelledby="may-heading">
                     <h2 id="may-heading">"What the App may do"</h2>
                     <p class="ob-hint">"GitHub does not show this when it creates the App."</p>
@@ -622,6 +638,41 @@ impl<L: DataLoader> WebRenderSync<L> for CreateForm {
                     {Link { href: &own, text: "I already have an App" }}
                 </div>
             </form>
+        }
+        .render(cx)
+    }
+}
+
+/// The field for the name of an account, which has its label from the card around it.
+struct AccountName<'a> {
+    id: &'static str,
+    value: &'a str,
+    placeholder: &'static str,
+    label: &'static str,
+    is_bad: bool,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for AccountName<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let about = about(self.id);
+        html_sync! {
+            {TextField {
+                kind: TextKind::Code,
+                id: Some(self.id),
+                name: Some(self.id),
+                value: Some(self.value),
+                placeholder: Some(self.placeholder),
+                max_length: Some(39),
+                invalid: self.is_bad,
+                aria_label: Some(self.label),
+                described_by: self.is_bad.then_some(about.as_str()),
+                ..TextField::default()
+            }}
+            {self.is_bad.then(|| html_sync! {
+                <p class="ob-error" id={about.as_str()} role="alert">
+                    "Enter the name as it stands in its GitHub address."
+                </p>
+            })}
         }
         .render(cx)
     }
@@ -682,40 +733,11 @@ impl<L: DataLoader> WebRenderSync<L> for AppReady {
                     }}
                 </dl>
             })}
-            {self.settings_url.as_deref().map(|settings_url| PictureHint { settings_url })}
+            {self.settings_url.as_deref().map(|settings_url| LogoBox { settings_url })}
             <div class="ob-act">
                 {go(REPOS, "Continue")}
                 {Link { href: "/setup/github?replace=ask", text: "Use another App" }}
             </div>
-        }
-        .render(cx)
-    }
-}
-
-/// GitHub allows no picture in what it creates an App from, so people upload it themselves.
-struct PictureHint<'a> {
-    settings_url: &'a str,
-}
-
-impl<L: DataLoader> WebRenderSync<L> for PictureHint<'_> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let picture = ICON_512.url();
-        html_sync! {
-            <section class="ob-box ob-picture pb-cut" aria-labelledby="picture-heading">
-                <img src={picture} alt="" width="56" height="56" />
-                <div>
-                    <h2 id="picture-heading">"Give the App a picture (optional)"</h2>
-                    <p class="ob-hint">
-                        "Download it, then upload it on GitHub under Display information."
-                    </p>
-                    <div>
-                        <a class="ob-link" href={picture} download="knightsaber.png">
-                            "Download picture"
-                        </a>
-                        {Link { href: self.settings_url, text: "Open App settings on GitHub" }}
-                    </div>
-                </div>
-            </section>
         }
         .render(cx)
     }
@@ -728,7 +750,7 @@ pub(in crate::admin) struct ReplacePage {
 
 impl<L: DataLoader> WebRenderSync<L> for ReplacePage {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let title = format!("Knightsaber stops using \"{}\"", self.name);
+        let title = format!("knightsaber stops using \"{}\"", self.name);
         html_sync! {
             {Head { title: "Use another App", lead: "" }}
             {Notice {
@@ -770,7 +792,7 @@ impl<L: DataLoader> WebRenderSync<L> for ArrivalPage {
         let (title, text) = match self.arrival {
             Arrival::Busy => (
                 "One moment",
-                "Knightsaber is getting the keys of the App from GitHub.".to_owned(),
+                "knightsaber is getting the keys of the App from GitHub.".to_owned(),
             ),
             Arrival::NoAnswer => (
                 "GitHub does not answer",
@@ -800,7 +822,7 @@ impl<L: DataLoader> WebRenderSync<L> for ArrivalPage {
             Arrival::Overtaken => (
                 "Another App is connected",
                 format!(
-                    "Knightsaber uses \"{app_name}\" since then, so the new App was not taken over. \
+                    "knightsaber uses \"{app_name}\" since then, so the new App was not taken over. \
                      You can delete it. {WHERE_APPS_ARE}"
                 ),
             ),
@@ -919,6 +941,8 @@ pub(in crate::admin) enum Waiting {
     Over,
     Yet,
     TooLong,
+    /// There is no address that GitHub could send one to.
+    Never,
 }
 
 pub(in crate::admin) struct AccountRepos {
@@ -950,6 +974,7 @@ pub(in crate::admin) enum ReposPage {
     NotInstalled {
         app_name: String,
         install_url: String,
+        settings_url: String,
         /// Accounts that have the App, but are not allowed.
         strangers: Vec<String>,
     },
@@ -976,7 +1001,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                 {Notice {
                     tone: "warn",
                     title: "The GitHub App comes first",
-                    text: "Without it, Knightsaber cannot see any repositories.",
+                    text: "Without it, knightsaber cannot see any repositories.",
                 }}
                 <div class="ob-act">
                     {go(APP, "Create the GitHub App")}
@@ -990,7 +1015,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                 {Notice {
                     tone: "bad",
                     title: "GitHub does not answer",
-                    text: "Knightsaber cannot tell where the App is installed. Try again in a moment.",
+                    text: "knightsaber cannot tell where the App is installed. Try again in a moment.",
                 }}
                 <div class="ob-act">
                     {go(REPOS, "Check again")}
@@ -1001,6 +1026,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
             Self::NotInstalled {
                 app_name,
                 install_url,
+                settings_url,
                 strangers,
             } => {
                 let strangers = (!strangers.is_empty())
@@ -1015,10 +1041,11 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                         Notice {
                             tone: "warn",
                             title,
-                            text: "Knightsaber only works for accounts that you allow in Settings \
+                            text: "knightsaber only works for accounts that you allow in Settings \
                                    under GitHub.",
                         }.render(cx)?;
                     }}
+                    {LogoBox { settings_url: &settings_url }}
                     <div class="ob-act">
                         {go(&install_url, "Install on GitHub")}
                         {quiet(PROVIDER, "Skip for now")}
@@ -1068,8 +1095,8 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
             } => {
                 let address = address.as_ref().map(PublicUrl::as_str);
                 let late = format!(
-                    "GitHub may not reach {}. Check your firewall or proxy. Without events, \
-                     reviews start up to an hour late.",
+                    "GitHub may not reach {}. Check your firewall or proxy, and that the webhook of \
+                     the App is active on GitHub. Without events, reviews start up to an hour late.",
                     address.unwrap_or("this server")
                 );
                 html_sync! {
@@ -1080,10 +1107,14 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                             AccountRows { account, install_url: &install_url }.render(cx)?;
                         }}
                         <div role="status">
-                            {if waiting == Waiting::Over {
-                                good("First event from GitHub received").render(cx)?;
-                            } else {
-                                wait("Waiting for the first event from GitHub").render(cx)?;
+                            {match waiting {
+                                Waiting::Over => good("First event from GitHub received").render(cx)?,
+                                Waiting::Never => {
+                                    html_sync! { <span class="ob-hint">{SEARCHES}</span> }.render(cx)?;
+                                }
+                                Waiting::Yet | Waiting::TooLong => {
+                                    wait("Waiting for the first event from GitHub").render(cx)?;
+                                }
                             }}
                         </div>
                     </div>
@@ -1094,9 +1125,8 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                             text: &late,
                         }.render(cx)?;
                     }}
-                    {PictureHint { settings_url: &settings_url }}
                     <div class="ob-act">
-                        {if waiting == Waiting::Over {
+                        {if matches!(waiting, Waiting::Over | Waiting::Never) {
                             go(PROVIDER, "Continue").render(cx)?;
                         } else {
                             html_sync! {
@@ -1105,6 +1135,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                             }.render(cx)?;
                         }}
                     </div>
+                    {LogoBox { settings_url: &settings_url }}
                 }
                 .render(cx)
             }
@@ -1226,7 +1257,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
                     id: "server",
                     label: "Address of your server",
                     problem: address_problem,
-                    hint: "Ollama, vLLM and others. A local address is allowed. Knightsaber sends code there.",
+                    hint: "Ollama, vLLM and others. A local address is allowed. knightsaber sends code there.",
                     control: TextField {
                         kind: TextKind::Code,
                         id: Some("server"),
@@ -1242,7 +1273,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
                 {if needs_secret {
                     Notice {
                         tone: "warn",
-                        title: "Knightsaber needs a secret key first",
+                        title: "knightsaber needs a secret key first",
                         text: super::super::notice::NO_SECRET,
                     }.render(cx)?;
                 } else {
@@ -1335,6 +1366,7 @@ pub(in crate::admin) struct StartPage {
     pub daily_usd: String,
     pub problem: Option<String>,
     pub progress: Progress,
+    pub has_no_address: bool,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for StartPage {
@@ -1413,7 +1445,13 @@ impl<L: DataLoader> WebRenderSync<L> for StartPage {
                 <div class="ob-act">
                     {send("Open the dashboard")}
                     {is_ready.then(|| html_sync! {
-                        <span class="ob-hint">"Open a pull request to see the first review."</span>
+                        <span class="ob-hint">
+                            {if page.has_no_address {
+                                SEARCHES
+                            } else {
+                                "Open a pull request to see the first review."
+                            }}
+                        </span>
                     })}
                 </div>
             </form>

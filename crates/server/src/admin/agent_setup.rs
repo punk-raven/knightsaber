@@ -161,7 +161,7 @@ pub(super) fn unknown_repo() -> Response {
 }
 
 impl Admin {
-    /// Returns nothing for a repository that Knightsaber is not installed on.
+    /// Returns nothing for a repository that knightsaber is not installed on.
     pub(super) async fn repos_at(&self, place: Place) -> Result<Option<Repos>, PageError> {
         let repos = Repos {
             known: self.knowledge.repos().await?,

@@ -105,6 +105,7 @@ pub(super) async fn show_list(
             has_any,
             known: admin.knowledge.repos().await?,
             asked,
+            has_no_address: admin.github.has_no_address(),
             totals: admin.queue.mark_totals().await?,
             query,
         },

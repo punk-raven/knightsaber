@@ -47,11 +47,22 @@
     });
     if (field.dataset.state === 'unknown') check();
 
-    // Whoever names an organization means it.
-    const name = create.elements.organization;
-    name.addEventListener('input', () => {
-      document.getElementById('owner-organization').checked = true;
-    });
+    // Whoever names an account means it.
+    const names = { organization: create.elements.organization, me: create.elements.user };
+    for (const [owner, name] of Object.entries(names)) {
+      name.addEventListener('input', () => {
+        document.getElementById(`owner-${owner}`).checked = true;
+      });
+    }
+
+    // The preview of the App has the name that GitHub will get.
+    const shown = create.querySelector('[data-app-name]');
+    const showName = () => {
+      const ending = names[create.elements.owner.value].value.trim() || '...';
+      shown.textContent = `${shown.dataset.appName}-${ending}`.slice(0, shown.dataset.max);
+    };
+    create.addEventListener('input', showName);
+    showName();
   }
 
   // On to GitHub --------------------------------------------------------------------------------
@@ -72,7 +83,7 @@
 
   // The link for the owner ----------------------------------------------------------------------
 
-  for (const place of document.querySelectorAll('[data-copy]')) {
+  for (const place of document.querySelectorAll('span[data-copy]')) {
     if (!navigator.clipboard) break;
     place.hidden = false;
     const button = place.querySelector('button');

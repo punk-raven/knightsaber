@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::app::{GitHubError, RepoClient, is_name};
 
-pub(crate) const CHECK_NAME: &str = "Knightsaber";
+pub(crate) const CHECK_NAME: &str = "knightsaber";
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -376,7 +376,18 @@ impl RepoClient {
         }
     }
 
-    /// Finds a comment on the pull request that a bot ended with this marker.
+    /// Whether this client has written it and ended it with this marker. Without a known login, any
+    /// bot counts.
+    fn has_written(&self, posted: &Posted, marker: &str) -> bool {
+        let is_own = posted.user.as_ref().is_some_and(|user| match self.login() {
+            Some(login) => user.login == login,
+            None => user.is_bot(),
+        });
+        let mut body = posted.body.iter();
+        is_own && body.any(|body| body.ends_with(marker))
+    }
+
+    /// Finds a comment on the pull request that this client ended with this marker.
     pub async fn marked_comment(
         &self,
         number: i64,
@@ -384,15 +395,27 @@ impl RepoClient {
     ) -> Result<Option<CommentId>, GitHubError> {
         let path = format!("/issues/{number}/comments");
         let comments: Vec<Posted> = self.list("listing comments", &path).await?;
-        let found = comments.iter().find(|comment| comment.is_marked(marker));
+        let found = comments
+            .iter()
+            .find(|comment| self.has_written(comment, marker));
         Ok(found.map(|comment| CommentId(comment.id)))
     }
 
-    /// Tells whether a bot has posted a review that ends with this marker.
+    /// Tells whether this client has posted a review that ends with this marker.
     pub async fn has_marked_review(&self, number: i64, marker: &str) -> Result<bool, GitHubError> {
         let path = format!("/pulls/{number}/reviews");
         let reviews: Vec<Posted> = self.list("listing reviews", &path).await?;
-        Ok(reviews.iter().any(|review| review.is_marked(marker)))
+        Ok(reviews
+            .iter()
+            .any(|review| self.has_written(review, marker)))
+    }
+
+    /// Lists the texts of the reviews that this client has posted, the oldest first.
+    pub async fn own_reviews(&self, number: i64) -> Result<Vec<String>, GitHubError> {
+        let path = format!("/pulls/{number}/reviews");
+        let mut reviews: Vec<Posted> = self.list("listing reviews", &path).await?;
+        reviews.retain(|review| self.has_written(review, ""));
+        Ok(reviews.into_iter().filter_map(|own| own.body).collect())
     }
 
     pub async fn post_review(
@@ -417,7 +440,7 @@ impl RepoClient {
         Ok(())
     }
 
-    /// Lists the comments on lines of the pull request that a bot ended with this marker.
+    /// Lists the comments on lines of the pull request that this client ended with this marker.
     pub async fn marked_line_comments(
         &self,
         number: i64,
@@ -425,7 +448,7 @@ impl RepoClient {
     ) -> Result<Vec<LineComment>, GitHubError> {
         let path = format!("/pulls/{number}/comments");
         let mut comments: Vec<Posted> = self.list("listing comments", &path).await?;
-        comments.retain(|comment| comment.is_marked(marker));
+        comments.retain(|comment| self.has_written(comment, marker));
         let comments = comments.into_iter().map(|comment| LineComment {
             id: CommentId(comment.id),
             url: comment.html_url,
@@ -531,16 +554,6 @@ impl Account {
 
     pub fn is_bot(&self) -> bool {
         self.kind == "Bot"
-    }
-}
-
-impl Posted {
-    fn is_marked(&self, marker: &str) -> bool {
-        self.user.as_ref().is_some_and(Account::is_bot)
-            && self
-                .body
-                .as_ref()
-                .is_some_and(|body| body.ends_with(marker))
     }
 }
 

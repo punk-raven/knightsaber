@@ -1,6 +1,6 @@
 {
-  "name": "Knightsaber",
-  "short_name": "Knightsaber",
+  "name": "knightsaber",
+  "short_name": "knightsaber",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#fbe806",

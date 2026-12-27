@@ -17,6 +17,7 @@ use serde_json::json;
 use time::OffsetDateTime;
 
 use super::notice::Refusal;
+use super::pages::app_look::app_name;
 use super::pages::setup::{
     AddressState, AppPage, AppReady, ArrivalPage, CreateForm, OwnPage, Progress, ProviderPage,
     ReplacePage, ReposPage, SendPage, SetupPage, StartPage, Step, Waiting,
@@ -53,8 +54,6 @@ const LONG_REFRESH_SECONDS: u8 = 30;
 const BUSY_SECONDS: u8 = 2;
 /// GitHub sends the first event right after the App was installed.
 const EVENT_PATIENCE: time::Duration = time::Duration::minutes(2);
-/// GitHub's limit.
-const MAX_APP_NAME: usize = 34;
 /// Longer than what GitHub gives out, so that nothing else gets through.
 const MAX_CODE: usize = 200;
 const MAX_KEY_BYTES: usize = 16 * 1024;
@@ -170,6 +169,9 @@ pub(super) struct AppForm {
     owner: Owner,
     #[serde(default)]
     organization: String,
+    /// Only for the name of the App, so it may be missing.
+    #[serde(default)]
+    user: String,
     #[serde(default)]
     address: String,
     /// The address whose check the reader has already seen.
@@ -189,26 +191,29 @@ pub(super) enum Owner {
 }
 
 /// What was last sent to GitHub, for whoever comes back without an App.
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Draft {
     owner: Owner,
     organization: String,
+    #[serde(default)]
+    user: String,
     address: String,
 }
 
 impl Draft {
-    fn read(headers: &HeaderMap) -> Self {
-        let draft = cookie_value(headers, DRAFT_COOKIE);
-        let draft = draft.and_then(|text| serde_urlencoded::from_str(text).ok());
-        let mut draft: Self = draft.unwrap_or_default();
+    fn read(headers: &HeaderMap) -> Option<Self> {
+        let draft = cookie_value(headers, DRAFT_COOKIE)?;
+        let mut draft: Self = serde_urlencoded::from_str(draft).ok()?;
         // The browser could have been given anything.
-        if !is_account_name(&draft.organization) {
-            draft.organization.clear();
+        for name in [&mut draft.organization, &mut draft.user] {
+            if !is_account_name(name) {
+                name.clear();
+            }
         }
         if public_address(&draft.address).is_err() {
             draft.address.clear();
         }
-        draft
+        Some(draft)
     }
 
     fn cookie(&self) -> Option<HeaderValue> {
@@ -235,11 +240,14 @@ pub(super) async fn create_app(
     let mut shown = CreateForm {
         owner: form.owner,
         organization: form.organization.trim().to_owned(),
+        user: form.user.trim().to_owned(),
         address: form.address.trim().to_owned(),
         ..admin.empty_form(&headers)
     };
-    let has_name = is_account_name(&shown.organization);
-    shown.has_bad_name = form.owner == Owner::Organization && !has_name;
+    shown.has_bad_name = match form.owner {
+        Owner::Organization => !is_account_name(&shown.organization),
+        Owner::Me => !shown.user.is_empty() && !is_account_name(&shown.user),
+    };
     let address = match admin.address_in(&form.address) {
         Ok(address) if !shown.has_bad_name => address,
         address => {
@@ -249,7 +257,10 @@ pub(super) async fn create_app(
                 .await;
         }
     };
-    if form.checked != address.as_str() && !github.check().leads_here(&address).await {
+    if let Some(address) = &address
+        && form.checked != address.as_str()
+        && !github.check().leads_here(address).await
+    {
         shown.address = address.as_str().to_owned();
         shown.state = AddressState::Unreachable;
         return admin.app_page(shown, StatusCode::OK).await;
@@ -260,20 +271,25 @@ pub(super) async fn create_app(
     let state = github
         .begin_creation(NewCreation {
             session: &session,
-            address: &address,
+            address: address.as_ref(),
             replaces: current.as_deref(),
         })
         .await?;
-    let name = match form.owner {
-        Owner::Organization => format!("Knightsaber {}", shown.organization),
-        // Names are unique on GitHub, and the account is not known yet.
-        Owner::Me => format!("Knightsaber {}", &state[..6]),
-    };
+    let name = app_name(match shown.account() {
+        // Names are unique on GitHub.
+        "" => &state[..6],
+        account => account,
+    });
     // The browser has its session where it is now, which can be another address than GitHub's.
-    let here = browser_origin(&headers).unwrap_or_else(|| address.as_str().to_owned());
+    let address = address.as_ref().map(PublicUrl::as_str);
+    let here = browser_origin(&headers).or_else(|| address.map(str::to_owned));
+    let Some(here) = here else {
+        let text = "Your browser did not say at which address it is. Try another browser.";
+        return Ok((StatusCode::BAD_REQUEST, text).into_response());
+    };
     let manifest = Manifest {
-        name: &name.chars().take(MAX_APP_NAME).collect::<String>(),
-        address: address.as_str(),
+        name: &name,
+        address,
         webhook_path: WEBHOOK_PATH,
         redirect_url: &format!("{here}{CREATED}"),
         setup_url: &format!("{here}{REPOS}"),
@@ -294,7 +310,8 @@ pub(super) async fn create_app(
     let draft = Draft {
         owner: shown.owner,
         organization: shown.organization,
-        address: address.as_str().to_owned(),
+        user: shown.user,
+        address: address.unwrap_or_default().to_owned(),
     };
     if let Some(cookie) = draft.cookie() {
         response.headers_mut().append(SET_COOKIE, cookie);
@@ -330,9 +347,11 @@ pub(super) async fn check_address(
     let address = admin.address_in(&form.address);
     let state = match &address {
         Err(problem) => AddressState::Bad(*problem),
-        Ok(address) if admin.github.check().leads_here(address).await => AddressState::Works,
-        Ok(_) => AddressState::Unreachable,
+        Ok(None) => AddressState::Unknown,
+        Ok(Some(address)) if admin.github.check().leads_here(address).await => AddressState::Works,
+        Ok(Some(_)) => AddressState::Unreachable,
     };
+    let address = address.ok().flatten();
     let address = address.as_ref().map_or("", PublicUrl::as_str);
     Json(json!({"state": state.name(), "text": state.text(), "address": address})).into_response()
 }
@@ -533,6 +552,7 @@ pub(super) async fn show_repos(State(admin): State<Admin>) -> Result<Response, P
                 let page = ReposPage::NotInstalled {
                     app_name,
                     install_url,
+                    settings_url: github.settings_url(&overview.identity),
                     // A public App can be installed by anyone.
                     strangers: overview
                         .accounts
@@ -551,13 +571,14 @@ pub(super) async fn show_repos(State(admin): State<Admin>) -> Result<Response, P
     let since = newest.max(app.connected_at);
     let waiting = match github.last_event() {
         Some(_) => Waiting::Over,
+        None if github.has_no_address() => Waiting::Never,
         None if since.is_some_and(|since| OffsetDateTime::now_utc() - since > EVENT_PATIENCE) => {
             Waiting::TooLong
         }
         None => Waiting::Yet,
     };
     let refresh = match waiting {
-        Waiting::Over => None,
+        Waiting::Over | Waiting::Never => None,
         Waiting::Yet => Some(REFRESH_SECONDS),
         Waiting::TooLong => Some(LONG_REFRESH_SECONDS),
     };
@@ -672,6 +693,7 @@ pub(super) async fn show_start(State(admin): State<Admin>) -> Result<Response, P
         daily_usd: super::pages::amount(settings.limits.daily_usd),
         problem: None,
         progress: admin.progress().await?,
+        has_no_address: admin.github.has_no_address(),
     };
     admin.setup_page(Step::Start, page).await
 }
@@ -699,6 +721,7 @@ pub(super) async fn finish(
             daily_usd: form.daily_usd,
             problem: Some(Refusal::Amount.to_string()),
             progress: admin.progress().await?,
+            has_no_address: admin.github.has_no_address(),
         };
         return admin.refuse_setup(Step::Start, page).await;
     };
@@ -734,11 +757,13 @@ impl Admin {
         })
     }
 
-    /// The address that GitHub will use. The one from the environment cannot be changed here.
-    fn address_in(&self, text: &str) -> Result<PublicUrl, AddressProblem> {
+    /// The address that GitHub will use, if there is one. The one from the environment cannot be
+    /// changed here.
+    fn address_in(&self, text: &str) -> Result<Option<PublicUrl>, AddressProblem> {
         match self.github.env_address() {
-            Some(address) => Ok(address.clone()),
-            None => public_address(text),
+            Some(address) => Ok(Some(address.clone())),
+            None if text.trim().is_empty() => Ok(None),
+            None => public_address(text).map(Some),
         }
     }
 
@@ -787,20 +812,21 @@ impl Admin {
 
     fn empty_form(&self, headers: &HeaderMap) -> CreateForm {
         let env_address = self.github.env_address();
-        let Draft {
-            owner,
-            organization,
-            address: last,
-        } = Draft::read(headers);
-        let address = match (env_address, self.github.address()) {
-            (Some(address), _) => address.as_str().to_owned(),
-            _ if !last.is_empty() => last,
-            (None, Some(address)) => address.as_str().to_owned(),
-            (None, None) => suggested_address(headers),
+        let known = || match self.github.address() {
+            Some(address) => address.as_str().to_owned(),
+            None => suggested_address(headers),
         };
+        let draft = Draft::read(headers).unwrap_or_else(|| Draft {
+            owner: Owner::default(),
+            organization: String::new(),
+            user: String::new(),
+            address: known(),
+        });
+        let address = env_address.map_or(draft.address, |address| address.as_str().to_owned());
         CreateForm {
-            owner,
-            organization,
+            owner: draft.owner,
+            organization: draft.organization,
+            user: draft.user,
             has_bad_name: false,
             address,
             is_fixed: env_address.is_some(),
@@ -846,6 +872,10 @@ impl Admin {
         if let Some(provider) = providers.iter().find(|provider| provider.kind == kind) {
             offered.retain(|model| !provider.promise.leaves_out(&model.id));
         }
+        // What someone has ticked comes before anything else.
+        if offered.iter().any(|model| model.is_on) {
+            offered.retain(|model| model.is_on);
+        }
         Ok(Models {
             open: open_roles(settings, providers),
             suggestion: suggest(kind, &offered),
@@ -873,7 +903,7 @@ impl Admin {
             if is_usable(used) {
                 used
             } else {
-                connected.unwrap_or(GatewayKind::OpenRouter)
+                connected.unwrap_or(GatewayKind::OpenAi)
             }
         });
         let connected = providers.iter().find(|provider| provider.kind == kind);
@@ -903,8 +933,15 @@ impl Admin {
         self.setup_page(Step::Provider, page).await
     }
 
+    /// Whether nothing that a review needs can run yet.
+    pub(super) async fn has_no_models(&self) -> Result<bool, PageError> {
+        let settings = self.settings.load().await?;
+        let open = open_roles(&settings, &self.providers.list().await?);
+        Ok(open.len() == ROLES.len())
+    }
+
     /// Switches on and saves the models that the page has shown. What works already stays.
-    async fn take_models(&self, kind: GatewayKind) -> Result<(), PageError> {
+    pub(super) async fn take_models(&self, kind: GatewayKind) -> Result<(), PageError> {
         let settings = self.settings.load().await?;
         let providers = self.providers.list().await?;
         let models = self.models_for(kind, &settings, &providers).await?;
@@ -936,7 +973,7 @@ impl Admin {
         };
         self.settings.change(change).await?;
         self.queue.resume_over_limit().await?;
-        tracing::info!(provider = %kind, "models chosen in the setup");
+        tracing::info!(provider = %kind, "models of the first provider chosen");
         Ok(())
     }
 

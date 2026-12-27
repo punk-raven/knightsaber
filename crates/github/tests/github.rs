@@ -164,6 +164,61 @@ async fn an_outdated_comment_is_noted_despite_odd_neighbors() {
         .unwrap();
 }
 
+/// Signs in with a token that somebody else made, as a workflow does.
+async fn with_token(server: &MockServer, login: &str) -> RepoClient {
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(header("authorization", "Bearer ready"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": {"viewer": {"login": login}}})),
+        )
+        .expect(1)
+        .mount(server)
+        .await;
+    let name = "acme/web".parse().unwrap();
+    RepoClient::with_token(server.uri(), "ready".into(), name)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_ready_token_only_trusts_what_its_own_account_wrote() {
+    let server = MockServer::start().await;
+    let repo = with_token(&server, "ours[bot]").await;
+    let posted = json!([
+        {"id": 1, "user": {"type": "User", "login": "mallory"}, "line": 1, "body": "a<mark>"},
+        {"id": 2, "user": {"type": "Bot", "login": "other[bot]"}, "line": 1, "body": "b<mark>"},
+        {"id": 3, "user": null, "line": 1, "body": "c<mark>"},
+        {"id": 4, "user": {"type": "Bot", "login": "ours[bot]"}, "line": 1, "body": "d"},
+        {"id": 5, "user": {"type": "Bot", "login": "ours[bot]"}, "line": 1, "body": "e<mark>"},
+    ]);
+    for url in ["pulls/7/comments", "issues/7/comments", "pulls/7/reviews"] {
+        let url = format!("/repos/acme/web/{url}");
+        answers(&server, &url, "1", posted.clone()).await;
+    }
+
+    let on_lines = repo.marked_line_comments(7, "<mark>").await.unwrap();
+    assert_eq!(on_lines.len(), 1);
+    assert_eq!(on_lines[0].id, CommentId(5));
+    let summary = repo.marked_comment(7, "<mark>").await.unwrap();
+    assert_eq!(summary, Some(CommentId(5)));
+    assert_eq!(repo.own_reviews(7).await.unwrap(), ["d", "e<mark>"]);
+}
+
+#[tokio::test]
+async fn a_refused_ready_token_is_not_tried_again() {
+    let server = MockServer::start().await;
+    let repo = with_token(&server, "a-person").await;
+    Mock::given(method("GET"))
+        .and(header("authorization", "Bearer ready"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"message": "No."})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let error = repo.pull_request(7).await.unwrap_err();
+    assert!(!format!("{error:?}").contains("ready"), "{error:?}");
+}
+
 #[tokio::test]
 async fn file_content_is_asked_for_in_one_format() {
     let server = MockServer::start().await;

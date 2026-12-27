@@ -55,7 +55,7 @@ impl DiffProblem {
                 "GitHub did not answer, so the changes are missing. Try again in a moment."
             }
             Self::NoAccess => {
-                "Knightsaber can no longer read this repository on GitHub, so the changes are missing."
+                "knightsaber can no longer read this repository on GitHub, so the changes are missing."
             }
             Self::CommitGone => "GitHub no longer has this commit, so the changes are missing.",
             Self::RateLimited => {

@@ -14,7 +14,7 @@ const RULE: &str = "kind=rule&name=Refunds&text=Refunds+need+two+people.&repos=a
 const PROOF: &str =
     "name=Search&repos=acme%2Fweb&what_to_try=Search+for+north.&expected=Northwind+is+listed.";
 
-/// Starts with two repositories that Knightsaber is installed on.
+/// Starts with two repositories that knightsaber is installed on.
 pub async fn open(pool: PgPool) -> Panel {
     let panel = Panel::open(pool).await;
     sqlx::query(

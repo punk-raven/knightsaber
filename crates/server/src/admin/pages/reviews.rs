@@ -39,6 +39,7 @@ pub(in crate::admin) struct ReviewsPage {
     pub known: Vec<KnownRepo>,
     /// Why none was started.
     pub asked: Option<Asked>,
+    pub has_no_address: bool,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for ReviewsPage {
@@ -53,6 +54,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewsPage {
             totals,
             known,
             asked,
+            has_no_address,
         } = self;
         let older = reviews.last().filter(|_| has_older);
         let older = older.map(|last| query.link(PATH, Some(last.position())));
@@ -60,7 +62,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewsPage {
             {RunAssets}
             <div class="pb-stack">
                 <h1 class="pb-title">"Reviews"</h1>
-                <p class="pb-lead">"Every pull request Knightsaber has looked at."</p>
+                <p class="pb-lead">"Every pull request knightsaber has looked at."</p>
             </div>
             {asked.map(|asked| Notice { text: asked.text(), is_error: asked.is_error() })}
             {(!known.is_empty()).then(|| StartReview { known: &known })}
@@ -84,12 +86,28 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewsPage {
                     {MarkTotals { totals: &totals }}
                 }.render(cx)?;
             } else {
-                EmptyState::<()> {
-                    title: "No reviews yet",
-                    description: "They appear here when a pull request is opened.",
-                    action: None,
-                }.render(cx)?;
+                NoReviews { has_no_address }.render(cx)?;
             }}
+        }
+        .render(cx)
+    }
+}
+
+/// Stands where the reviews will be.
+pub(super) struct NoReviews {
+    pub has_no_address: bool,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for NoReviews {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        EmptyState::<()> {
+            title: "No reviews yet",
+            description: if self.has_no_address {
+                "They appear here up to an hour after a pull request is opened."
+            } else {
+                "They appear here when a pull request is opened."
+            },
+            action: None,
         }
         .render(cx)
     }

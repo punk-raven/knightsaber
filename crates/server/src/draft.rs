@@ -98,7 +98,7 @@ impl fmt::Display for Invalid {
                 "The text has {chars} characters. At most {most} are allowed."
             ),
             Self::UnknownRepo(name) => {
-                write!(formatter, "Knightsaber is not installed on {name}.")
+                write!(formatter, "knightsaber is not installed on {name}.")
             }
             Self::TooManyRepos(most) => write!(
                 formatter,
