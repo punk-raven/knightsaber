@@ -1,0 +1,51 @@
+# Knowledge
+
+The server can learn the rules that a team has written down, and point out changes that break them. Open Knowledge in the panel, choose a repository and press "Read the rules".
+
+1. It reads AGENTS.md, CLAUDE.md, GEMINI.md and CONTRIBUTING.md in any folder, `.claude/rules`, `.cursor/rules`, `.cursorrules`, `.github/copilot-instructions.md` and `.github/instructions`, on the default branch. A file applies to its folder, and `paths`, `globs` or `applyTo` at its top narrow that down.
+2. It compares every rule with the code. A model proposes what to search for, the server finds the places and picks up to 10 of them from different files, and the model says for each one whether it keeps to the rule. A place that seems to break a rule is looked at a second time. The server counts, and the panel says when it looked at only a part of the places.
+3. It asks you about each rule that the code breaks. Rules that the code keeps to are confirmed together, and so are those that the code does not show.
+
+Reviews use only the rules you confirmed, and only for files they apply to. A finding about a broken rule names the rule and where it is written. Rules about how people work, and rules that a linter already checks, are listed but not used.
+
+When the text of a rule changes or goes away, the rule is paused until you read the rules again and answer. Everything else stays confirmed, and a new reading pays only for text it has not read before.
+
+## Your own knowledge
+
+"Add knowledge" on the same page is for what stands in no file. A **rule** makes reviews report code that breaks it, and the finding names your rule. **Background** is something that reviews should know, such as "Invoices are sent by an old service that cannot be changed". They report nothing for it.
+
+Each entry has a short title and up to 500 characters, is for all repositories or for those you choose, and can be limited to folders or files. It counts from the next review on, and only when a changed file matches. At most 20 can be on for a repository, with those for all repositories, so that they leave room for the code. Reading the rule files again never changes them. They are lines in a list of their own and never change a prompt, and nothing in a pull request can pass as one of them.
+
+## Unwritten rules
+
+"Find unwritten rules" on the same page looks for rules that the code of a repository clearly follows although nobody wrote them down, such as "Every route checks access through `require_access`". It never runs by itself, and it says what it costs before it begins.
+
+1. A model reads a part of the code without its comments and proposes at most 8 rules about access, payments, stored data, background jobs and errors. Rules about format and names, and rules that are known already, are left out.
+2. The server searches the whole repository, without tests, and counts the places that follow each rule and those that do not. A rule needs at least 5 places in 3 files that follow it, and at least 8 for every one that does not.
+3. In a second look, a model sees every place that does not follow a rule and a few that do, without being told which is which, and tries to reject the rule. What is unclear is not shown.
+
+At most 5 rules per search appear under "Suggested", with the numbers, examples and the exceptions, each with a link to its line. Reviews use a rule only after you press Add, which makes it an entry of your own knowledge for that repository. A rule that you dismiss does not come back. A search that is cancelled, or stops at its limit before the second look, suggests nothing that was not checked.
+
+## Rules, comments and docstrings in a pull request
+
+A review also compares written texts with the code as it is after the change. Both checks are on.
+
+- **Rules.** When a pull request adds or rewords a rule in one of the files above, that rule is compared with the code. If the code clearly disagrees, one finding on the changed line says how many places follow it and names one or two that do not. Rules that were removed, moved, or only put in other words make no finding, and neither do rules that the code does not show. A rule from a pull request is never used for reviews. After the merge you decide about it in the panel, as about any other.
+- **Comments and docstrings.** In Python, TypeScript and JavaScript, a comment is compared with its code when either of them changed. A finding needs a statement that is false now and would mislead somebody: a wrong name, parameter, return value, error, default, unit or behavior. Missing comments, style and typing errors are not reported, and test files are left out.
+
+Every finding has to survive a second look that tries to reject it. Texts that are wrong in the same way become one finding, and a review has at most three of these findings. They only have to be fixed before the merge when following the text would harm money, access or stored data.
+
+Plain code decides what is worth asking about, so most pull requests cause no extra call. Both checks use the verifier's model, start after the search for bugs, and stop at $0.50 or after 4 minutes. What was not compared is named at the end of the summary, and the rest of the review is not affected.
+
+## Reading and its limits
+
+Reading uses the verifier's model. It writes nothing to GitHub and needs no further permission. The panel lists the installed repositories after the hourly search, which also runs at every start. A repository with more than 32 MB of source files cannot be read.
+
+To try it on a local checkout, without a server:
+
+```sh
+cargo run --release -p knightsaber -- rules --repo <path> --verifier openrouter:openai/gpt-6-luna --max-usd 1
+cargo run --release -p knightsaber -- unwritten --repo <path> --verifier openrouter:openai/gpt-6-luna --max-usd 0.5
+```
+
+The second command looks for unwritten rules. It also prints what was rejected, and why.
