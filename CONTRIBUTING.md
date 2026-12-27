@@ -66,7 +66,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-GitHub does not run them for you, so please run them before you open the pull request. [Development](docs/development.md#check-it) lists more checks, for speed and for proofs.
+[GitHub runs them](.github/workflows/ci.yml) on every pull request too. Running them first saves you a round. [Development](docs/development.md#check-it) lists more checks, for speed and for proofs.
 
 ## Open the pull request
 
