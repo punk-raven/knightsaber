@@ -1,18 +1,15 @@
-# The server and its database on one machine. deploy/setup.sh makes the .env. See README.md.
+# The server and its database on one machine. setup.sh makes the .env next to this file.
+# https://github.com/punk-raven/knightsaber#run-your-own-server
 name: knightsaber
 
 services:
   server:
-    image: knightsaber
-    build:
-      context: ..
-      args:
-        SCANNERS: ${SCANNERS:-no}
+    image: ghcr.io/punk-raven/knightsaber:${KNIGHTSABER_VERSION:-latest}
     restart: unless-stopped
     env_file: .env
     environment:
       LISTEN_ADDR: 0.0.0.0:8080
-      DATABASE_URL: postgres://reviewer:${POSTGRES_PASSWORD:?set it in deploy/.env}@postgres:5432/reviewer
+      DATABASE_URL: postgres://reviewer:${POSTGRES_PASSWORD:?run setup.sh first}@postgres:5432/reviewer
       # The port below is open to this machine alone, so whoever calls through Docker is the proxy.
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16}
     ports:
@@ -35,7 +32,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: reviewer
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in deploy/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run setup.sh first}
       POSTGRES_DB: reviewer
     volumes:
       - postgres:/var/lib/postgresql

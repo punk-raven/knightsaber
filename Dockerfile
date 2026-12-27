@@ -65,6 +65,9 @@ RUN mkdir /programs \
 
 # Has no shell and no package manager, and runs as user 65532.
 FROM gcr.io/distroless/cc-debian13:nonroot AS server-no
+LABEL org.opencontainers.image.source="https://github.com/punk-raven/knightsaber" \
+    org.opencontainers.image.description="Reviews pull requests on GitHub, on your own server" \
+    org.opencontainers.image.licenses="MIT"
 COPY --from=licenses /licenses /licenses
 COPY --from=build /knightsaber-server /usr/local/bin/knightsaber-server
 ENV LISTEN_ADDR=0.0.0.0:8080

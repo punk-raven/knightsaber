@@ -1,4 +1,5 @@
-name: knightsaber
+# GitHub Marketplace refuses the name of a GitHub user, and one is called knightsaber.
+name: knightsaber review
 description: Reviews pull requests with inline comments, one-click fixes and a summary
 branding:
   icon: shield

@@ -128,21 +128,20 @@ Do not change the name later in the life of a pull request: knightsaber only tru
 - Nothing is remembered between runs beyond the comments on the pull request. Every push reads the whole pull request again and costs the same again. A finding that has a comment gets no second one, as long as the model quotes the same code for it.
 - Replies to findings get no answer. There are no proofs, no rules or knowledge of a repository, and no checks for secrets, packages and insecure code.
 
-## Run it on your own machine
+## Run your own server
 
-You need Docker and a key for at least one model provider.
+Free for everyone. Each server makes a GitHub App of its own, so no code and no key goes through anybody else. You need Docker with Compose and a key for at least one model provider. The provider bills you for the models.
 
 ### 1. Start it
 
-In a copy of this repository:
-
 ```sh
-deploy/setup.sh
-cd deploy
-docker compose up -d --build --wait
+mkdir knightsaber && cd knightsaber
+curl -fsSL --remote-name-all https://github.com/punk-raven/knightsaber/releases/latest/download/{compose.yaml,setup.sh}
+sh setup.sh
+docker compose up -d --wait
 ```
 
-The script makes `deploy/.env` with random passwords and never changes a value that is already there. The panel is then at `http://localhost:8080`, and only this machine can reach it. `PORT` in `deploy/.env` changes the port.
+This downloads the image `ghcr.io/punk-raven/knightsaber`, for x64 and arm64. The script makes a `.env` with random passwords and never changes a value that is already there. Keep both files in this folder, and run every `docker compose` command below there. The panel is then at `http://localhost:8080`, and only this machine can reach it. `PORT` in `.env` changes the port.
 
 GitHub cannot send events to `localhost`. The server looks for new pull requests once an hour, and "Review a pull request" in the panel starts a review at once.
 
@@ -151,7 +150,7 @@ GitHub cannot send events to `localhost`. The server looks for new pull requests
 Open the address. This shows the password:
 
 ```sh
-grep ADMIN_PASSWORD deploy/.env
+grep ADMIN_PASSWORD .env
 ```
 
 The setup has four steps. You can go back, switch between them and skip any of them.
@@ -173,16 +172,16 @@ A new server is in Silent mode: it saves reviews and posts nothing. Open a few p
 
 ### Settings
 
-Put these into `deploy/.env`, then run `docker compose up -d` in `deploy`. [.env.example](.env.example) lists all of them. Values from there win over what was entered in the setup.
+Put these into `.env`, then run `docker compose up -d`. [.env.example](.env.example) lists all of them. Values from there win over what was entered in the setup.
 
 | Setting | Meaning | Default |
 |---|---|---|
 | `ADMIN_PASSWORD` | For the panel, at least 16 characters. The server does not start with one that is easy to guess, such as `password12345678`. Changing it signs everyone out | Required. `setup.sh` makes one |
 | `KNIGHTSABER_SECRET_KEY` | Encrypts the GitHub App and the API keys that are saved in the panel. At least 32 characters. Keep a copy, because they cannot be read without it | `setup.sh` makes one. Without it nothing secret can be saved in the panel |
 | `POSTGRES_PASSWORD` | Only for Docker. Letters and digits | Required there. `setup.sh` makes one |
-| `DATABASE_URL` | Postgres 18. `deploy/compose.yaml` sets it | Required |
+| `DATABASE_URL` | Postgres 18. `compose.yaml` sets it | Required |
 | `PUBLIC_URL` | The https address of this server, such as `https://reviews.example.com`, without a path. Comments then show its pictures for the score, severities and types. Without an address they use emoji | The address from the setup |
-| `TRUSTED_PROXIES` | Addresses or networks of your HTTPS proxy, such as `172.16.0.0/12`. Only these may say in `X-Forwarded-For` who is calling. Set it behind a proxy, or everyone shares one limit for failed sign-ins | None. Docker's networks in `deploy/compose.yaml` |
+| `TRUSTED_PROXIES` | Addresses or networks of your HTTPS proxy, such as `172.16.0.0/12`. Only these may say in `X-Forwarded-For` who is calling. Set it behind a proxy, or everyone shares one limit for failed sign-ins | None. Docker's networks in `compose.yaml` |
 | `GITHUB_CLIENT_ID`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_PRIVATE_KEY_PATH` | [An App from the environment](#an-app-from-the-environment). Set all of them or none | None. The setup makes an App |
 | `ALLOWED_ACCOUNTS` | GitHub users and organizations to work for, with commas in between, besides those allowed in the panel. Change it when an account is renamed | None. Required with an App from the environment |
 | `OPENROUTER_API_KEY` and [others](#model-providers) | Keys of model providers, if you do not want to save them in the panel | None |
@@ -192,11 +191,11 @@ Put these into `deploy/.env`, then run `docker compose up -d` in `deploy`. [.env
 | `PARALLEL_REVIEWS` | Reviews at the same time | `8` |
 | `REVIEW_RETENTION_DAYS` | Reviews of a pull request are deleted once it has had none for this long | `180` |
 | `DATABASE_CONNECTIONS` | | `20` |
-| `SCANNERS` | Only for Docker, when the image is built. `yes` adds the programs that check [code patterns and setup files](#the-scanners) | `no` |
+| `KNIGHTSABER_VERSION` | Only for Docker. The version of the image, such as `0.1.0`. `latest-scanners` or `0.1.0-scanners` also has the programs that check [code patterns and setup files](#the-scanners) | `latest` |
 | `OPENGREP_PATH`, `TRIVY_PATH` | Where these programs are, without Docker | `/usr/local/bin/opengrep`, `/usr/local/bin/trivy` |
 | `LISTEN_ADDR` | | `0.0.0.0:8080` in the image, else `127.0.0.1:8080` |
 
-The image is called `knightsaber` and reports its health at `/health`.
+The server reports its health at `/health`.
 
 GitHub loads the pictures in comments from `/art/v1/`. That folder needs no sign-in and holds only those pictures, so a proxy that limits who can reach the server has to let it through, like `/webhooks/github`. Comments that are already posted need the pictures too, so keep the address working. Previews of proofs come from `/proof-preview/` and need the same, once you allow them. Changing the address changes the comments written from then on and posts no finding again.
 
@@ -208,16 +207,16 @@ After five wrong passwords, an address has to wait, longer each time, up to 15 m
 
 ### An App from the environment
 
-A server that has its App in `deploy/.env` uses that one and never shows the setup. If that App is deleted on GitHub, Home says so: change the three `GITHUB_` settings to those of another App, or remove them to get the setup. With Docker, the key file needs one more line there:
+A server that has its App in `.env` uses that one and never shows the setup. If that App is deleted on GitHub, Home says so: change the three `GITHUB_` settings to those of another App, or remove them to get the setup. With Docker, the key file also needs `compose.pem.yaml` from the [release](https://github.com/punk-raven/knightsaber/releases/latest) next to `compose.yaml`, and one more line in `.env`:
 
 ```sh
 COMPOSE_FILE=compose.yaml:compose.pem.yaml
 ```
 
-The file is `deploy/github-app.pem`. The server in the container runs as user 65532, so only that user has to read it:
+The key file is `github-app.pem` in the same folder. The server in the container runs as user 65532, so only that user has to read it:
 
 ```sh
-sudo chown 65532 deploy/github-app.pem && sudo chmod 400 deploy/github-app.pem
+sudo chown 65532 github-app.pem && sudo chmod 400 github-app.pem
 ```
 
 To make such an App by hand, open Settings > Developer settings > GitHub Apps on GitHub and use these values. Leave everything else off. The App that the setup makes has the same ones.
@@ -238,14 +237,14 @@ To make such an App by hand, open Settings > Developer settings > GitHub Apps on
 
 ### Backup and upgrade
 
-Everything worth keeping is in Postgres, except for `deploy/.env` and a key file. A backup of the database holds the GitHub App and saved API keys only in encrypted form, so keep `KNIGHTSABER_SECRET_KEY` somewhere else. Run these in `deploy`:
+Everything worth keeping is in Postgres, except for `.env` and a key file. A backup of the database holds the GitHub App and saved API keys only in encrypted form, so keep `KNIGHTSABER_SECRET_KEY` somewhere else.
 
 ```sh
 docker compose exec -T postgres pg_dump -U reviewer -Fc reviewer > reviewer.dump
-git pull && docker compose up -d --build --wait
+docker compose pull && docker compose up -d --wait
 ```
 
-Make the backup before every upgrade. The server updates its tables when it starts, and older versions cannot read newer tables. Going back means restoring the backup. A restart hands unfinished reviews to the next start.
+Make the backup before every upgrade. If `KNIGHTSABER_VERSION` names a version, change it first. The server updates its tables when it starts, and older versions cannot read newer tables. Going back means restoring the backup. A restart hands unfinished reviews to the next start.
 
 To restore, load the backup into an empty database:
 
@@ -255,6 +254,21 @@ docker compose exec -T postgres dropdb -U reviewer --force reviewer
 docker compose exec -T postgres createdb -U reviewer reviewer
 docker compose exec -T postgres pg_restore -U reviewer -d reviewer < reviewer.dump
 docker compose up -d --wait
+```
+
+### On a server or a hosting service
+
+With an https address, GitHub tells the server about a new pull request at once.
+
+- **Your own machine or a virtual one.** The port is open to that machine alone. Put your HTTPS proxy or tunnel in front of `http://127.0.0.1:8080`, and enter its address in the setup.
+- **A service that runs containers.** Start the image `ghcr.io/punk-raven/knightsaber` with a Postgres 18 database. Set `ADMIN_PASSWORD`, `KNIGHTSABER_SECRET_KEY`, `DATABASE_URL`, `PUBLIC_URL` and `TRUSTED_PROXIES`, and send traffic to port 8080. Run one copy of it that never sleeps.
+
+### Build the image yourself
+
+In a copy of the repository, run `deploy/setup.sh` and put this line into `deploy/.env`. `docker compose up -d --wait` in `deploy` then builds the image, which takes some minutes. `SCANNERS=yes` adds the programs that check code patterns and setup files.
+
+```sh
+COMPOSE_FILE=compose.yaml:compose.build.yaml
 ```
 
 ## Who gets a review
@@ -598,7 +612,7 @@ Switch them under Settings > Reviews, for all repositories. Their findings becom
 
 The summary comment and the panel say for each check whether it is off, found nothing, did not look at everything, or failed, and name what was not looked at. A check that fails or is slow cannot stop a review. When a spending limit stops the models, the findings are in the panel at once and on the pull request as soon as the review goes on. Pull requests that wait for `/review` are not checked before that.
 
-**Add the programs for code patterns and setup files.** They are not in the image at first, because they add about 330 MB to it, or 90 MB compressed. Put `SCANNERS=yes` into `deploy/.env`, run `docker compose up -d --build --wait` in `deploy`, and then switch the checks on. Without Docker, name the programs in `OPENGREP_PATH` and `TRIVY_PATH`. This version is tested with Opengrep 2.2.0 and Trivy 0.77.0. Without the programs everything else works, and the panel says "Not installed".
+**Add the programs for code patterns and setup files.** They are not in the usual image, because they add about 330 MB to it, or 90 MB compressed. Put `KNIGHTSABER_VERSION=latest-scanners` into `.env`, run `docker compose up -d --wait`, and then switch the checks on. Without Docker, name the programs in `OPENGREP_PATH` and `TRIVY_PATH`. This version is tested with Opengrep 2.2.0 and Trivy 0.77.0. Without the programs everything else works, and the panel says "Not installed".
 
 - Each run is a process of its own that sees only copies of the changed files, in a folder that is deleted afterwards. It gets no keys, no shell and no more than 90 seconds, one at a time for the whole server and behind everything else. In a small test each took under 200 MB of memory. The server's `/tmp` has to be writable.
 - They send nothing: no statistics, no search for new versions, no downloads. Modules that a Terraform file names are not loaded, so nothing inside them is checked.
@@ -636,8 +650,13 @@ Server tests need the Postgres from [Develop](#develop). The next three measure 
 The version in `Cargo.toml` and the tag have to be the same, because [the action](#use-it-as-a-github-action) finds its program through that version.
 
 1. Set the version in `Cargo.toml`, run `cargo check`, and merge both changed files.
-2. Push a tag such as `v0.1.0` for that commit. [A workflow](.github/workflows/release.yml) builds the programs for Linux and creates the release with their checksums.
+2. Push a tag such as `v0.1.0` for that commit. [A workflow](.github/workflows/release.yml) builds the programs for Linux and the images of the server, and creates the release with the checksums and the files that start a server.
 3. For people who write `@v1`, move that tag to the same commit once the release is there.
+
+The first release needs two more steps, which only an owner of the repository can do on GitHub:
+
+- **Image.** GitHub keeps a new image private. Open the package `knightsaber`, then Package settings > Change visibility > Public.
+- **Marketplace.** Edit the release, tick "Publish this Action to the GitHub Marketplace", accept the agreement, and choose the category Code review. Later releases need the tick again.
 
 ## Measure it
 
@@ -667,4 +686,4 @@ cargo run -p knightsaber-eval -- run --repo <repo> --found-in <results> --found-
 
 ## License
 
-[MIT](LICENSE). The image contains the licences of all libraries, fonts and icons in `/licenses`. The fonts Inter and Chakra Petch are under the SIL Open Font License, which lies [beside them](crates/ui/assets/fonts). The icons for types of files are from Material Icon Theme 5.41.0, under the [MIT License](crates/server/assets/file-icons/LICENSE.txt). The components of Proa UI are under the [Apache License](crates/ui/src/components/_proa/LICENSE-APACHE), with [their own notices](crates/ui/src/components/_proa/THIRD_PARTY_NOTICES.md). An image that was built with `SCANNERS=yes` also has Opengrep under the LGPL 2.1 and Trivy under the Apache License, unchanged and as programs of their own.
+[MIT](LICENSE). The image contains the licences of all libraries, fonts and icons in `/licenses`. The fonts Inter and Chakra Petch are under the SIL Open Font License, which lies [beside them](crates/ui/assets/fonts). The icons for types of files are from Material Icon Theme 5.41.0, under the [MIT License](crates/server/assets/file-icons/LICENSE.txt). The components of Proa UI are under the [Apache License](crates/ui/src/components/_proa/LICENSE-APACHE), with [their own notices](crates/ui/src/components/_proa/THIRD_PARTY_NOTICES.md). An image whose version ends in `-scanners`, or that was built with `SCANNERS=yes`, also has Opengrep under the LGPL 2.1 and Trivy under the Apache License, unchanged and as programs of their own.
