@@ -15,6 +15,7 @@ use tracing_subscriber::filter::LevelFilter;
 
 use event::Event;
 
+mod check;
 mod event;
 mod models;
 
@@ -85,16 +86,19 @@ async fn run(args: Args) -> Result<String> {
         return Ok(nothing(why));
     }
 
-    let http = HttpClient::new()?;
-    let models = models::find(&http).await?;
-    let spending = Arc::new(RunBudget::new(args.max_usd));
-    let budget = Arc::clone(&spending) as Arc<dyn Budget>;
-    let crew = models.crew(&http, &budget, args.max_usd);
     let run_id = args.github_run_id;
-    let result = Box::pin(review_once(&repo, &crew, number, info, run_id)).await;
-    // Also after a failure, because it was spent all the same.
-    println!("The models cost ${:.2} at most.", spending.most_usd());
-    Ok(match result? {
+    let check = check::start(&repo, &info.head_sha, run_id).await;
+    let result = tokio::select! {
+        result = review(&repo, number, info, run_id, args.max_usd) => Some(result),
+        stop = check::cancelled() => {
+            stop?;
+            None
+        }
+    };
+    if let Some(check) = check {
+        check::finish(&repo, check, result.as_ref()).await;
+    }
+    Ok(match result.context("the run was cancelled")?? {
         ReviewedOnce::Posted { findings, new } => {
             format!("Reviewed pull request #{number}. Findings: {findings}, new comments: {new}.")
         }
@@ -105,6 +109,24 @@ async fn run(args: Args) -> Result<String> {
         ),
         ReviewedOnce::Closed => nothing("the pull request was closed or became a draft"),
     })
+}
+
+async fn review(
+    repo: &RepoClient,
+    number: i64,
+    info: PullRequestInfo,
+    run_id: i64,
+    max_usd: f64,
+) -> Result<ReviewedOnce> {
+    let http = HttpClient::new()?;
+    let models = models::find(&http).await?;
+    let spending = Arc::new(RunBudget::new(max_usd));
+    let budget = Arc::clone(&spending) as Arc<dyn Budget>;
+    let crew = models.crew(&http, &budget, max_usd);
+    let result = Box::pin(review_once(repo, &crew, number, info, run_id)).await;
+    // Also after a failure, because it was spent all the same.
+    println!("The models cost ${:.2} at most.", spending.most_usd());
+    result
 }
 
 fn nothing(why: &str) -> String {

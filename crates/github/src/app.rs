@@ -435,7 +435,9 @@ impl RepoClient {
         Ok(client)
     }
 
-    pub(crate) fn login(&self) -> Option<&str> {
+    /// Whom the token belongs to, when it was given with [`Self::with_token`].
+    #[must_use]
+    pub fn login(&self) -> Option<&str> {
         self.login.as_deref()
     }
 

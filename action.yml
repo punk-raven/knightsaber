@@ -23,7 +23,8 @@ runs:
       run: '"$GITHUB_ACTION_PATH/action/download.sh"'
     - name: Review the pull request
       shell: bash
-      run: '"$PROGRAM"'
+      # In place of the shell, so that it hears when GitHub cancels the run.
+      run: 'exec "$PROGRAM"'
       env:
         PROGRAM: ${{ steps.download.outputs.program }}
         GITHUB_TOKEN: ${{ inputs.github-token }}

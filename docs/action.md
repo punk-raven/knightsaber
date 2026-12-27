@@ -52,7 +52,7 @@ It writes one summary comment, which later runs update, and comments on lines. D
 
 ## Comment under the name of your own App
 
-The comments come from `github-actions`. To see your own name and picture there, [create a GitHub App](https://github.com/settings/apps/new) without a webhook. Give it "Contents: read" and "Pull requests: read and write", and install it on the repository. Save its client ID as the variable `APP_CLIENT_ID` and a private key as the secret `APP_PRIVATE_KEY`. Then use these steps:
+The comments come from `github-actions`. To see your own name and picture there, [create a GitHub App](https://github.com/settings/apps/new) without a webhook. Give it "Contents: read", "Pull requests: read and write" and "Checks: read and write", and install it on the repository. Save its client ID as the variable `APP_CLIENT_ID` and a private key as the secret `APP_PRIVATE_KEY`. Then use these steps:
 
 ```yaml
     steps:
@@ -71,6 +71,8 @@ The comments come from `github-actions`. To see your own name and picture there,
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 ```
+
+The pull request then also gets a check with the name and logo of your App, next to the one that GitHub adds for every workflow. Without the permission for checks, everything else works the same.
 
 Do not change the name later in the life of a pull request: knightsaber only trusts comments of the account it writes with, so it would start a second summary.
 
