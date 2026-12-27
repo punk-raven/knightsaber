@@ -14,7 +14,8 @@ const MAX_NAME: usize = 34;
 /// The color around the picture in the logo, so that no edge shows in GitHub's round badge.
 const BADGE_COLOR: &str = "#fbe806";
 
-/// Names an App after its account, or after something else that no other App has.
+/// Names an App after its organization or else its account, or after something else that no other
+/// App has.
 pub(in crate::admin) fn app_name(ending: &str) -> String {
     format!("{NAME}-{ending}").chars().take(MAX_NAME).collect()
 }
