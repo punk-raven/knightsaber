@@ -42,6 +42,12 @@ const SAMPLES: &[Sample] = &[
         planted: include_str!("packs/sql/planted.sql"),
         clean: include_str!("packs/sql/clean.sql"),
     },
+    Sample {
+        pack: "github-workflows",
+        path: ".github/workflows/preview.yml",
+        planted: include_str!("packs/github-workflows/planted.yml"),
+        clean: include_str!("packs/github-workflows/clean.yml"),
+    },
 ];
 
 impl Sample {

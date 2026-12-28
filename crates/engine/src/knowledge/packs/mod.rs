@@ -1,6 +1,7 @@
 //! Ready-made rules that come with the program: usual mistakes that make software behave wrongly, and
 //! nothing about style. Every pack is off until an admin switches it on.
 
+mod github_workflows;
 mod go;
 mod sql;
 
@@ -13,7 +14,7 @@ use super::rationale::Rationale;
 use super::scope::Scope;
 
 /// Every pack, in the order in which people see them.
-pub static PACKS: &[&Pack] = &[&go::PACK, &sql::PACK];
+pub static PACKS: &[&Pack] = &[&go::PACK, &sql::PACK, &github_workflows::PACK];
 
 /// Rules for one kind of file.
 #[derive(Debug, PartialEq, Eq)]
@@ -165,6 +166,16 @@ mod tests {
                 "sql/null-comparison",
                 "sql/join-multiplies-rows",
                 "sql/float-money",
+                "github-workflows/outside-text-in-run",
+                "github-workflows/fork-code-with-rights",
+                "github-workflows/broad-token",
+                "github-workflows/moving-action",
+                "github-workflows/exposed-secret",
+                "github-workflows/unchecked-commenter",
+                "github-workflows/hidden-failure",
+                "github-workflows/release-after-failure",
+                "github-workflows/always-true-condition",
+                "github-workflows/outside-text-in-env-file",
             ]
         );
     }
