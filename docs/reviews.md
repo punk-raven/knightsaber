@@ -62,6 +62,16 @@ Write below a finding, as you would to a colleague. knightsaber reads the newest
 
 What was decided does not come up again in the same pull request while the code of the finding stays the same. The summary comment and the panel list what was set aside, and "Bring it back" in the panel undoes it.
 
+"won't fix", and a finding that was dropped because it was wrong, also count in later pull requests of the same repository. The panel then lists the finding under what was left out, for example with "Set aside in #12 by kim." This has limits, so that an old decision hides nothing new:
+
+- Pull request #12 must be merged.
+- The lines and the function or class around them must be the same. Functions are known in Python, TypeScript and JavaScript. Elsewhere, and outside of functions, the whole file must be the same.
+- It ends after 180 days, or when the reviews of #12 are deleted.
+- A "must fix", confirmed serious harm and a security finding are always reported.
+- Decisions from before this version count only in their own pull request.
+
+To undo it, press "Bring it back" on the review of #12.
+
 - **Who gets an answer.** Only people with write access. Everybody else is told so once in a conversation. Bots never get an answer, and people who talk to each other are left alone until somebody replies to knightsaber or names it.
 - **Three modes.** Settings > Reviews has Off, Silent and Live. Silent is the start: the panel shows below each finding what would have been answered, and nothing is posted or changed. While reviews are silent, answers are too. "Try an answer" below a finding does the same with a text that you write there.
 - **What it never does.** It does not approve, merge, or close a conversation. A leaked secret stays on the list whatever anybody writes, and only the package check itself can tell that a package is fixed. A comment cannot change rules, prompts, settings or scores in any other way.

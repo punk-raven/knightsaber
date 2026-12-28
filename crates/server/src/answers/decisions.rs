@@ -25,6 +25,8 @@ pub(crate) struct Decision {
     pub kind: DecisionKind,
     pub decided_by: String,
     pub finding: Json<StoredFinding>,
+    /// Identifies the code around the finding, for later pull requests. `None` when it was gone.
+    pub surroundings: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -33,7 +35,7 @@ pub(crate) struct Decisions(HashMap<Fingerprint, Decision>);
 impl Decisions {
     pub async fn load(pool: &PgPool, pull: PullId) -> sqlx::Result<Self> {
         let all: Vec<Decision> = sqlx::query_as(
-            "SELECT kind, decided_by, finding FROM finding_decisions
+            "SELECT kind, decided_by, finding, surroundings FROM finding_decisions
              WHERE repo_id = $1 AND number = $2",
         )
         .bind(pull.repo_id)
@@ -119,11 +121,12 @@ impl Decision {
     pub async fn save(&self, pull: PullId, database: impl PgExecutor<'_>) -> sqlx::Result<()> {
         sqlx::query(
             "INSERT INTO finding_decisions
-                 (repo_id, number, fingerprint, kind, decided_by, finding)
-             VALUES ($1, $2, $3, $4, $5, $6)
+                 (repo_id, number, fingerprint, kind, decided_by, finding, surroundings)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
              ON CONFLICT (repo_id, number, fingerprint) DO UPDATE
              SET kind = excluded.kind, decided_by = excluded.decided_by,
-                 finding = excluded.finding, decided_at = now()",
+                 finding = excluded.finding, surroundings = excluded.surroundings,
+                 decided_at = now()",
         )
         .bind(pull.repo_id)
         .bind(pull.number)
@@ -131,6 +134,7 @@ impl Decision {
         .bind(self.kind)
         .bind(&self.decided_by)
         .bind(&self.finding)
+        .bind(&self.surroundings)
         .execute(database)
         .await?;
         Ok(())

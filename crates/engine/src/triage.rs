@@ -189,7 +189,19 @@ pub fn sort(
             .get(other.checked_sub(findings.len() + 1)?)?;
         (settled.path == checked.finding.path).then_some(settled.decision.as_str())
     };
-    let settled: Vec<Option<&str>> = (1..).zip(&findings).map(settled_by).collect();
+    let settled_elsewhere = |checked: &Checked| {
+        let finding = &checked.finding;
+        let always_counts = finding.severity == Severity::MustFix
+            || finding.category == Category::Security
+            || checked.is_proven_harm();
+        let mut settled = options.settled_elsewhere.iter();
+        let settled = settled.find(|own| !always_counts && own.covers(finding));
+        settled.map(|own| own.decision.as_str())
+    };
+    let settled: Vec<Option<&str>> = (1..)
+        .zip(&findings)
+        .map(|own| settled_by(own).or_else(|| settled_elsewhere(own.1)))
+        .collect();
     let past = Past::new(triage, &findings, options);
     // Only the finding that the others point to stays, so it must not point to another itself, or
     // go away because it is known.

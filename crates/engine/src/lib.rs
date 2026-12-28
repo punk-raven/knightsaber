@@ -41,6 +41,6 @@ pub use review::{
     MissingTest, PlacedFinding, PullRequest, Review, ReviewError, ReviewOptions, SkippedFile,
     StepUsage, Summary, WalkthroughGroup, finder_requests, recheck, review,
 };
-pub use settled::Settled;
+pub use settled::{Settled, surroundings_id};
 pub use verify::{Impact, Ruling};
 pub use vet::{FindingCalls, Fingerprint};

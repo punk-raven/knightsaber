@@ -109,6 +109,9 @@ pub struct ReviewOptions {
     pub earlier: Earlier,
     /// Findings that people decided about, so that nothing like them is reported.
     pub settled: Vec<Settled>,
+    /// The same for other pull requests. They count only after the check against the code, and never
+    /// for a "must fix", proven harm or a security finding.
+    pub settled_elsewhere: Vec<Settled>,
     /// The texts that are compared with the code, on top of what the finder reports.
     pub docs: DocChecks,
     /// Whether what would stop the merge is looked at once more.
@@ -141,6 +144,7 @@ impl Default for ReviewOptions {
             already_reported: HashSet::new(),
             earlier: Earlier::default(),
             settled: Vec::new(),
+            settled_elsewhere: Vec::new(),
             docs: DocChecks::default(),
             doubt_must_fix: true,
             summarize: true,

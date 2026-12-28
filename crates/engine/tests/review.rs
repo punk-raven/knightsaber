@@ -11,7 +11,7 @@ use knightsaber_engine::knowledge::{Background, ConfirmedRule, Fact, RuleBook, S
 use knightsaber_engine::{
     ChangedFile, Codebase, Crew, DropCause, Earlier, EarlierFinding, Fate, FinderMemory,
     Fingerprint, PlacedFinding, Prompts, PullRequest, Review, ReviewError, ReviewOptions, Ruling,
-    SkippedFile, SourceFile, finder_requests, recheck, review,
+    Settled, SkippedFile, SourceFile, finder_requests, recheck, review, surroundings_id,
 };
 use knightsaber_llm::{
     Budget, CallId, CallLog, CallProblem, CallRecord, CallStep, Connection, Cost, GatewayConfig,
@@ -1081,6 +1081,64 @@ async fn confirmed_harm_is_never_too_small_whatever_the_finder_said() {
     assert_eq!(numbers(&result.minor), [1]);
     let too_small = DropCause::TooSmall;
     assert_eq!(causes(&result), [(3, too_small), (2, too_small)]);
+}
+
+#[tokio::test]
+async fn a_decision_from_elsewhere_hides_only_small_things_at_its_lines() {
+    let settled = |path: &str, category, lines| Settled {
+        path: path.into(),
+        category,
+        lines: Some(lines),
+        title: "Problem".into(),
+        explanation: "Drops tax.".into(),
+        decision: "Set aside in #12 by kim.".into(),
+    };
+    let bug = Category::FunctionalCorrectness;
+    let options = ReviewOptions {
+        settled_elsewhere: vec![
+            settled("a.py", bug, 1..=2),
+            settled("b.py", bug, 3..=3),
+            settled("a.py", Category::Performance, 3..=3),
+        ],
+        ..ReviewOptions::default()
+    };
+    // The triage gets the harmful one, from line 2, first.
+    let result = sorted_small(&[LOW, HIGH, LOW], &[("list", None); 3], &options).await;
+    assert_eq!(numbers(&result.minor), [2, 3]);
+    assert_eq!(causes(&result), [(1, DropCause::Answered)]);
+    assert_eq!(result.dropped[0].reason, "Set aside in #12 by kim.");
+}
+
+#[test]
+fn a_change_around_a_finding_is_noticed_and_one_elsewhere_is_not() {
+    let id = |path: &str, content: &str, line| surroundings_id(path, content, &(line..=line));
+    let python =
+        "import tax\n\n@admin\ndef total():\n    x = 1\n    return x\n\ndef name():\n    pass\n";
+    let own = id("a.py", python, 5);
+    let elsewhere = python.replace("pass", "return 1");
+    assert_eq!(id("a.py", &elsewhere, 5), own);
+    assert_eq!(id("a.py", &format!("import a\n{python}"), 6), own);
+    assert_eq!(id("a.py", &python.replace('\n', "\r\n"), 5), own);
+    for (old, new) in [
+        ("return x", "return 2"),
+        ("@admin", "@anyone"),
+        ("    return x", "        return x"),
+    ] {
+        assert_ne!(id("a.py", &python.replace(old, new), 5), own, "{new}");
+    }
+    // Outside of any function, everything in the file counts.
+    assert_ne!(id("a.py", &elsewhere, 1), id("a.py", python, 1));
+
+    let script = "const total = () => {\n  return 1;\n};\n\nconst name = () => 2;\n";
+    let own = id("a.ts", script, 2);
+    assert_eq!(id("a.ts", &script.replace("=> 2", "=> 3"), 2), own);
+    assert_ne!(id("a.ts", &script.replace("()", "(tax)"), 2), own);
+
+    // Nothing is known about the functions of this language.
+    let rust = "fn total() {\n    1;\n}\n\nfn name() {}\n";
+    let own = id("a.rs", rust, 2);
+    assert_eq!(id("a.rs", rust, 2), own);
+    assert_ne!(id("a.rs", &rust.replace("name", "names"), 2), own);
 }
 
 #[tokio::test]

@@ -9,6 +9,7 @@ mod search;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,7 +18,7 @@ use tokio::task::spawn_blocking;
 
 use self::altered::{Altered, How, altered, before, deleted_text};
 use self::modules::module_path;
-use self::outline::read;
+use self::outline::{Kind, read};
 use self::search::{Certainty, Relation, Search, Use, Words};
 use crate::batch::Batch;
 use crate::redact::{Syntax, show_line, show_lines};
@@ -30,6 +31,8 @@ pub(crate) use self::outline::Family;
 const MAX_ALTERED: usize = 40;
 /// Reading takes well below a second for most repositories. A review goes on without the rest.
 const MAX_TIME: Duration = Duration::from_secs(10);
+/// The same for a single file.
+const MAX_LOOK: Duration = Duration::from_millis(500);
 /// Places in one file, and in all tests, that show how one thing is used.
 const MAX_IN_FILE: usize = 2;
 const MAX_IN_TESTS: usize = 2;
@@ -126,6 +129,23 @@ impl ChangedNames {
                 })
         }
     }
+}
+
+/// The function or class around these lines, counted from 0, with what stands directly above it, such
+/// as decorators. `None` where there is none, or where the language is not known here.
+pub(crate) fn definition_around(
+    path: &str,
+    content: &str,
+    lines: &RangeInclusive<usize>,
+) -> Option<Range<usize>> {
+    let (outline, _) = read(path, content, Instant::now() + MAX_LOOK)?;
+    let around = outline.around(*lines.start(), |own| {
+        own.kind != Kind::Value && own.lines.contains(lines.end())
+    })?;
+    let above: Vec<&str> = content.lines().take(around.lines.start).collect();
+    let above = above.iter().rev();
+    let attached = above.take_while(|line| !line.trim().is_empty()).count();
+    Some(around.lines.start - attached..around.lines.end)
 }
 
 fn taken_away(path: &str, content: &str, deadline: Instant) -> impl Iterator<Item = Altered> {
