@@ -115,7 +115,7 @@ impl fmt::Display for GuideProblem {
         }
         formatter.write_str(match self {
             Self::Address => {
-                "Enter the address of a Markdown or text file on GitHub, like https://github.com/owner/repository/blob/main/guide.md."
+                "Enter the address of a Markdown or text file as GitHub shows it in the browser, ending like owner/repository/blob/main/guide.md."
             }
             Self::NoRepo => {
                 "knightsaber cannot read this repository. It has to be public, or belong to the same account and have the App installed."

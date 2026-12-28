@@ -19,6 +19,7 @@ pub(super) mod knowledge;
 pub(super) mod list;
 pub(super) mod logs;
 pub(super) mod model_fields;
+pub(super) mod on_github;
 pub(super) mod prompts;
 pub(super) mod proofs;
 pub(super) mod provider;

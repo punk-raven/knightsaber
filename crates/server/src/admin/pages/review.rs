@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use knightsaber_engine::DropCause;
+use knightsaber_engine::{Clarity, DropCause};
 use knightsaber_ui::components::{Button, ButtonColor, ButtonType, ButtonVariant, Toaster};
 use knightsaber_ui::parts::{CodeText, StatTile, ValueGroup, ValueOption, ValueSelect};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
@@ -14,6 +14,7 @@ use super::calls::{CallRow, CallSum, CallsTable, call_name};
 use super::files::FilesTab;
 use super::finding::{DroppedCard, FindingCard, MarkForm, MarkTarget, Shown, weight};
 use super::list::{Notice, ResultBadge, RunAssets};
+use super::on_github::OnGitHub;
 use super::scans::{ScanBox, ScanSteps};
 use super::settings::provider_name;
 use super::tickets::TicketBox;
@@ -22,6 +23,10 @@ use super::{age, dollars, upper_first};
 use crate::queue::NewReview;
 use crate::record::{StoredDrop, StoredList};
 use crate::runs::{Call, Pause, ReviewPage, RunResult, Sibling, Weight};
+use crate::summary::crossed;
+
+/// More functions than this are only counted.
+const MOST_UNCLEAR: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,6 +64,7 @@ pub(in crate::admin) struct ReviewView {
     pub page: ReviewPage,
     /// All reviews of the pull request, the oldest first.
     siblings: Vec<Sibling>,
+    pub(super) on_github: OnGitHub,
     /// What is new first, then by weight.
     pub(super) shown: Vec<Shown>,
     /// What people wrote about the findings, for the pages that show it.
@@ -66,7 +72,7 @@ pub(in crate::admin) struct ReviewView {
 }
 
 impl ReviewView {
-    pub fn new(page: ReviewPage, siblings: Vec<Sibling>) -> Self {
+    pub fn new(page: ReviewPage, siblings: Vec<Sibling>, on_github: OnGitHub) -> Self {
         let review = &page.review;
         let own_run = siblings.iter().position(|run| run.id == review.id);
         let earlier = &siblings[..own_run.unwrap_or(0)];
@@ -109,6 +115,7 @@ impl ReviewView {
         Self {
             page,
             siblings,
+            on_github,
             shown,
             conversations: Conversations::default(),
         }
@@ -286,7 +293,7 @@ impl<L: DataLoader> WebRenderSync<L> for Head<'_> {
         let head = review.head_ref.as_deref().map(words::name);
         let author = run.author.as_deref().map(words::name);
         let sha: String = review.head_sha.chars().take(7).collect();
-        let url = format!("https://github.com/{}/pull/{pull}", run.repo);
+        let url = view.on_github.pull(&run.repo, pull);
         let now = OffsetDateTime::now_utc();
         let runs: Vec<_> = view
             .siblings
@@ -493,7 +500,7 @@ impl<L: DataLoader> WebRenderSync<L> for Overview<'_> {
                             </section>
                         }.render(cx)?;
                     }}
-                    {review.tickets.as_ref().map(|Json(check)| TicketBox { check, repo: &run.repo })}
+                    {review.tickets.as_ref().map(|Json(check)| TicketBox { check, repo: &run.repo, on_github: &view.on_github })}
                     {(!review.notes.is_empty()).then(|| html_sync! {
                         <section class="rv-box">
                             <h2>"Good to know"</h2>
@@ -506,10 +513,11 @@ impl<L: DataLoader> WebRenderSync<L> for Overview<'_> {
                             </ul>
                         </section>
                     })}
+                    {review.clarity.as_ref().map(|Json(clarity)| ClarityBox { clarity })}
                     {(!review.memories.is_empty()).then(|| html_sync! {
                         <section class="rv-box">
                             <h2>"Earlier merged changes"</h2>
-                            <p class="tc-quiet">"The search for bugs was told what these pull requests changed."</p>
+                            <p>"The search for bugs was told what these pull requests changed."</p>
                             <ul>
                                 {for number in &review.memories {
                                     let page = format!("/agent-setup/knowledge/merged/{}/{number}?show=merged", review.repo_id);
@@ -552,6 +560,62 @@ impl<L: DataLoader> WebRenderSync<L> for Overview<'_> {
             </div>
         }
         .render(cx)
+    }
+}
+
+/// What the summary on GitHub says in one line, with more of the functions.
+struct ClarityBox<'a> {
+    clarity: &'a Clarity,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for ClarityBox<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Clarity { harder, half_read } = self.clarity;
+        if !harder.is_empty() {
+            html_sync! {
+                <section class="rv-box">
+                    <h2>"Harder to follow"</h2>
+                    <p>"These functions went over a limit with this change. It costs no points."</p>
+                    <ul>
+                        {for function in harder.iter().take(MOST_UNCLEAR) {
+                            let name = words::name(&function.name);
+                            let path = words::name(&function.path);
+                            html_sync! {
+                                <li>
+                                    <code class="pb-code">{&*name}</code> " in "
+                                    <code class="pb-code">{&*path}</code> ": " {crossed(function)}
+                                </li>
+                            }.render(cx)?;
+                        }}
+                        {if harder.len() > MOST_UNCLEAR {
+                            let hidden = harder.len() - MOST_UNCLEAR;
+                            html_sync! { <li>"And " {hidden} " more."</li> }.render(cx)?;
+                        }}
+                    </ul>
+                </section>
+            }
+            .render(cx)?;
+        }
+        if !half_read.is_empty() {
+            html_sync! {
+                <section class="rv-box">
+                    <h2>"Not read fully"</h2>
+                    <p>"These files have syntax errors, or syntax that knightsaber does not know. The models still reviewed them."</p>
+                    <ul>
+                        {for path in half_read.iter().take(MOST_UNCLEAR) {
+                            let path = words::name(path);
+                            html_sync! { <li><code class="pb-code">{&*path}</code></li> }.render(cx)?;
+                        }}
+                        {if half_read.len() > MOST_UNCLEAR {
+                            let hidden = half_read.len() - MOST_UNCLEAR;
+                            html_sync! { <li>"And " {hidden} " more."</li> }.render(cx)?;
+                        }}
+                    </ul>
+                </section>
+            }
+            .render(cx)?;
+        }
+        Ok(())
     }
 }
 

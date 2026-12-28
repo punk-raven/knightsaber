@@ -8,6 +8,7 @@ use time::OffsetDateTime;
 use super::agent_setup::{FilesField, Problem, guard};
 use super::columns::{DetailHead, Question, Row, quiet_link, save_button, tag_of};
 use super::knowledge::{AboutRepo, Chosen, Entries, FactLine, Link, Linker, Spot, count};
+use super::on_github::OnGitHub;
 use super::provider_parts::quiet_button;
 use super::settings::Labeled;
 use super::{age, dollars};
@@ -40,16 +41,17 @@ fn file_name(guide: &StoredGuide) -> &str {
 }
 
 /// The place of a rule that comes from this guide, at the version that was read.
-pub(super) fn guide_line(guide: &StoredGuide, line: u32) -> Link {
-    let link = linker(guide).link(&guide.path, line);
+pub(super) fn guide_line(on_github: &OnGitHub, guide: &StoredGuide, line: u32) -> Link {
+    let link = linker(on_github, guide).link(&guide.path, line);
     Link {
         label: format!("{}:{line}", guide.name()),
         ..link
     }
 }
 
-fn linker(guide: &StoredGuide) -> Linker<'_> {
+fn linker<'a>(on_github: &'a OnGitHub, guide: &'a StoredGuide) -> Linker<'a> {
     Linker {
+        on_github,
         repo: &guide.source,
         commit: &guide.commit_sha,
     }
@@ -73,6 +75,7 @@ pub(in crate::admin) fn ask_removal(guide: &StoredGuide, repo: i64, place: Spot)
 
 pub(in crate::admin) struct GuideDetail {
     guide: StoredGuide,
+    on_github: OnGitHub,
     repo: i64,
     place: Spot,
     is_reading: bool,
@@ -87,6 +90,7 @@ impl GuideDetail {
         guide: StoredGuide,
         repo: i64,
         entries: &Entries,
+        on_github: OnGitHub,
         place: Spot,
         limit_usd: f64,
     ) -> Self {
@@ -101,6 +105,7 @@ impl GuideDetail {
             in_use: used.count(),
             is_reading: entries.is_reading(),
             guide,
+            on_github,
             repo,
             place,
             limit_usd,
@@ -112,6 +117,7 @@ impl<L: DataLoader> WebRenderSync<L> for GuideDetail {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let Self {
             guide,
+            on_github,
             repo,
             place,
             is_reading,
@@ -125,7 +131,7 @@ impl<L: DataLoader> WebRenderSync<L> for GuideDetail {
             label,
             url: Linker {
                 commit,
-                ..linker(&guide)
+                ..linker(&on_github, &guide)
             }
             .file(&guide.path),
         };
@@ -208,12 +214,19 @@ pub(in crate::admin) struct GuideForm {
 pub(in crate::admin) struct NewGuide {
     pub repo: KnownRepo,
     pub form: GuideForm,
+    pub on_github: OnGitHub,
     pub place: Spot,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for NewGuide {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Self { repo, form, place } = self;
+        let Self {
+            repo,
+            form,
+            on_github,
+            place,
+        } = self;
+        let example = on_github.file("owner/repository", "main", "guide.md");
         let refusal = form.refusal.as_ref();
         let action = format!("{}#detail", Chosen::NewGuide.page(place));
         let is_wrong = matches!(
@@ -244,7 +257,7 @@ impl<L: DataLoader> WebRenderSync<L> for NewGuide {
                         id: Some("address"),
                         name: Some("address"),
                         value: Some(&form.address),
-                        placeholder: Some("https://github.com/owner/repository/blob/main/guide.md"),
+                        placeholder: Some(&example),
                         required: true,
                         invalid: is_wrong,
                         ..TextField::default()

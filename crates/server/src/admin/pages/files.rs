@@ -17,7 +17,7 @@ use super::file_icon::icon_of;
 use super::file_tree::{Branch, Tree, TreeFile};
 use super::finding::{FindingCard, Shown, anchor};
 use super::highlight::{Language, Paint, paint};
-use super::list::{Notice, encode_path, weight_value};
+use super::list::{Notice, weight_value};
 use super::review::{ReviewView, Tab};
 use super::words::{self, number};
 use crate::diffs::{Diff, DiffState, Gap, gaps};
@@ -710,7 +710,7 @@ impl<L: DataLoader> WebRenderSync<L> for FileSection<'_> {
 fn github_files(view: &ReviewView) -> String {
     let run = &view.page.run;
     let number = run.number.unwrap_or_default();
-    format!("https://github.com/{}/pull/{number}/files", run.repo)
+    format!("{}/files", view.on_github.pull(&run.repo, number))
 }
 
 /// Some rows of a file, in a body of their own.
@@ -789,11 +789,12 @@ impl<L: DataLoader> WebRenderSync<L> for GapRow<'_> {
             layout.value(),
         );
         // Without a script, GitHub shows them.
+        let page = &view.page;
+        let whole = view
+            .on_github
+            .file(&page.run.repo, &page.review.head_sha, path);
         let github = format!(
-            "https://github.com/{}/blob/{}/{}#L{new_start}-L{}",
-            view.page.run.repo,
-            view.page.review.head_sha,
-            encode_path(path),
+            "{whole}#L{new_start}-L{}",
             new_start.saturating_add(length - 1),
         );
         let lines = words::count(length.into(), "unchanged line", "unchanged lines");

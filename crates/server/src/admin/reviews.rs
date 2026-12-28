@@ -130,7 +130,7 @@ impl Admin {
             return Ok(None);
         };
         let siblings = self.runs.siblings(id).await?;
-        Ok(Some(ReviewView::new(page, siblings)))
+        Ok(Some(ReviewView::new(page, siblings, self.on_github())))
     }
 
     /// Shows one tab. The changes begin to load with the first one, so that they are often there

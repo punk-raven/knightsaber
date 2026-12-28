@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 
-use knightsaber_engine::Summary;
+use knightsaber_engine::{Clarity, Summary};
 use knightsaber_llm::{CallId, CallProblem, CallStep};
 use sqlx::types::{Json, Text};
 use sqlx::{PgPool, Postgres, QueryBuilder};
@@ -345,6 +345,8 @@ pub(crate) struct ReviewDetails {
     pub scans: Option<Json<Scans>>,
     /// Missing when the change was not compared with an issue.
     pub tickets: Option<Json<TicketCheck>>,
+    /// Missing when nothing was compared.
+    pub clarity: Option<Json<Clarity>>,
 }
 
 impl ReviewDetails {
@@ -572,7 +574,7 @@ impl Runs {
         let review: Option<ReviewDetails> = sqlx::query_as(
             "SELECT id, claim, finished_at IS NOT NULL AS is_finished, installation_id, repo_id,
                     head_sha, head_ref, base_ref, summary, findings, dropped, notes,
-                    memories, gateways, scans, tickets
+                    memories, gateways, scans, tickets, clarity
              FROM reviews WHERE id = $1",
         )
         .bind(id)

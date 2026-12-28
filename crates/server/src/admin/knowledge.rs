@@ -816,6 +816,7 @@ impl Admin {
         let mut known = repos.known.iter();
         let repo = known.find(|repo| Some(repo.repo_id) == entries.repo);
         let chosen = view.chosen.or_else(|| entries.first(spot.show));
+        let on_github = self.on_github();
         let mut question = None;
         if let Some(repo) = repo.filter(|_| view.asks_search && !entries.is_reading()) {
             question = Some(self.search_question(repo, spot).await?);
@@ -827,7 +828,9 @@ impl Admin {
                     return Ok(Redirect::to(&spot.page("")).into_response());
                 };
                 let rule = entries.rules[rule].clone();
-                KnowledgeDetail::Rule(Box::new(RuleDetail::new(rule, repo, &entries, spot)))
+                KnowledgeDetail::Rule(Box::new(RuleDetail::new(
+                    rule, repo, &entries, &on_github, spot,
+                )))
             }
             (Some(Chosen::Own(id)), _) => {
                 let Some(stored) = self.knowledge.own_entry(id).await? else {
@@ -839,6 +842,7 @@ impl Admin {
                     .unwrap_or_else(|| stored_form(&stored, &repos.known));
                 KnowledgeDetail::Own(Box::new(OwnDetail {
                     repos: repos.clone(),
+                    on_github,
                     counts: entries.numbers_of_own(&stored, spot),
                     stored: Some(stored),
                     origin: None,
@@ -852,7 +856,11 @@ impl Admin {
                     return Ok(Redirect::to(&spot.page("")).into_response());
                 };
                 question = view.asks_delete.then(|| ask_forgetting(&entry, spot));
-                KnowledgeDetail::Merged(MergedDetail { entry, place: spot })
+                KnowledgeDetail::Merged(MergedDetail {
+                    entry,
+                    on_github,
+                    place: spot,
+                })
             }
             (Some(Chosen::Pack(key)), _) => {
                 let Some(pack) = pack(key) else {
@@ -882,6 +890,7 @@ impl Admin {
                     stored: None,
                     counts: None,
                     repos: repos.clone(),
+                    on_github,
                     form: form.unwrap_or_else(|| OwnForm::suggested(suggestion, &repos.known)),
                     origin: Some(Origin::Lesson(suggestion.clone())),
                     similar: self.knowledge.similar_own(&suggestion.text).await?,
@@ -898,6 +907,7 @@ impl Admin {
                     stored: None,
                     counts: None,
                     repos: repos.clone(),
+                    on_github,
                     form: form.unwrap_or_else(|| OwnForm::unwritten(own, &repos.known)),
                     origin: Some(Origin::Unwritten(own.clone())),
                     similar: self.knowledge.similar_own(&own.rule.text).await?,
@@ -910,6 +920,7 @@ impl Admin {
                 origin: None,
                 similar: Vec::new(),
                 repos: repos.clone(),
+                on_github,
                 form: view.form.unwrap_or_default(),
                 place: spot,
             })),
@@ -922,12 +933,14 @@ impl Admin {
                     .asks_delete
                     .then(|| ask_removal(&guide, repo.repo_id, spot));
                 let limit_usd = self.settings.load().await?.reading_usd;
-                let detail = GuideDetail::new(guide, repo.repo_id, &entries, spot, limit_usd);
+                let detail =
+                    GuideDetail::new(guide, repo.repo_id, &entries, on_github, spot, limit_usd);
                 KnowledgeDetail::Guide(Box::new(detail))
             }
             (Some(Chosen::NewGuide), Some(repo)) => KnowledgeDetail::NewGuide(Box::new(NewGuide {
                 repo: repo.clone(),
                 form: view.guide_form.unwrap_or_default(),
+                on_github,
                 place: spot,
             })),
             (Some(Chosen::LeftOut), _) if !entries.left_out().is_empty() => {

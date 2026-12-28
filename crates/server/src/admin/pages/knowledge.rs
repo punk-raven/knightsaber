@@ -23,6 +23,7 @@ use super::columns::{
     Bulk, DetailHead, Filter, Group, Question, Row, SmallBox, quiet_link, save_button, tag_of,
 };
 use super::guides::{GuideDetail, NewGuide, guide_line, guide_row};
+use super::on_github::OnGitHub;
 use super::provider_parts::quiet_button;
 use super::{age, dollars, upper_first, words};
 use crate::admin::agent_setup::{self, KNOWLEDGE, Repos};
@@ -775,18 +776,14 @@ struct AnswerButton {
 
 /// Points at the version of the files that was read.
 pub(super) struct Linker<'a> {
+    pub on_github: &'a OnGitHub,
     pub repo: &'a str,
     pub commit: &'a str,
 }
 
 impl Linker<'_> {
     pub fn file(&self, path: &str) -> String {
-        format!(
-            "https://github.com/{}/blob/{}/{}",
-            self.repo,
-            self.commit,
-            encode_path(path)
-        )
+        self.on_github.file(self.repo, self.commit, path)
     }
 
     pub fn link(&self, path: &str, line: u32) -> Link {
@@ -811,18 +808,6 @@ impl Linker<'_> {
 pub(super) fn count(number: u32, name: &str) -> String {
     let plural = if number == 1 { "" } else { "s" };
     format!("{number} {name}{plural}")
-}
-
-fn encode_path(path: &str) -> String {
-    let mut encoded = String::with_capacity(path.len());
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    encoded
 }
 
 /// What the admin should know about the last reading.
@@ -1110,8 +1095,15 @@ pub(in crate::admin) struct RuleDetail {
 }
 
 impl RuleDetail {
-    pub fn new(rule: StoredRule, repo: &KnownRepo, entries: &Entries, place: Spot) -> Self {
+    pub fn new(
+        rule: StoredRule,
+        repo: &KnownRepo,
+        entries: &Entries,
+        on_github: &OnGitHub,
+        place: Spot,
+    ) -> Self {
         let linker = Linker {
+            on_github,
             repo: &repo.repo,
             commit: entries.commit(),
         };
@@ -1124,7 +1116,7 @@ impl RuleDetail {
         Self {
             source: guide.map_or_else(
                 || linker.source(&rule.claim),
-                |guide| guide_line(guide, rule.claim.lines.0),
+                |guide| guide_line(on_github, guide, rule.claim.lines.0),
             ),
             follow: evidence
                 .map(|evidence| linker.links(&evidence.follow))
@@ -1408,6 +1400,7 @@ pub(in crate::admin) struct OwnDetail {
     /// The number and title of entries that say something like the suggestion.
     pub similar: Vec<(i64, String)>,
     pub repos: Repos,
+    pub on_github: OnGitHub,
     pub form: OwnForm,
     pub place: Spot,
 }
@@ -1415,6 +1408,7 @@ pub(in crate::admin) struct OwnDetail {
 /// A merged pull request that later reviews can see.
 pub(in crate::admin) struct MergedDetail {
     pub entry: Entry,
+    pub on_github: OnGitHub,
     pub place: Spot,
 }
 
@@ -1435,7 +1429,11 @@ pub(in crate::admin) fn ask_forgetting(entry: &Entry, place: Spot) -> Question {
 
 impl<L: DataLoader> WebRenderSync<L> for MergedDetail {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Self { entry, place } = self;
+        let Self {
+            entry,
+            on_github,
+            place,
+        } = self;
         let Entry {
             repo_id,
             number,
@@ -1449,7 +1447,7 @@ impl<L: DataLoader> WebRenderSync<L> for MergedDetail {
         let title = format!("Pull request #{number}");
         let source = Link {
             label: format!("{repo}#{number}"),
-            url: format!("https://github.com/{repo}/pull/{number}"),
+            url: on_github.pull(repo, *number),
         };
         let merged = format!("{} into {base_ref}", merged_at.date());
         let used = last_used(*last_used_at);
@@ -1612,6 +1610,7 @@ impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
             counts,
             similar,
             repos,
+            on_github,
             form,
             place,
         } = self;
@@ -1641,7 +1640,7 @@ impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
             {stored.as_ref().map(|own| Reach { repos: &own.repos, place: place.seen() })}
             {stored.as_ref().map(|own| Used { own })}
             {counts}
-            {origin.as_ref().map(|origin| From { origin })}
+            {origin.as_ref().map(|origin| From { origin, on_github: &on_github })}
             {(!similar.is_empty()).then(|| SmallBox {
                 title: "You may have this already",
                 children: html_sync! {
@@ -1750,10 +1749,12 @@ impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
 /// Where a suggestion comes from.
 struct From<'a> {
     origin: &'a Origin,
+    on_github: &'a OnGitHub,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for From<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let on_github = self.on_github;
         let Suggestion {
             repo,
             numbers,
@@ -1761,7 +1762,7 @@ impl<L: DataLoader> WebRenderSync<L> for From<'_> {
             ..
         } = match self.origin {
             Origin::Lesson(suggestion) => suggestion,
-            Origin::Unwritten(own) => return Counted { own }.render(cx),
+            Origin::Unwritten(own) => return Counted { own, on_github }.render(cx),
         };
         let from = match asked_by {
             Some(login) => format!("{login} asked to remember this:"),
@@ -1771,7 +1772,7 @@ impl<L: DataLoader> WebRenderSync<L> for From<'_> {
             <p class="tc-quiet">
                 {from}
                 {for number in numbers {
-                    let url = format!("https://github.com/{repo}/pull/{number}");
+                    let url = on_github.pull(repo, *number);
                     html_sync! {
                         " " <a class="pb-link" href={url} rel="noreferrer">"#" {*number}</a>
                     }.render(cx)?;
@@ -1786,6 +1787,7 @@ impl<L: DataLoader> WebRenderSync<L> for From<'_> {
 /// What the code says about a rule that nobody wrote down.
 struct Counted<'a> {
     own: &'a SuggestedRule,
+    on_github: &'a OnGitHub,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for Counted<'_> {
@@ -1797,6 +1799,7 @@ impl<L: DataLoader> WebRenderSync<L> for Counted<'_> {
             ..
         } = self.own;
         let linker = Linker {
+            on_github: self.on_github,
             repo,
             commit: commit_sha,
         };
@@ -2131,6 +2134,7 @@ mod tests {
     #[test]
     fn places_link_to_the_version_that_was_read() {
         let linker = Linker {
+            on_github: &OnGitHub::new("https://git.acme.test"),
             repo: "acme/web",
             commit: "c1",
         };
@@ -2138,7 +2142,7 @@ mod tests {
         assert_eq!(link.label, "src/[id]/a b#.ts:3");
         assert_eq!(
             link.url,
-            "https://github.com/acme/web/blob/c1/src/%5Bid%5D/a%20b%23.ts#L3"
+            "https://git.acme.test/acme/web/blob/c1/src/%5Bid%5D/a%20b%23.ts#L3"
         );
         assert_eq!(linker.links(&evidence(41, 9).against).len(), SHOWN_PLACES);
     }

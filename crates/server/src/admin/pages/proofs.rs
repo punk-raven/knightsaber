@@ -14,6 +14,7 @@ use super::agent_setup::{
     entry_switch, guard, mark,
 };
 use super::columns::{DetailHead, Question, Row, SmallBox, tag_of};
+use super::on_github::OnGitHub;
 use super::settings::PageAlert;
 use super::{age, dollars, link_button, words};
 use crate::admin::agent_setup::{PROOFS, Place, RESULTS, Repos};
@@ -459,12 +460,18 @@ fn state(status: ProofStatus, result: Option<&ProofResult>) -> (BadgeVariant, &'
 pub(in crate::admin) struct ProofPage {
     pub proof: Proof,
     pub files: Vec<String>,
+    pub on_github: OnGitHub,
     pub spot: Spot,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for ProofPage {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Self { proof, files, spot } = &self;
+        let Self {
+            proof,
+            files,
+            on_github,
+            spot,
+        } = &self;
         let nothing = ProofResult::default();
         let result = proof.result.as_ref().map(|Json(result)| result);
         let never_ran = proof.never_ran();
@@ -475,7 +482,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProofPage {
         };
         let is_done = result.is_some() && !never_ran;
         let result = result.unwrap_or(&nothing);
-        let pull = format!("https://github.com/{}/pull/{}", proof.repo, proof.number);
+        let pull = on_github.pull(&proof.repo, proof.number);
         let counts = result.counts();
         let count = |count: usize| count.to_string();
         let numbers = [

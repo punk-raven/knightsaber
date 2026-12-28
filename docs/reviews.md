@@ -109,7 +109,9 @@ Code costs more when a reader has to keep more possibilities in mind. A review c
 
 > **Harder to follow:** `Cart.total` in `shop/cart.py` (complexity 18, was 12; nesting 4, was 3).
 
-It names the worst three. It only informs: there is no comment on a line, and neither the score nor the check changes. No model is asked, so it costs nothing.
+It names the worst three, and the page of the review in the panel up to ten, also in silent mode. It only informs: there is no comment on a line, and neither the score nor the check changes. No model is asked, so it costs nothing.
+
+The limits were tried on 2,158 recent changes of eight open source projects. 15 of 100 changes got the line: 8 in Django, 32 in Excalidraw, and 10 to 15 in the others.
 
 | Number | Limit | What it counts |
 |---|---|---|

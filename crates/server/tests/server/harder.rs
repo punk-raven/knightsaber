@@ -7,6 +7,7 @@ use sqlx::PgPool;
 
 use crate::fake::{Trouble, file, findings};
 use crate::faults::Site;
+use crate::tickets::panel;
 
 const LINE: &str = "**Harder to follow:** `Cart.total` in `cart.py` (complexity 16, was 15; longest block 16, was 15).";
 
@@ -92,6 +93,28 @@ async fn the_line_stays_until_its_file_changes_or_leaves(pool: PgPool) {
     assert!(summary(&site).contains("complexity 17, was 15"));
     assert_eq!(review(&site, "eee", vec![other("b = 2")]).await, "skipped");
     assert!(!summary(&site).contains("Harder to follow"));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_panel_shows_it_in_silent_mode_too(pool: PgPool) {
+    let site = Site::start(pool, Mode::Silent).await;
+    let other = |line| file("b.py", line);
+    let crossed = "complexity 16, was 15; longest block 16, was 15";
+    let first = review(&site, "aaa", vec![cart(16), other("b = 1")]).await;
+    assert_eq!(first, "saved");
+    // Only the other file is read again.
+    let second = review(&site, "bbb", vec![cart(16), other("total=(1")]).await;
+    assert_eq!(second, "saved");
+    assert!(site.fake.world().summaries.is_empty());
+    for (head, is_broken) in [("aaa", false), ("bbb", true)] {
+        let page = panel(&site, head).await;
+        assert!(page.contains("Harder to follow"), "{page}");
+        assert!(page.contains("Cart.total") && page.contains(crossed));
+        assert_eq!(page.contains("Not read fully"), is_broken, "{page}");
+    }
+    review(&site, "ccc", vec![cart(14), other("b = 3")]).await;
+    let page = panel(&site, "ccc").await;
+    assert!(!page.contains("Harder to follow") && !page.contains("Not read fully"));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

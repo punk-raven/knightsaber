@@ -534,7 +534,8 @@ impl Reviewer {
             .with_scans(scans, placed.over_limit())
             .with_tickets(tickets);
         let clarity = self.clarity(job, settings, &review, &answer.covered);
-        let report = report.with_clarity(clarity.await?);
+        let clarity = clarity.await?;
+        let report = report.with_clarity(clarity.clone());
         let mut findings = placed.open;
         findings.extend(answer.findings);
         let mut dropped = placed.dropped;
@@ -547,6 +548,7 @@ impl Reviewer {
             dropped: &dropped,
             reviewed_files: &answer.covered,
             notes: &answer.notes,
+            clarity: &clarity,
         };
         // Nothing is posted in silent mode, so nothing has to be kept for it.
         let to_post = (settings.mode == Mode::Live).then_some(&draft);
@@ -555,7 +557,7 @@ impl Reviewer {
     }
 
     /// Says how easily all changed files can be read. Only new versions were compared for this
-    /// `review`, so what the last summary says about the others is added.
+    /// `review`, so what the last one of the same kind said about the others is added.
     async fn clarity(
         &self,
         job: &Job,
@@ -563,17 +565,14 @@ impl Reviewer {
         review: &Review,
         covered: &FileVersions,
     ) -> Result<Clarity> {
-        let new = review.clarity.clone();
-        if settings.mode != Mode::Live {
-            return Ok(new);
-        }
-        let last = self.queue.summary_comment(job.pull()).await?;
-        let Some(Json(last)) = last.and_then(|last| last.report) else {
-            return Ok(new);
+        let ended = match settings.mode {
+            Mode::Live => ReviewStatus::Posted,
+            Mode::Silent => ReviewStatus::Saved,
         };
+        let last = self.queue.last_clarity(job.pull(), ended).await?;
         let reviewed: HashSet<&str> = review.reviewed.iter().map(String::as_str).collect();
         let is_same = |path: &str| covered.contains_key(path) && !reviewed.contains(path);
-        Ok(new.and(last.clarity.only(is_same)))
+        Ok(review.clarity.clone().and(last.only(is_same)))
     }
 
     async fn publish(&self, job: &Job, repo: &RepoClient, draft: &Draft) -> Result<()> {

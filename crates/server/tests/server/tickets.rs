@@ -1,13 +1,13 @@
 //! What people see when a pull request is compared with the issues that it closes.
 
 use axum::http::{Method, StatusCode};
-use knightsaber_server::{Mode, SettingsStore};
+use knightsaber_server::{GitHubUrls, Mode, SettingsStore};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
 use crate::admin::{form, page_at, sign_in, text};
-use crate::fake::{Trouble, file};
+use crate::fake::{Fake, Trouble, file};
 use crate::faults::Site;
 
 const WISH: &str = "Export all rows as a file.";
@@ -29,13 +29,18 @@ fn claim(standing: &str, asked: &str, proof: &str) -> Value {
 
 /// Opens pull request 7, which GitHub links to issue 12.
 async fn site(pool: PgPool, is_on: bool) -> Site {
-    let site = Site::start(pool.clone(), Mode::Live).await;
+    let site = Site::start(pool, Mode::Live).await;
+    prepare(&site, is_on).await;
+    site
+}
+
+async fn prepare(site: &Site, is_on: bool) {
     if is_on {
         let cookie = sign_in(&site.router).await;
         let switch = form("/settings/checks", &cookie, "same-origin", "ticket=true");
         let response = site.router.clone().oneshot(switch).await.unwrap();
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        let settings = SettingsStore::new(pool).load().await.unwrap();
+        let settings = SettingsStore::new(site.pool.clone()).load().await.unwrap();
         assert!(settings.checks_ticket);
     }
     let mut world = site.fake.world();
@@ -48,8 +53,6 @@ async fn site(pool: PgPool, is_on: bool) -> Site {
         claim("missing", BUTTON, ""),
         claim("done", BUTTON, "made_up_button()"),
     ]);
-    drop(world);
-    site
 }
 
 async fn review(site: &Site, head: &str) -> String {
@@ -66,7 +69,7 @@ fn asked_model(site: &Site) -> usize {
 }
 
 /// The page of a review.
-async fn panel(site: &Site, head: &str) -> String {
+pub async fn panel(site: &Site, head: &str) -> String {
     let id: i64 = sqlx::query_scalar("SELECT id FROM reviews WHERE head_sha = $1")
         .bind(head)
         .fetch_one(&site.pool)
@@ -251,4 +254,19 @@ async fn nothing_is_asked_while_the_check_is_off(pool: PgPool) {
     let world = site.fake.world();
     let is_about_issue = |path: &String| path == "/graphql" || path.ends_with("/issues/12");
     assert!(!world.asked.iter().any(is_about_issue));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn links_of_the_panel_lead_to_the_github_of_the_company(pool: PgPool) {
+    let fake = Fake::start().await;
+    let urls = GitHubUrls::parse(&fake.url, "https://git.acme.test").unwrap();
+    let site = Site::start_around(fake, pool, Mode::Live, |app| app.github_urls = urls).await;
+    prepare(&site, true).await;
+    assert_eq!(review(&site, "aaa").await, "posted");
+    let page = panel(&site, "aaa").await;
+    for link in ["pull/7", "issues/12"] {
+        let link = format!("https://git.acme.test/acme/web/{link}");
+        assert!(page.contains(&link), "no {link} in {page}");
+    }
+    assert!(!page.contains("https://github.com/acme"), "{page}");
 }

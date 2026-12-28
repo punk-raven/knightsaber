@@ -485,6 +485,16 @@ fn and_more<T>(all: &[T], shown: usize, what: &str) -> String {
 
 /// Such as "`Cart.total` in `shop/cart.py` (complexity 18, was 12)".
 fn harder_function(function: &HarderFunction) -> String {
+    format!(
+        "{} in {} ({})",
+        code(&shorten(&function.name, MAX_LINE_BYTES)),
+        code(&shorten(&function.path, MAX_LINE_BYTES)),
+        crossed(function),
+    )
+}
+
+/// Such as "complexity 18, was 12".
+pub(crate) fn crossed(function: &HarderFunction) -> String {
     let is_new = function.crossings.iter().all(|own| own.before.is_none());
     let numbers = function.crossings.iter().map(|own| {
         let Crossing {
@@ -502,12 +512,7 @@ fn harder_function(function: &HarderFunction) -> String {
         format!("{measure} {after}{before}")
     });
     let numbers = numbers.collect::<Vec<_>>().join("; ");
-    format!(
-        "{} in {} ({}{numbers})",
-        code(&shorten(&function.name, MAX_LINE_BYTES)),
-        code(&shorten(&function.path, MAX_LINE_BYTES)),
-        if is_new { "new; " } else { "" },
-    )
+    format!("{}{numbers}", if is_new { "new; " } else { "" })
 }
 
 fn change_name(change: ChangeType) -> &'static str {
