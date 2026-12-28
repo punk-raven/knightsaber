@@ -4,11 +4,13 @@ pub mod mcp;
 pub mod models;
 pub mod rules;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::Args;
 use knightsaber_engine::ReviewOptions;
+use knightsaber_engine::knowledge::{RuleBook, default_packs};
 
 /// How a change is reviewed.
 #[derive(Debug, Clone, Args)]
@@ -25,13 +27,14 @@ pub struct ReviewSettings {
 }
 
 impl ReviewSettings {
-    /// Reads the file with the instructions too.
+    /// Reads the file with the instructions too. The guides that are on by default are followed.
     pub fn options(&self) -> Result<ReviewOptions> {
         Ok(ReviewOptions {
             instructions: read_instructions(self.instructions.as_deref())?,
             batch_chars: self.batch_chars,
             max_batches: self.max_batches,
             max_findings: self.max_findings,
+            rules: RuleBook::of_packs(&default_packs(), &BTreeSet::new()),
             ..ReviewOptions::default()
         })
     }

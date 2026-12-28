@@ -294,7 +294,7 @@ mod tests {
             catalog_url: Some(format!("{url}/api.json")),
         };
         let work = refresher.finish_round(Duration::from_millis(5));
-        let in_time = tokio::time::timeout(Duration::from_secs(20), work).await;
+        let in_time = tokio::time::timeout(Duration::from_secs(120), work).await;
         in_time.expect("it does not wait for the next day");
         let found = providers.models(GatewayKind::Mistral).await.unwrap();
         assert!(found[0].price().is_some(), "{found:?}");

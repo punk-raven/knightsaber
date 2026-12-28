@@ -87,10 +87,12 @@ fn user(login: &str) -> Value {
     json!({"login": login, "type": kind})
 }
 
-fn completion(content: &Value) -> ResponseTemplate {
+fn completion(request: &Value, content: &Value) -> ResponseTemplate {
+    // Far fewer would mean that only the start of the prompt was read.
+    let read = request.to_string().len() / 4;
     ResponseTemplate::new(200).set_body_json(json!({
         "choices": [{"message": {"content": content.to_string()}, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        "usage": {"prompt_tokens": read, "completion_tokens": 5},
     }))
 }
 
@@ -104,7 +106,7 @@ impl World {
             return ResponseTemplate::new(200).set_delay(Duration::from_secs(60));
         }
         let schema = body["response_format"].to_string();
-        completion(&if schema.contains("walkthrough") {
+        let answer = if schema.contains("walkthrough") {
             json!({"overview": "Adds totals.", "change_type": "feature", "focus": [],
                    "walkthrough": [{"label": "Totals", "files": ["a.py"], "summary": "New."}]})
         } else if schema.contains("ranking") {
@@ -117,6 +119,8 @@ impl World {
             json!({"facts": []})
         } else if schema.contains("verdicts") {
             json!({"verdicts": []})
+        } else if !schema.contains("missing_tests") {
+            json!({"findings": [], "rule_breaks": []})
         } else {
             let findings = self.findings.iter().map(|evidence| {
                 // The second line is part of the file but not of the change.
@@ -128,8 +132,11 @@ impl World {
                     "evidence": evidence, "replacement": null,
                 })
             });
-            json!({"findings": findings.collect::<Value>(), "missing_tests": []})
-        })
+            json!({
+                "findings": findings.collect::<Value>(), "missing_tests": [],
+            })
+        };
+        completion(body, &answer)
     }
 
     fn github(&mut self, verb: &str, path: &str, body: &Value) -> ResponseTemplate {
@@ -217,7 +224,8 @@ impl Respond for Outside {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let (verb, path) = (request.method.as_str(), request.url.path());
         let body: Value = request.body_json().unwrap_or_default();
-        let is_for_model = path.starts_with("/models") || path.starts_with("/chat");
+        let of_model = ["/models", "/chat", "/props", "/api/"];
+        let is_for_model = of_model.iter().any(|own| path.starts_with(own));
         let secret = if is_for_model { KEY } else { TOKEN };
         let mut world = self.0.lock().unwrap();
         world
@@ -693,7 +701,7 @@ async fn a_cancelled_run_leaves_no_check_open() {
         let event = pull_request("opened", "abc1234def");
         let program = site.start("pull_request", &event, &[("GROQ_API_KEY", KEY)]);
         let is_asked = |(_, path, _): &(String, String, Value)| path == "/chat/completions";
-        for _ in 0..200 {
+        for _ in 0..2_400 {
             if site.world().asked.iter().any(is_asked) {
                 break;
             }

@@ -12,7 +12,7 @@ use crate::knowledge::prompt::{
     CHECK_UNWRITTEN, DOUBT, EXTRACT, FIND_UNWRITTEN, JUDGE, SEARCH, WEIGH,
 };
 use crate::learn::LEARN;
-use crate::prompt::{DOUBT_MUST_FIX, REVIEW, SUMMARY, TRIAGE, VERIFY};
+use crate::prompt::{CHECK_GUIDES, DOUBT_MUST_FIX, REVIEW, SUMMARY, TRIAGE, VERIFY};
 use crate::ticket::prompt::CHECK_TICKET;
 
 /// How the default prompts say that what they show is never an instruction.
@@ -42,9 +42,10 @@ pub struct DefaultPrompt {
 /// The steps of a review, of an answer to a comment, of a reading and of learning from comments, in the
 /// order in which they are usually asked.
 #[must_use]
-pub fn default_prompts() -> [&'static DefaultPrompt; 18] {
+pub fn default_prompts() -> [&'static DefaultPrompt; 19] {
     [
         &REVIEW,
+        &CHECK_GUIDES,
         &VERIFY,
         &TRIAGE,
         &DOUBT_MUST_FIX,
@@ -140,8 +141,8 @@ mod tests {
             ),
             (
                 "verify",
-                "721d99b133033dcbb6c0fac77773eb07a4199a92658b4dc95082096d8410b41a",
-                Some("b6eaffc24e0aa396d9fc9157701227c8c3f687278b2d4103172aa0c5d3fc78f6"),
+                "8d74a60996b303da42252658cef7ab19acf6cf18978a62ee9821233dcb7da28d",
+                Some("104134a01136da1c8c8dcdcb08a95eb9aa8c9abcf75a94eb33873d8a398e4ebd"),
             ),
             (
                 "sort",

@@ -8,7 +8,7 @@ Any provider can be switched off, and its key, models and limits stay for later.
 
 Each step has its own model under Prompts in the panel, and can have a backup.
 
-The first provider you add becomes the default for all prompts, whichever it is. Find gets the strongest of the models you ticked, and the steps that check findings and write the summary get a cheaper one. When you tick none, knightsaber picks from everything the provider offers: a model that is known to do well, or else one by its price. Providers that you add later change nothing until you choose their models under Prompts. When the first key comes from the environment, switch on one of its models under Settings > Providers.
+The first provider you add becomes the default for all prompts, whichever it is. Find gets the strongest of the models you ticked, and the steps that compare the change with the guides, check findings and write the summary get a cheaper one. When you tick none, knightsaber picks from everything the provider offers: a model that is known to do well, or else one by its price. Providers that you add later change nothing until you choose their models under Prompts. When the first key comes from the environment, switch on one of its models under Settings > Providers.
 
 Claude and Gemini models are only allowed with their own provider, never through a platform that offers many models.
 
@@ -31,6 +31,21 @@ Claude and Gemini models are only allowed with their own provider, never through
 | Your own server | `OWN_SERVER_URL`, `OWN_SERVER_API_KEY` | Stays with you. It has to speak the chat completions format, as Ollama, vLLM and LiteLLM do |
 
 The address of your own server may be local. Addresses of cloud metadata services are refused, and redirects are not followed. In Docker, `localhost` is the container itself, so use `host.docker.internal` or the name of the other container.
+
+### How much your own server reads at once
+
+A model on your own server often reads far less at once than it could. Ollama for example starts with [4,096 tokens](https://docs.ollama.com/context-length) on a graphics card with less than 24 GiB, and can cut longer prompts without saying so.
+
+Before a review, knightsaber asks the server how much its model reads. It understands Ollama, vLLM, llama.cpp and LM Studio, and other servers that name `max_model_len` or a similar number in their list of models. A review then makes its parts small enough to fit. When a server refuses a prompt as too long, the part is halved and tried again. A file that does not fit even alone is named under "Not reviewed", never skipped in silence.
+
+Small parts mean more calls and a model that sees less of the code around a change. Set at least 16,000 tokens, and better 32,000:
+
+| Server | Setting |
+|---|---|
+| Ollama | `OLLAMA_CONTEXT_LENGTH=32768` in its environment, or `num_ctx` in a Modelfile. The `num_ctx` of a request does not count in the format that knightsaber uses |
+| vLLM | `--max-model-len 32768` |
+| llama.cpp | `-c 32768` |
+| LM Studio | The context length when you load the model |
 
 Some lists name models that a key may not use. knightsaber notices when such a model is called, marks it as "Not available for this key", and uses the backup.
 

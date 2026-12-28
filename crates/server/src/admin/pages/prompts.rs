@@ -16,11 +16,13 @@ use super::columns::{
 };
 pub(in crate::admin) use super::model_fields::Chosen;
 use super::model_fields::{ModelFields, Offered};
+use super::settings::PageAlert;
 use super::words;
 use super::{counted, dollars};
 use crate::admin::agent_setup::{self, PROMPTS, Repos, step_page};
 use crate::admin::notice::Refusal;
 use crate::draft::{Invalid, Refused};
+use crate::picks;
 use crate::prompts::{self, CustomPrompt, MAX_TEXT_CHARS};
 use crate::providers::Provider;
 use crate::repos::{ChosenRepos, KnownRepo};
@@ -287,6 +289,8 @@ pub(in crate::admin) struct StepForm {
     pub refusal: Option<Refusal>,
     /// The text that someone else has saved in the meantime.
     pub theirs: Option<String>,
+    /// How many rules from the guides are new in the text, when some were picked for it.
+    pub picked: Option<usize>,
 }
 
 impl StepForm {
@@ -299,6 +303,34 @@ impl StepForm {
             ..Self::default()
         }
     }
+
+    /// Puts rules from the guides into the text, which nobody has saved yet.
+    pub fn pick(&mut self, ids: &str) {
+        self.picked = pick(&mut self.text, ids);
+    }
+}
+
+fn pick(text: &mut String, ids: &str) -> Option<usize> {
+    let rules = picks::read(ids);
+    if rules.is_empty() {
+        return None;
+    }
+    let (with, count) = picks::add(text, &rules);
+    *text = with;
+    Some(count)
+}
+
+/// Says what became of the rules that were picked on the page Guides.
+fn picked_note(picked: Option<usize>) -> Option<PageAlert<'static>> {
+    let text = match picked? {
+        0 => "The rules that you picked are in this text already.",
+        1 => "The rule that you picked is in the text. It counts once you save.",
+        _ => "The rules that you picked are in the text. They count once you save.",
+    };
+    Some(PageAlert {
+        text,
+        is_error: false,
+    })
 }
 
 /// Which version of a prompt a page shows.
@@ -379,8 +411,9 @@ impl<L: DataLoader> WebRenderSync<L> for StepDetail {
             <p class="tc-quiet" id="about" data-swap>{steps::does(step)} "." {note.map(|_| " ")} {note}</p>
             {VersionLine { version: &version, make: &below("version"), page: &page, place }}
             {Problem { refusal: form.refusal.as_ref(), theirs: form.theirs.as_deref() }}
+            {picked_note(form.picked)}
             {has_new_default.then(|| NewDefault { action: &choose, seen: &form.seen, text: default.text })}
-            <form class="tc-form" method="post" action={target} data-guard={guard(form.refusal.is_some())}>
+            <form class="tc-form" method="post" action={target} data-guard={guard(form.refusal.is_some() || form.picked > Some(0))}>
                 <input type="hidden" name="seen" value={form.seen.as_str()} />
                 {is_version.then(|| html_sync! { <input type="hidden" name="version" value="repo" /> })}
                 {ModelFields { offered: &offered, chosen: &form.chosen }}
@@ -603,9 +636,14 @@ pub(in crate::admin) struct CustomForm {
     pub chosen: Chosen,
     pub refusal: Option<Refusal>,
     pub theirs: Option<String>,
+    pub picked: Option<usize>,
 }
 
 impl CustomForm {
+    pub fn pick(&mut self, ids: &str) {
+        self.picked = pick(&mut self.text, ids);
+    }
+
     pub fn stored(prompt: &CustomPrompt, known: &[KnownRepo]) -> Self {
         Self {
             seen: prompt.state(),
@@ -616,6 +654,7 @@ impl CustomForm {
             chosen: Chosen::from(&prompt.models),
             refusal: None,
             theirs: None,
+            picked: None,
         }
     }
 }
@@ -685,7 +724,8 @@ impl<L: DataLoader> WebRenderSync<L> for CustomDetail {
             {id.map(|_| Reach { repos: &reach, place: place.seen() })}
             <p class="tc-quiet">{prompts::limits()}</p>
             {Problem { refusal, theirs: form.theirs.as_deref() }}
-            <form class="tc-form" method="post" action={target} data-guard={guard(form.refusal.is_some())}>
+            {picked_note(form.picked)}
+            <form class="tc-form" method="post" action={target} data-guard={guard(form.refusal.is_some() || form.picked > Some(0))}>
                 <input type="hidden" name="seen" value={form.seen.as_str()} />
                 {NameField { label: "Name", value: &form.name, placeholder: "", invalid: name_error }}
                 {ReposField {

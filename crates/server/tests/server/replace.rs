@@ -300,7 +300,7 @@ async fn without_a_replacement_the_dialog_warns_and_the_prompts_stay_as_they_are
     let page = panel.page(&question).await;
     for expected in [
         "No other model can take over.",
-        "19 prompts cannot run then, and a review that needs one of them fails.",
+        "20 prompts cannot run then, and a review that needs one of them fails.",
         r#"href="/settings/add""#,
         "Switch off anyway",
     ] {

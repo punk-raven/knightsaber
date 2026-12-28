@@ -18,6 +18,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::accounts::AllowedAccounts;
+use crate::admin::OnGitHub;
 use crate::answers::Decisions;
 use crate::github_app::GitHubLink;
 use crate::knowledge::KnowledgeStore;
@@ -535,7 +536,10 @@ impl Reviewer {
             .with_tickets(tickets);
         let clarity = self.clarity(job, settings, &review, &answer.covered);
         let clarity = clarity.await?;
-        let report = report.with_clarity(clarity.clone());
+        let github = OnGitHub::new(self.github.urls().web());
+        let report = report
+            .with_clarity(clarity.clone())
+            .with_code_at(github.code(&job.repo, &job.head_sha));
         let mut findings = placed.open;
         findings.extend(answer.findings);
         let mut dropped = placed.dropped;

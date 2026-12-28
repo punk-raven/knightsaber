@@ -100,6 +100,8 @@ pub enum CallStep {
     DoubtProof,
     /// Looks for what a prompt of an admin asks for.
     Custom,
+    /// Compares the change with the guides that are on.
+    CheckGuides,
     /// Answers a comment below a finding.
     AnswerComment,
     /// Tries to reject that a finding was wrong or is fixed.
@@ -128,6 +130,7 @@ named!(CallStep {
     RepairProof = "repair_proof",
     DoubtProof = "doubt_proof",
     Custom = "custom",
+    CheckGuides = "check_guides",
     AnswerComment = "answer_comment",
     DoubtAnswer = "doubt_answer",
     LearnFromComments = "learn_from_comments",
@@ -138,6 +141,8 @@ named!(CallStep {
 pub enum CallProblem {
     /// The model stopped before its answer was complete.
     CutOff,
+    /// The prompt was longer than what the model can read at once.
+    TooLong,
     Declined,
     /// The answer did not have the expected structure.
     BadAnswer,
@@ -162,6 +167,7 @@ pub enum CallProblem {
 
 named!(CallProblem {
     CutOff = "cut_off",
+    TooLong = "too_long",
     Declined = "declined",
     BadAnswer = "bad_answer",
     NothingFound = "nothing_found",

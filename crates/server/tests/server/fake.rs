@@ -124,6 +124,10 @@ pub struct World {
     pub missing_tests: Value,
     /// Which findings break which rule. Only reported when the finder was given rules.
     pub rule_breaks: Value,
+    /// What the check of the guides reports, with the rules, and what it was asked.
+    pub guide_findings: Value,
+    pub guide_breaks: Value,
+    pub guide_prompts: Vec<String>,
     /// What the verifier says about the findings.
     pub verdicts: Value,
     /// What it wants to look up first, when it may, and what it says once it has seen that.
@@ -377,6 +381,9 @@ impl World {
             if schema.contains("missing_tests") {
                 found["missing_tests"] = json!([]);
             }
+            if schema.contains("rule_breaks") {
+                found["rule_breaks"] = json!([]);
+            }
             found
         } else if schema.contains("is_ban") {
             self.rule_prompts.push(prompt.to_owned());
@@ -448,6 +455,9 @@ impl World {
         } else if schema.contains("set_off_by") {
             self.fact_prompts.push(prompt.to_owned());
             json!({"facts": self.facts})
+        } else if schema.contains("rule_breaks") && !schema.contains("missing_tests") {
+            self.guide_prompts.push(prompt.to_owned());
+            json!({"findings": self.guide_findings, "rule_breaks": self.guide_breaks})
         } else if request["model"] == "verifier" {
             self.verifier_prompts.push(prompt.to_owned());
             let has_seen = prompt.contains("\nLooked up:\n");
@@ -929,6 +939,9 @@ impl Fake {
             custom_findings: json!([]),
             missing_tests: json!([]),
             rule_breaks: json!([]),
+            guide_findings: json!([]),
+            guide_breaks: json!([]),
+            guide_prompts: Vec::new(),
             verdicts: json!([]),
             lookups: json!([]),
             later_verdicts: json!([]),

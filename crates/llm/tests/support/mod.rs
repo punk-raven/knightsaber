@@ -40,6 +40,7 @@ pub fn gateway_for(model: &str, kind: GatewayKind, server: &MockServer) -> Gatew
         model: model.into(),
         price: Price::of(model),
         max_output_tokens: None,
+        context: None,
         retention: Retention::Any,
     }
 }

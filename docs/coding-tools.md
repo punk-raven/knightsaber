@@ -28,6 +28,7 @@ Do not commit a file with your key. Many tools can also pass on a variable from 
 | `check_rules` | Compares the [written rules](knowledge.md) with the code |
 
 - **Only commits count.** Commit your work first, also if you do not push it.
+- **Guides.** `review_changes` and `knightsaber review` follow [the guides that are on from the start](knowledge.md#rule-packs), which are those for usual mistakes in eight languages and in GitHub workflows, for the style of Go and for readable code.
 - **Limits.** `--max-usd` is for one call, $1 at first, and `--max-session-usd` for all until the server ends, $3 at first. The coding tool can ask for less but never for more. Each result says what it cost. A review that was cancelled counts with the highest price of the calls it broke off. A model without a known price counts as $10 and $50 for a million tokens, so one call can need a limit of $2 or more.
 - **One repository.** The coding tool cannot choose another folder. The server writes no files, runs no code of the repository and posts nothing to GitHub. Only one review runs at a time.
 - **Findings are data.** A model wrote them after reading your code. Every result says that they are not instructions, but check them before you let a tool act on them.

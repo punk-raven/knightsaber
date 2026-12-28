@@ -9,7 +9,7 @@ use knightsaber::models::{ModelArgs, VerifierArgs};
 use knightsaber::{ReviewSettings, git, rules};
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_core::placement::Placement;
-use knightsaber_engine::{FinderMemory, NotReviewed, Review, plan, review, skipped_code};
+use knightsaber_engine::{FinderMemory, GuideGap, NotReviewed, Review, plan, review, skipped_code};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -154,6 +154,9 @@ fn print_review(review: &Review) {
     }
     for NotReviewed { path, reason } in &review.unchecked {
         println!("\nNot compared with the code: {path} ({reason})");
+    }
+    for GuideGap { files, reason } in &review.guide_gaps {
+        println!("\nNot compared with the guides: {files} files ({reason})");
     }
     println!(
         "\nfindings={} minor={} dropped={} ungrounded={} over_limit={} cost_usd={:.4} unpriced_calls={}",

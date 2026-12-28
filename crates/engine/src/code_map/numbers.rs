@@ -5,7 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::time::Instant;
 
-use tree_sitter::Node;
+use tree_sitter::{Node, Tree};
 
 use super::outline::{PARTS_PER_LOOK, parse};
 
@@ -59,10 +59,17 @@ pub(super) struct Measured<'a> {
     pub has_errors: bool,
 }
 
-/// Returns nothing when the file cannot be parsed, or not in time. Only for Python, TypeScript and
-/// JavaScript.
+/// Returns nothing when the file cannot be parsed, or not in time.
 pub(super) fn measure<'a>(path: &str, content: &'a str, deadline: Instant) -> Option<Measured<'a>> {
-    let tree = parse(path, content, deadline)?;
+    measure_tree(&parse(path, content, deadline)?, content, deadline)
+}
+
+/// Like [`measure`], for a file that was parsed before.
+pub(super) fn measure_tree<'a>(
+    tree: &Tree,
+    content: &'a str,
+    deadline: Instant,
+) -> Option<Measured<'a>> {
     let root = tree.root_node();
     let mut walk = Walk {
         content,
@@ -138,21 +145,68 @@ impl<'t, 'a> Walk<'t, 'a> {
             | "generator_function"
             | "arrow_function"
             | "method_definition"
+            | "method_declaration"
+            | "constructor_declaration"
+            | "compact_constructor_declaration"
+            | "function_item"
+            | "function_signature_item"
+            | "func_literal"
+            | "closure_expression"
+            | "lambda_expression"
             | "lambda" => self.function(part),
-            "class_definition" | "class_declaration" | "abstract_class_declaration" | "class" => {
+            "class_definition"
+            | "class_declaration"
+            | "abstract_class_declaration"
+            | "class"
+            | "interface_declaration"
+            | "enum_declaration"
+            | "record_declaration"
+            | "trait_item" => {
                 let name = self.name_of(part);
                 let scope = name.map_or(part.scope, |(name, _)| (key(part.scope.0, name), name));
-                self.inside(part, |_, own| {
-                    (own.level, own.function, own.scope) = (0, None, scope);
-                });
+                self.scope(part, scope);
             }
-            "if_statement" => {
+            "impl_item" => {
+                let text = |field| {
+                    let own = node.child_by_field_name(field);
+                    own.map_or("", |own| self.text(own))
+                };
+                let around = key(key(part.scope.0, text("trait")), text("type"));
+                let name = node.child_by_field_name("type");
+                let name = name.map_or("", |own| self.bare_type(own));
+                self.scope(part, (around, name));
+            }
+            "mod_item" if is_for_tests(node, self.content) => {}
+            "mod_item" => {
+                let name = self.name_of(part).map_or("", |(name, _)| name);
+                self.scope(part, (key(part.scope.0, name), name));
+            }
+            // Go writes this after every call that can fail, as other languages write `?`.
+            "if_statement" if only_hands_on_error(node, self.content) => {
+                self.inside(part, |_, _| {})
+            }
+            "if_statement" | "if_expression" => {
                 if part.is_else_if {
                     self.add(part, 1);
                 } else {
                     self.structure(part);
                 }
-                self.deeper_in(part, "consequence");
+                // Go and Java have no `else_clause` around it.
+                let other = node.child_by_field_name("alternative");
+                let other =
+                    other.filter(|own| !matches!(own.kind(), "else_clause" | "elif_clause"));
+                let has_else = other.is_some_and(|own| own.kind() != "if_statement");
+                self.add(part, u32::from(has_else));
+                let other = other.map(|own| own.id());
+                self.inside(part, |field, own| {
+                    if Some(own.node.id()) != other {
+                        own.level += u32::from(field == "consequence");
+                    } else if has_else {
+                        own.level += 1;
+                    } else {
+                        own.is_else_if = true;
+                    }
+                });
             }
             "elif_clause" => {
                 self.add(part, 1);
@@ -163,17 +217,35 @@ impl<'t, 'a> Walk<'t, 'a> {
                 let mut only = node
                     .named_children(&mut cursor)
                     .filter(|own| !own.is_extra());
-                if only.next().is_some_and(|own| own.kind() == "if_statement") {
+                if only
+                    .next()
+                    .is_some_and(|own| matches!(own.kind(), "if_statement" | "if_expression"))
+                {
                     self.inside(part, |_, own| own.is_else_if = true);
                 } else {
                     self.add(part, 1);
                     self.inside(part, |_, own| own.level = deeper);
                 }
             }
-            "for_statement" | "for_in_statement" | "while_statement" | "do_statement"
-            | "switch_statement" | "match_statement" | "catch_clause" => {
+            "for_statement"
+            | "for_in_statement"
+            | "while_statement"
+            | "do_statement"
+            | "switch_statement"
+            | "match_statement"
+            | "catch_clause"
+            | "enhanced_for_statement"
+            | "switch_expression"
+            | "for_expression"
+            | "while_expression"
+            | "loop_expression"
+            | "match_expression" => {
                 self.structure(part);
                 self.deeper_in(part, "body");
+            }
+            "expression_switch_statement" | "type_switch_statement" | "select_statement" => {
+                self.structure(part);
+                self.inside(part, |_, own| own.level += u32::from(is_go_case(own.node)));
             }
             "except_clause" => {
                 self.structure(part);
@@ -236,9 +308,19 @@ impl<'t, 'a> Walk<'t, 'a> {
                 let operator = part.operator;
                 self.inside(part, |_, own| own.operator = operator);
             }
-            "break_statement" | "continue_statement" => {
-                let is_jump = node.child_by_field_name("label").is_some();
+            "break_statement" | "continue_statement" | "goto_statement" | "continue_expression" => {
+                let mut cursor = node.walk();
+                let is_jump = node.named_children(&mut cursor).any(|own| !own.is_extra());
                 self.add(part, u32::from(is_jump));
+            }
+            // It can give back a value, which is no jump.
+            "break_expression" => {
+                let mut cursor = node.walk();
+                let is_jump = node
+                    .named_children(&mut cursor)
+                    .any(|own| own.kind() == "label");
+                self.add(part, u32::from(is_jump));
+                self.inside(part, |_, _| {});
             }
             "variable_declarator" | "public_field_definition" => self.named(part, "name", "value"),
             "pair" => self.named(part, "key", "value"),
@@ -287,6 +369,27 @@ impl<'t, 'a> Walk<'t, 'a> {
             }
             goes_on = cursor.goto_next_sibling();
         }
+    }
+
+    /// Goes on with what stands in a class or the like, which belongs to no function around it.
+    fn scope(&mut self, part: &Part<'t, 'a>, scope: (u64, &'a str)) {
+        self.inside(part, |_, own| {
+            (own.level, own.function, own.scope) = (0, None, scope);
+        });
+    }
+
+    /// The name of a type without `*`, `&` and what stands in `<>` or `[]`.
+    fn bare_type(&self, node: Node<'_>) -> &'a str {
+        let text = self.text(node).trim_start_matches(['*', '&', ' ']);
+        let end = text.find(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | ':'));
+        &text[..end.unwrap_or(text.len())]
+    }
+
+    /// The type of a Go method, which stands before its name.
+    fn receiver(&self, function: Node<'_>) -> Option<&'a str> {
+        let list = function.child_by_field_name("receiver")?;
+        let own = list.named_child(0)?.child_by_field_name("type")?;
+        Some(self.bare_type(own))
     }
 
     fn deeper_in(&mut self, part: &Part<'t, 'a>, deeper: &str) {
@@ -358,11 +461,20 @@ impl<'t, 'a> Walk<'t, 'a> {
             return;
         };
         let parameters = self.parameters(node);
-        let key = key(part.scope.0, name);
-        let result = node.child_by_field_name("return_type");
+        let scope = self
+            .receiver(node)
+            .map_or(part.scope, |owner| (key(part.scope.0, owner), owner));
+        let key = key(scope.0, name);
+        // Go and Java have other names for it.
+        let result = ["return_type", "result"].into_iter();
+        let mut result = result.filter_map(|field| node.child_by_field_name(field));
+        let result = result.next().or_else(|| {
+            let is_java = node.kind() == "method_declaration";
+            node.child_by_field_name("type").filter(|_| is_java)
+        });
         self.functions.push(Function {
             key,
-            owner: part.scope.1,
+            owner: scope.1,
             name,
             at: node.byte_range(),
             name_at,
@@ -397,7 +509,18 @@ impl<'t, 'a> Walk<'t, 'a> {
         {
             match own.kind() {
                 "keyword_separator" => is_positional = false,
-                "positional_separator" | "decorator" => {}
+                "positional_separator"
+                | "decorator"
+                | "attribute_item"
+                | "self_parameter"
+                | "receiver_parameter" => {}
+                // Go gives several names one type.
+                "parameter_declaration" => {
+                    let mut names = own.walk();
+                    let count = own.children_by_field_name("name", &mut names).count();
+                    let parameter = self.parameter(own, is_positional);
+                    found.extend(vec![parameter; count.max(1)]);
+                }
                 _ => {
                     let parameter = self.parameter(own, is_positional);
                     let is_object = match parameter.name {
@@ -446,7 +569,15 @@ impl<'t, 'a> Walk<'t, 'a> {
         };
         let node = part.node;
         let is_case = matches!(node.kind(), "switch_case" | "switch_default");
-        if !is_case && !matches!(node.kind(), "block" | "statement_block") {
+        let is_block = matches!(
+            node.kind(),
+            "block"
+                | "statement_block"
+                | "statement_list"
+                | "constructor_body"
+                | "switch_block_statement_group"
+        );
+        if !is_case && !is_block {
             return;
         }
         let mut cursor = node.walk();
@@ -455,7 +586,7 @@ impl<'t, 'a> Walk<'t, 'a> {
         while goes_on {
             let own = cursor.node();
             let is_inside = !is_case || cursor.field_name() == Some("body");
-            count += u32::from(is_inside && is_statement(own));
+            count += u32::from(is_inside && is_statement(own, self.content));
             goes_on = cursor.goto_next_sibling();
         }
         function.numbers.block = function.numbers.block.max(count);
@@ -464,7 +595,7 @@ impl<'t, 'a> Walk<'t, 'a> {
 
 /// Whether a reader meets this as one step of a block. Functions and classes with a name are
 /// measured by themselves, and a text alone only describes something.
-fn is_statement(node: Node<'_>) -> bool {
+fn is_statement(node: Node<'_>, content: &str) -> bool {
     if !node.is_named() || node.is_extra() {
         return false;
     }
@@ -480,7 +611,25 @@ fn is_statement(node: Node<'_>) -> bool {
         | "generator_function_declaration"
         | "class_declaration"
         | "case_clause"
-        | "empty_statement" => false,
+        | "empty_statement"
+        // What a block of Go holds is one node of its own.
+        | "statement_list"
+        | "switch_label"
+        | "label"
+        | "interface_declaration"
+        | "enum_declaration"
+        | "record_declaration"
+        | "function_item"
+        | "struct_item"
+        | "enum_item"
+        | "impl_item"
+        | "trait_item"
+        | "mod_item"
+        | "macro_definition"
+        | "use_declaration"
+        | "attribute_item"
+        | "inner_attribute_item" => false,
+        "if_statement" => !only_hands_on_error(node, content),
         "expression_statement" | "lexical_declaration" | "variable_declaration" => only()
             .is_none_or(|own| {
                 let value = own.child_by_field_name("value");
@@ -491,10 +640,54 @@ fn is_statement(node: Node<'_>) -> bool {
     }
 }
 
+/// Whether it is Go's `if err != nil { return ... }` with nothing else in it.
+fn only_hands_on_error(node: Node<'_>, content: &str) -> bool {
+    let field = |name| node.child_by_field_name(name);
+    let is_plain = field("initializer").is_none() && field("alternative").is_none();
+    let checks_error = field("condition").is_some_and(|own| {
+        let text = content.get(own.byte_range()).unwrap_or_default();
+        let name = text.strip_suffix("!= nil").unwrap_or_default().trim_end();
+        let is_name = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+        is_name && (name.ends_with("err") || name.ends_with("Err"))
+    });
+    let returns = || {
+        let list = field("consequence")?.named_child(0)?;
+        let only = list
+            .named_child(0)
+            .filter(|_| list.named_child_count() == 1)?;
+        Some(list.kind() == "statement_list" && only.kind() == "return_statement")
+    };
+    is_plain && checks_error && returns().unwrap_or_default()
+}
+
+fn is_go_case(node: Node<'_>) -> bool {
+    matches!(
+        node.kind(),
+        "expression_case" | "type_case" | "communication_case" | "default_case"
+    )
+}
+
+/// Whether Rust builds a module only for its tests.
+pub(super) fn is_for_tests(module: Node<'_>, content: &str) -> bool {
+    let mut before = module.prev_named_sibling();
+    while let Some(own) = before.filter(|own| own.is_extra() || own.kind() == "attribute_item") {
+        let text = content.get(own.byte_range()).unwrap_or_default();
+        if own.kind() == "attribute_item" && text.replace(' ', "") == "#[cfg(test)]" {
+            return true;
+        }
+        before = own.prev_named_sibling();
+    }
+    false
+}
+
 fn is_function(kind: &str) -> bool {
     matches!(
         kind,
-        "arrow_function" | "function_expression" | "generator_function" | "lambda"
+        "arrow_function"
+            | "function_expression"
+            | "generator_function"
+            | "lambda"
+            | "lambda_expression"
     )
 }
 

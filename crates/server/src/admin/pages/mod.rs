@@ -12,6 +12,7 @@ mod file_tree;
 pub(super) mod files;
 mod finding;
 pub(super) mod github;
+pub(super) mod guide_picks;
 pub(super) mod guides;
 mod highlight;
 pub(super) mod home;
@@ -19,7 +20,7 @@ pub(super) mod knowledge;
 pub(super) mod list;
 pub(super) mod logs;
 pub(super) mod model_fields;
-pub(super) mod on_github;
+pub(crate) mod on_github;
 pub(super) mod prompts;
 pub(super) mod proofs;
 pub(super) mod provider;
@@ -46,7 +47,7 @@ use knightsaber_ui::parts::ButtonLink;
 use proa::WebRenderSync;
 
 use super::PageError;
-use super::agent_setup::{KNOWLEDGE, PROMPTS, PROOFS};
+use super::agent_setup::{GUIDES, KNOWLEDGE, PROMPTS, PROOFS};
 use starts::Starts;
 
 pub(super) static SCRIPT: Asset = Asset::new(
@@ -61,6 +62,7 @@ pub(super) enum Nav {
     Home,
     Reviews,
     Prompts,
+    Guides,
     Proofs,
     Knowledge,
     Logs,
@@ -68,10 +70,11 @@ pub(super) enum Nav {
 }
 
 impl Nav {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Home,
         Self::Reviews,
         Self::Prompts,
+        Self::Guides,
         Self::Proofs,
         Self::Knowledge,
         Self::Logs,
@@ -84,6 +87,7 @@ impl Nav {
             Self::Settings => "Settings",
             Self::Reviews => "Reviews",
             Self::Prompts => "Prompts",
+            Self::Guides => "Guides",
             Self::Proofs => "Proofs",
             Self::Knowledge => "Knowledge",
             Self::Logs => "Logs",
@@ -96,6 +100,7 @@ impl Nav {
             Self::Settings => ("/settings", icons::SETTINGS),
             Self::Reviews => ("/reviews", icons::REVIEWS),
             Self::Prompts => (PROMPTS, icons::PROMPTS),
+            Self::Guides => (GUIDES, icons::GUIDES),
             Self::Proofs => (PROOFS, icons::PROOFS),
             Self::Knowledge => (KNOWLEDGE, icons::KNOWLEDGE),
             Self::Logs => ("/logs", icons::LOGS),

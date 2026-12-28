@@ -4,10 +4,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use knightsaber_llm::{CallStep, ModelClient, Share};
+use knightsaber_llm::{CallStep, ModelClient, Share, Windows};
 
 use crate::custom::CustomPrompt;
 use crate::prompts::Prompts;
+
+/// The part of what a review may cost after which guides and custom prompts begin no more work,
+/// because the search for bugs comes first.
+pub const SHARE_FOR_LOOKS: f64 = 0.5;
+/// Longer than any review.
+const NO_TIME_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What a step is good at. Steps with the same role can share a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -29,6 +35,7 @@ impl Role {
             | CallStep::RepairProof
             | CallStep::Custom => Self::Finder,
             CallStep::Verify
+            | CallStep::CheckGuides
             | CallStep::ExtractRules
             | CallStep::SearchRules
             | CallStep::JudgeRules
@@ -88,6 +95,14 @@ impl Crew {
         self
     }
 
+    /// Leaves enough of what a review may cost for its search for bugs, which the guides run beside.
+    #[must_use]
+    pub fn sparing(self, review_usd: f64) -> Self {
+        let model = self.model(CallStep::CheckGuides);
+        let (model, _) = model.sharing(review_usd * SHARE_FOR_LOOKS, NO_TIME_LIMIT);
+        self.with_model(CallStep::CheckGuides, model)
+    }
+
     #[must_use]
     pub fn with_prompts(mut self, prompts: Prompts) -> Self {
         self.prompts = prompts;
@@ -107,6 +122,24 @@ impl Crew {
             Role::Verifier => &self.verifier,
             Role::Summarizer => &self.summarizer,
         })
+    }
+
+    /// The same crew with what its own servers say about how much their models read at once.
+    pub(crate) async fn measured(&self) -> Self {
+        let mut crew = self.clone();
+        let mut known = Windows::default();
+        let models = [&mut crew.finder, &mut crew.verifier, &mut crew.summarizer].into_iter();
+        let custom = crew.custom.iter_mut().map(|prompt| &mut prompt.model);
+        for model in models.chain(crew.own.values_mut()).chain(custom) {
+            model.measure(&mut known).await;
+        }
+        crew
+    }
+
+    /// How many tokens every model that reads changed code can take, where that is known.
+    pub(crate) fn window(&self) -> Option<u32> {
+        let steps = [CallStep::Find, CallStep::CheckGuides, CallStep::Verify].into_iter();
+        steps.filter_map(|step| self.model(step).window()).min()
     }
 
     /// The same crew for work that may use only a part of the money and time, whoever does it.

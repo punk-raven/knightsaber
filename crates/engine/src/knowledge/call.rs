@@ -93,7 +93,7 @@ impl Asker<'_> {
     ) -> Result<(T, Usage), LlmError> {
         match self.ask(step, user).await {
             Ok(answer) => Ok((answer.output, answer.usage)),
-            Err(LlmError::Incomplete { .. }) => Ok(Default::default()),
+            Err(error) if error.is_cut_off() => Ok(Default::default()),
             Err(error) => Err(error),
         }
     }

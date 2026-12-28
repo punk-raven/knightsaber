@@ -1,0 +1,15 @@
+async fn a() {
+    Command::new("sh").arg("-c").arg(format!("convert {name}")).status(); // rust-shell-with-input
+    Command::new("bash").args(["-c", &format!("convert {name}")]).status(); // rust-shell-with-input
+    sqlx::query(&format!("SELECT * FROM users WHERE name = '{name}'")).fetch_all(&pool).await?; // rust-sql-from-text
+    sqlx::query_as::<_, User>(&format!("DELETE FROM users WHERE name = '{name}'")).fetch_all(&pool).await?; // rust-sql-from-text
+    sqlx::query(sqlx::AssertSqlSafe(format!("SELECT * FROM a WHERE b = '{name}'"))).fetch_all(&pool).await?; // rust-sql-from-text
+    client.execute(&format!("UPDATE users SET a = '{name}'"), &[]).await?; // rust-sql-from-text
+    let query = format!("SELECT * FROM a WHERE b LIKE '%{name}%'"); // rust-sql-from-text
+    sqlx::query(query.as_str()).fetch_all(&pool).await?;
+    let c = Client::builder().danger_accept_invalid_certs(true).build()?; // rust-tls-check-off
+    let token = fastrand::u64(..).to_string(); // rust-weak-random
+    let reset_token: String = (0..9).map(|_| fastrand::alphanumeric()).collect(); // rust-weak-random
+    validation.insecure_disable_signature_validation(); // rust-jwt-not-checked
+    let data = jsonwebtoken::dangerous::insecure_decode::<Claims>(&token)?; // rust-jwt-not-checked
+}

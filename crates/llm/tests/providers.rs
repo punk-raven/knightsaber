@@ -793,7 +793,7 @@ async fn a_server_that_cuts_the_prompt_is_noticed() {
             .await;
         assert_eq!(answer.is_err(), is_cut, "{counted} tokens");
         if let Err(error) = answer {
-            assert!(matches!(error, LlmError::Incomplete { .. }), "{error}");
+            assert!(matches!(error, LlmError::TooLong { .. }), "{error}");
         }
     }
 }

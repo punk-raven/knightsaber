@@ -390,6 +390,546 @@ rules:
       - pattern: 'jwt.verify($TOKEN, $KEY, {..., algorithms: [..., "none", ...], ...}, ...)'
       - pattern: 'jwtVerify($TOKEN, $KEY, {..., algorithms: [..., "none", ...], ...})'
 
+  # Go
+  - id: go-shell-with-input
+    languages: [go]
+    severity: ERROR
+    metadata:
+      title: A shell command is built from values
+      source: https://codeql.github.com/codeql-query-help/go/go-command-injection/
+    message: >-
+      A value with characters such as ; or $( ) can run other commands. Start the program itself
+      with exec.Command and pass each value as an argument of its own.
+    patterns:
+      - pattern-either:
+          - pattern: 'exec.Command($SHELL, $FLAG, $COMMAND, ...)'
+          - pattern: 'exec.CommandContext($CONTEXT, $SHELL, $FLAG, $COMMAND, ...)'
+      - metavariable-regex: { metavariable: $SHELL, regex: '^"(/usr)?(/bin/)?(sh|bash|zsh|dash)"$' }
+      - metavariable-regex: { metavariable: $FLAG, regex: '^"-[a-z]*c"$' }
+      - metavariable-pattern:
+          metavariable: $COMMAND
+          pattern-either:
+            - pattern: 'fmt.Sprintf(...)'
+            - pattern: '"..." + $VALUE'
+            - pattern: '$VALUE + "..."'
+  - id: go-sql-from-text
+    languages: [go]
+    severity: ERROR
+    metadata:
+      title: A database query is built from values
+      source: https://go.dev/doc/database/sql-injection
+    message: >-
+      A value can change what the query does. Write placeholders in the query and pass the values
+      beside it.
+    patterns:
+      - pattern-either:
+          - pattern: '$DB.$RUN($QUERY, ...)'
+          - pattern: '$DB.$RUN($CONTEXT, $QUERY, ...)'
+          - pattern: |
+              $NAME := $QUERY
+              ...
+              <... $DB.$RUN($NAME, ...) ...>
+          - pattern: |
+              $NAME := $QUERY
+              ...
+              <... $DB.$RUN($CONTEXT, $NAME, ...) ...>
+      - metavariable-regex:
+          metavariable: $RUN
+          regex: ^(Query|QueryRow|Exec|Prepare|Queryx|QueryRowx|MustExec|Raw)(Context)?$
+      - metavariable-pattern:
+          metavariable: $QUERY
+          pattern-either:
+            - pattern: 'fmt.Sprintf($TEXT, ...)'
+            - pattern: '$A + $B'
+      - metavariable-regex:
+          metavariable: $QUERY
+            # Only where a value goes. The name of a table or column cannot be a placeholder.
+          regex: '(?is).*\b(?:select|insert|update|delete)\b.*(?:=|<|>|\blike\b|\bin\s*\(|\bvalues\s*\()\s*''?%?(?:%[svq]|["`]\s*\+(?!\s*\w*[qQ]uote)(?!\s*[\w.]+\s*\+\s*["`](?:\.|\s*[-+])))'
+      - focus-metavariable: $QUERY
+  - id: go-tls-check-off
+    languages: [go]
+    severity: ERROR
+    metadata:
+      title: The certificate of the server is not checked
+      source: https://pkg.go.dev/crypto/tls#Config
+    message: >-
+      Anyone on the way can read and change this connection. Leave the check on, and name your own
+      certificate authority in RootCAs if you need one.
+    patterns:
+      - pattern-either:
+          - pattern: "tls.Config{..., InsecureSkipVerify: true, ...}"
+          - patterns:
+              - pattern: '$CONFIG.InsecureSkipVerify = true'
+              # A setting that an operator has to choose.
+              - pattern-not-inside: 'if $CHOICE { ... }'
+      # The documentation allows it together with a check of your own.
+      - pattern-not: "tls.Config{..., VerifyConnection: $CHECK, ...}"
+      - pattern-not: "tls.Config{..., VerifyPeerCertificate: $CHECK, ...}"
+  - id: go-ssh-host-not-checked
+    languages: [go]
+    severity: ERROR
+    metadata:
+      title: The key of the SSH server is not checked
+      source: https://pkg.go.dev/golang.org/x/crypto/ssh#InsecureIgnoreHostKey
+    message: >-
+      Another machine can pretend to be this server. Use ssh.FixedHostKey, or the package knownhosts
+      with a file of known keys.
+    pattern: 'ssh.InsecureIgnoreHostKey()'
+  - id: go-weak-random
+    languages: [go]
+    severity: ERROR
+    metadata:
+      title: A secret value comes from a predictable generator
+      source: https://codeql.github.com/codeql-query-help/go/go-insecure-randomness/
+    message: math/rand can be predicted. Use crypto/rand for tokens and passwords.
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              import "math/rand"
+              ...
+          - pattern-inside: |
+              import "math/rand/v2"
+              ...
+      - pattern-either:
+          - pattern: '$NAME := <... rand.$CALL(...) ...>'
+          - pattern: '$NAME = <... rand.$CALL(...) ...>'
+          - pattern: '$OBJECT.$NAME = <... rand.$CALL(...) ...>'
+          - pattern: 'var $NAME $TYPE = <... rand.$CALL(...) ...>'
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i)^([a-z]*_)?([a-z]*(token|secret|password)|otp|nonce|salt|session_?id|api_?key)$
+  - id: go-path-from-request
+    languages: [go]
+    severity: ERROR
+    mode: taint
+    metadata:
+      title: A request decides which file is opened
+      source: https://codeql.github.com/codeql-query-help/go/go-path-injection/
+    message: >-
+      A value such as ../../etc/passwd leads out of the folder. Look the file up by an id, or open it
+      through os.OpenRoot, which stays inside of a folder.
+    pattern-sources: &go-request
+      - pattern: '($REQUEST : *http.Request).FormValue(...)'
+      - pattern: '($REQUEST : *http.Request).PostFormValue(...)'
+      - pattern: '($REQUEST : *http.Request).PathValue(...)'
+      - pattern: '($REQUEST : *http.Request).URL.Query()'
+      - pattern: '($REQUEST : *http.Request).Form'
+      - pattern: '($REQUEST : *http.Request).PostForm'
+    pattern-sanitizers:
+      - pattern: 'filepath.Base(...)'
+      - pattern: 'path.Base(...)'
+      - pattern: 'strconv.$CALL(...)'
+    pattern-sinks:
+      - patterns:
+          - pattern: 'os.$CALL($PATH, ...)'
+          - metavariable-regex:
+              metavariable: $CALL
+              regex: ^(Open|OpenFile|ReadFile|WriteFile|Create|Remove|RemoveAll|ReadDir|Mkdir|MkdirAll)$
+          - focus-metavariable: $PATH
+      - patterns: [{ pattern: "http.ServeFile($W, $R, $PATH)" }, { focus-metavariable: $PATH }]
+  - id: go-open-redirect
+    languages: [go]
+    severity: ERROR
+    mode: taint
+    metadata:
+      title: A request decides where people are sent
+      source: https://codeql.github.com/codeql-query-help/go/go-unvalidated-url-redirection/
+    message: >-
+      A link to this page can lead people to a false copy of it. Allow only paths of this site, or a
+      fixed list of addresses.
+    pattern-sources: *go-request
+    pattern-sanitizers:
+      - pattern: 'strconv.$CALL(...)'
+      - pattern: 'url.QueryEscape(...)'
+      - pattern: 'url.PathEscape(...)'
+    pattern-sinks:
+      - patterns:
+          - pattern: 'http.Redirect($W, $R, $URL, ...)'
+          - focus-metavariable: $URL
+  - id: go-html-from-request
+    languages: [go]
+    severity: ERROR
+    mode: taint
+    metadata:
+      title: A page shows text from the request as HTML
+      source: https://codeql.github.com/codeql-query-help/go/go-html-template-escaping-bypass-xss/
+    message: >-
+      A link can put a script into the page, which then acts as the visitor. Give html/template the
+      plain string, so that it escapes it.
+    pattern-sources: *go-request
+    pattern-sanitizers:
+      - pattern: 'strconv.$CALL(...)'
+      - pattern: 'html.EscapeString(...)'
+      - pattern: 'template.HTMLEscapeString(...)'
+    pattern-sinks:
+      - pattern: 'template.HTML(...)'
+      - pattern: 'template.HTMLAttr(...)'
+      - pattern: 'template.JS(...)'
+      - pattern: 'template.URL(...)'
+  - id: go-jwt-not-checked
+    languages: [go]
+    severity: WARNING
+    metadata:
+      title: The signature of a token is not checked
+      source: https://pkg.go.dev/github.com/golang-jwt/jwt/v5#Parser.ParseUnverified
+    message: >-
+      Anyone can write such a token. Use ParseWithClaims with the key, unless the signature is checked
+      elsewhere.
+    pattern: '$PARSER.ParseUnverified(...)'
+
+  # Java
+  - id: java-command-with-input
+    languages: [java]
+    severity: ERROR
+    metadata:
+      title: A command is built from values
+      source: https://find-sec-bugs.github.io/bugs.htm#COMMAND_INJECTION
+    message: >-
+      A value can add arguments or run other commands. Use ProcessBuilder without a shell, and pass
+      each value as an argument of its own.
+    patterns:
+      - pattern-either:
+          - pattern: 'Runtime.getRuntime().exec($COMMAND, ...)'
+          - pattern: "(Runtime $RUNTIME).exec($COMMAND, ...)"
+          - pattern: 'new ProcessBuilder("=~/^(\/usr)?(\/bin\/)?(sh|bash|zsh)$/", "-c", $COMMAND)'
+      - metavariable-pattern:
+          metavariable: $COMMAND
+          pattern-either:
+            - pattern: '"..." + $VALUE'
+            - pattern: '$VALUE + "..."'
+            - pattern: 'String.format(...)'
+            - pattern: '$TEXT.formatted(...)'
+      - pattern-not: '$ANY.exec("..." + "...", ...)'
+  - id: java-sql-from-text
+    languages: [java]
+    severity: ERROR
+    metadata:
+      title: A database query is built from values
+      source: https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html
+    message: >-
+      A value can change what the query does. Write placeholders in the query and set the values
+      beside it, for example with a PreparedStatement.
+    patterns:
+      - pattern-either:
+          - pattern: '$DB.$RUN($QUERY, ...)'
+          - pattern: |
+              $TYPE $NAME = $QUERY;
+              ...
+              $DB.$RUN($NAME, ...);
+          - pattern: |
+              $TYPE $NAME = $QUERY;
+              ...
+              $KIND $ROWS = $DB.$RUN($NAME, ...);
+          - pattern: |
+              $TYPE $NAME = $QUERY;
+              ...
+              return $DB.$RUN($NAME, ...);
+          - pattern: |
+              $TYPE $NAME = $QUERY;
+              ...
+              try ($KIND $ROWS = $DB.$RUN($NAME, ...)) { ... }
+      - metavariable-regex:
+          metavariable: $RUN
+          regex: ^(execute|executeQuery|executeUpdate|executeLargeUpdate|addBatch|prepareStatement|prepareCall|createQuery|createNativeQuery|query|queryForObject|queryForList|queryForMap|update)$
+      - metavariable-pattern:
+          metavariable: $QUERY
+          pattern-either:
+            - pattern: '$A + $B'
+            - pattern: 'String.format(...)'
+            - pattern: '$TEXT.formatted(...)'
+      - metavariable-regex:
+          metavariable: $QUERY
+            # Only where a value goes. The name of a table or column cannot be a placeholder.
+          regex: '(?is).*\b(?:select|from|insert|update|delete)\b.*(?:=|<|>|\blike\b|\bin\s*\(|\bvalues\s*\()\s*''?%?(?:%s|"\s*\+)'
+      - focus-metavariable: $QUERY
+  - id: java-unsafe-deserialization
+    languages: [java]
+    severity: WARNING
+    metadata:
+      title: Reading an object can run code
+      source: https://find-sec-bugs.github.io/bugs.htm#OBJECT_DESERIALIZATION
+    message: >-
+      Data that somebody else can change can run code here. Use JSON, or allow only the expected
+      classes with setObjectInputFilter.
+    patterns:
+      - pattern: 'new ObjectInputStream(...)'
+      - pattern-not-inside: |
+          $STREAM = new ObjectInputStream(...);
+          ...
+          $STREAM.setObjectInputFilter(...);
+      - pattern-not-inside: |
+          try (ObjectInputStream $STREAM = new ObjectInputStream(...)) {
+            ...
+            $STREAM.setObjectInputFilter(...);
+            ...
+          }
+  - id: java-json-any-class
+    languages: [java]
+    severity: ERROR
+    metadata:
+      title: JSON from outside can choose the class
+      source: https://find-sec-bugs.github.io/bugs.htm#JACKSON_UNSAFE_DESERIALIZATION
+    message: >-
+      Some classes run code while they are created. Name the allowed types with JsonTypeInfo.Id.NAME
+      and JsonSubTypes instead.
+    pattern-either:
+      - pattern: '$MAPPER.enableDefaultTyping(...)'
+      - pattern: '$MAPPER.activateDefaultTyping(LaissezFaireSubTypeValidator.instance, ...)'
+  - id: java-tls-check-off
+    languages: [java]
+    severity: ERROR
+    metadata:
+      title: The certificate of the server is not checked
+      source: https://find-sec-bugs.github.io/bugs.htm#WEAK_TRUST_MANAGER
+    message: >-
+      Anyone on the way can read and change this connection. Leave the check on, and add your own
+      certificate authority to a trust store if you need one.
+    pattern-either:
+      - pattern: "public void checkServerTrusted($A $CHAIN, String $KIND) {}"
+      - pattern: "public void checkServerTrusted($A $CHAIN, String $KIND) throws $E {}"
+      - pattern: "public boolean verify(String $HOST, SSLSession $SESSION) { return true; }"
+      - pattern: '$CONNECTION.setHostnameVerifier(($HOST, $SESSION) -> true)'
+      - pattern: '$CONNECTION.setDefaultHostnameVerifier(($HOST, $SESSION) -> true)'
+      - pattern: '$CLIENT.hostnameVerifier(($HOST, $SESSION) -> true)'
+      - pattern: 'NoopHostnameVerifier.INSTANCE'
+  - id: java-weak-random
+    languages: [java]
+    severity: ERROR
+    metadata:
+      title: A secret value comes from a predictable generator
+      source: https://find-sec-bugs.github.io/bugs.htm#PREDICTABLE_RANDOM
+    message: Random and Math.random can be predicted. Use SecureRandom for tokens and passwords.
+    patterns:
+      - pattern-either:
+          - pattern: '$TYPE $NAME = <... Math.random() ...>;'
+          - pattern: '$NAME = <... Math.random() ...>'
+          - pattern: '$OBJECT.$NAME = <... Math.random() ...>'
+          - pattern: '$TYPE $NAME = <... new Random(...) ...>;'
+          - pattern: '$TYPE $NAME = <... (Random $RANDOM).$CALL(...) ...>;'
+          - pattern: '$NAME = <... (Random $RANDOM).$CALL(...) ...>'
+          - pattern: '$TYPE $NAME = <... ThreadLocalRandom.current().$CALL(...) ...>;'
+          - pattern: '$TYPE $NAME = <... RandomStringUtils.$CALL(...) ...>;'
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i)^([a-z]*(token|secret|password)|otp|nonce|salt|session_?id|api_?key)$
+  - id: java-path-from-request
+    languages: [java]
+    severity: ERROR
+    mode: taint
+    metadata:
+      title: A request decides which file is opened
+      source: https://find-sec-bugs.github.io/bugs.htm#PATH_TRAVERSAL_IN
+    message: >-
+      A value such as ../../etc/passwd leads out of the folder. Look the file up by an id, or check
+      that the normalized path is still inside the folder.
+    pattern-sources: &java-request
+      - pattern: "(HttpServletRequest $REQUEST).getParameter(...)"
+      - pattern: "(HttpServletRequest $REQUEST).getHeader(...)"
+      - pattern: "(HttpServletRequest $REQUEST).getPathInfo()"
+      - patterns:
+          - pattern-either:
+              - pattern-inside: "$R $METHOD(..., @RequestParam $T $VALUE, ...) { ... }"
+              - pattern-inside: "$R $METHOD(..., @RequestParam(...) $T $VALUE, ...) { ... }"
+              - pattern-inside: "$R $METHOD(..., @PathVariable $T $VALUE, ...) { ... }"
+              - pattern-inside: "$R $METHOD(..., @PathVariable(...) $T $VALUE, ...) { ... }"
+          - metavariable-regex: { metavariable: $T, regex: ^String$ }
+          - focus-metavariable: $VALUE
+    pattern-sanitizers:
+      - pattern: 'FilenameUtils.getName(...)'
+      - pattern: 'Integer.parseInt(...)'
+      - pattern: 'Long.parseLong(...)'
+      - pattern: 'UUID.fromString(...)'
+    pattern-sinks:
+      - pattern: 'new File(...)'
+      - pattern: 'new FileInputStream(...)'
+      - pattern: 'new FileReader(...)'
+      - pattern: 'new FileOutputStream(...)'
+      - pattern: 'Files.$CALL(...)'
+  - id: java-open-redirect
+    languages: [java]
+    severity: ERROR
+    mode: taint
+    metadata:
+      title: A request decides where people are sent
+      source: https://find-sec-bugs.github.io/bugs.htm#UNVALIDATED_REDIRECT
+    message: >-
+      A link to this page can lead people to a false copy of it. Allow only paths of this site, or a
+      fixed list of addresses.
+    pattern-sources: *java-request
+    pattern-sanitizers:
+      - pattern: 'Integer.parseInt(...)'
+      - pattern: 'Long.parseLong(...)'
+      - pattern: 'URLEncoder.encode(...)'
+    pattern-sinks:
+      - patterns:
+          - pattern: '$RESPONSE.sendRedirect($URL)'
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern: 'new RedirectView($URL, ...)'
+          - focus-metavariable: $URL
+      - pattern: 'return "=~/^redirect:$/" + $URL;'
+  - id: java-html-from-request
+    languages: [java]
+    severity: ERROR
+    mode: taint
+    metadata:
+      title: A page shows text from the request as HTML
+      source: https://find-sec-bugs.github.io/bugs.htm#XSS_SERVLET
+    message: >-
+      A link can put a script into the page, which then acts as the visitor. Escape the text, for
+      example with Encode.forHtml, or use a template that does.
+    pattern-sources:
+      - pattern: "(HttpServletRequest $REQUEST).getParameter(...)"
+    pattern-sanitizers:
+      - pattern: 'Encode.$CALL(...)'
+      - pattern: 'HtmlUtils.htmlEscape(...)'
+      - pattern: 'StringEscapeUtils.$CALL(...)'
+      - pattern: 'Integer.parseInt(...)'
+      - pattern: 'Long.parseLong(...)'
+    pattern-sinks:
+      - pattern: "(HttpServletResponse $RESPONSE).getWriter().$PRINT(...)"
+  - id: java-xml-outside-files
+    languages: [java]
+    severity: WARNING
+    metadata:
+      title: XML can read files of the server
+      source: https://find-sec-bugs.github.io/bugs.htm#XXE_DOCUMENT
+    message: >-
+      A document from outside can name files and addresses that the parser then opens. Switch document
+      types off with setFeature("http://apache.org/xml/features/disallow-doctype-decl", true).
+    patterns:
+      - pattern-either:
+          - pattern: '$FACTORY = DocumentBuilderFactory.newInstance();'
+          - pattern: '$FACTORY = SAXParserFactory.newInstance();'
+      - pattern-not-inside: |
+          $FACTORY = $CLASS.newInstance();
+          ...
+          $FACTORY.setFeature(...);
+
+  # Rust
+  - id: rust-shell-with-input
+    languages: [rust]
+    severity: ERROR
+    metadata:
+      title: A shell command is built from values
+      source: https://codeql.github.com/codeql-query-help/rust/rust-command-line-injection/
+    message: >-
+      A value with characters such as ; or $( ) can run other commands. Start the program itself, and
+      pass each value with an arg of its own.
+    patterns:
+      - pattern-not-inside: 'mod tests { ... }'
+      - pattern-either:
+          - pattern: 'Command::new($SHELL).arg($FLAG).arg(format!(...))'
+          - pattern: 'Command::new($SHELL).arg($FLAG).arg(&format!(...))'
+          - pattern: 'Command::new($SHELL).args([$FLAG, &format!(...)])'
+          - pattern: 'Command::new($SHELL).args(&[$FLAG, &format!(...)])'
+      - metavariable-regex: { metavariable: $SHELL, regex: '^"(/usr)?(/bin/)?(sh|bash|zsh|dash)"$' }
+      - metavariable-regex: { metavariable: $FLAG, regex: '^"-[a-z]*c"$' }
+  - id: rust-sql-from-text
+    languages: [rust]
+    severity: ERROR
+    metadata:
+      title: A database query is built from values
+      source: https://codeql.github.com/codeql-query-help/rust/rust-sql-injection/
+    message: >-
+      A value can change what the query does. Write placeholders such as $1 in the query and add the
+      values with bind.
+    patterns:
+      - pattern-not-inside: 'mod tests { ... }'
+      - pattern-either:
+          - pattern: 'sqlx::$FUNCTION($QUERY)'
+          - pattern: 'sqlx::$FUNCTION::<$A>($QUERY)'
+          - pattern: 'sqlx::$FUNCTION::<$A, $B>($QUERY)'
+          - pattern: 'sql_query($QUERY)'
+          - pattern: 'diesel::sql_query($QUERY)'
+          - patterns:
+              - pattern: '$DB.$CALL($QUERY, ...)'
+              - metavariable-regex:
+                  metavariable: $CALL
+                  regex: ^(execute|execute_batch|batch_execute|simple_query|query|query_one|query_opt|query_row|prepare|fetch_one|fetch_all|fetch_optional)$
+          - pattern: |
+              let $NAME = $QUERY;
+              ...
+              <... sqlx::$FUNCTION(&$NAME) ...>;
+          - pattern: |
+              let $NAME = $QUERY;
+              ...
+              <... sqlx::$FUNCTION($NAME.as_str()) ...>;
+          - pattern: |
+              let $NAME = $QUERY;
+              ...
+              <... sqlx::$FUNCTION(sqlx::AssertSqlSafe($NAME)) ...>;
+          - pattern: |
+              let $NAME = $QUERY;
+              ...
+              <... sqlx::$FUNCTION(AssertSqlSafe($NAME)) ...>;
+          - pattern: |
+              let $NAME = $QUERY;
+              ...
+              <... sqlx::$FUNCTION::<$A, $B>(&$NAME) ...>;
+          - pattern: |
+              let $NAME = $QUERY;
+              ...
+              <... sqlx::$FUNCTION::<$A, $B>($NAME.as_str()) ...>;
+      - metavariable-pattern:
+          metavariable: $QUERY
+          pattern-either:
+            - pattern: 'format!(...)'
+            - pattern: '&format!(...)'
+            - pattern: 'AssertSqlSafe(format!(...))'
+            - pattern: 'sqlx::AssertSqlSafe(format!(...))'
+      - metavariable-regex:
+          metavariable: $QUERY
+            # Only where a value goes. The name of a table or column cannot be a placeholder.
+          regex: '(?is).*\b(?:select|insert|update|delete)\b.*(?:=|<|>|\blike\b|\bin\s*\(|\bvalues\s*\()\s*''?%?\{'
+      - focus-metavariable: $QUERY
+  - id: rust-tls-check-off
+    languages: [rust]
+    severity: ERROR
+    metadata:
+      title: The certificate of the server is not checked
+      source: https://codeql.github.com/codeql-query-help/rust/rust-disabled-certificate-check/
+    message: >-
+      Anyone on the way can read and change this connection. Leave the check on, and add your own
+      certificate authority with add_root_certificate if you need one.
+    pattern-either:
+      - pattern: '$CLIENT.danger_accept_invalid_certs(true)'
+      - pattern: '$CLIENT.danger_accept_invalid_hostnames(true)'
+  - id: rust-weak-random
+    languages: [rust]
+    severity: ERROR
+    metadata:
+      title: A secret value comes from a predictable generator
+      source: https://docs.rs/rand/latest/rand/rngs/struct.SmallRng.html
+    message: >-
+      fastrand, SmallRng and a generator with a fixed seed can be predicted. Use rand::rng or OsRng for
+      tokens and passwords.
+    patterns:
+      - pattern-not-inside: 'mod tests { ... }'
+      - pattern-either:
+          - pattern: 'let $NAME = <... fastrand::$CALL(...) ...>;'
+          - pattern: "let $NAME: $TYPE = <... fastrand::$CALL(...) ...>;"
+          - pattern: 'let $NAME = <... SmallRng::$CALL(...) ...>;'
+          - pattern: 'let $NAME = <... StdRng::seed_from_u64(...) ...>;'
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i)^([a-z]*_)*(token|secret|password|otp|nonce|salt|session_?id|api_?key)$
+  - id: rust-jwt-not-checked
+    languages: [rust]
+    severity: WARNING
+    metadata:
+      title: The signature of a token is not checked
+      source: https://docs.rs/jsonwebtoken/latest/jsonwebtoken/dangerous/index.html
+    message: >-
+      Anyone can write such a token. Decode it with the key and a fixed list of algorithms, unless the
+      signature is checked elsewhere.
+    pattern-either:
+      - pattern: '$VALIDATION.insecure_disable_signature_validation()'
+      - pattern: 'jsonwebtoken::dangerous::insecure_decode(...)'
+      - pattern: 'jsonwebtoken::dangerous::insecure_decode::<$T>(...)'
+      - pattern: 'dangerous::insecure_decode(...)'
+      - pattern: 'dangerous::insecure_decode::<$T>(...)'
+
   # Compose files, which Trivy has no checks for
   - id: compose-privileged
     languages: [yaml]

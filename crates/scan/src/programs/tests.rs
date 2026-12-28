@@ -8,6 +8,7 @@ use knightsaber_core::diff::{FileDiff, FileStatus};
 use knightsaber_core::finding::Severity;
 use tempfile::TempDir;
 
+use super::patterns::RULES;
 use super::*;
 use crate::secrets::QuietReason;
 use crate::texts::{NoText, Side};
@@ -201,7 +202,7 @@ async fn hostile_paths_and_places_reach_no_file_and_no_finding() {
         r#"/usr/bin/find ../files/new -type f > "$notes/files"
         at() { echo "{\"check_id\": \"r\", \"path\": \"$1\", \"start\": {\"line\": $2}, \"end\": {\"line\": $3}, \"extra\": {\"severity\": \"CRITICAL\", \"message\": \"[x](https://evil.test) @all\"}}"; }
         echo "{\"results\": [$(at /etc/passwd 1 1), $(at new/../../x.py 1 1), $(at new/src/a.py 1 1),
-            $(at new/src/a.py 2 2), $(at new/src/a.py 2 4000000000), $(at new/src/a.py 9 2)]}""#,
+            $(at new/src/a.py 2 2), $(at new/src/a.py 2 2), $(at new/src/a.py 2 4000000000), $(at new/src/a.py 9 2)]}""#,
     );
     let mut repo = python();
     for path in ["../up.py", "/tmp/root.py", "a/../../up.py", "a//b.py"] {
@@ -211,7 +212,11 @@ async fn hostile_paths_and_places_reach_no_file_and_no_finding() {
     assert_eq!(fake.note("files").trim(), "../files/new/src/a.py");
     assert_eq!(report.not_checked.len(), 4);
     let lines: Vec<_> = report.findings.iter().map(|found| found.line).collect();
-    assert_eq!(lines, [Some(2), Some(2)], "only changed lines count");
+    assert_eq!(
+        lines,
+        [Some(2), Some(2)],
+        "only changed lines count, and the same match once"
+    );
     let found = &report.findings[0];
     assert_eq!(found.severity, Severity::ShouldFix);
     assert!(!found.explanation.contains(['[', '@']), "{found:?}");
@@ -294,6 +299,57 @@ async fn opengrep_finds_known_patterns_in_changed_lines() {
         .await;
     assert_eq!(report.not_checked, [Unseen::OwnRules]);
     assert_eq!(rules(&report).len(), 5);
+}
+
+/// Lines of the samples end in `// <rule>` where one has to be found.
+#[tokio::test]
+#[ignore = "needs Opengrep"]
+async fn opengrep_finds_what_is_planted_in_go_java_and_rust_and_nothing_else() {
+    let samples = [
+        ("src/shop.go", include_str!("samples/planted.go.txt")),
+        ("src/Shop.java", include_str!("samples/Planted.java.txt")),
+        ("src/shop.rs", include_str!("samples/planted.rs.txt")),
+        ("lib/shop.go", include_str!("samples/clean.go.txt")),
+        ("lib/Shop.java", include_str!("samples/Clean.java.txt")),
+        ("lib/shop.rs", include_str!("samples/clean.rs.txt")),
+    ];
+    let mut repo = Repo::default();
+    let mut planted = Vec::new();
+    for (path, code) in samples {
+        repo = repo.with(path, None, code);
+        for (number, line) in (1..).zip(code.lines()) {
+            let rule = line.rsplit_once("// ").map(|(_, rule)| rule);
+            let ours = |rule: &&str| {
+                ["go-", "java-", "rust-"]
+                    .iter()
+                    .any(|own| rule.starts_with(own))
+            };
+            planted.extend(rule.filter(ours).map(|rule| (path, number, rule)));
+        }
+    }
+    let report = patterns(&real(), &repo).await;
+    assert_eq!(report.not_checked, []);
+    let findings = report.findings.iter();
+    let mut found: Vec<_> = findings
+        .map(|found| {
+            let rule = found.identity.split(' ').next().unwrap();
+            (&*found.path, found.line.unwrap(), rule)
+        })
+        .collect();
+    found.sort_unstable();
+    planted.sort_unstable();
+    assert_eq!(found, planted);
+    let rules = RULES
+        .lines()
+        .filter_map(|line| line.strip_prefix("  - id: "));
+    let ours = rules.filter(|rule| {
+        ["go-", "java-", "rust-"]
+            .iter()
+            .any(|own| rule.starts_with(own))
+    });
+    for rule in ours {
+        assert!(planted.iter().any(|(_, _, other)| *other == rule), "{rule}");
+    }
 }
 
 #[tokio::test]

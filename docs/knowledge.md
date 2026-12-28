@@ -57,25 +57,58 @@ When you add a suggestion, the page names up to three entries of yours that shar
 
 ## Rule packs
 
-A rule pack is a list of 10 usual mistakes that make software behave wrongly, for one language or kind of file. The packs come with knightsaber. All of them are off until you switch one on, on the page Knowledge under "Rule packs". The page of a pack shows every rule with its reason, a bad and a good example, and what the pack leaves alone. A pack is on for all repositories.
+A rule pack is a list of 10 or more rules for one language or kind of file. The packs come with knightsaber. There are two kinds:
 
-| Pack | Reports, for example | Does not report | Files |
+- **Usual mistakes** make software behave wrongly.
+- **Style guides** say how code should be written, so that people can read and change it. Code that breaks one still works.
+
+All packs of usual mistakes are on from the start, and so are Go style and Readable code. The other style guides are off until you switch them on, on the page Guides or Knowledge, because each team has its own style. A pack is on for all repositories. A server whose settings already name its packs keeps them.
+
+| Usual mistakes (all on) | Reports, for example | Does not report | Files | Based on |
+|---|---|---|---|---|
+| Go | A goroutine that nothing stops, a shared slice or map, an ignored error, 24 hours used as "next day" | Names, order of imports, line length, grouping, speed outside of code that runs very often | `*.go` without tests | [Uber Go Style Guide](https://github.com/uber-go/guide/blob/master/style.md) |
+| SQL and migrations | A missing tenant or "deleted" filter that similar queries have, a change that locks a large table, a column removed while running code still reads it | Upper or lower case of keywords, formatting, small lookup tables | `*.sql` and folders for migrations. SQL inside other code is not covered | [Squawk](https://squawkhq.com/docs/rules), [PostgreSQL](https://www.postgresql.org/docs/current/), [strong_migrations](https://github.com/ankane/strong_migrations), [OWASP](https://cheatsheetseries.owasp.org/) |
+| GitHub workflows | The text of a title or branch inside `run`, code of a fork that runs with secrets, a token with more rights than needed | Names of steps, order of keys | `.github/workflows` and `action.yml` | [GitHub](https://docs.github.com/en/actions/reference/security/secure-use), [zizmor](https://docs.zizmor.sh/audits/) |
+| TypeScript and React | A promise that nobody waits for, an effect that uses an old value or never cleans up, outside data cast to a type, state changed in place | Missing memoization, `any` in tests, style of components | TypeScript and JavaScript files without tests | [typescript-eslint](https://typescript-eslint.io/rules/), [React](https://react.dev/reference/react), [MDN](https://developer.mozilla.org/en-US/docs/Web/JavaScript) |
+| Python | A mutable default, a blocking call in async code, an exception that is swallowed, times with and without a zone compared | Missing type hints and docstrings, line length | `*.py` without tests | [Python](https://docs.python.org/3/), [Ruff](https://docs.astral.sh/ruff/rules/) |
+| Rust | A lock held across an await, work lost when a future is dropped, `unwrap` on outside data, a number cut by `as` | An extra clone outside of code that runs very often, `unwrap` in tests | `*.rs` without tests, benches and examples | [Tokio](https://docs.rs/tokio/latest/tokio/), [Rust](https://doc.rust-lang.org/), [Clippy](https://rust-lang.github.io/rust-clippy/master/) |
+| Java | Numbers and strings compared with `==`, a lock or connection that stays open after an exception, an error of a background task that nobody sees | Names, missing Javadoc, `==` between enums | `*.java` without tests | [Error Prone](https://errorprone.info/bugpatterns), [SEI CERT](https://cmu-sei.github.io/secure-coding-standards/sei-cert-oracle-coding-standard-for-java/rules/) |
+| Shell | A variable without quotes, a `cd` that can fail before files are deleted, a file that is read and written at once, `set -e` that does not count | How a script is written as long as it works | `*.sh` and `*.bash` | [ShellCheck](https://www.shellcheck.net/wiki/), [Google](https://google.github.io/styleguide/shellguide.html) |
+
+| Style guide | Rules | Follows | Files |
 |---|---|---|---|
-| Go | A goroutine that nothing stops, a shared slice or map, an ignored error, 24 hours used as "next day" | Names, order of imports, line length, grouping, speed outside of code that runs very often | `*.go` without tests |
-| SQL and migrations | A missing tenant or "deleted" filter that similar queries have, a change that locks a large table, a column removed while running code still reads it | Upper or lower case of keywords, formatting, small lookup tables | `*.sql` and folders for migrations. SQL inside other code is not covered |
-| GitHub workflows | The text of a title or branch inside `run`, code of a fork that runs with secrets, a token with more rights than needed | Names of steps, order of keys | `.github/workflows` and `action.yml` |
-| TypeScript and React | A promise that nobody waits for, an effect that uses an old value or never cleans up, outside data cast to a type, state changed in place | Missing memoization, `any` in tests, style of components | TypeScript and JavaScript files without tests |
-| Python | A mutable default, a blocking call in async code, an exception that is swallowed, times with and without a zone compared | Missing type hints and docstrings, line length | `*.py` without tests |
-| Rust | A lock held across an await, work lost when a future is dropped, `unwrap` on outside data, a number cut by `as` | An extra clone outside of code that runs very often, `unwrap` in tests | `*.rs` without tests, benches and examples |
+| **Go style** (on) | 39 | [Uber Go Style Guide](https://github.com/uber-go/guide/blob/master/style.md) | `*.go` |
+| **Readable code** (on) | 11 | [Energy State Analyzer](https://github.com/cardamomcode/energy-state-analyzer/blob/main/docs/detectors/README.md) | Files with code, without tests |
+| SQL style | 21 | [Simon Holywell](https://www.sqlstyle.guide/) and [GitLab](https://handbook.gitlab.com/handbook/enterprise-data/platform/sql-style-guide/) | `*.sql` |
+| Python style | 23 | [Google](https://google.github.io/styleguide/pyguide.html) | `*.py` |
+| TypeScript style | 26 | [Google](https://google.github.io/styleguide/tsguide.html) | TypeScript files |
+| Java style | 15 | [Google](https://google.github.io/styleguide/javaguide.html) | `*.java` |
+| Shell style | 11 | [Google](https://google.github.io/styleguide/shellguide.html) | `*.sh` and `*.bash` |
+| Go style by Google | 29 | [Google](https://google.github.io/styleguide/go/), without what Go style already has | `*.go` |
+| Rust style | 29 | [Google](https://google.github.io/styleguide/rust/) | `*.rs` |
+| JavaScript style | 31 | [Google](https://google.github.io/styleguide/jsguide.html), which no longer updates it and recommends TypeScript | JavaScript files |
+
+All rules are in our own words. Where a pack has several sources, each rule links to the page it comes from. They leave out what a formatter does by itself and, where the two SQL guides or the two Go guides contradict each other, that point.
 
 - **Your own rules come first.** Packs are added to them and have a room of their own, so they never push one out. Where your rules, instructions or background say otherwise, the review is told to follow yours.
+- **Guides are asked about apart from the bugs.** The search for bugs never sees them, so more guides do not make it worse. Each request has at most 20 rules, because models follow [fewer of them](https://arxiv.org/abs/2507.11538) when they get more.
+- **Only what matters for the change is sent.** A request gets the rules of a pack only together with files that it is for. A rule that only certain code can break, such as one about imports, stays out when no added line has such code. Rules for which nothing so simple tells always go along.
+- **For eight rules of Readable code, a parser finds the places first.** These are numbers and texts without a name, parameters that are only true or false, chains of `else if` on one value, an action hidden behind `and` or `or`, missing early returns, checks whose result is lost, and interfaces that are awkward to use. The model only judges these places. Where there is none, the rule is not asked about, and a finding elsewhere is left out.
+- **A break of a style guide has to be proven.** It is only told when the change added the line, the second check confirms it, and that check quotes the code that proves it. When the check is not sure or fails, nothing is told. It is a suggestion at most, unless it also is a bug.
 - **A finding names its rule**, such as `go/ignored-error`, and you can answer and mark it like any other. These names stay the same in later versions.
 - **A single rule can be off.** Open it from the page of its pack and press "Stop using". The others go on.
-- **They cost no extra call.** The search for bugs gets the rules of a pack only together with files that it is for. One pack adds about 6,500 characters to such a request. When several are for the same request, some examples are left out. The check of a finding gets only the reason and the examples of the rule that it names.
+- **They cost extra calls**, to the model that checks findings and not to the one that searches for bugs, because it usually costs much less. On the server you can choose another one for "Check the guides" on the page Prompts. Each part of a change takes one more call to a model for up to 20 rules that apply, and one more to check what was found, if anything. Without a rule that applies, there is none. A request has the reasons of its rules and the examples of usual mistakes. When several packs are for the same request, some examples are left out. The check of a finding gets only the reason and the examples of the rule that it names.
+- **The bugs come first.** Guides can use at most about half of the limit for a review. When a call fails or there is no money left, the review goes on and says how many files were not compared with the guides.
 
-A finding of a pack can stop a merge only for [the same reasons](reviews.md) as any other. The Action, the command line and coding tools do not use packs.
+A finding of a pack can stop a merge only for [the same reasons](reviews.md) as any other. The Action, the command line and coding tools follow the packs that are on from the start. You cannot choose others there.
 
 **The packs were not measured yet.** Tests show that their rules reach the right requests, but nobody has counted how many mistakes they find with a real model, or how often they are wrong. [Development](development.md#measure-the-rule-packs) says how to try them on small samples.
+
+### Pick rules for a prompt
+
+The page Guides shows all packs with their rules, reasons, examples and sources. Tick the rules that you want, choose a new or existing custom prompt or one of the default prompts Find and Verify, and press "Add to prompt". You then see that prompt with the rules in its text, and nothing counts before you save it. A rule that the text already has is not added twice.
+
+A pack that is on needs none of this. Picking is for a prompt of your own that looks for a few rules only, with its own model, folders and repositories, or for rules that a default prompt should stress. Add a rule about style to both Find and Verify, because Verify otherwise drops it as a matter of taste.
 
 ## Numbers for each rule
 

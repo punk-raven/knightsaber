@@ -3202,12 +3202,13 @@ article:target > [data-card] {
   .pb-side {
     padding: 6px 4px;
   }
+  /* Eight pages do not fit into one row. */
   .pb-side nav {
+    display: grid;
+    grid-template-columns: repeat(4, auto);
     gap: 0;
   }
-  /* All seven fit in one line of a usual phone. */
   .pb-side a {
-    flex: 1 1 auto;
     justify-content: center;
     padding: 0 3px;
     font-size: 12.5px;

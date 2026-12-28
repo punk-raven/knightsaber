@@ -1,4 +1,4 @@
-use super::{Pack, PackRule};
+use super::{Pack, PackRule, PackSource};
 
 pub(super) static PACK: Pack = Pack {
     key: "github-workflows",
@@ -11,6 +11,22 @@ pub(super) static PACK: Pack = Pack {
     ],
     not_reported: "the names of steps and jobs, the order of keys, and expressions whose value nobody \
                    outside can choose, such as a commit hash or a number.",
+    sources: &[
+        PackSource {
+            name: "GitHub",
+            url: "https://docs.github.com/en/actions/reference/security/secure-use",
+        },
+        PackSource {
+            name: "zizmor",
+            url: "https://docs.zizmor.sh/audits/",
+        },
+        PackSource {
+            name: "GitHub Security Lab",
+            url: "https://securitylab.github.com/resources/github-actions-new-patterns-and-mitigations/",
+        },
+    ],
+    is_style: false,
+    is_on_by_default: true,
     rules: &[
         PackRule {
             id: "github-workflows/outside-text-in-run",
@@ -18,6 +34,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "GitHub puts the text into the script before it starts, so a title with shell commands in it runs them with the rights of the job.",
             bad: "- run: echo \"${{ github.event.issue.title }}\"",
             good: "- run: echo \"$TITLE\"\n  env:\n    TITLE: ${{ github.event.issue.title }}",
+            needs: &["${{"],
+            source: Some("https://docs.github.com/en/actions/reference/security/secure-use"),
         },
         PackRule {
             id: "github-workflows/fork-code-with-rights",
@@ -25,6 +43,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "Anybody can open a pull request from a fork, and its build or test scripts could then read the secrets and change the repository.",
             bad: "on: pull_request_target\n# ...\n- uses: actions/checkout@v4\n  with:\n    ref: ${{ github.event.pull_request.head.sha }}\n- run: npm ci",
             good: "on: pull_request\n# ...\n- uses: actions/checkout@v4\n- run: npm ci",
+            needs: &[],
+            source: Some("https://docs.github.com/en/actions/reference/security/secure-use"),
         },
         PackRule {
             id: "github-workflows/broad-token",
@@ -32,6 +52,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "Every action and script in the job can use the token, so one bad dependency could push code or publish a release.",
             bad: "permissions: write-all",
             good: "permissions:\n  contents: read\n  issues: write",
+            needs: &[],
+            source: Some("https://docs.zizmor.sh/audits/#excessive-permissions"),
         },
         PackRule {
             id: "github-workflows/moving-action",
@@ -39,6 +61,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "A branch or tag can be moved to other code, which then runs with the secrets of the job without any change here.",
             bad: "- uses: someone/deploy@main\n  with:\n    key: ${{ secrets.DEPLOY_KEY }}",
             good: "- uses: someone/deploy@<full commit hash> # v2.1.0\n  with:\n    key: ${{ secrets.DEPLOY_KEY }}",
+            needs: &["uses"],
+            source: Some("https://docs.github.com/en/actions/reference/security/secure-use"),
         },
         PackRule {
             id: "github-workflows/exposed-secret",
@@ -46,13 +70,19 @@ pub(super) static PACK: Pack = Pack {
             reason: "GitHub hides only the exact text in logs and nothing in files, so everybody who can read the run could copy the secret.",
             bad: "- run: env > debug.txt\n  env:\n    KEY: ${{ secrets.DEPLOY_KEY }}\n- uses: actions/upload-artifact@v4\n  with:\n    path: debug.txt",
             good: "- run: ./deploy.sh > debug.txt # never writes KEY\n  env:\n    KEY: ${{ secrets.DEPLOY_KEY }}",
+            needs: &[],
+            source: Some("https://docs.github.com/en/actions/reference/security/secure-use"),
         },
         PackRule {
             id: "github-workflows/unchecked-commenter",
-            text: "Check who wrote a comment or issue before it starts a job that has secrets or can write.",
-            reason: "On a public repository anybody can comment, so a stranger could start a deployment or spend money.",
+            text: "Check who wrote a comment or issue before it starts a job that has secrets or can write. If the job uses code of the pull request, let a label choose a fixed commit instead.",
+            reason: "On a public repository anybody can comment, so a stranger could start the job. And after a member's comment, the author of the pull request can still push other code before the job reads it.",
             bad: "on: issue_comment\njobs:\n  deploy:\n    if: github.event.comment.body == '/deploy'",
             good: "on: issue_comment\njobs:\n  deploy:\n    if: >-\n      github.event.comment.body == '/deploy' &&\n      contains(fromJSON('[\"OWNER\", \"MEMBER\"]'), github.event.comment.author_association)",
+            needs: &[],
+            source: Some(
+                "https://securitylab.github.com/resources/github-actions-new-patterns-and-mitigations/",
+            ),
         },
         PackRule {
             id: "github-workflows/hidden-failure",
@@ -60,6 +90,10 @@ pub(super) static PACK: Pack = Pack {
             reason: "The job stays green although the check failed, so broken code is merged. Without shell: bash, only the last command of a pipe counts.",
             bad: "- run: npm test | tee test.log",
             good: "- run: npm test | tee test.log\n  shell: bash # sets pipefail",
+            needs: &["continue-on-error", "|"],
+            source: Some(
+                "https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax",
+            ),
         },
         PackRule {
             id: "github-workflows/release-after-failure",
@@ -67,6 +101,10 @@ pub(super) static PACK: Pack = Pack {
             reason: "These conditions also hold after a failure, so a version whose tests failed goes out.",
             bad: "deploy:\n  needs: test\n  if: always() && github.ref == 'refs/heads/main'",
             good: "deploy:\n  needs: test\n  if: github.ref == 'refs/heads/main'",
+            needs: &["always()", "cancelled()", "failure()"],
+            source: Some(
+                "https://docs.github.com/en/actions/reference/workflows-and-actions/expressions",
+            ),
         },
         PackRule {
             id: "github-workflows/always-true-condition",
@@ -74,13 +112,17 @@ pub(super) static PACK: Pack = Pack {
             reason: "Text around the braces turns the result into a text that is not empty. That always counts as true, so the step runs every time.",
             bad: "if: ${{ github.ref }} == 'refs/heads/main'",
             good: "if: github.ref == 'refs/heads/main'",
+            needs: &["if:", "${{"],
+            source: Some("https://docs.zizmor.sh/audits/#unsound-condition"),
         },
         PackRule {
             id: "github-workflows/outside-text-in-env-file",
-            text: "Do not write text that others can choose to GITHUB_ENV or GITHUB_PATH, and give it a random delimiter in GITHUB_OUTPUT.",
-            reason: "A line break in the text adds another variable, and some of them make later steps run a command.",
+            text: "Do not write text that others can choose to GITHUB_ENV, GITHUB_PATH or GITHUB_OUTPUT. Leave it in a file and read it where it is needed.",
+            reason: "A line break in the text adds another variable or output, and some variables make later steps run a command.",
             bad: "- run: echo \"TITLE=$(cat title.txt)\" >> \"$GITHUB_ENV\" # from an artifact of a fork",
             good: "- run: ./label.sh \"$(cat title.txt)\"",
+            needs: &["GITHUB_"],
+            source: Some("https://docs.zizmor.sh/audits/#github-env"),
         },
     ],
 };

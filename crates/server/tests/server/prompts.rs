@@ -85,7 +85,7 @@ async fn saving_a_step_as_it_is_changes_nothing(pool: PgPool) {
     let panel = Panel::open(pool).await;
     let before = panel.settings().load().await.unwrap();
     let steps = steps(&panel, LIST).await;
-    assert_eq!(steps.len(), 21);
+    assert_eq!(steps.len(), 22);
     for step in steps {
         // Browsers send these line ends.
         let form = panel.step_form(&step, "model=&backup=none").await;
@@ -139,8 +139,8 @@ async fn every_prompt_is_on_one_page_with_what_it_is_for(pool: PgPool) {
         assert_eq!(badges(&all, name), [kind, origin], "{name}");
     }
     for (show, count, has_custom) in [
-        ("all", 21, true),
-        ("review", 9, true),
+        ("all", 22, true),
+        ("review", 10, true),
         ("answers", 2, false),
         ("knowledge", 7, false),
         ("proof", 3, false),
@@ -633,7 +633,7 @@ async fn a_custom_prompt_that_fails_leaves_a_note_and_the_review(pool: PgPool) {
     assert_eq!(world.inline.len(), 1);
 }
 
-/// Lets the model `custom` look for bugs with an edited prompt, and nothing else.
+/// Lets the model `custom` look for bugs with an edited prompt, and nothing else, not even guides.
 pub async fn edit_find(site: &Site, text: &str) {
     sqlx::query("INSERT INTO step_prompts (step, text, base) VALUES ('find', $1, 'old')")
         .bind(text)
@@ -646,6 +646,10 @@ pub async fn edit_find(site: &Site, text: &str) {
         .await
         .unwrap();
     sqlx::query("UPDATE custom_prompts SET is_on = false")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE settings SET data = jsonb_set(data, '{packs}', '[]')")
         .execute(&site.pool)
         .await
         .unwrap();

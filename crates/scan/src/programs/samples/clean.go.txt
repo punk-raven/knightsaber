@@ -1,0 +1,28 @@
+package a
+
+import (
+	"crypto/rand"
+	"net/http"
+)
+
+const columns = "a, b"
+
+func a(db *sql.DB, w http.ResponseWriter, r *http.Request) {
+	exec.Command("convert", name).Run()
+	exec.Command("sh", "-c", "ls | wc -l").Run()
+	db.Query("SELECT * FROM user WHERE id = $1", id)
+	db.Query("SELECT * FROM user " + "WHERE id = $1", id)
+	db.Query(fmt.Sprintf("SELECT * FROM user LIMIT %d", limit))
+	db.Query("SELECT "+columns+" FROM user")
+	db.Exec("DELETE FROM " + quote("users") + " WHERE id = ?", id)
+	if insecure {
+		c.InsecureSkipVerify = true
+	}
+	log.Print(fmt.Sprintf("select one from %s", name))
+	c := &tls.Config{InsecureSkipVerify: true, VerifyConnection: check}
+	token := make([]byte, 32)
+	n, err := rand.Read(token)
+	os.Open(filepath.Join("data", filepath.Base(r.FormValue("file"))))
+	http.Redirect(w, r, "/home", http.StatusFound)
+	t.Execute(w, r.FormValue("name"))
+}

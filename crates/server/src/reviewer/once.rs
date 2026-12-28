@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use knightsaber_engine::knowledge::RuleBook;
 use knightsaber_engine::{Crew, FinderMemory, Fingerprint, ReviewError, ReviewOptions, review};
 use knightsaber_github::{GitHubError, LineComment, PullRequestInfo, RepoClient};
 use knightsaber_llm::{Budget, CallStep, GatewayConfig, HttpClient, ModelClient};
@@ -44,7 +45,7 @@ impl ReviewModels {
             |gateways| ModelClient::new(http.clone(), gateways).with_budget(Arc::clone(budget));
         // As on the server, so that the findings can still be checked.
         let (finder, _) = client(self.finder).sharing(limit_usd * SHARE_FOR_FINDING, NO_TIME_LIMIT);
-        Crew::new(finder, client(self.verifier), client(self.summarizer))
+        Crew::new(finder, client(self.verifier), client(self.summarizer)).sparing(limit_usd)
     }
 }
 
@@ -109,8 +110,10 @@ pub async fn review_once(
     .await?;
     let options = ReviewOptions {
         instructions,
+        rules: RuleBook::of_packs(&settings.packs, &settings.pack_rules_off),
         docs: settings.docs,
         shows_callers: settings.shows_callers,
+        finds_copies: settings.finds_copies,
         looks_up: settings.looks_up,
         doubt_must_fix: settings.is_on(CallStep::DoubtMustFix),
         summarize: settings.is_on(CallStep::Summarize),

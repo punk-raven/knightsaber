@@ -13,7 +13,7 @@ use super::{Programs, failed, run};
 use crate::finding::FindingKind;
 use crate::texts::FileTexts;
 
-const RULES: &str = include_str!("rules.yml");
+pub(super) const RULES: &str = include_str!("rules.yml");
 const MAX_FILES: usize = 100;
 const SIDE: &str = "new";
 /// An empty list that we write ourselves. Without it, Opengrep leaves out tests and whatever a
@@ -73,6 +73,7 @@ fn has_rules(name: &str) -> bool {
     };
     match ending {
         "py" | "pyi" | "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => true,
+        "go" | "java" | "rs" => true,
         "yml" | "yaml" => name.contains("compose"),
         _ => false,
     }

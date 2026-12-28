@@ -1,6 +1,6 @@
 //! What a program found and missed, in the form that all scanners share.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use knightsaber_core::finding::Severity;
 
@@ -120,10 +120,15 @@ impl ProgramReport {
         let by_path: HashMap<&str, &ChangedFile> =
             files.iter().map(|file| (&*file.path, file)).collect();
         let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut matches = HashSet::new();
         for hit in hits {
             let Some(file) = by_path.get(&*hit.path) else {
                 continue;
             };
+            // A program can give the same match once for each way in which its rule fits.
+            if !matches.insert((hit.path.clone(), hit.rule.clone(), hit.lines)) {
+                continue;
+            }
             let Some(line) = file.changed_line(hit.lines) else {
                 continue;
             };

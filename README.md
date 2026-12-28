@@ -11,7 +11,7 @@ knightsaber reviews pull requests on GitHub. It comments on the lines that need 
 - **Reviews** find bugs, security holes, access problems and missing tests. A second model checks each finding before anyone sees it.
 - **Proofs** open the old and the new version of your app in a browser and record whether the change does what it says.
 - **Answers** let you reply to a finding like to a colleague: ask why, disagree, or set it aside.
-- **Knowledge** makes reviews follow the rules of your team, from files like `AGENTS.md`, from a guide in another repository or written in the panel. Optional rule packs add usual mistakes. It can also remember what merged pull requests changed.
+- **Knowledge** makes reviews follow the rules of your team, from files like `AGENTS.md`, from a guide in another repository or written in the panel. Built-in guides add usual mistakes and good style. Those for usual mistakes in Go, Java, Python, Rust, shell, SQL, TypeScript, JavaScript and GitHub workflows, for the style of Go and for readable code are on from the start. It can also remember what merged pull requests changed.
 - **Security checks** look for leaked secrets, vulnerable packages, insecure code and insecure setup files, without a model.
 
 It never approves, merges or closes anything, and the server never runs code from a pull request.
@@ -211,7 +211,7 @@ Add a key in the panel under Settings > Providers, or set it in the environment.
 
 ### What it costs
 
-The price depends on the models and the size of the change. The server never spends more than your limits, which start at $10 a day, $3 for a review and $2 for a proof. [More about spending limits](docs/providers.md#what-it-may-spend).
+The price depends on the models, the size of the change and the guides that are on, which are compared with it in calls of their own. The server never spends more than your limits, which start at $10 a day, $3 for a review and $2 for a proof. [More about spending limits](docs/providers.md#what-it-may-spend).
 
 ## Your code and your data
 
@@ -238,7 +238,7 @@ knightsaber is one program written in Rust, with a Postgres database. The code i
 | [Reviews](docs/reviews.md) | What is posted, when reviews start, answers, ticket check |
 | [Prompts](docs/prompts.md) | Default and custom prompts |
 | [Proofs](docs/proofs.md) | How a proof decides, automatic proofs, your own proofs |
-| [Knowledge](docs/knowledge.md) | Written and unwritten rules, your own knowledge, rule packs, merged pull requests |
+| [Knowledge](docs/knowledge.md) | Written and unwritten rules, your own knowledge, rule packs and style guides, merged pull requests |
 | [Security checks](docs/security-checks.md) | What each check finds, and its limits |
 | [Providers and spending](docs/providers.md) | Models, data retention, limits |
 | [Stored data](docs/data.md) | Failures, retries, what is kept |

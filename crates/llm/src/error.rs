@@ -69,6 +69,13 @@ pub enum LlmError {
     Refused { reason: String },
     #[error("the model stopped before finishing its answer ({reason})")]
     Incomplete { reason: String },
+    /// Smaller parts can still fit.
+    #[error("the prompt is longer than what the model can read at once: {message}")]
+    TooLong {
+        /// How many tokens the model reads and writes together, when the server says it.
+        window: Option<u32>,
+        message: String,
+    },
     #[error("the gateway could not make the model follow the expected structure")]
     SchemaNotFollowed,
     /// Leaves out the cause, because it can quote the answer and errors are logged.
@@ -124,8 +131,15 @@ impl LlmError {
             | Self::NotAList
             | Self::BadAddress
             | Self::Refused { .. }
-            | Self::Incomplete { .. } => false,
+            | Self::Incomplete { .. }
+            | Self::TooLong { .. } => false,
         }
+    }
+
+    /// Whether the model ran out of room, so that asking about less can help.
+    #[must_use]
+    pub fn is_cut_off(&self) -> bool {
+        matches!(self, Self::Incomplete { .. } | Self::TooLong { .. })
     }
 
     /// Whether the same request can succeed later, which includes waiting for credit or a new day.
@@ -167,6 +181,7 @@ impl LlmError {
             }
             Self::Refused { .. } => CallProblem::Declined,
             Self::Incomplete { .. } => CallProblem::CutOff,
+            Self::TooLong { .. } => CallProblem::TooLong,
             Self::SchemaNotFollowed | Self::InvalidOutput(_) => CallProblem::BadAnswer,
         }
     }

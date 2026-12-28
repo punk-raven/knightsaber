@@ -121,6 +121,7 @@ pub(super) fn weight(weight: Weight) -> &'static str {
 pub(super) fn problem(problem: CallProblem) -> &'static str {
     match problem {
         CallProblem::CutOff => "the answer was cut off",
+        CallProblem::TooLong => "the prompt was too long for the model",
         CallProblem::Declined => "the model declined",
         CallProblem::BadAnswer => "the answer could not be read",
         CallProblem::NothingFound => "the answer led nowhere",

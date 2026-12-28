@@ -166,6 +166,7 @@ pub(in crate::admin) struct ReviewSettings {
     pub misses_replies: bool,
     pub docs: DocChecks,
     pub shows_callers: bool,
+    pub finds_copies: bool,
     pub looks_up: bool,
     pub checks_ticket: bool,
     pub scans: ScanSettings,
@@ -242,6 +243,13 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewSettings {
                     label: "Look at callers",
                     about: "Shows the bug search who uses the changed code. Still being tested.",
                     is_on: self.shows_callers,
+                }}
+                {Check {
+                    name: "copies",
+                    label: "Look for copies",
+                    about: "Tells the bug search about functions built like a changed one that were \
+                            left alone. Costs no extra call. Still being tested.",
+                    is_on: self.finds_copies,
                 }}
                 {Check {
                     name: "lookups",

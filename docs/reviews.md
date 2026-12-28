@@ -10,10 +10,14 @@ One summary comment per pull request, updated on every push:
 - a table of what changed in which files, and what to look at first
 - the findings by type, with links to their inline comments. Architecture findings are explained here, because they rarely belong to one line
 - the files that were not reviewed, and why
-- one line when the change makes code [harder to follow](#harder-to-follow)
+- one line when the change makes code [harder to follow](#harder-to-follow), adds one more copy of a function, or switches off a check of another tool
 - one prompt that hands all findings to a coding agent
 
 Large changes are read in parts. A file stays together with its test and with the changed files that it imports, where they fit into one part. Imports are known in Python, TypeScript, JavaScript, Go, Rust and Java.
+
+Each part is first searched for bugs. [The guides that are on](knowledge.md#rule-packs) are compared with it in requests of their own, at the same time, because a model that gets many rules at once [follows fewer of them](https://arxiv.org/abs/2507.11538).
+
+A second model then tries to disprove each finding, and has to quote code for that. A comment that the pull request itself adds only says what its author believes, so it disproves nothing.
 
 Every other finding worth a comment is posted on its line, with a one-click fix where that is safe and a prompt for a coding agent. When the code that a finding quotes stands at other lines than the model said, the comment goes to the quoted code.
 
@@ -105,20 +109,22 @@ Only findings with a comment of their own on a line can be answered, not those t
 
 ## Harder to follow
 
-Code costs more when a reader has to keep more possibilities in mind. A review compares each changed Python, TypeScript and JavaScript file with its old version. When a function goes over a limit that it did not cross before, or a new function is over it, the summary has one line such as:
+Code costs more when a reader has to keep more possibilities in mind. A review compares each changed Python, TypeScript, JavaScript, Go, Rust and Java file with its old version. When a function goes over one of the limits below that it did not cross before, or a new function is over it, the summary has one line such as:
 
 > **Harder to follow:** `Cart.total` in `shop/cart.py` (complexity 18, was 12; nesting 4, was 3).
 
 It names the worst three, and the page of the review in the panel up to ten, also in silent mode. It only informs: there is no comment on a line, and neither the score nor the check changes. No model is asked, so it costs nothing.
 
-The limits were tried on 2,158 recent changes of eight open source projects. 15 of 100 changes got the line: 8 in Django, 32 in Excalidraw, and 10 to 15 in the others.
+The limits were tried on up to 120 recent changes in each of ten open source projects, 851 together. 16 of 100 changes got the line: 40 in Excalidraw, 17 in Prometheus, and at most 15 in the others. Without the second limit it would be 14 of 100.
 
-| Number | Limit | What it counts |
-|---|---|---|
-| Complexity | 15 | Each break in the straight flow, see below |
-| Nesting | 3 | The most structures inside each other |
-| Parameters | 5 | What a call can give, without `self`, `cls` and `this`. `*args` and an object that is taken apart are one each |
-| Longest block | 15 | Statements directly in one block, or in one `case`. A statement counts once, whatever its number of lines |
+A function that is over the first limit already is told again when it also goes over the second one.
+
+| Number | Limit | Second limit | What it counts |
+|---|---|---|---|
+| Complexity | 15 | 25 | Each break in the straight flow, see below |
+| Nesting | 3 | 5 | The most structures inside each other |
+| Parameters | 5 | 8 | What a call can give, without `self`, `cls` and `this`. `*args` and an object that is taken apart are one each |
+| Longest block | 15 | 25 | Statements directly in one block, or in one `case`. A statement counts once, whatever its number of lines |
 
 How complexity is counted:
 
@@ -126,6 +132,7 @@ How complexity is counted:
 - `else`, `else if` and `elif` are one point, however deep they are. An `else if` is not nested deeper than its `if`.
 - A run of the same `and` or `or` is one point. `a and b or c` has two runs.
 - A comprehension is a loop. Each further `for` in it, each `if` in it, and an `if` behind a `case` are one point.
+- In Go, an `if err != nil` that only returns counts nothing, because every call that can fail has one.
 - A jump to a label is one point. `try`, `finally`, `with`, `??` and an early `return` are none.
 - A function without a name, such as a lambda or a callback, counts for the function around it and is one level of nesting. A function with a name is measured by itself, also inside of another one or of a class.
 
@@ -133,7 +140,23 @@ What does not count: a new layout, a function or file that only has another name
 
 When a change brings in code that cannot be read, the summary names the file under "Not read fully". The models still review it.
 
-**A hint for the bug search.** When a changed signature lets a call go wrong in a new way, the search for bugs is told so, in at most 1,000 characters that come out of the room for the code around the change. There are three such cases: parameters of the same plain type next to each other, a parameter that is only true or false, and a check of a plain value that returns no checked value. This is never a finding by itself.
+### One more copy
+
+When a change adds a function and at least two others are built the same, the summary names it and links to the others. Names and fixed values may differ, as long as they differ in the same way everywhere. Short functions, tests and generated code do not count. In the same 851 changes, 11 got this line.
+
+### Checks switched off
+
+When a change adds a mark that keeps another tool quiet, such as `# noqa`, `eslint-disable`, `@ts-ignore`, `//nolint` or `@SuppressWarnings`, the summary lists it, so that somebody decides about it. A mark that only moved does not count. 20 of the 851 changes got this line.
+
+Like "Harder to follow", both only inform and cost nothing.
+
+### Hints for the bug search
+
+Some things are no finding by themselves, but good to know while looking for bugs. The search is told about them in at most 1,000 characters for each kind, which come out of the room for the code around the change.
+
+- **Signatures.** A changed signature in Python, TypeScript or JavaScript lets a call go wrong in a new way: parameters of the same plain type next to each other, a parameter that is only true or false, or a check of a plain value that returns no checked value.
+- **Promises.** The change touches code below a comment that begins with `invariant:`, `decision:`, `assumption:` or `tradeoff:`, or removes the comment and keeps the code. Write such comments where a later change could break something without anybody noticing.
+- **Copies that were left alone.** A function was changed, and another one that was built the same was not. This is off until you switch on "Look for copies" under Settings > Reviews, because no test has shown yet that it finds more bugs. It costs no extra call.
 
 ## The ticket of a pull request
 

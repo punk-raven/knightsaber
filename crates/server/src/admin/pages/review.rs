@@ -513,7 +513,12 @@ impl<L: DataLoader> WebRenderSync<L> for Overview<'_> {
                             </ul>
                         </section>
                     })}
-                    {review.clarity.as_ref().map(|Json(clarity)| ClarityBox { clarity })}
+                    {review.clarity.as_ref().map(|Json(clarity)| ClarityBox {
+                        clarity,
+                        on_github: &view.on_github,
+                        repo: &run.repo,
+                        commit: &review.head_sha,
+                    })}
                     {(!review.memories.is_empty()).then(|| html_sync! {
                         <section class="rv-box">
                             <h2>"Earlier merged changes"</h2>
@@ -566,11 +571,40 @@ impl<L: DataLoader> WebRenderSync<L> for Overview<'_> {
 /// What the summary on GitHub says in one line, with more of the functions.
 struct ClarityBox<'a> {
     clarity: &'a Clarity,
+    on_github: &'a OnGitHub,
+    repo: &'a str,
+    commit: &'a str,
+}
+
+/// A line of code with a link to it.
+struct CodePlace<'a> {
+    clarity: &'a ClarityBox<'a>,
+    path: &'a str,
+    line: usize,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for CodePlace<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self {
+            clarity,
+            path,
+            line,
+        } = self;
+        let file = clarity.on_github.file(clarity.repo, clarity.commit, path);
+        let url = format!("{file}#L{line}");
+        let shown = format!("{}:{line}", words::name(path));
+        html_sync! { <a href={&*url}><code class="pb-code">{&*shown}</code></a> }.render(cx)
+    }
 }
 
 impl<L: DataLoader> WebRenderSync<L> for ClarityBox<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Clarity { harder, half_read } = self.clarity;
+        let Clarity {
+            harder,
+            half_read,
+            copies,
+            switched_off,
+        } = self.clarity;
         if !harder.is_empty() {
             html_sync! {
                 <section class="rv-box">
@@ -589,6 +623,61 @@ impl<L: DataLoader> WebRenderSync<L> for ClarityBox<'_> {
                         }}
                         {if harder.len() > MOST_UNCLEAR {
                             let hidden = harder.len() - MOST_UNCLEAR;
+                            html_sync! { <li>"And " {hidden} " more."</li> }.render(cx)?;
+                        }}
+                    </ul>
+                </section>
+            }
+            .render(cx)?;
+        }
+        if !copies.is_empty() {
+            html_sync! {
+                <section class="rv-box">
+                    <h2>"One more copy"</h2>
+                    <p>"These new functions are built like at least two others. It costs no points."</p>
+                    <ul>
+                        {for own in copies.iter().take(MOST_UNCLEAR) {
+                            let name = words::name(&own.name);
+                            html_sync! {
+                                <li>
+                                    <code class="pb-code">{&*name}</code> " in "
+                                    {CodePlace { clarity: &self, path: &own.path, line: own.line }}
+                                    " is built like "
+                                    {for (at, other) in own.others.iter().enumerate() {
+                                        html_sync! {
+                                            {if at > 0 { " and " } else { "" }}
+                                            {CodePlace { clarity: &self, path: &other.path, line: other.line }}
+                                        }.render(cx)?;
+                                    }}
+                                </li>
+                            }.render(cx)?;
+                        }}
+                        {if copies.len() > MOST_UNCLEAR {
+                            let hidden = copies.len() - MOST_UNCLEAR;
+                            html_sync! { <li>"And " {hidden} " more."</li> }.render(cx)?;
+                        }}
+                    </ul>
+                </section>
+            }
+            .render(cx)?;
+        }
+        if !switched_off.is_empty() {
+            html_sync! {
+                <section class="rv-box">
+                    <h2>"Checks switched off"</h2>
+                    <p>"This change adds marks that keep other tools quiet. It costs no points."</p>
+                    <ul>
+                        {for own in switched_off.iter().take(MOST_UNCLEAR) {
+                            let mark = words::name(&own.mark);
+                            html_sync! {
+                                <li>
+                                    <code class="pb-code">{&*mark}</code> " at "
+                                    {CodePlace { clarity: &self, path: &own.path, line: own.line }}
+                                </li>
+                            }.render(cx)?;
+                        }}
+                        {if switched_off.len() > MOST_UNCLEAR {
+                            let hidden = switched_off.len() - MOST_UNCLEAR;
                             html_sync! { <li>"And " {hidden} " more."</li> }.render(cx)?;
                         }}
                     </ul>

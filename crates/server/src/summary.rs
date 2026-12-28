@@ -11,6 +11,7 @@ use knightsaber_engine::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::admin::encode_path;
 use crate::answers::Decisions;
 use crate::finding_text::{MAX_LINE_BYTES, prompt_to_fix_all};
 use crate::look::Look;
@@ -31,6 +32,8 @@ const MAX_FILES_PER_GROUP: usize = 6;
 const MAX_NAMED_UNCHECKED: usize = 5;
 const MAX_SCAN_NOTES: usize = 6;
 const MAX_HARDER_FUNCTIONS: usize = 3;
+const MAX_COPIES: usize = 2;
+const MAX_SWITCHED_OFF: usize = 3;
 
 /// Addresses of the inline comments on GitHub.
 pub(crate) type Links = HashMap<Fingerprint, String>;
@@ -69,6 +72,9 @@ pub(crate) struct Report {
     /// What the change makes harder to read. It costs no points.
     #[serde(default)]
     pub(crate) clarity: Clarity,
+    /// Where the files of this version are on GitHub, such as `https://github.com/a/b/blob/c1`.
+    #[serde(default)]
+    code_at: Option<String>,
     is_cut_short: bool,
     /// Findings that were left out because there were too many, or because they came up late.
     over_limit: usize,
@@ -105,6 +111,7 @@ impl Report {
             scans: None,
             tickets: Vec::new(),
             clarity: review.clarity.clone(),
+            code_at: None,
             is_cut_short: review.is_cut_short,
             over_limit: review.over_limit() + review.late(),
         }
@@ -151,6 +158,14 @@ impl Report {
     /// Replaces what is said about how easily the changed code can be read.
     pub fn with_clarity(self, clarity: Clarity) -> Self {
         Self { clarity, ..self }
+    }
+
+    /// Lets lines of code link to what they name.
+    pub fn with_code_at(self, code_at: String) -> Self {
+        Self {
+            code_at: Some(code_at),
+            ..self
+        }
     }
 
     /// Leaves out how easily code can be read that is no longer among the `covered` files.
@@ -304,7 +319,7 @@ impl Report {
             }
             closing.push('.');
         }
-        closing.push_str(&clarity_lines(&self.clarity));
+        closing.push_str(&clarity_lines(&self.clarity, self.code_at.as_deref()));
         for gap in self.unanswered.iter().chain(&self.prompt_gaps) {
             let _ = write!(closing, "\n\n{}", safe_line(gap, MAX_LINE_BYTES));
         }
@@ -448,14 +463,60 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// Says in one line what became harder to follow, and in another what could not be read.
-fn clarity_lines(clarity: &Clarity) -> String {
+/// Such as "`src/a.py:12`", with a link when it is known where the files are.
+fn place(path: &str, line: usize, code_at: Option<&str>) -> String {
+    let shown = code(&format!("{}:{line}", shorten(path, MAX_LINE_BYTES)));
+    match code_at {
+        Some(code_at) => format!("[{shown}]({code_at}/{}#L{line})", encode_path(path)),
+        None => shown,
+    }
+}
+
+/// Says in one line each what became harder to follow, what is there once more, which checks were
+/// switched off and what could not be read.
+fn clarity_lines(clarity: &Clarity, code_at: Option<&str>) -> String {
     let mut lines = String::new();
     if !clarity.harder.is_empty() {
         let named = clarity.harder.iter().take(MAX_HARDER_FUNCTIONS);
         let named: Vec<String> = named.map(harder_function).collect();
         let _ = write!(lines, "\n\n**Harder to follow:** {}", named.join(", "));
         lines.push_str(&and_more(&clarity.harder, MAX_HARDER_FUNCTIONS, "function"));
+    }
+    if !clarity.copies.is_empty() {
+        let named = clarity.copies.iter().take(MAX_COPIES).map(|own| {
+            let others = own.others.iter();
+            let others: Vec<String> = others
+                .map(|other| place(&other.path, other.line, code_at))
+                .collect();
+            format!(
+                "{} in {} is built like {}",
+                code(&shorten(&own.name, MAX_LINE_BYTES)),
+                place(&own.path, own.line, code_at),
+                others.join(" and ")
+            )
+        });
+        let named: Vec<String> = named.collect();
+        let _ = write!(lines, "\n\n**One more copy:** {}", named.join("; "));
+        lines.push_str(&and_more(&clarity.copies, MAX_COPIES, "function"));
+    }
+    if !clarity.switched_off.is_empty() {
+        let count = clarity.switched_off.len();
+        let named = clarity
+            .switched_off
+            .iter()
+            .take(MAX_SWITCHED_OFF)
+            .map(|own| {
+                let mark = code(&shorten(&own.mark, MAX_LINE_BYTES));
+                format!("{mark} at {}", place(&own.path, own.line, code_at))
+            });
+        let named: Vec<String> = named.collect();
+        let title = match count {
+            1 => "Switches off 1 check".to_owned(),
+            _ if count >= Clarity::MAX => "Switches off many checks".to_owned(),
+            _ => format!("Switches off {count} checks"),
+        };
+        let _ = write!(lines, "\n\n**{title}:** {}", named.join(", "));
+        lines.push_str(&and_more(&clarity.switched_off, MAX_SWITCHED_OFF, "place"));
     }
     if !clarity.half_read.is_empty() {
         let named = clarity.half_read.iter().take(MAX_NAMED_UNCHECKED);
@@ -533,7 +594,7 @@ fn change_name(change: ChangeType) -> &'static str {
 #[cfg(test)]
 mod tests {
     use knightsaber_core::finding::Severity;
-    use knightsaber_engine::SkippedFile;
+    use knightsaber_engine::{OneMoreCopy, Place, SkippedFile, SwitchedOff};
     use proptest::prelude::*;
     use serde_json::json;
 
@@ -576,6 +637,7 @@ mod tests {
             scans: None,
             tickets: Vec::new(),
             clarity: Clarity::default(),
+            code_at: None,
             is_cut_short: false,
             over_limit: 0,
         }
@@ -660,6 +722,57 @@ mod tests {
 
         let mut stored = serde_json::to_value(report()).unwrap();
         stored.as_object_mut().unwrap().remove("clarity");
+        assert!(serde_json::from_value::<Report>(stored).is_ok());
+    }
+
+    #[test]
+    fn copies_and_switched_off_checks_are_one_line_each_with_links() {
+        let render = |report: &Report| {
+            report.render(&[], &Decisions::default(), &Links::new(), &Look::default())
+        };
+        let without = render(&report());
+        let at = |path: &str, line| Place {
+            path: path.into(),
+            line,
+        };
+        let mut own = report();
+        own.clarity.copies = vec![OneMoreCopy {
+            path: "a.py".into(),
+            name: "pay".into(),
+            line: 4,
+            others: vec![at("b.py", 1), at("app/[id]/c d.py", 9)],
+        }];
+        let line = "\n\n**One more copy:** `pay` in `a.py:4` is built like `b.py:1` and `app/[id]/c d.py:9`.\n";
+        assert_eq!(render(&own).replacen(line, "\n", 1), without);
+        let linked = render(&own.with_code_at("https://git.test/a/b/blob/c1".into()));
+        for part in [
+            "`pay` in [`a.py:4`](https://git.test/a/b/blob/c1/a.py#L4) is",
+            "[`app/[id]/c d.py:9`](https://git.test/a/b/blob/c1/app/%5Bid%5D/c%20d.py#L9).",
+        ] {
+            assert!(linked.contains(part), "{linked}");
+        }
+
+        let mut own = report();
+        let off = |line| SwitchedOff {
+            path: "a.py".into(),
+            line,
+            mark: "noqa: E501".into(),
+        };
+        own.clarity.switched_off = vec![off(3)];
+        let line = "\n\n**Switches off 1 check:** `noqa: E501` at `a.py:3`.\n";
+        assert_eq!(render(&own).replacen(line, "\n", 1), without);
+        own.clarity.switched_off = (1..=5).map(off).collect();
+        let text = render(&own);
+        assert!(text.contains("**Switches off 5 checks:** "), "{text}");
+        assert!(text.contains("`a.py:3` and 2 more places.\n"), "{text}");
+        assert!(own.is_complete());
+
+        // A summary from before these lines.
+        let mut stored = serde_json::to_value(report()).unwrap();
+        stored.as_object_mut().unwrap().remove("code_at");
+        for name in ["copies", "switched_off"] {
+            stored["clarity"].as_object_mut().unwrap().remove(name);
+        }
         assert!(serde_json::from_value::<Report>(stored).is_ok());
     }
 

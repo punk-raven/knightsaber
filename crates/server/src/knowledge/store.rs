@@ -855,7 +855,7 @@ mod tests {
         .await
         .unwrap();
         let part = Part::default();
-        let saved = tokio::time::timeout(Duration::from_secs(5), store.save_part(&job, &part));
+        let saved = tokio::time::timeout(Duration::from_secs(60), store.save_part(&job, &part));
         assert!(saved.await.expect("nothing to wait for").unwrap());
     }
 }

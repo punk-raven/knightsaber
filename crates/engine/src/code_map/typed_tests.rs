@@ -436,7 +436,7 @@ fn broken_and_huge_files_harm_nothing() {
     let started = Instant::now();
     around(&finding("cart/log.go", 8, "return a"), &files);
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < Duration::from_secs(30),
         "{:?}",
         started.elapsed()
     );

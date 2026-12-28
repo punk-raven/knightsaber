@@ -153,6 +153,7 @@ impl Models {
             model: "m".into(),
             price: None,
             max_output_tokens: None,
+            context: None,
             retention: Retention::Any,
         };
         let calls = Arc::new(Log::default());

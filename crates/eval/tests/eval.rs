@@ -203,6 +203,7 @@ async fn fake_models() -> (MockServer, Clients) {
             model: model.into(),
             price: None,
             max_output_tokens: None,
+            context: None,
             retention: Retention::Any,
         };
         ModelClient::new(HttpClient::new().unwrap(), vec![gateway])

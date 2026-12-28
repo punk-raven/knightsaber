@@ -719,3 +719,77 @@
   content: "\00b7";
   margin: 0 0.75ch;
 }
+
+/* The rules of the guides, to pick from ------------------------------------------------------ */
+
+.tc-guide {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  /* The title of the page stays above it. */
+  scroll-margin-top: 72px;
+}
+.tc-guide + .tc-guide {
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.tc-picks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding-top: 4px;
+}
+.tc-picks > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+.tc-picks [data-scope='fold'] {
+  font-size: 12.5px;
+}
+.tc-picks [data-part='content'] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-bottom: 8px;
+}
+/* Nothing shows below the bar at the end. */
+.tc-detail:has(.tc-add-to) {
+  padding-bottom: 0;
+}
+.tc-add-to {
+  position: sticky;
+  z-index: 2;
+  bottom: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 320px) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 10px 16px;
+  margin: 0 -28px;
+  padding: 14px 28px;
+  border-top: 1px solid var(--line);
+  background: var(--void);
+}
+.tc-add-to .tc-quiet {
+  font-size: 12.5px;
+}
+/* Room for the names of the guides. */
+.tc-columns:has(> [data-list='guides']) {
+  grid-template-columns: 290px minmax(0, 1fr);
+}
+@media (max-width: 900px) {
+  .tc-columns:has(> [data-list='guides']) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tc-columns:has(> [data-list='guides']) .tc-row {
+    column-gap: 8px;
+  }
+  .tc-add-to {
+    grid-template-columns: minmax(0, 1fr) auto;
+    margin: 0 -16px;
+    padding: 12px 16px;
+  }
+  .tc-add-to .tc-quiet {
+    grid-column: 1 / -1;
+  }
+}

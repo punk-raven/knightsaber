@@ -94,13 +94,16 @@ impl Model {
 
     /// How to ask it.
     pub fn gateway(&self, connection: Connection, retention: Retention) -> GatewayConfig {
-        let most = self.max_output;
-        let most = most.map(|most| u32::try_from(most).unwrap_or(u32::MAX));
+        let tokens = |count: Option<i64>| {
+            let count = count.map(|count| u32::try_from(count).unwrap_or(u32::MAX));
+            count.filter(|count| *count > 0)
+        };
         GatewayConfig {
             connection,
             model: self.id.clone(),
             price: self.price().cloned(),
-            max_output_tokens: most.filter(|most| *most > 0),
+            max_output_tokens: tokens(self.max_output),
+            context: tokens(self.context),
             retention,
         }
     }

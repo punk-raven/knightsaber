@@ -92,6 +92,7 @@ async fn model(cost: f64) -> (MockServer, ModelClient) {
         model: "verifier".into(),
         price: None,
         max_output_tokens: None,
+        context: None,
         retention: Retention::Any,
     };
     let client = ModelClient::new(HttpClient::new().unwrap(), vec![gateway]);
