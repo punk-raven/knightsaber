@@ -6,6 +6,7 @@ mod crew;
 mod custom;
 mod docs;
 pub mod knowledge;
+mod lookup;
 mod memory;
 mod must_fix;
 mod prompt;

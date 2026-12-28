@@ -226,7 +226,7 @@ impl Look<'_> {
         let checks = plan.batches.iter().enumerate().map(|(at, batch)| {
             let own = suspects.iter().filter(|(part, _)| *part == at);
             let own = own.map(|(_, finding)| finding.clone()).collect();
-            self.check(at, batch, own, calls[at], &changed_files)
+            self.check(at, batch, own, calls[at])
         });
         for (batch, checked) in plan.batches.iter().zip(join_all(checks).await) {
             match checked {
@@ -282,7 +282,6 @@ impl Look<'_> {
         batch: &Batch<'_>,
         findings: Vec<Finding>,
         found_by: Option<CallId>,
-        changed_files: &str,
     ) -> Result<BatchReview, LlmError> {
         let mut review = BatchReview::default();
         let related = |findings: &[Finding]| {
@@ -302,7 +301,7 @@ impl Look<'_> {
             self.options,
             batch,
             related,
-            changed_files,
+            self.pull_request,
             &mut review,
         )
         .await?;

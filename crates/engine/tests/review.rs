@@ -2028,3 +2028,131 @@ async fn an_edited_sorting_or_summary_does_not_stop_the_review() {
     let error = with_edited(None, answer, triaged(&[], &[])).await;
     assert!(matches!(error, Err(ReviewError::Model(_))));
 }
+
+/// Three findings on code that uses `total` of a file in a language without related code.
+fn unclear_change() -> PullRequest {
+    let file = |path: &str, content: &str| SourceFile {
+        path: path.into(),
+        content: content.into(),
+    };
+    PullRequest {
+        codebase: Codebase::new([file(
+            "shop/total.go",
+            "package shop\n\nfunc total(p int) int {\n\tif p < 0 { return 0 }\n\treturn p\n}\n",
+        )]),
+        ..pull_request(vec![added("a.py", "x = 1\nx = 1\nx = 1\n")])
+    }
+}
+
+fn looks_up() -> ReviewOptions {
+    ReviewOptions {
+        looks_up: true,
+        doubt_must_fix: false,
+        ..ReviewOptions::default()
+    }
+}
+
+fn search(finding: usize, text: &str) -> Value {
+    json!({"finding": finding, "path": null, "line": null, "text": text})
+}
+
+fn proven(number: usize, ruling: &str, impact: &str, proof: &str) -> Value {
+    let mut verdict = verdict(number, ruling, impact);
+    verdict["proof"] = proof.into();
+    verdict
+}
+
+fn three_found() -> Value {
+    found(&[1, 2, 3].map(|line| finding("a.py", line, "x = 1")))
+}
+
+#[tokio::test]
+async fn an_unclear_finding_is_decided_with_what_the_verifier_looks_up() {
+    let models = Models::start(|step, user| match step {
+        "summarizer" => summary(),
+        "verifier" if user.contains("Looked up:") => json!({"verdicts": [
+            proven(1, "confirmed", "high", "return p"),
+            proven(2, "refuted", "high", "if p < 0 { return 0 }"),
+        ], "lookups": []}),
+        "verifier" => json!({"verdicts": [
+            verdict(1, "confirmed", "high"),
+            verdict(2, "unclear", "low"),
+            verdict(3, "unclear", "high"),
+        ], "lookups": [search(1, "total"), search(2, "func total"), search(3, "func total")]}),
+        _ => three_found(),
+    })
+    .await;
+    let review = models.review(&looks_up(), &unclear_change()).await;
+    // The second would have been left out, and the third reported.
+    assert_eq!(lines(&review), [1, 2]);
+    assert_eq!(review.dropped.len(), 1);
+    assert_eq!(review.dropped[0].finding.start_line, 3);
+    let asked = models.sent_to("verifier").await;
+    assert_eq!(asked.len(), 2);
+    assert!(asked[1].contains("func total(p int)"), "{}", asked[1]);
+    assert!(!asked[1].contains("Problem on line 1"), "it is decided");
+}
+
+#[tokio::test]
+async fn a_question_of_the_verifier_proves_nothing() {
+    let models = Models::start(|step, user| match step {
+        "summarizer" => summary(),
+        "verifier" if user.contains("Looked up:") => json!({"verdicts": [
+            proven(1, "refuted", "high", "guard(price) is called first"),
+        ], "lookups": []}),
+        "verifier" => json!({
+            "verdicts": [verdict(1, "unclear", "high")],
+            "lookups": [search(1, "guard(price) is called first")],
+        }),
+        _ => found(&[finding("a.py", 1, "x = 1")]),
+    })
+    .await;
+    let review = models.review(&looks_up(), &unclear_change()).await;
+    assert_eq!(lines(&review), [1]);
+}
+
+#[tokio::test]
+async fn the_verifier_is_asked_again_twice_at_most() {
+    let models = Models::start(|step, _| match step {
+        "summarizer" => summary(),
+        "verifier" => json!({
+            "verdicts": [verdict(1, "unclear", "high")],
+            "lookups": [search(1, "func total"), search(1, "return p")],
+        }),
+        _ => found(&[finding("a.py", 1, "x = 1")]),
+    })
+    .await;
+    // The last call has no field for lookups, so this answer does not fit it.
+    let review = models.review(&looks_up(), &unclear_change()).await;
+    assert_eq!(lines(&review), [1], "what was said before stands");
+    let requests = models.server.received_requests().await.unwrap();
+    let may_ask: Vec<bool> = requests
+        .iter()
+        .map(|request| request.body_json::<Value>().unwrap())
+        .filter(|body| step(body) == "verifier")
+        .map(|body| body["response_format"].to_string().contains("lookups"))
+        .collect();
+    assert_eq!(may_ask[..3], [true, true, false]);
+    assert!(may_ask[2..].iter().all(|may| !may), "{may_ask:?}");
+}
+
+#[tokio::test]
+async fn nothing_changes_while_lookups_are_off() {
+    let models = Models::start(|step, _| match step {
+        "summarizer" => summary(),
+        "verifier" => json!({"verdicts": [verdict(1, "unclear", "high")]}),
+        _ => found(&[finding("a.py", 1, "x = 1")]),
+    })
+    .await;
+    let options = ReviewOptions {
+        looks_up: false,
+        ..looks_up()
+    };
+    let review = models.review(&options, &unclear_change()).await;
+    assert_eq!(lines(&review), [1]);
+    let requests = models.server.received_requests().await.unwrap();
+    let bodies = requests.iter().map(|r| r.body_json::<Value>().unwrap());
+    let asked: Vec<Value> = bodies.filter(|body| step(body) == "verifier").collect();
+    assert_eq!(asked.len(), 1);
+    assert!(!asked[0].to_string().contains("lookups"));
+}

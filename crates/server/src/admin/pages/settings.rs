@@ -162,6 +162,7 @@ pub(in crate::admin) struct ReviewSettings {
     pub misses_replies: bool,
     pub docs: DocChecks,
     pub shows_callers: bool,
+    pub looks_up: bool,
     pub checks_ticket: bool,
     pub scans: ScanSettings,
     /// Whether the program for code patterns is on this server.
@@ -234,6 +235,13 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewSettings {
                     label: "Look at callers",
                     about: "Shows the bug search who uses the changed code. Still being tested.",
                     is_on: self.shows_callers,
+                }}
+                {Check {
+                    name: "lookups",
+                    label: "Look up unclear findings",
+                    about: "Lets the check read more of the repository. Costs up to two more model \
+                            calls for each part of a change. Still being tested.",
+                    is_on: self.looks_up,
                 }}
                 {Check {
                     name: "ticket",

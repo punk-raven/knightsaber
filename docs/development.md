@@ -64,7 +64,7 @@ cargo run -p knightsaber-eval -- score
 cargo run -p knightsaber-eval -- judge <case/bug/finding> confirmed
 ```
 
-`--callers` switches "Look at callers" on. `--as-server` reads no more of a large repository than the server does. With `--dry-run` both show for free how many of the bugs that need code from outside the change come with that code:
+`--callers` switches "Look at callers" on, and `--lookups` does the same for "Look up unclear findings". `--as-server` reads no more of a large repository than the server does. With `--dry-run` both show for free how many of the bugs that need code from outside the change come with that code:
 
 ```sh
 cargo run -p knightsaber-eval -- --manifest <cases> run --repo <folder> --dry-run --as-server --callers

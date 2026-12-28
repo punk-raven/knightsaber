@@ -8,8 +8,8 @@ use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use knightsaber_core::placement::Placement;
 use knightsaber_engine::{
-    Candidates, ChangedNames, Crew, FinderMemory, PlacedFinding, Prompts, PullRequest, Review,
-    ReviewError, ReviewOptions, finder_requests, recheck, review,
+    Candidates, ChangedNames, Codebase, Crew, FinderMemory, PlacedFinding, Prompts, PullRequest,
+    Review, ReviewError, ReviewOptions, finder_requests, recheck, review,
 };
 
 use crate::manifest::{Case, Manifest, Outside};
@@ -29,10 +29,16 @@ pub struct Source<'a> {
 
 impl Source<'_> {
     async fn load(self, case: &Case, options: &ReviewOptions) -> Result<PullRequest> {
-        let mut pull_request = case.load(self.repo).await?;
+        let mut pull_request = case.load(self.repo, options.looks_up).await?;
         if self.as_server {
             let changed = ChangedNames::of(&pull_request.files, &pull_request.skipped).filter();
-            let has_use = |path: &str, text: &str| options.shows_callers && changed(path, text);
+            let has_use = |path: &str, text: &str| {
+                if options.shows_callers {
+                    changed(path, text)
+                } else {
+                    options.looks_up && Codebase::reads(path)
+                }
+            };
             let codebase = std::mem::take(&mut pull_request.codebase);
             pull_request.codebase = codebase.within(SERVER_CODE_BYTES, has_use);
         }

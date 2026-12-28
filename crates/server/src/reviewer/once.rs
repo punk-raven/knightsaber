@@ -101,6 +101,7 @@ pub async fn review_once(
         instructions,
         docs: settings.docs,
         shows_callers: settings.shows_callers,
+        looks_up: settings.looks_up,
         doubt_must_fix: settings.is_on(CallStep::DoubtMustFix),
         summarize: settings.is_on(CallStep::Summarize),
         ..ReviewOptions::default()

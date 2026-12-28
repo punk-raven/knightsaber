@@ -30,6 +30,9 @@ pub struct Settings {
     /// Whether the finder saw who uses what a change alters.
     #[serde(default)]
     pub shows_callers: bool,
+    /// Whether the verifier could ask for more code.
+    #[serde(default)]
+    pub looks_up: bool,
     /// Whether large repositories were read only as far as the server does.
     #[serde(default)]
     pub as_server: bool,

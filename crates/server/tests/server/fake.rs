@@ -105,6 +105,10 @@ pub struct World {
     pub rule_breaks: Value,
     /// What the verifier says about the findings.
     pub verdicts: Value,
+    /// What it wants to look up first, when it may, and what it says once it has seen that.
+    pub lookups: Value,
+    pub later_verdicts: Value,
+    pub verifier_prompts: Vec<String>,
     /// Where the comparison of all findings puts each of them.
     pub triage: Value,
     /// How it compares them with those of earlier reviews. Only answered when there were any.
@@ -400,7 +404,15 @@ impl World {
             self.fact_prompts.push(prompt.to_owned());
             json!({"facts": self.facts})
         } else if request["model"] == "verifier" {
-            json!({"verdicts": self.verdicts})
+            self.verifier_prompts.push(prompt.to_owned());
+            let has_seen = prompt.contains("\nLooked up:\n");
+            let verdicts = [&self.verdicts, &self.later_verdicts][usize::from(has_seen)];
+            let mut answer = json!({"verdicts": verdicts});
+            if schema.contains("lookups") {
+                let lookups = (!has_seen).then(|| self.lookups.clone());
+                answer["lookups"] = lookups.unwrap_or_else(|| json!([]));
+            }
+            answer
         } else if schema.contains("ranking") {
             self.sort_prompts.push(prompt.to_owned());
             let mut triage = self.triage.clone();
@@ -784,6 +796,8 @@ impl Fake {
             missing_tests: json!([]),
             rule_breaks: json!([]),
             verdicts: json!([]),
+            lookups: json!([]),
+            later_verdicts: json!([]),
             triage: triage(&["comment"; 20]),
             compared: json!([]),
             facts: json!([]),

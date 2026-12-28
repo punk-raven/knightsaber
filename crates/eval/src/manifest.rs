@@ -120,10 +120,10 @@ impl Manifest {
 
 impl Case {
     /// Loads only what a reviewer would have seen when the change was made.
-    pub async fn load(&self, repo: &Path) -> Result<PullRequest> {
+    pub async fn load(&self, repo: &Path, whole: bool) -> Result<PullRequest> {
         let filter = ReviewFilter::new(&[])?;
         let repo = &repo.join(&self.repo);
-        let mut pull_request = git::load(repo, &self.base, &self.head, &filter).await?;
+        let mut pull_request = git::load(repo, &self.base, &self.head, &filter, whole).await?;
         if self.hide_message {
             pull_request.title.clear();
             pull_request.description.clear();
@@ -132,7 +132,7 @@ impl Case {
     }
 
     async fn check(&self, repo: &Path, problems: &mut Vec<String>) -> Result<()> {
-        let pull_request = self.load(repo).await?;
+        let pull_request = self.load(repo, false).await?;
         let repo = &repo.join(&self.repo);
         ensure_ancestor(repo, &self.base, &self.head).await?;
         ensure!(!pull_request.files.is_empty(), "there is nothing to review");
