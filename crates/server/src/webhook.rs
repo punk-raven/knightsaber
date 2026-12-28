@@ -301,15 +301,22 @@ impl Webhook {
             return status;
         }
         let noted = async {
-            if !self.settings.load().await?.memory.is_on {
-                return Ok(());
-            }
+            let memory = self.settings.load().await?.memory;
             let merge = Merge {
                 installation_id: event.installation.id,
                 repo_id: event.repository.id,
                 repo: event.repository.full_name,
                 number: event.number,
             };
+            // What is learned from comments must not cost the memory of the merge.
+            if memory.comments.is_on
+                && let Err(error) = self.answers.note_merge(&merge).await
+            {
+                tracing::error!(%error, "could not note a merge to learn from its comments");
+            }
+            if !memory.is_on {
+                return Ok(());
+            }
             let description = event.pull_request.body.unwrap_or_default();
             self.memories.note_merge(&merge, &description).await
         };

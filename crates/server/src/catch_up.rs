@@ -13,7 +13,7 @@ use crate::missing::MissingRepos;
 use crate::proofs::{ProofRequest, ProofStore, asks_for_proof};
 use crate::queue::{Held, NewReview, Queue, STARTED_BY_HAND, Sweep};
 use crate::requests::{Asked, Requests, ReviewRequest};
-use crate::settings::SettingsStore;
+use crate::settings::{MemorySettings, SettingsStore};
 
 const NOT_YET_REVIEWED: &str = "It was already open when this server began to look at the repository. \
      It is reviewed when a new commit arrives or someone with write access comments /review.";
@@ -196,8 +196,18 @@ impl CatchUp<'_> {
         repo: &InstalledRepo,
         sweep: &Sweep,
     ) -> anyhow::Result<Vec<Missed>> {
-        if self.settings.load().await?.memory.is_on {
-            self.take_merges(installation, repo, sweep).await?;
+        let memory = self.settings.load().await?.memory;
+        if memory.is_on || memory.comments.is_on {
+            let taken = self.take_merges(installation, repo, sweep, &memory).await;
+            if memory.is_on {
+                taken?;
+            } else if let Err(error) = taken {
+                // Learning from comments is not worth missing a review for.
+                warn(
+                    error,
+                    "could not look for merges to learn from their comments",
+                );
+            }
         }
         let updated = self
             .github
@@ -265,6 +275,7 @@ impl CatchUp<'_> {
         installation: &Installation,
         repo: &InstalledRepo,
         sweep: &Sweep,
+        memory: &MemorySettings,
     ) -> anyhow::Result<()> {
         let merged = self
             .github
@@ -277,7 +288,17 @@ impl CatchUp<'_> {
                 repo: repo.full_name.clone(),
                 number: pull.number,
             };
-            self.memories.note_merge(&merge, &pull.description).await?;
+            if memory.comments.is_on
+                && let Err(error) = self.answers.note_merge(&merge).await
+            {
+                warn(
+                    error.into(),
+                    "could not note a merge to learn from its comments",
+                );
+            }
+            if memory.is_on {
+                self.memories.note_merge(&merge, &pull.description).await?;
+            }
         }
         Ok(())
     }

@@ -16,6 +16,7 @@ use std::fmt::Write;
 use knightsaber_core::finding::Finding;
 use knightsaber_llm::{CallStep, LlmError, Prompt, Purpose};
 
+pub(crate) use self::check::MAX_LESSON_CHARS;
 use self::check::{Draft, Second, Verdict};
 use self::prompt::{ANSWER, DOUBT_ANSWER};
 use self::shown::ShownCode;

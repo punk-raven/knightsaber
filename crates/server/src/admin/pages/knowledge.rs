@@ -1515,7 +1515,7 @@ impl<L: DataLoader> WebRenderSync<L> for From<'_> {
         };
         let from = match asked_by {
             Some(login) => format!("{login} asked to remember this:"),
-            None => "People gave this reason in several pull requests:".to_owned(),
+            None => "People said this in several pull requests:".to_owned(),
         };
         html_sync! {
             <p class="tc-quiet">

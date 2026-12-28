@@ -209,6 +209,11 @@ pub(crate) fn finding_of(body: &str) -> Option<Fingerprint> {
     Some(Fingerprint::from(fingerprint.to_owned()))
 }
 
+/// Whether knightsaber wrote it, under whatever name. The Action can post with the token of a person.
+pub(crate) fn is_ours(body: &str) -> bool {
+    body.contains("<!-- ai-review")
+}
+
 /// Finds out which comment is about which finding. Older comments do not tell.
 pub(crate) fn links(comments: &[LineComment]) -> Links {
     let links = comments.iter().filter_map(|comment| {

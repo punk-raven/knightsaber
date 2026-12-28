@@ -23,6 +23,9 @@ pub(crate) enum Payer {
     Work(Work),
     /// An answer to a comment below a finding.
     Answer(i64),
+    /// Learning from the comments of a merged pull request. Only the limits for a day and for the
+    /// provider count.
+    Comments(i64),
     /// The server itself. Only the limits for a day and for the provider count.
     Server,
 }
@@ -46,7 +49,7 @@ impl Payer {
                 (review_id, reading_id, None)
             }
             Self::Answer(id) => (None, None, Some(id)),
-            Self::Server => (None, None, None),
+            Self::Comments(_) | Self::Server => (None, None, None),
         }
     }
 }
@@ -83,6 +86,10 @@ impl AttemptLog {
 
     async fn insert(&self, call: &CallRecord) -> sqlx::Result<CallId> {
         let (review_id, reading_id, answer_id) = self.payer.ids();
+        let merged_id = match self.payer {
+            Payer::Comments(id) => Some(id),
+            _ => None,
+        };
         let offset = self.start.elapsed().saturating_sub(call.took);
         let purpose = call.purpose;
         let part = purpose
@@ -96,9 +103,9 @@ impl AttemptLog {
                  (review_id, reading_id, claim, step, part, gateway, model, input_tokens,
                   output_tokens, thinking_tokens, turns, offset_ms, duration_ms, cost_usd,
                   estimated_usd, problem, asked_again, prompt_id, prompt_name,
-                  is_repo_prompt, answer_id)
+                  is_repo_prompt, answer_id, merged_id)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                     $18, $19, $20, $21)
+                     $18, $19, $20, $21, $22)
              RETURNING id",
         )
         .bind(review_id)
@@ -126,6 +133,7 @@ impl AttemptLog {
         )
         .bind(self.prompts.of_repo.contains(&purpose.step))
         .bind(answer_id)
+        .bind(merged_id)
         .fetch_one(&mut *transaction)
         .await?;
         for (place, share) in (0_i32..).zip(&call.shares) {

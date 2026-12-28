@@ -107,6 +107,7 @@ pub(super) fn routes() -> Router<Admin> {
             Section::Memory.page(),
             show(Section::Memory).post(switch_memory),
         )
+        .route("/settings/memory/comments", post(switch_comments))
         .route("/settings/memory/model", post(choose_embedding))
         .route(Section::Spending.page(), show(Section::Spending))
         .route(Section::Providers.page(), show(Section::Providers))
@@ -427,6 +428,23 @@ async fn switch_memory(
         .await?;
     admin.reviewer.memories.settings_changed();
     tracing::info!(memory, "memory switched");
+    Ok(done(Section::Memory.page(), Done::Saved))
+}
+
+#[derive(Deserialize)]
+struct CommentsForm {
+    comments: bool,
+}
+
+async fn switch_comments(
+    State(admin): State<Admin>,
+    Form(CommentsForm { comments }): Form<CommentsForm>,
+) -> Result<Response, PageError> {
+    admin
+        .settings
+        .change(|settings| settings.memory.comments.switch(comments))
+        .await?;
+    tracing::info!(comments, "learning from review comments switched");
     Ok(done(Section::Memory.page(), Done::Saved))
 }
 

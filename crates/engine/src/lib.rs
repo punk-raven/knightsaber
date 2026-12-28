@@ -6,6 +6,7 @@ mod crew;
 mod custom;
 mod docs;
 pub mod knowledge;
+pub mod learn;
 mod lookup;
 mod memory;
 mod merged;

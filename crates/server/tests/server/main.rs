@@ -26,6 +26,7 @@ mod providers;
 mod repeats;
 mod replace;
 mod retention;
+mod review_comments;
 mod reviews;
 mod routes;
 mod scans;

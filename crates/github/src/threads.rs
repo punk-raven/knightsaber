@@ -25,6 +25,20 @@ pub struct ThreadComment {
     pub body: String,
 }
 
+/// A comment on the code of a pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeComment {
+    pub id: CommentId,
+    /// The one that began the conversation, which can be gone.
+    pub first: CommentId,
+    pub path: String,
+    /// Empty when the account was deleted.
+    pub author: String,
+    pub is_bot: bool,
+    pub body: String,
+    pub created_at: OffsetDateTime,
+}
+
 /// A reply that was found by searching.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundReply {
@@ -39,6 +53,8 @@ pub struct FoundReply {
 struct Listed {
     id: i64,
     in_reply_to_id: Option<i64>,
+    #[serde(default)]
+    path: String,
     body: Option<String>,
     user: Option<Account>,
     #[serde(default)]
@@ -60,7 +76,55 @@ impl Listed {
     }
 }
 
+/// Finds the first comment of each conversation.
+struct Parents(HashMap<i64, Option<i64>>);
+
+impl Parents {
+    fn of(listed: &[Listed]) -> Self {
+        let parents = listed.iter();
+        Self(
+            parents
+                .map(|comment| (comment.id, comment.in_reply_to_id))
+                .collect(),
+        )
+    }
+
+    fn has(&self, id: i64) -> bool {
+        self.0.contains_key(&id)
+    }
+
+    fn first_of(&self, mut id: i64) -> i64 {
+        // A comment only replies to an older one, so this ends.
+        while let Some(parent) = self.0.get(&id).copied().flatten().filter(|up| *up < id) {
+            id = parent;
+        }
+        id
+    }
+}
+
 impl RepoClient {
+    /// Lists all comments on the code of a pull request, the oldest first.
+    pub async fn code_comments(&self, number: i64) -> Result<Vec<CodeComment>, GitHubError> {
+        let mut listed = self.listed_comments(number).await?;
+        listed.sort_by_key(|comment| (comment.created_at, comment.id));
+        let parents = Parents::of(&listed);
+        let comments = listed.into_iter().map(|comment| CodeComment {
+            id: CommentId(comment.id),
+            first: CommentId(parents.first_of(comment.id)),
+            path: comment.path,
+            is_bot: comment.user.as_ref().is_some_and(Account::is_bot),
+            author: comment.user.map(|user| user.login).unwrap_or_default(),
+            body: comment.body.unwrap_or_default(),
+            created_at: comment.created_at,
+        });
+        Ok(comments.collect())
+    }
+
+    async fn listed_comments(&self, number: i64) -> Result<Vec<Listed>, GitHubError> {
+        let path = format!("/pulls/{number}/comments");
+        self.list("reading a conversation", &path).await
+    }
+
     /// Returns the conversation that a comment belongs to, the oldest comment first. It is empty
     /// when the comment or the first one is gone.
     pub async fn review_thread(
@@ -68,28 +132,13 @@ impl RepoClient {
         number: i64,
         comment: CommentId,
     ) -> Result<Vec<ThreadComment>, GitHubError> {
-        let mut listed: Vec<Listed> = self
-            .list(
-                "reading a conversation",
-                &format!("/pulls/{number}/comments"),
-            )
-            .await?;
-        let parents: HashMap<i64, Option<i64>> = listed
-            .iter()
-            .map(|comment| (comment.id, comment.in_reply_to_id))
-            .collect();
-        let first_of = |mut id: i64| {
-            // A comment only replies to an older one, so this ends.
-            while let Some(parent) = parents.get(&id).copied().flatten().filter(|up| *up < id) {
-                id = parent;
-            }
-            id
-        };
-        let first = first_of(comment.0);
-        if !parents.contains_key(&comment.0) || !parents.contains_key(&first) {
+        let mut listed = self.listed_comments(number).await?;
+        let parents = Parents::of(&listed);
+        let first = parents.first_of(comment.0);
+        if !parents.has(comment.0) || !parents.has(first) {
             return Ok(Vec::new());
         }
-        listed.retain(|other| first_of(other.id) == first);
+        listed.retain(|other| parents.first_of(other.id) == first);
         listed.sort_by_key(|comment| (comment.created_at, comment.id));
         let thread = listed.into_iter().map(|comment| ThreadComment {
             id: CommentId(comment.id),

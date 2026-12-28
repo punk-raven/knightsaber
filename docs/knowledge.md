@@ -59,6 +59,20 @@ Anybody with write access can write `/remember` and a sentence in a pull request
 
 It appears as "Suggested" with their name. Reviews use it only after an admin presses Add. A comment has room for 5 such lines, and lines from people without write access do nothing. A suggestion that was added or dismissed does not come back.
 
+## Learned from review comments
+
+knightsaber can also learn from the comments that people write on each other's code. It is off until you switch on "Learn from review comments" under Settings > Memory, because it costs money and sends these comments to a model.
+
+After a pull request is merged, also one that knightsaber did not review, the server reads the comments on its code:
+
+1. **Only from people with write access**, and only from the time since you switched it on. Comments of bots, and everything below a comment that a bot or knightsaber wrote, are left out. Replies to findings are [learned from](reviews.md) where they are answered.
+2. **Only what can be a rule.** Very short comments, praise, comments that only ask something and suggested changes without a sentence are left out without a model. Most pull requests then cost nothing.
+3. **One question for each pull request.** A model gets at most 30 comments, 12,000 characters together, with the names of their files and what was learned before. It gets no code and no names of people. It answers with at most 3 general sentences, and each has to quote a comment.
+
+The same point in two merged pull requests appears as "Suggested", with links to both. Reviews use it only after an admin presses Add. A suggestion that was added or dismissed does not come back.
+
+This uses the verifier's model unless you choose another for "Learn from comments" on the page Prompts. It counts for the limits of the day and of the provider, and [zero data retention](providers.md) holds for it too. When a limit is reached, it waits for up to 3 days. When GitHub or the model fails, it is tried up to 5 times. After that, the comments of this pull request are skipped. Reviews and merges never wait for it.
+
 ## Merged pull requests
 
 The server can remember what merged pull requests changed. It is still being tested, so it is off until you switch it on under Settings > Memory.

@@ -60,6 +60,28 @@ impl ReviewStart {
     }
 }
 
+/// Whether the review comments that people write themselves are learned from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommentLearning {
+    pub is_on: bool,
+    /// When it was last switched on, as a Unix time. Nobody agreed to it for older comments.
+    pub since: i64,
+}
+
+impl CommentLearning {
+    pub(crate) fn switch(&mut self, is_on: bool) {
+        if is_on && !self.is_on {
+            self.since = OffsetDateTime::now_utc().unix_timestamp();
+        }
+        self.is_on = is_on;
+    }
+
+    pub(crate) fn covers(self, written_at: OffsetDateTime) -> bool {
+        self.is_on && written_at.unix_timestamp() >= self.since
+    }
+}
+
 /// Why a choice of models cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvalidStep {
@@ -465,6 +487,8 @@ pub struct MemorySettings {
     /// words have to be the same.
     #[serde(default)]
     pub embedding: Option<ModelChoice>,
+    #[serde(default)]
+    pub comments: CommentLearning,
 }
 
 /// What people call the search with [`MemorySettings::embedding`].
@@ -561,6 +585,7 @@ impl Settings {
             CallStep::CheckComments | CallStep::DoubtComments => self.docs.comments,
             CallStep::CheckTicket => self.checks_ticket,
             CallStep::AnswerComment | CallStep::DoubtAnswer => self.answers != AnswersMode::Off,
+            CallStep::LearnFromComments => self.memory.comments.is_on,
             _ => !self.off.contains(&step),
         }
     }
@@ -1028,13 +1053,19 @@ mod tests {
             CallStep::DoubtComments,
             CallStep::DoubtProof,
             CallStep::CheckTicket,
+            CallStep::LearnFromComments,
         ] {
             assert_eq!(models(step), ["vendor/b"]);
         }
         assert_eq!(models(CallStep::Summarize), ["gemini-x"]);
         // The checks of the settings page are the switches of their prompts.
         let off: Vec<_> = steps::all().filter(|step| !read.is_on(*step)).collect();
-        assert_eq!(off, [CallStep::CheckTicket, CallStep::WeighRules]);
+        let expected = [
+            CallStep::CheckTicket,
+            CallStep::WeighRules,
+            CallStep::LearnFromComments,
+        ];
+        assert_eq!(off, expected);
     }
 
     #[test]

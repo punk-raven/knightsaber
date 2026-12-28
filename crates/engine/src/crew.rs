@@ -42,7 +42,8 @@ impl Role {
             | CallStep::DoubtProof
             | CallStep::CheckTicket
             | CallStep::AnswerComment
-            | CallStep::DoubtAnswer => Self::Verifier,
+            | CallStep::DoubtAnswer
+            | CallStep::LearnFromComments => Self::Verifier,
             CallStep::Summarize => Self::Summarizer,
         }
     }

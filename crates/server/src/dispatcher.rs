@@ -7,7 +7,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::answers::{Answerer, Answers};
+use crate::answers::{Answerer, Answers, CommentLearner};
 use crate::catch_up::{CatchUp, SearchLimits};
 use crate::knowledge::Reader;
 use crate::missing::MissingRepos;
@@ -44,6 +44,7 @@ pub struct Dispatcher {
     requests: Requests,
     prover: Arc<Prover>,
     answerer: Arc<Answerer>,
+    learner: Arc<CommentLearner>,
     search: SearchLimits,
     limit: usize,
     last_round: watch::Sender<Instant>,
@@ -73,6 +74,7 @@ impl Dispatcher {
     ) -> Self {
         Self {
             answerer: Arc::new(Answerer::new(answers, Arc::clone(&reviewer))),
+            learner: Arc::new(CommentLearner::new(Arc::clone(&reviewer))),
             prover: Arc::new(Prover::new(proofs, Arc::clone(&reviewer))),
             reader: Arc::new(Reader {
                 store: reviewer.knowledge.clone(),
@@ -105,6 +107,7 @@ impl Dispatcher {
             stop.run_until_cancelled(self.catch_up()),
             stop.run_until_cancelled(self.answer_requests()),
             stop.run_until_cancelled(self.remember_merges()),
+            stop.run_until_cancelled(self.learn_from_comments()),
             stop.run_until_cancelled(self.refresher.run()),
             stop.run_until_cancelled(self.reviewer.github.follow()),
         );
@@ -318,6 +321,23 @@ impl Dispatcher {
             if let Err(error) = self.reviewer.update_vectors().await {
                 let error = format!("{error:#}");
                 tracing::warn!(error, "could not prepare the search by meaning");
+            }
+        }
+    }
+
+    async fn learn_from_comments(&self) {
+        let mut sweep = tokio::time::interval(ANSWER_SWEEP_EVERY);
+        // In a task of its own, so that a crash ends nothing else. It stops together with this.
+        let mut work = JoinSet::new();
+        loop {
+            sweep.tick().await;
+            if !self.reviewer.github.is_ready() {
+                continue;
+            }
+            let learner = Arc::clone(&self.learner);
+            work.spawn(async move { learner.work_on_due().await });
+            while let Some(finished) = work.join_next().await {
+                log_panic(finished);
             }
         }
     }

@@ -98,7 +98,7 @@ To undo it, press "Bring it back" on the review of #12.
 - **Three modes.** Settings > Reviews has Off, Silent and Live. Silent is the start: the panel shows below each finding what would have been answered, and nothing is posted or changed. While reviews are silent, answers are too. "Try an answer" below a finding does the same with a text that you write there.
 - **What it never does.** It does not approve, merge, or close a conversation. A leaked secret stays on the list whatever anybody writes, and only the package check itself can tell that a package is fixed. A comment cannot change rules, prompts, settings or scores in any other way.
 - **When it stops.** After 5 answers of a model in one conversation, or $0.50 a day for a pull request, a person decides. "won't fix" and "reopen" cost nothing and always work.
-- **Suggested knowledge.** When people give the same reason in two pull requests of a repository, it appears as "Suggested" on the page Knowledge. So does what somebody with write access writes after [`/remember`](knowledge.md#asked-for-in-a-pull-request). Reviews use it only after you press Add.
+- **Suggested knowledge.** When people give the same reason in two pull requests of a repository, it appears as "Suggested" on the page Knowledge. So does what somebody with write access writes after [`/remember`](knowledge.md#asked-for-in-a-pull-request), and, when you switch it on, what people repeat in [their own review comments](knowledge.md#learned-from-review-comments). Reviews use it only after you press Add.
 
 Only findings with a comment of their own on a line can be answered, not those that are only in the summary.
 

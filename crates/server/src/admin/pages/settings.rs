@@ -842,6 +842,16 @@ impl<L: DataLoader> WebRenderSync<L> for MemoryPage {
                         is_on: self.settings.is_on,
                     },
                 }}
+                {Setting {
+                    name: "Learn from review comments",
+                    about: "After a merge, a model reads what people with write access wrote on the code. What comes up in two pull requests is suggested under Knowledge. Costs at most one call for each merge.",
+                    control: SwitchForm {
+                        action: "/settings/memory/comments",
+                        name: "comments",
+                        label: "Learn from review comments",
+                        is_on: self.settings.comments.is_on,
+                    },
+                }}
             </div>
             {self.settings.is_on.then(|| html_sync! {
                 <h3>{BY_MEANING}</h3>

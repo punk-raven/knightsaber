@@ -9,7 +9,7 @@ use crate::redact::{hide_tokens, show_line};
 use crate::vet::squash;
 
 const MAX_REPLY_CHARS: usize = 600;
-const MAX_LESSON_CHARS: usize = 200;
+pub(crate) const MAX_LESSON_CHARS: usize = 200;
 /// Fewer letters than this can stand in any comment by chance.
 const MIN_WISH_CHARS: usize = 4;
 

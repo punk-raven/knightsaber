@@ -103,6 +103,9 @@ pub struct World {
     pub doubt: Value,
     /// Everything that the model was sent to answer a reply.
     pub answer_prompts: Vec<String>,
+    /// What it learns from the comments of a merged pull request, and what it was sent.
+    pub lessons: Value,
+    pub learn_prompts: Vec<String>,
     pub findings: Value,
     pub missing_tests: Value,
     /// Which findings break which rule. Only reported when the finder was given rules.
@@ -243,6 +246,15 @@ impl World {
         });
     }
 
+    /// Adds a comment that somebody writes on the code and returns its number.
+    pub fn remark(&mut self, number: i64, login: &str, body: &str) -> i64 {
+        let id = self.reply(number, 0, login, body);
+        let comment = self.replies.last_mut().unwrap();
+        comment["in_reply_to_id"] = Value::Null;
+        comment["path"] = json!("src/price.py");
+        id
+    }
+
     /// Adds a reply to an inline comment and returns its number.
     pub fn reply(&mut self, number: i64, first: i64, login: &str, body: &str) -> i64 {
         let id = 1_000 + i64::try_from(self.replies.len()).unwrap();
@@ -352,6 +364,9 @@ impl World {
             // A second try numbers the rules anew, and finds nothing better here.
             let is_first = !prompt.contains("Tried before");
             json!({"rules": if is_first { self.searches.clone() } else { json!([]) }})
+        } else if schema.contains("\"lessons\"") {
+            self.learn_prompts.push(prompt.to_owned());
+            json!({"lessons": self.lessons})
         } else if schema.contains("same_lesson_as") {
             self.answer_prompts.push(request["messages"].to_string());
             self.answer.clone()
@@ -829,6 +844,7 @@ impl Fake {
         let world = Arc::new(Mutex::new(World {
             hook_url: "https://reviews.example.com/webhooks/github".to_owned(),
             findings: json!([]),
+            lessons: json!([]),
             custom_findings: json!([]),
             missing_tests: json!([]),
             rule_breaks: json!([]),

@@ -71,6 +71,7 @@ impl StepGroup {
                 CallStep::DoubtBreaks,
                 CallStep::FindUnwritten,
                 CallStep::CheckUnwritten,
+                CallStep::LearnFromComments,
             ],
             Self::Proofs => &[
                 CallStep::PlanProof,
@@ -116,6 +117,7 @@ pub(crate) fn name(step: CallStep) -> &'static str {
         CallStep::Custom => "Custom prompt",
         CallStep::AnswerComment => "Answer comments",
         CallStep::DoubtAnswer => "Check the answer again",
+        CallStep::LearnFromComments => "Learn from comments",
     }
 }
 
@@ -142,6 +144,9 @@ pub(crate) fn does(step: CallStep) -> &'static str {
         CallStep::Custom => "Looks for what you ask",
         CallStep::AnswerComment => "Answers replies to findings",
         CallStep::DoubtAnswer => "Tries to disprove that a finding was wrong or is fixed",
+        CallStep::LearnFromComments => {
+            "Finds what people's own review comments say about the repository"
+        }
     }
 }
 
@@ -186,6 +191,9 @@ pub(crate) fn switching(step: CallStep) -> Switching {
         CallStep::Custom => Switching::Never(""),
         CallStep::AnswerComment | CallStep::DoubtAnswer => {
             Switching::Never("Goes on and off with Answers in Settings.")
+        }
+        CallStep::LearnFromComments => {
+            Switching::Never("Goes on and off under Memory in Settings.")
         }
     }
 }
@@ -238,6 +246,10 @@ pub(crate) fn input(step: CallStep) -> &'static str {
         }
         CallStep::DoubtAnswer => {
             "the finding, the claim about it and the code, but not the replies"
+        }
+        CallStep::LearnFromComments => {
+            "the comments of a merged pull request with the names of their files, and what was \
+             learned before"
         }
         CallStep::Custom => {
             "the title and description, the changed code in these files, the names of all others"

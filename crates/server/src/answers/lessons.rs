@@ -1,15 +1,14 @@
-//! Reasons that people gave, which can become knowledge. The same one in two pull requests makes a
-//! suggestion, and so does a single comment with /remember. Only an admin turns that into something
-//! that reviews know.
+//! What people said that can become knowledge: reasons in replies to findings, and points in their
+//! own review comments. The same one in two pull requests makes a suggestion, and so does a single
+//! comment with /remember. Only an admin turns that into something that reviews know.
 
 use knightsaber_engine::answer::Lesson;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 use crate::queue::PullId;
 
-/// How many earlier lessons a model may compare a new one with.
-const MAX_SHOWN: i64 = 20;
-/// The oldest go first, because what comes up again is new.
+/// A model sees all of them, so that it notices what came up before. When there are more, those that
+/// came up in only one pull request go first, and of them the oldest.
 const MAX_KEPT: i64 = 200;
 const NEEDED: i64 = 2;
 
@@ -55,7 +54,7 @@ impl Lessons {
     pub(super) async fn known(&self, repo_id: i64) -> sqlx::Result<Vec<KnownLesson>> {
         sqlx::query_as("SELECT id, text FROM lessons WHERE repo_id = $1 ORDER BY id DESC LIMIT $2")
             .bind(repo_id)
-            .bind(MAX_SHOWN)
+            .bind(MAX_KEPT)
             .fetch_all(&self.pool)
             .await
     }
@@ -68,30 +67,22 @@ impl Lessons {
     ) -> sqlx::Result<()> {
         let same = lesson.same_as.and_then(|at| known.get(at));
         let same = same.or_else(|| known.iter().find(|own| own.text == lesson.text));
+        let mut transaction = self.pool.begin().await?;
+        let id = match same {
+            Some(own) => own.id,
+            None => add(&mut transaction, place, &lesson.text, None).await?,
+        };
+        // An earlier one can be gone by now.
         sqlx::query(
-            "WITH added AS (
-                 INSERT INTO lessons (repo_id, installation_id, repo, text)
-                 SELECT $1, $2, $3, $4 WHERE $5::int8 IS NULL RETURNING id
-             ), trimmed AS (
-                 DELETE FROM lessons WHERE id IN (
-                     SELECT id FROM lessons WHERE repo_id = $1 ORDER BY id DESC OFFSET $7
-                 )
-             )
-             INSERT INTO lesson_sources (lesson_id, number)
-             SELECT id, $6 FROM added
-             UNION ALL SELECT id, $6 FROM lessons WHERE id = $5
-             ON CONFLICT DO NOTHING",
+            "INSERT INTO lesson_sources (lesson_id, number)
+             SELECT id, $2 FROM lessons WHERE id = $1 ON CONFLICT DO NOTHING",
         )
-        .bind(place.pull.repo_id)
-        .bind(place.installation_id)
-        .bind(place.repo)
-        .bind(&lesson.text)
-        .bind(same.map(|own| own.id))
+        .bind(id)
         .bind(place.pull.number)
-        .bind(MAX_KEPT)
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await?;
-        Ok(())
+        trim(&mut transaction, place.pull.repo_id, id).await?;
+        transaction.commit().await
     }
 
     /// Suggests what somebody with write access asked to remember. What an admin has decided about
@@ -110,19 +101,7 @@ impl Lessons {
         .await?;
         let id = match known {
             Some(id) => id,
-            None => {
-                sqlx::query_scalar(
-                    "INSERT INTO lessons (repo_id, installation_id, repo, text, asked_by)
-                     VALUES ($1, $2, $3, $4, $5) RETURNING id",
-                )
-                .bind(place.pull.repo_id)
-                .bind(place.installation_id)
-                .bind(place.repo)
-                .bind(text)
-                .bind(by)
-                .fetch_one(&mut *transaction)
-                .await?
-            }
+            None => add(&mut transaction, place, text, Some(by)).await?,
         };
         sqlx::query(
             "INSERT INTO lesson_sources (lesson_id, number) VALUES ($1, $2) ON CONFLICT DO NOTHING",
@@ -131,15 +110,7 @@ impl Lessons {
         .bind(place.pull.number)
         .execute(&mut *transaction)
         .await?;
-        sqlx::query(
-            "DELETE FROM lessons WHERE id IN (
-                 SELECT id FROM lessons WHERE repo_id = $1 ORDER BY id DESC OFFSET $2
-             )",
-        )
-        .bind(place.pull.repo_id)
-        .bind(MAX_KEPT)
-        .execute(&mut *transaction)
-        .await?;
+        trim(&mut transaction, place.pull.repo_id, id).await?;
         transaction.commit().await
     }
 
@@ -163,4 +134,44 @@ impl Lessons {
             .await?;
         Ok(())
     }
+}
+
+async fn add(
+    connection: &mut PgConnection,
+    place: Place<'_>,
+    text: &str,
+    asked_by: Option<&str>,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "INSERT INTO lessons (repo_id, installation_id, repo, text, asked_by)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(place.pull.repo_id)
+    .bind(place.installation_id)
+    .bind(place.repo)
+    .bind(text)
+    .bind(asked_by)
+    .fetch_one(connection)
+    .await
+}
+
+/// Keeps what an admin decided or still has to, because it would come up again otherwise. The newest
+/// one stays too, so that another pull request can bring it up.
+async fn trim(connection: &mut PgConnection, repo_id: i64, newest: i64) -> sqlx::Result<()> {
+    sqlx::query(
+        "DELETE FROM lessons WHERE id <> $3 AND id IN (
+             SELECT id FROM lessons WHERE repo_id = $1
+             ORDER BY is_settled OR asked_by IS NOT NULL OR $4 <= (
+                 SELECT count(*) FROM lesson_sources WHERE lesson_id = lessons.id
+             ) DESC, id DESC
+             OFFSET $2
+         )",
+    )
+    .bind(repo_id)
+    .bind(MAX_KEPT)
+    .bind(newest)
+    .bind(NEEDED)
+    .execute(connection)
+    .await?;
+    Ok(())
 }
