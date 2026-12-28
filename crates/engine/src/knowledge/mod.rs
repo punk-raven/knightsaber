@@ -45,7 +45,7 @@ pub(crate) use rationale::list_rationales;
 pub use background::{Background, Fact};
 pub use book::{ConfirmedRule, RuleBook};
 pub use claim::{CheckedClaim, Claim, Evidence, Kind, Outcome, Topic};
-pub use packs::{FromPack, PACKS, Pack, PackRule, pack, pack_rules};
+pub use packs::{FromPack, PACKS, Pack, PackRule, pack, pack_rule, pack_rules};
 pub use rationale::{MAX_EXAMPLE_CHARS, MAX_REASON_CHARS, Rationale};
 pub use rule_file::{
     LeftOut, RuleFile, RuleFiles, Source, UnreadableScope, is_document, is_rule_file,

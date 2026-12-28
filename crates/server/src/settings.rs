@@ -454,6 +454,9 @@ pub struct Settings {
     /// The keys of the rule packs that are on. One that only a newer version knows does nothing.
     #[serde(default)]
     pub packs: BTreeSet<String>,
+    /// The ids of single rules of packs that are off, also while their pack is on.
+    #[serde(default)]
+    pub pack_rules_off: BTreeSet<String>,
     /// What the steps of each role use that have no choice of their own.
     pub finder: StepModels,
     pub verifier: StepModels,
@@ -542,6 +545,7 @@ impl Default for Settings {
             checks_ticket: false,
             memory: MemorySettings::default(),
             packs: BTreeSet::new(),
+            pack_rules_off: BTreeSet::new(),
             finder: only(GatewayKind::OpenRouter, "openai/gpt-6.2-sol"),
             verifier: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),
             summarizer: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),

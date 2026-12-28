@@ -72,6 +72,11 @@ const WITHOUT_FILES: Duration = Duration::days(7);
 const WITHOUT_USE: Duration = Duration::days(90);
 
 impl OwnKnowledge {
+    /// Whether reviews report code that breaks it.
+    pub fn is_used_rule(&self) -> bool {
+        self.is_on && self.kind == OwnKind::Rule
+    }
+
     pub fn stale(&self, now: OffsetDateTime) -> Option<Stale> {
         if !self.is_on {
             return None;
@@ -130,6 +135,7 @@ impl FromIterator<OwnKnowledge> for ForReview {
         for entry in entries {
             let scope = draft::scope(&entry.patterns);
             let rationale = entry.rationale();
+            let key = Some(entry.key());
             all.entries.push((entry.id, entry.patterns));
             match entry.kind {
                 OwnKind::Rule => all.rules.push(ConfirmedRule {
@@ -141,6 +147,7 @@ impl FromIterator<OwnKnowledge> for ForReview {
                     allowed: Vec::new(),
                     is_own: true,
                     pack: None,
+                    key,
                 }),
                 OwnKind::Background => all.background.push(Fact {
                     text: entry.text,

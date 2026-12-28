@@ -1,12 +1,12 @@
 //! What reviews know: the rules from the files of a repository, what the admin wrote themselves, and
 //! the rule packs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
 use knightsaber_engine::knowledge::{
     Claim, Evidence, Kind, LeftOut, MAX_EXAMPLE_CHARS, MAX_REASON_CHARS, Outcome, PACKS, Pack,
-    Place,
+    PackRule, Place, pack_rule,
 };
 use knightsaber_ui::components::{BadgeVariant, Button, ButtonColor};
 use knightsaber_ui::parts::{ActionButton, CodeText};
@@ -29,8 +29,8 @@ use crate::admin::notice::Refusal;
 use crate::answers::Suggestion;
 use crate::draft::{Invalid, Refused};
 use crate::knowledge::{
-    Decision, MAX_TEXT_CHARS, OwnKind, OwnKnowledge, Paused, Reading, ReadingStatus, Readings,
-    Reason, Stale, StoredRule, SuggestedRule, allowable_files,
+    COUNTED_DAYS, Decision, MAX_TEXT_CHARS, Numbers, OwnKind, OwnKnowledge, Paused, Reading,
+    ReadingStatus, Readings, Reason, Stale, StoredRule, SuggestedRule, allowable_files,
 };
 use crate::memory::{Entry, MOST_LISTED};
 use crate::repos::KnownRepo;
@@ -62,7 +62,7 @@ pub(in crate::admin) enum Show {
     Own,
     /// What merged pull requests changed.
     Merged,
-    /// What the admin wrote and may no longer need.
+    /// What the admin may no longer need, or what mostly makes noise.
     CleanUp,
 }
 
@@ -93,6 +93,12 @@ pub(in crate::admin) struct Entries {
     pub merged_count: i64,
     /// The keys of the rule packs that are on.
     pub packs: BTreeSet<String>,
+    /// The ids of single rules of packs that are off.
+    pub pack_rules_off: BTreeSet<String>,
+    /// How often each rule fired, by its key.
+    pub numbers: HashMap<String, Numbers>,
+    /// Without a repository, this counts the rules from files that are mostly rejected in each.
+    pub rejected_elsewhere: Vec<(i64, String, i64)>,
     pub readings: Readings,
     /// The readings that looked for unwritten rules.
     pub searches: Readings,
@@ -189,6 +195,8 @@ pub(in crate::admin) enum Chosen {
     Merged(i64, i64),
     /// A rule pack, by its key.
     Pack(&'static str),
+    /// One rule of a pack, by its id.
+    PackRule(&'static str),
     New,
     LeftOut,
 }
@@ -207,6 +215,7 @@ impl Chosen {
             Self::Unwritten(id) => format!("/unwritten/{id}"),
             Self::Merged(repo, number) => format!("/merged/{repo}/{number}"),
             Self::Pack(key) => format!("/packs/{key}"),
+            Self::PackRule(id) => format!("/packs/{id}"),
             Self::New => "/new".to_owned(),
             Self::LeftOut => "/left-out".to_owned(),
         }
@@ -265,13 +274,72 @@ impl Entries {
                 let newest = self.merged.first();
                 newest.map(|entry| Chosen::Merged(entry.repo_id, entry.number))
             }
-            Show::CleanUp => self.stale().next().map(|(own, _)| Chosen::Own(own.id)),
+            Show::CleanUp => {
+                let stale = self.stale().map(|(own, _)| Chosen::Own(own.id));
+                let own = self.rejected_own().map(|own| Chosen::Own(own.id));
+                let rules = self.rejected_rules().map(|rule| Chosen::Rule(rule.id));
+                let packed = self.rejected_packed();
+                let packed = packed.map(|(_, rule)| Chosen::PackRule(rule.id));
+                stale.chain(own).chain(rules).chain(packed).next()
+            }
         }
     }
 
     fn packs_on(&self) -> impl Iterator<Item = &'static Pack> {
         let packs = PACKS.iter().copied();
         packs.filter(|pack| self.packs.contains(pack.key))
+    }
+
+    fn is_mostly_rejected(&self, key: &str) -> bool {
+        let numbers = self.numbers.get(key);
+        numbers.is_some_and(Numbers::is_mostly_rejected)
+    }
+
+    /// What is off already needs no suggestion to stop it.
+    fn rejected_own(&self) -> impl Iterator<Item = &OwnKnowledge> {
+        let own = self.own.iter();
+        own.filter(|own| own.is_used_rule() && self.is_mostly_rejected(&own.key()))
+    }
+
+    fn rejected_rules(&self) -> impl Iterator<Item = &StoredRule> {
+        let rules = self.rules.iter();
+        rules.filter(|rule| is_used(rule) && self.is_mostly_rejected(&rule.key()))
+    }
+
+    fn rejected_packed(&self) -> impl Iterator<Item = (&'static Pack, &'static PackRule)> {
+        let rules = self
+            .packs_on()
+            .flat_map(|pack| pack.rules.iter().map(move |rule| (pack, rule)));
+        rules.filter(|(_, rule)| {
+            !self.pack_rules_off.contains(rule.id) && self.is_mostly_rejected(rule.id)
+        })
+    }
+
+    /// The numbers for the page of a rule. A rule that is not used and never fired has none.
+    fn numbers_of(&self, key: String, is_used: bool, from: Chosen, place: Spot) -> Option<Counts> {
+        let numbers = self.numbers.get(&key).copied();
+        (is_used || numbers.is_some()).then(|| Counts {
+            numbers: numbers.unwrap_or_default(),
+            is_suggested: is_used && self.is_mostly_rejected(&key),
+            key,
+            is_of_repo: matches!(from, Chosen::Rule(_)),
+            back: from.page(place),
+        })
+    }
+
+    pub fn numbers_of_own(&self, own: &OwnKnowledge, place: Spot) -> Option<Counts> {
+        if own.kind == OwnKind::Background {
+            return None;
+        }
+        self.numbers_of(own.key(), own.is_used_rule(), Chosen::Own(own.id), place)
+    }
+
+    /// Puts the numbers of a rule first, because the end of a long line is cut.
+    fn with_numbers(&self, key: &str, about: String) -> String {
+        match self.numbers.get(key) {
+            Some(numbers) => format!("{} · {about}", short(numbers)),
+            None => about,
+        }
     }
 
     fn stale(&self) -> impl Iterator<Item = (&OwnKnowledge, Stale)> {
@@ -312,7 +380,12 @@ impl Entries {
             ),
         ];
         // Most of the time there is nothing to do.
-        let stale = self.stale().count();
+        let elsewhere = self.rejected_elsewhere.iter().map(|(_, _, count)| *count);
+        let stale = self.stale().count()
+            + self.rejected_own().count()
+            + self.rejected_rules().count()
+            + self.rejected_packed().count()
+            + usize::try_from(elsewhere.sum::<i64>()).unwrap_or_default();
         if stale > 0 || place.show == Show::CleanUp {
             filters.push(filter("Clean up", Some(stale), Show::CleanUp));
         }
@@ -323,13 +396,14 @@ impl Entries {
         let show = place.show;
         let own = |is_shown: fn(&OwnKnowledge) -> bool| -> Vec<Row> {
             let own = self.own.iter().filter(|own| is_shown(own));
-            own.map(|own| own_row(own, place, chosen, repos)).collect()
+            own.map(|own| self.own_row(own, place, chosen, repos))
+                .collect()
         };
         let rules = |wanted: Standing, has_ticks: bool| {
             let rules = self.rules.iter().filter(|rule| standing(rule) == wanted);
             let rows = rules.map(|rule| Row {
                 tick: has_ticks.then(|| format!("rule-{}", rule.id)),
-                ..rule_row(rule, place, chosen)
+                ..self.rule_row(rule, place, chosen)
             });
             rows.collect::<Vec<_>>()
         };
@@ -347,18 +421,22 @@ impl Entries {
             rows,
             bulk: None,
         };
-        let elsewhere = self.questions.iter().map(|(id, repo, count)| Row {
+        let in_repo = |id: i64, repo: &str, show, about| Row {
             href: Spot {
-                repo: Some(*id),
-                show: Show::Ask,
+                repo: Some(id),
+                show,
             }
             .page(""),
-            name: repo.clone(),
-            about: match count {
+            name: repo.to_owned(),
+            about,
+            ..Row::default()
+        };
+        let elsewhere = self.questions.iter().map(|(id, repo, count)| {
+            let about = match count {
                 1 => "1 rule needs an answer".to_owned(),
                 count => format!("{count} rules need an answer"),
-            },
-            ..Row::default()
+            };
+            in_repo(*id, repo, Show::Ask, about)
         });
         let suggested = self.suggestions.iter().map(|suggestion| Row {
             href: Chosen::Suggested(suggestion.id).page(place),
@@ -383,7 +461,7 @@ impl Entries {
             group("Suggested", suggested.chain(unwritten).collect()),
             group("Rules from files", elsewhere.collect()),
         ]);
-        let pack = |pack| pack_row(pack, &self.packs, place, chosen);
+        let pack = |pack| self.pack_row(pack, place, chosen);
         match show {
             Show::Ask => open.collect(),
             Show::Own => vec![group("", own(|_| true))],
@@ -402,12 +480,28 @@ impl Entries {
             Show::CleanUp => {
                 let of = |wanted| {
                     let own = self.stale().filter(move |(_, stale)| *stale == wanted);
-                    own.map(|(own, _)| own_row(own, place, chosen, repos))
+                    own.map(|(own, _)| self.own_row(own, place, chosen, repos))
                         .collect()
                 };
+                let own = self.rejected_own();
+                let own = own.map(|own| self.own_row(own, place, chosen, repos));
+                let rules = self.rejected_rules();
+                let rules = rules.map(|rule| self.rule_row(rule, place, chosen));
+                let packed = self.rejected_packed();
+                let packed =
+                    packed.map(|(pack, rule)| self.pack_rule_row(pack, rule, place, chosen));
+                let elsewhere = self.rejected_elsewhere.iter().map(|(id, repo, count)| {
+                    let about = match count {
+                        1 => "1 rule is mostly rejected".to_owned(),
+                        count => format!("{count} rules are mostly rejected"),
+                    };
+                    in_repo(*id, repo, Show::CleanUp, about)
+                });
+                let rejected = own.chain(rules).chain(packed).chain(elsewhere);
                 vec![
                     group("Their files are gone", of(Stale::NoFiles)),
                     group("Not used for 90 days", of(Stale::Unused)),
+                    group("Mostly rejected", rejected.collect()),
                 ]
             }
             Show::Used => {
@@ -423,6 +517,86 @@ impl Entries {
                 let packs = group("Rule packs", PACKS.iter().copied().map(pack).collect());
                 open.chain([own, packs]).chain(rest).collect()
             }
+        }
+    }
+
+    fn rule_row(&self, rule: &StoredRule, place: Spot, chosen: Option<Chosen>) -> Row {
+        let Json(claim) = &rule.claim;
+        let this = Chosen::Rule(rule.id);
+        let about = format!(
+            "{}:{} · {}",
+            claim.path,
+            claim.lines.0,
+            claim.scope.describe()
+        );
+        Row {
+            href: this.page(place),
+            name: CodeText(&claim.text).plain().into_owned(),
+            about: self.with_numbers(&rule.key(), about),
+            tag: rule.paused.map(|_| (BadgeVariant::Warning, "Paused")),
+            is_current: chosen == Some(this),
+            ..Row::default()
+        }
+    }
+
+    fn own_row(
+        &self,
+        own: &OwnKnowledge,
+        place: Spot,
+        chosen: Option<Chosen>,
+        repos: &Repos,
+    ) -> Row {
+        let this = Chosen::Own(own.id);
+        let about = format!("Added by you · {}", files(&own.patterns));
+        Row {
+            href: this.page(place),
+            name: words::name(&own.title).into_owned(),
+            mark: mark(&own.repos, repos),
+            about: self.with_numbers(&own.key(), about),
+            tag: (!own.is_on).then_some((BadgeVariant::Secondary, "Off")),
+            is_current: chosen == Some(this),
+            ..Row::default()
+        }
+    }
+
+    fn pack_row(&self, pack: &'static Pack, place: Spot, chosen: Option<Chosen>) -> Row {
+        let this = Chosen::Pack(pack.key);
+        let rules = pack.rules.iter();
+        let off = rules.filter(|rule| self.pack_rules_off.contains(rule.id));
+        let is_inside = pack
+            .rules
+            .iter()
+            .any(|rule| chosen == Some(Chosen::PackRule(rule.id)));
+        let off = match off.count() {
+            0 => String::new(),
+            off => format!(", {off} off"),
+        };
+        Row {
+            href: this.page(place),
+            name: pack.name.to_owned(),
+            about: format!("Rule pack · {} rules{off}", pack.rules.len()),
+            tag: (!self.packs.contains(pack.key)).then_some((BadgeVariant::Secondary, "Off")),
+            // Its rules have no rows of their own here.
+            is_current: chosen == Some(this) || is_inside,
+            ..Row::default()
+        }
+    }
+
+    fn pack_rule_row(
+        &self,
+        pack: &Pack,
+        rule: &'static PackRule,
+        place: Spot,
+        chosen: Option<Chosen>,
+    ) -> Row {
+        let this = Chosen::PackRule(rule.id);
+        let about = format!("Rule pack {}", pack.name);
+        Row {
+            href: this.page(place),
+            name: CodeText(rule.text).plain().into_owned(),
+            about: self.with_numbers(rule.id, about),
+            is_current: chosen == Some(this),
+            ..Row::default()
         }
     }
 
@@ -491,52 +665,20 @@ impl Entries {
     }
 }
 
-fn rule_row(rule: &StoredRule, place: Spot, chosen: Option<Chosen>) -> Row {
-    let Json(claim) = &rule.claim;
-    let this = Chosen::Rule(rule.id);
-    Row {
-        href: this.page(place),
-        name: CodeText(&claim.text).plain().into_owned(),
-        about: format!(
-            "{}:{} · {}",
-            claim.path,
-            claim.lines.0,
-            claim.scope.describe()
-        ),
-        tag: rule.paused.map(|_| (BadgeVariant::Warning, "Paused")),
-        is_current: chosen == Some(this),
-        ..Row::default()
-    }
+/// Whether reviews use a rule from a file now.
+fn is_used(rule: &StoredRule) -> bool {
+    standing(rule) == Standing::InUse && rule.paused.is_none()
 }
 
-fn own_row(own: &OwnKnowledge, place: Spot, chosen: Option<Chosen>, repos: &Repos) -> Row {
-    let this = Chosen::Own(own.id);
-    Row {
-        href: this.page(place),
-        name: words::name(&own.title).into_owned(),
-        mark: mark(&own.repos, repos),
-        about: format!("Added by you · {}", files(&own.patterns)),
-        tag: (!own.is_on).then_some((BadgeVariant::Secondary, "Off")),
-        is_current: chosen == Some(this),
-        ..Row::default()
-    }
-}
-
-fn pack_row(
-    pack: &'static Pack,
-    on: &BTreeSet<String>,
-    place: Spot,
-    chosen: Option<Chosen>,
-) -> Row {
-    let this = Chosen::Pack(pack.key);
-    Row {
-        href: this.page(place),
-        name: pack.name.to_owned(),
-        about: format!("Rule pack · {} rules", pack.rules.len()),
-        tag: (!on.contains(pack.key)).then_some((BadgeVariant::Secondary, "Off")),
-        is_current: chosen == Some(this),
-        ..Row::default()
-    }
+/// Like `12 fired, 2 fixed, 8 rejected`.
+fn short(numbers: &Numbers) -> String {
+    let Numbers {
+        fired,
+        fixed,
+        rejected,
+        ..
+    } = numbers;
+    format!("{fired} fired, {fixed} fixed, {rejected} rejected")
 }
 
 fn merged_row(entry: &Entry, place: Spot, chosen: Option<Chosen>) -> Row {
@@ -857,6 +999,7 @@ pub(in crate::admin) enum KnowledgeDetail {
     Own(Box<OwnDetail>),
     Merged(MergedDetail),
     Pack(PackDetail),
+    PackRule(PackRuleDetail),
     LeftOut(Vec<LeftOut>),
     /// No rule file was found.
     NoFiles,
@@ -870,6 +1013,7 @@ impl<L: DataLoader> WebRenderSync<L> for KnowledgeDetail {
             Self::Own(detail) => detail.render(cx),
             Self::Merged(detail) => detail.render(cx),
             Self::Pack(detail) => detail.render(cx),
+            Self::PackRule(detail) => detail.render(cx),
             Self::LeftOut(files) => NotRead { files }.render(cx),
             Self::NoFiles => NoFiles.render(cx),
             Self::Explained(detail) => detail.render(cx),
@@ -942,6 +1086,7 @@ pub(in crate::admin) struct RuleDetail {
     against: Vec<Link>,
     /// Places that break it and are not listed.
     more_against: usize,
+    counts: Option<Counts>,
 }
 
 impl RuleDetail {
@@ -961,6 +1106,7 @@ impl RuleDetail {
                 .unwrap_or_default(),
             more_against: tally.saturating_sub(against.len()),
             against,
+            counts: entries.numbers_of(rule.key(), is_used(&rule), Chosen::Rule(rule.id), place),
             rule,
             repo: repo.repo_id,
             place,
@@ -978,6 +1124,7 @@ impl<L: DataLoader> WebRenderSync<L> for RuleDetail {
             follow,
             against,
             more_against,
+            counts,
         } = self;
         let Json(claim) = &rule.claim;
         let standing = standing(&rule);
@@ -1049,6 +1196,7 @@ impl<L: DataLoader> WebRenderSync<L> for RuleDetail {
             }}
             {Places { title: "Follows it", tone: "good", links: &follow, more: 0 }}
             {Places { title: "Breaks it", tone: "bad", links: &against, more: more_against }}
+            {counts}
             {Answers { rule: &rule, repo, standing, place }}
         }
         .render(cx)
@@ -1230,6 +1378,8 @@ pub(in crate::admin) struct OwnDetail {
     /// Missing for a new one.
     pub stored: Option<OwnKnowledge>,
     pub origin: Option<Origin>,
+    /// Missing for background and for a new one.
+    pub counts: Option<Counts>,
     /// The number and title of entries that say something like the suggestion.
     pub similar: Vec<(i64, String)>,
     pub repos: Repos,
@@ -1343,6 +1493,79 @@ impl<L: DataLoader> WebRenderSync<L> for Used<'_> {
     }
 }
 
+/// How often a rule fired and what became of it, with the question whether to go on when most of it
+/// was rejected.
+pub(in crate::admin) struct Counts {
+    key: String,
+    numbers: Numbers,
+    is_suggested: bool,
+    /// A rule from a file is counted in its own repository, and all others are counted in all.
+    is_of_repo: bool,
+    /// The page of the rule.
+    back: String,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for Counts {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self {
+            key,
+            numbers,
+            is_suggested,
+            is_of_repo,
+            back,
+        } = self;
+        let Numbers {
+            fired,
+            fixed,
+            rejected,
+            wrong,
+            ..
+        } = numbers;
+        let place = if is_of_repo {
+            "this repository"
+        } else {
+            "all repositories"
+        };
+        html_sync! {
+            {SmallBox {
+                title: "What became of its findings",
+                children: html_sync! {
+                    <p class="tc-quiet">"In " {place} ", over the last " {COUNTED_DAYS} " days."</p>
+                    <ul>
+                        <li>
+                            <b>{fired} " fired"</b>
+                            <span class="tc-quiet">": different findings that reviews showed, each counted once for a pull request."</span>
+                        </li>
+                        <li>
+                            <b>{fixed} " fixed"</b>
+                            <span class="tc-quiet">": findings that a later push resolved."</span>
+                        </li>
+                        <li>
+                            <b>{rejected} " rejected"</b>
+                            <span class="tc-quiet">": findings that somebody called wrong, trivial or \"won't fix\"."</span>
+                        </li>
+                    </ul>
+                    {is_suggested.then(|| html_sync! {
+                        <p>
+                            <b>"Mostly rejected."</b>
+                            " People rejected " {rejected} " findings, " {wrong} " as wrong and " {rejected - wrong}
+                            " as not worth a fix, and " {fixed} " were fixed. If the rule does not help you, press \"Stop using\". It stays on until you do."
+                        </p>
+                        <form class="pb-answers" method="post" action="/agent-setup/knowledge/keep">
+                            <input type="hidden" name="back" value={back} />
+                            {ActionButton {
+                                color: Some(ButtonColor::Secondary),
+                                ..ActionButton::new("rule", key.as_str(), "Keep this rule")
+                            }}
+                        </form>
+                    })}
+                },
+            }}
+        }
+        .render(cx)
+    }
+}
+
 /// Before an own entry is deleted.
 pub(in crate::admin) fn ask_delete(own: &OwnKnowledge, place: Spot) -> Question {
     Question {
@@ -1361,6 +1584,7 @@ impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
         let Self {
             stored,
             origin,
+            counts,
             similar,
             repos,
             form,
@@ -1391,6 +1615,7 @@ impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
             }}
             {stored.as_ref().map(|own| Reach { repos: &own.repos, place: place.seen() })}
             {stored.as_ref().map(|own| Used { own })}
+            {counts}
             {origin.as_ref().map(|origin| From { origin })}
             {(!similar.is_empty()).then(|| SmallBox {
                 title: "You may have this already",
@@ -1590,17 +1815,25 @@ impl<L: DataLoader> WebRenderSync<L> for SuggestionEnd<'_> {
     }
 }
 
-/// The kind of an own entry, and whether reviews use it.
 /// All that is in a rule pack, so that nobody has to switch it on to find out.
 pub(in crate::admin) struct PackDetail {
     pub pack: &'static Pack,
     pub is_on: bool,
+    /// The ids of rules that are off, also those of other packs.
+    pub off: BTreeSet<String>,
+    pub numbers: HashMap<String, Numbers>,
     pub place: Spot,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for PackDetail {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Self { pack, is_on, place } = self;
+        let Self {
+            pack,
+            is_on,
+            off,
+            numbers,
+            place,
+        } = self;
         let this = Chosen::Pack(pack.key);
         let files = pack.files.join(", ");
         let action = format!("{KNOWLEDGE}{}/switch", this.below());
@@ -1625,15 +1858,17 @@ impl<L: DataLoader> WebRenderSync<L> for PackDetail {
             </p>
             <p class="tc-quiet">"It does not report " {pack.not_reported}</p>
             {for rule in pack.rules {
+                let own = Chosen::PackRule(rule.id).page(place);
+                let counted = numbers.get(rule.id).map(short);
                 SmallBox {
                     title: rule.id,
                     children: html_sync! {
-                        <p>{rule.text}</p>
-                        <p class="tc-quiet">{rule.reason}</p>
-                        <p class="tc-quiet">"Bad example"</p>
-                        <pre class="pb-prompt-text">{rule.bad}</pre>
-                        <p class="tc-quiet">"Good example"</p>
-                        <pre class="pb-prompt-text">{rule.good}</pre>
+                        {off.contains(rule.id).then(|| html_sync! {
+                            <p>"You switched this rule off."</p>
+                        })}
+                        {PackRuleText { rule }}
+                        {counted.map(|counted| html_sync! { <p class="tc-quiet">{counted}</p> })}
+                        <p><a class="pb-link" href={own}>"Numbers and switch"</a></p>
                     },
                 }.render(cx)?;
             }}
@@ -1642,6 +1877,106 @@ impl<L: DataLoader> WebRenderSync<L> for PackDetail {
     }
 }
 
+struct PackRuleText {
+    rule: &'static PackRule,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for PackRuleText {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self { rule } = self;
+        html_sync! {
+            <p>{rule.text}</p>
+            <p class="tc-quiet">{rule.reason}</p>
+            <p class="tc-quiet">"Bad example"</p>
+            <pre class="pb-prompt-text">{rule.bad}</pre>
+            <p class="tc-quiet">"Good example"</p>
+            <pre class="pb-prompt-text">{rule.good}</pre>
+        }
+        .render(cx)
+    }
+}
+
+/// One rule of a pack, which can be off while the others go on.
+pub(in crate::admin) struct PackRuleDetail {
+    pack: &'static Pack,
+    rule: &'static PackRule,
+    is_pack_on: bool,
+    is_on: bool,
+    counts: Option<Counts>,
+    place: Spot,
+}
+
+impl PackRuleDetail {
+    /// Returns nothing for an id that no pack has.
+    pub fn new(id: &str, entries: &Entries, place: Spot) -> Option<Self> {
+        let (pack, rule) = pack_rule(id)?;
+        let is_pack_on = entries.packs.contains(pack.key);
+        let is_on = !entries.pack_rules_off.contains(rule.id);
+        let this = Chosen::PackRule(rule.id);
+        Some(Self {
+            pack,
+            rule,
+            is_pack_on,
+            is_on,
+            counts: entries.numbers_of(rule.id.to_owned(), is_pack_on && is_on, this, place),
+            place,
+        })
+    }
+}
+
+impl<L: DataLoader> WebRenderSync<L> for PackRuleDetail {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self {
+            pack,
+            rule,
+            is_pack_on,
+            is_on,
+            counts,
+            place,
+        } = self;
+        let this = Chosen::PackRule(rule.id);
+        let whole = Chosen::Pack(pack.key).page(place);
+        let title = short_title(rule.text);
+        let state = StateAndSwitch {
+            kind: "Rule",
+            is_on,
+            labels: ("Use again", "Stop using"),
+            action: format!("{KNOWLEDGE}{}/switch", this.below()),
+            back: this.page(place),
+        };
+        html_sync! {
+            {DetailHead {
+                title: &title,
+                children: html_sync! {
+                    {if is_pack_on {
+                        state.render(cx)?;
+                    } else {
+                        tag_of(BadgeVariant::Default, "Rule").render(cx)?;
+                        tag_of(BadgeVariant::Secondary, "Off").render(cx)?;
+                    }}
+                },
+            }}
+            <dl class="tc-facts">
+                {FactLine {
+                    name: "Rule pack",
+                    value: html_sync! { <a class="pb-link" href={whole}>{pack.name}</a> },
+                }}
+                {FactLine {
+                    name: "Name",
+                    value: html_sync! { <span class="pb-mono">{rule.id}</span> },
+                }}
+            </dl>
+            {(!is_pack_on).then(|| html_sync! {
+                <p class="tc-quiet">"Its rule pack is off, so reviews do not use it."</p>
+            })}
+            {counts}
+            {PackRuleText { rule }}
+        }
+        .render(cx)
+    }
+}
+
+/// The kind of an own entry, and whether reviews use it.
 struct StateOfOwn<'a> {
     own: &'a OwnKnowledge,
     place: Spot,

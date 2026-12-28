@@ -8,7 +8,7 @@ use std::time::Instant;
 use anyhow::Result;
 use futures_util::{StreamExt, TryStreamExt, future, stream};
 use knightsaber_core::filter::ReviewFilter;
-use knightsaber_engine::knowledge::Repository;
+use knightsaber_engine::knowledge::{Repository, pack_rules};
 use knightsaber_engine::{
     ChangedFile, ChangedNames, Codebase, Crew, CustomPrompt, Earlier, FinderMemory, Fingerprint,
     NotReviewed, PromptGap, PullRequest, Review, ReviewError, ReviewOptions, SkippedFile,
@@ -243,7 +243,7 @@ impl Reviewer {
                     repo,
                     job.installation_id,
                     job.repo_id,
-                    &settings.packs,
+                    pack_rules(&settings.packs, &settings.pack_rules_off),
                 );
                 Ok(known.await)
             },

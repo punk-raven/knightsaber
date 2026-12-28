@@ -26,7 +26,7 @@ A rule can also have a reason, a bad example and a good example, with the same l
 
 Each entry has a short title and up to 500 characters, is for all repositories or for those you choose, and can be limited to folders or files. It counts from the next review on, and only when a changed file matches. At most 20 can be on for a repository, with those for all repositories, so that they leave room for the code. Reading the rule files again never changes them. They are lines in a list of their own and never change a prompt, and nothing in a pull request can pass as one of them.
 
-When you add a suggestion, the page names up to three entries of yours that share words with it, so that nothing is there twice. Each entry shows when a review last looked at one of its files. "Clean up" appears when there is something to look at again: entries that no review has used for 90 days, and those whose files have matched nothing in any repository for a week. The files are compared once a day. Nothing is switched off or deleted because of it.
+When you add a suggestion, the page names up to three entries of yours that share words with it, so that nothing is there twice. Each entry shows when a review last looked at one of its files. "Clean up" appears when there is something to look at again: entries that no review has used for 90 days, those whose files have matched nothing in any repository for a week, and [rules that are mostly rejected](#numbers-for-each-rule). The files are compared once a day. Nothing is switched off or deleted because of it.
 
 ## Rule packs
 
@@ -43,11 +43,29 @@ A rule pack is a list of 10 usual mistakes that make software behave wrongly, fo
 
 - **Your own rules come first.** Packs are added to them and have a room of their own, so they never push one out. Where your rules, instructions or background say otherwise, the review is told to follow yours.
 - **A finding names its rule**, such as `go/ignored-error`, and you can answer and mark it like any other. These names stay the same in later versions.
+- **A single rule can be off.** Open it from the page of its pack and press "Stop using". The others go on.
 - **They cost no extra call.** The search for bugs gets the rules of a pack only together with files that it is for. One pack adds about 6,500 characters to such a request. When several are for the same request, some examples are left out. The check of a finding gets only the reason and the examples of the rule that it names.
 
 A finding of a pack can stop a merge only for [the same reasons](reviews.md) as any other. The Action, the command line and coding tools do not use packs.
 
 **The packs were not measured yet.** Tests show that their rules reach the right requests, but nobody has counted how many mistakes they find with a real model, or how often they are wrong. [Development](development.md#measure-the-rule-packs) says how to try them on small samples.
+
+## Numbers for each rule
+
+The page of a rule says what became of its findings in the last 90 days, and the list shows the same in short. This counts rules from files, your own rules and those of packs.
+
+- **Fired**: different findings that reviews showed, each counted once for a pull request, however often it was reviewed again.
+- **Fixed**: findings that a later push resolved. When a push only removes code, this is noticed with the next review that reads something.
+- **Rejected**: findings that somebody called wrong, trivial or "won't fix", in a reply or in the panel. A reply that says "wrong" counts when the second look agreed. What was rejected never counts as fixed.
+
+"won't fix" counts like "wrong". Such a finding may be true, but the team decided that it is not worth a change, and a rule with many of them makes noise too. The page says how many there were of each, so that you can tell a false rule from one that nobody follows.
+
+A rule is suggested under "Clean up" when at least 5 of its findings were rejected, and at least three times as many as were fixed. **Nothing is switched off by itself.** Press "Stop using" on its page, or "Keep this rule". After that, and after you switch a rule on again, only findings from then on count for the suggestion, so it comes back after 5 more were rejected at the earliest.
+
+- A rule from a file is counted in its own repository, and keeps its numbers as long as its text stays the same. Your own rules and those of packs are counted in all repositories together.
+- When you change the words of your own rule, its numbers begin again.
+- Findings from before this version are not counted, because they do not say which rule they are about.
+- The numbers come from the stored reviews. When those [are deleted](data.md), their numbers go too.
 
 ## Asked for in a pull request
 

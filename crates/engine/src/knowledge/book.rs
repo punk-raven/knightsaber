@@ -26,6 +26,9 @@ pub struct ConfirmedRule {
     pub is_own: bool,
     /// It came with the program. `source` is the name of its pack then.
     pub pack: Option<FromPack>,
+    /// How whoever stores the rule finds it again, unlike `id`, which is only a number in a list. No
+    /// request has it. A rule of a pack has its own id for this.
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -122,6 +125,8 @@ impl RulesInUse<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::knowledge::pack_rules;
 
@@ -138,6 +143,7 @@ mod tests {
             allowed: vec!["api/old.py".into()],
             is_own: false,
             pack: None,
+            key: None,
         }
     }
 
@@ -190,7 +196,7 @@ mod tests {
         let long = "x".repeat(MAX_CHARS / 2);
         let of_pack = |id| ConfirmedRule {
             id: RuleId(id),
-            ..pack_rules(&["go".to_owned()].into()).remove(0)
+            ..pack_rules(&["go".to_owned()].into(), &BTreeSet::new()).remove(0)
         };
         let team = |id| rule(id, "**", &long);
         let without = RuleBook::new(vec![team(1), team(2), team(3)]);

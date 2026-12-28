@@ -9,7 +9,7 @@ use axum::extract::{ConnectInfo, Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use knightsaber_engine::knowledge::{USUAL_UNWRITTEN, pack};
+use knightsaber_engine::knowledge::{USUAL_UNWRITTEN, pack, pack_rule};
 use serde::Deserialize;
 
 use super::agent_setup::{
@@ -21,7 +21,8 @@ use super::pages::agent_setup::{Explained, SetupPage};
 use super::pages::columns::{List, Question, Told};
 use super::pages::knowledge::{
     Actions, Chosen, Entries, KnowledgeDetail, MergedDetail, Origin, OwnDetail, OwnForm,
-    PackDetail, RuleDetail, Show, Spot, ask_delete, ask_forgetting, ask_search, show_value,
+    PackDetail, PackRuleDetail, RuleDetail, Show, Spot, ask_delete, ask_forgetting, ask_search,
+    show_value,
 };
 use super::pages::prompts::{Show as PromptShow, Spot as PromptSpot};
 use super::pages::{Nav, dollars};
@@ -30,8 +31,10 @@ use super::{Admin, PageError};
 use crate::draft::{Invalid, Refused};
 use crate::knowledge::{
     Answer, Bulk, KNOWLEDGE as ENTRY, KnowledgeDraft, OwnKind, OwnKnowledge, ReadingKind, Reason,
+    file_key,
 };
 use crate::repos::{ChosenRepos, KnownRepo};
+use crate::settings::Settings;
 
 pub(super) fn routes() -> Router<Admin> {
     Router::new()
@@ -77,6 +80,15 @@ pub(super) fn routes() -> Router<Admin> {
             "/agent-setup/knowledge/packs/{key}/switch",
             post(switch_pack),
         )
+        .route(
+            "/agent-setup/knowledge/packs/{key}/{rule}",
+            get(show_pack_rule),
+        )
+        .route(
+            "/agent-setup/knowledge/packs/{key}/{rule}/switch",
+            post(switch_pack_rule),
+        )
+        .route("/agent-setup/knowledge/keep", post(keep))
         .route(
             "/agent-setup/knowledge/merged/{repo}/{number}",
             get(show_merged),
@@ -233,6 +245,9 @@ async fn answer(
         return Ok(Redirect::to(&page).into_response());
     }
     tracing::info!(repo, rule, ?answer, by, "a rule was decided");
+    if matches!(answer, Answer::Use | Answer::UseWithExceptions) {
+        admin.knowledge.keep(&[file_key(rule)]).await?;
+    }
     // After an answer comes the next question. Everything else stays where it was.
     let rule = (!was_open).then_some(Chosen::Rule(rule));
     Ok(back_to(place, show, rule))
@@ -260,6 +275,10 @@ async fn confirm(
     };
     let count = admin.knowledge.decide(repo, &ticked, choice, &by).await?;
     tracing::info!(repo, count, ?choice, by, "rules decided");
+    if !matches!(choice, Bulk::DropUnconfirmed) {
+        let used: Vec<String> = ticked.iter().copied().map(file_key).collect();
+        admin.knowledge.keep(&used).await?;
+    }
     let back = fields.get("back").and_then(|back| way_back(back));
     let back = back.map(|back| Redirect::to(back).into_response());
     Ok(back.unwrap_or_else(|| back_to(Some(repo), Show::Ask, None)))
@@ -424,6 +443,70 @@ async fn switch_pack(
     Ok(form.answer(Ok(())))
 }
 
+async fn show_pack_rule(
+    State(admin): State<Admin>,
+    Path((key, rule)): Path<(String, String)>,
+    Query(spot): Query<Spot>,
+    Query(shown): Query<Shown>,
+) -> Result<Response, PageError> {
+    let Some((_, rule)) = pack_rule(&format!("{key}/{rule}")) else {
+        return Ok(Redirect::to(&spot.page("")).into_response());
+    };
+    let view = View {
+        chosen: Some(Chosen::PackRule(rule.id)),
+        told: shown.told(ENTRY),
+        ..View::default()
+    };
+    admin.knowledge_page(spot, view).await
+}
+
+async fn switch_pack_rule(
+    State(admin): State<Admin>,
+    Path((key, rule)): Path<(String, String)>,
+    Form(form): Form<SwitchForm>,
+) -> Result<Response, PageError> {
+    let Some((_, rule)) = pack_rule(&format!("{key}/{rule}")) else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let is_on = form.is_on();
+    admin
+        .settings
+        .change(|settings| {
+            if is_on {
+                settings.pack_rules_off.remove(rule.id);
+            } else {
+                settings.pack_rules_off.insert(rule.id.to_owned());
+            }
+        })
+        .await?;
+    if is_on {
+        admin.knowledge.keep(&[rule.id.to_owned()]).await?;
+    }
+    tracing::info!(rule = rule.id, is_on, "rule of a pack switched");
+    Ok(form.answer(Ok(())))
+}
+
+#[derive(Deserialize)]
+struct KeepForm {
+    /// The key of the rule.
+    rule: String,
+    #[serde(default)]
+    back: String,
+}
+
+/// Goes on with a rule that is mostly rejected.
+async fn keep(
+    State(admin): State<Admin>,
+    Form(form): Form<KeepForm>,
+) -> Result<Response, PageError> {
+    if !admin.knowledge.numbers().await?.contains_key(&form.rule) {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    admin.knowledge.keep(&[form.rule]).await?;
+    let back = way_back(&form.back).unwrap_or(KNOWLEDGE);
+    Ok(done(back, Done::Kept))
+}
+
 async fn show_merged(
     State(admin): State<Admin>,
     Path((repo, number)): Path<(i64, i64)>,
@@ -538,6 +621,12 @@ async fn switch_own(
 ) -> Result<Response, PageError> {
     let is_on = form.is_on();
     let result = admin.knowledge.switch_own(id, is_on).await?;
+    if is_on
+        && result.is_ok()
+        && let Some(own) = admin.knowledge.own_entry(id).await?
+    {
+        admin.knowledge.keep(&[own.key()]).await?;
+    }
     tracing::info!(id, is_on, ?result, "knowledge switched");
     Ok(form.answer(result))
 }
@@ -654,7 +743,12 @@ impl Admin {
         let own = self.knowledge.own_entries(repos.place.repo).await?;
         let mut suggestions = self.lessons.suggestions().await?;
         let mut unwritten = self.knowledge.suggested_rules().await?;
-        let packs = self.settings.load().await?.packs;
+        let Settings {
+            packs,
+            pack_rules_off,
+            ..
+        } = self.settings.load().await?;
+        let numbers = self.knowledge.numbers().await?;
         let (merged, merged_count) = self.reviewer.memories.entries(repos.place.repo).await?;
         if let Some(repo) = repos.place.repo {
             suggestions.retain(|suggestion| suggestion.repo_id == repo);
@@ -666,13 +760,19 @@ impl Admin {
             _ => None,
         };
         let Some(repo) = repos.place.repo.or(only) else {
+            let rejected = numbers.iter();
+            let rejected = rejected.filter(|(_, numbers)| numbers.is_mostly_rejected());
+            let rejected = rejected.map(|(key, _)| key);
             return Ok(Entries {
+                rejected_elsewhere: self.knowledge.used_by_repo(rejected).await?,
                 own,
                 suggestions,
                 unwritten,
                 merged,
                 merged_count,
                 packs,
+                pack_rules_off,
+                numbers,
                 questions: self.knowledge.questions().await?,
                 ..Entries::default()
             });
@@ -690,6 +790,9 @@ impl Admin {
             merged,
             merged_count,
             packs,
+            pack_rules_off,
+            numbers,
+            rejected_elsewhere: Vec::new(),
             readings: self.knowledge.readings(repo, ReadingKind::Written).await?,
             searches: self
                 .knowledge
@@ -729,6 +832,7 @@ impl Admin {
                     .unwrap_or_else(|| stored_form(&stored, &repos.known));
                 KnowledgeDetail::Own(Box::new(OwnDetail {
                     repos: repos.clone(),
+                    counts: entries.numbers_of_own(&stored, spot),
                     stored: Some(stored),
                     origin: None,
                     similar: Vec::new(),
@@ -750,8 +854,16 @@ impl Admin {
                 KnowledgeDetail::Pack(PackDetail {
                     pack,
                     is_on: entries.packs.contains(key),
+                    off: entries.pack_rules_off.clone(),
+                    numbers: entries.numbers.clone(),
                     place: spot,
                 })
+            }
+            (Some(Chosen::PackRule(id)), _) => {
+                let Some(detail) = PackRuleDetail::new(id, &entries, spot) else {
+                    return Ok(Redirect::to(&spot.page("")).into_response());
+                };
+                KnowledgeDetail::PackRule(detail)
             }
             (Some(Chosen::Suggested(id)), _) => {
                 let mut all = entries.suggestions.iter();
@@ -761,6 +873,7 @@ impl Admin {
                 let form = view.form;
                 KnowledgeDetail::Own(Box::new(OwnDetail {
                     stored: None,
+                    counts: None,
                     repos: repos.clone(),
                     form: form.unwrap_or_else(|| OwnForm::suggested(suggestion, &repos.known)),
                     origin: Some(Origin::Lesson(suggestion.clone())),
@@ -776,6 +889,7 @@ impl Admin {
                 let form = view.form;
                 KnowledgeDetail::Own(Box::new(OwnDetail {
                     stored: None,
+                    counts: None,
                     repos: repos.clone(),
                     form: form.unwrap_or_else(|| OwnForm::unwritten(own, &repos.known)),
                     origin: Some(Origin::Unwritten(own.clone())),
@@ -785,6 +899,7 @@ impl Admin {
             }
             (Some(Chosen::New), _) => KnowledgeDetail::Own(Box::new(OwnDetail {
                 stored: None,
+                counts: None,
                 origin: None,
                 similar: Vec::new(),
                 repos: repos.clone(),
@@ -832,6 +947,7 @@ impl Admin {
                 | KnowledgeDetail::Rule(_)
                 | KnowledgeDetail::Merged(_)
                 | KnowledgeDetail::Pack(_)
+                | KnowledgeDetail::PackRule(_)
         );
         let reloads = entries.is_reading() && !entries.has_questions() && is_quiet;
         let settings = match spot.repo {

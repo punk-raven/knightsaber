@@ -15,6 +15,7 @@ mod load;
 mod memory;
 mod missing;
 mod must_fix;
+mod numbers;
 mod onboarding;
 mod packs;
 mod pages;

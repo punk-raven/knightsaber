@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use futures_util::{StreamExt, TryStreamExt, stream};
 use knightsaber_core::finding::RuleId;
-use knightsaber_engine::knowledge::{Background, ConfirmedRule, RuleBook, RuleFile, pack_rules};
+use knightsaber_engine::knowledge::{Background, ConfirmedRule, RuleBook, RuleFile};
 use knightsaber_github::RepoClient;
 use sqlx::types::Json;
 
@@ -28,14 +28,14 @@ pub(crate) struct Known {
     pub own: Vec<(i64, Vec<String>)>,
 }
 
-/// Never fails. Without an answer from GitHub, the rules are used as they were confirmed. `packs` has
-/// the keys of the rule packs to use besides.
+/// Never fails. Without an answer from GitHub, the rules are used as they were confirmed. `packed` are
+/// the rules of packs to use besides.
 pub(crate) async fn knowledge_for_review(
     store: &KnowledgeStore,
     repo: &RepoClient,
     installation_id: i64,
     repo_id: i64,
-    packs: &BTreeSet<String>,
+    packed: Vec<ConfirmedRule>,
 ) -> Known {
     let (own, confirmed) = tokio::join!(
         store.own_for_review(repo_id),
@@ -52,7 +52,7 @@ pub(crate) async fn knowledge_for_review(
     let mut rules = own.rules;
     rules.extend(confirmed);
     // Last, so that the rules of the team have the same numbers with and without them.
-    rules.extend(pack_rules(packs));
+    rules.extend(packed);
     // They come from two tables and the program, so their own numbers can be the same.
     for (number, rule) in (1..).zip(&mut rules) {
         rule.id = RuleId(number);
@@ -91,6 +91,7 @@ async fn confirmed_rules(
 }
 
 fn confirmed_rule(rule: StoredRule) -> ConfirmedRule {
+    let key = Some(rule.key());
     let Json(claim) = rule.claim;
     ConfirmedRule {
         id: RuleId(rule.id),
@@ -101,6 +102,7 @@ fn confirmed_rule(rule: StoredRule) -> ConfirmedRule {
         allowed: rule.allowed_files,
         is_own: false,
         pack: None,
+        key,
     }
 }
 

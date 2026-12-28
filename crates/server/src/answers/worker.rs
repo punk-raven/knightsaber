@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -636,7 +636,7 @@ impl Answerer {
             .acquire_many_owned(REVIEW_MIB)
             .await?;
         // The finding already says which rule of a pack it is about.
-        let no_packs = BTreeSet::new();
+        let no_packs = Vec::new();
         let changed = [case.finding.path.clone()];
         let (
             codebase,
@@ -651,7 +651,7 @@ impl Answerer {
                 repo,
                 job.installation_id,
                 job.repo_id,
-                &no_packs,
+                no_packs,
             ),
             self.lessons.known(job.repo_id),
         );

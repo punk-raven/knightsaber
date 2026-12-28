@@ -18,9 +18,9 @@ use crate::fake::{Fake, Trouble, World, file, findings};
 use crate::faults::{Site, wait_until};
 use crate::support::serve;
 
-const RULES: &str =
+pub const RULES: &str =
     "# Rules\n\n- Handlers call a service.\n- Never print tokens.\n- Commit often.\n";
-const SERVICE: &str = "Rule: Handlers call a service.";
+pub const SERVICE: &str = "Rule: Handlers call a service.";
 const TOKENS: &str = "Rule: Never print tokens.";
 
 /// What the model takes from a rule file with `quote` in it.
@@ -147,7 +147,7 @@ impl Panel {
     }
 
     /// Presses the button and returns how the reading ended.
-    async fn read(&self) -> String {
+    pub async fn read(&self) -> String {
         self.post("read", "repo=9").await;
         self.reading_ends(9).await
     }
@@ -180,7 +180,7 @@ impl Panel {
         panic!("the reading of {repo} did not end: {last}");
     }
 
-    async fn rule_id(&self, text: &str) -> i64 {
+    pub async fn rule_id(&self, text: &str) -> i64 {
         sqlx::query_scalar("SELECT id FROM rules WHERE claim ->> 'text' = $1 ORDER BY id DESC")
             .bind(text)
             .fetch_one(&self.site.pool)
@@ -188,7 +188,7 @@ impl Panel {
             .unwrap()
     }
 
-    async fn answer(&self, text: &str, answer: &str) -> String {
+    pub async fn answer(&self, text: &str, answer: &str) -> String {
         let id = self.rule_id(text).await;
         let body = format!("repo=9&place=9&rule={id}&answer={answer}");
         self.post("answer", &body).await

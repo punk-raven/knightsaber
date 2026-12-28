@@ -107,7 +107,7 @@ fn adds(path: &str, content: &str) -> PullRequest {
 /// The options with these packs on, and the id of each rule by its number less one.
 fn with_packs(keys: &[&str]) -> (ReviewOptions, Vec<&'static str>) {
     let keys: BTreeSet<String> = keys.iter().map(|&key| key.to_owned()).collect();
-    let mut rules = pack_rules(&keys);
+    let mut rules = pack_rules(&keys, &BTreeSet::new());
     for (number, rule) in (1..).zip(&mut rules) {
         rule.id = RuleId(number);
     }

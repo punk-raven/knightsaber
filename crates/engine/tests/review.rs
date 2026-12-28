@@ -1802,6 +1802,7 @@ fn rule(id: i64, glob: &str, text: &str) -> ConfirmedRule {
         allowed: vec!["b.py".into()],
         is_own: false,
         pack: None,
+        key: None,
         rationale: Rationale::default(),
     }
 }
@@ -2042,7 +2043,10 @@ async fn rules_for_other_files_change_nothing() {
 /// The rules of the Go pack, numbered after one of the team.
 fn with_go_pack() -> RuleBook {
     let mut rules = vec![rule(1, "*.go", "Handlers call a service.")];
-    rules.extend(pack_rules(&["go".to_owned()].into()));
+    rules.extend(pack_rules(
+        &["go".to_owned()].into(),
+        &std::collections::BTreeSet::new(),
+    ));
     for (number, rule) in (1..).zip(&mut rules) {
         rule.id = RuleId(number);
     }

@@ -82,6 +82,7 @@ impl Pack {
                 pack: self,
                 id: rule.id,
             }),
+            key: None,
         })
     }
 }
@@ -91,12 +92,25 @@ pub fn pack(key: &str) -> Option<&'static Pack> {
     PACKS.iter().find(|pack| pack.key == key).copied()
 }
 
-/// The rules of the packs with these keys. Skips a key that only another version knows. The rules
-/// still need a number each, which has to differ from those of the team's rules.
+/// Finds a rule by its id, with its pack.
 #[must_use]
-pub fn pack_rules(keys: &BTreeSet<String>) -> Vec<ConfirmedRule> {
+pub fn pack_rule(id: &str) -> Option<(&'static Pack, &'static PackRule)> {
+    let mut rules = PACKS
+        .iter()
+        .flat_map(|pack| pack.rules.iter().map(|rule| (*pack, rule)));
+    rules.find(|(_, rule)| rule.id == id)
+}
+
+/// The rules of the packs with these keys, without those whose ids are in `off`. Skips a key that only
+/// another version knows. The rules still need a number each, which has to differ from those of the
+/// team's rules.
+#[must_use]
+pub fn pack_rules(keys: &BTreeSet<String>, off: &BTreeSet<String>) -> Vec<ConfirmedRule> {
     let on = PACKS.iter().filter(|pack| keys.contains(pack.key));
-    on.flat_map(|pack| pack.rules()).collect()
+    let rules = on.flat_map(|pack| pack.rules());
+    rules
+        .filter(|rule| rule.pack.is_none_or(|from| !off.contains(from.id)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -222,10 +236,21 @@ mod tests {
 
     #[test]
     fn only_packs_that_are_on_give_rules() {
-        assert_eq!(pack_rules(&BTreeSet::new()), []);
-        assert_eq!(pack_rules(&["of-a-newer-version".to_owned()].into()), []);
-        let rules = pack_rules(&["go".to_owned()].into());
+        let none = BTreeSet::new();
+        assert_eq!(pack_rules(&none, &none), []);
+        let unknown = ["of-a-newer-version".to_owned()].into();
+        assert_eq!(pack_rules(&unknown, &none), []);
+        let rules = pack_rules(&["go".to_owned()].into(), &none);
         assert_eq!(rules.len(), 10);
         assert!(rules.iter().all(|rule| rule.source == "Go"));
+    }
+
+    #[test]
+    fn a_single_rule_can_be_left_out() {
+        let off = ["go/ignored-error", "of-a-newer/version"].map(str::to_owned);
+        let rules = pack_rules(&["go".to_owned()].into(), &off.into());
+        assert_eq!(rules.len(), 9);
+        let mut ids = rules.iter().filter_map(|rule| rule.pack);
+        assert!(ids.all(|from| from.id != "go/ignored-error"));
     }
 }

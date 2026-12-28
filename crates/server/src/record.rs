@@ -111,6 +111,10 @@ pub(crate) struct StoredRule {
     /// pack then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack_rule: Option<String>,
+    /// The key of a rule from a file or of an own one, for its numbers. Findings from before there were
+    /// numbers have none, and are not counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_rule: Option<String>,
 }
 
 /// What the person who tries out the reviewer thinks of a finding. The mark itself never leaves the
@@ -209,6 +213,7 @@ pub(crate) fn findings(
                     source: rule.source.clone(),
                     is_own: rule.is_own,
                     pack_rule: rule.pack.map(|from| from.id.to_owned()),
+                    team_rule: rule.key.clone(),
                 }),
             code: file.and_then(|file| code_id(file, finding.start_line, finding.end_line)),
             carried: false,
@@ -346,6 +351,7 @@ mod tests {
                 source: "Go".into(),
                 is_own: false,
                 pack_rule: Some("go/ignored-error".into()),
+                team_rule: None,
             }),
             ..test_util::stored()
         };
@@ -354,8 +360,12 @@ mod tests {
         // Saved before there were packs.
         let saved = json!({"text": "Handle errors.", "source": "AGENTS.md:3"});
         let rule: StoredRule = serde_json::from_value(saved).unwrap();
-        assert_eq!(rule.pack_rule, None);
-        assert_eq!(serde_json::to_value(rule).unwrap().get("pack_rule"), None);
+        assert_eq!((&rule.pack_rule, &rule.team_rule), (&None, &None));
+        let saved = serde_json::to_value(rule).unwrap();
+        assert_eq!(
+            (saved.get("pack_rule"), saved.get("team_rule")),
+            (None, None)
+        );
     }
 
     #[test]
