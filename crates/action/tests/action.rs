@@ -56,6 +56,8 @@ struct Outside(Arc<Mutex<World>>);
 /// How the program ended.
 struct Ended {
     is_success: bool,
+    /// The exit code, or the signal that ended it.
+    status: std::process::ExitStatus,
     /// What a person sees in the log of the workflow.
     log: String,
 }
@@ -69,6 +71,7 @@ impl From<std::io::Result<Output>> for Ended {
         Self {
             is_success: output.status.success(),
             log,
+            status: output.status,
         }
     }
 }
@@ -315,7 +318,9 @@ impl Site {
 
     /// Checks that the run was green, said why it did nothing, and neither posted nor paid.
     fn assert_did_nothing(&self, ended: &Ended, why: &str) {
-        let Ended { is_success, log } = ended;
+        let Ended {
+            is_success, log, ..
+        } = ended;
         assert!(*is_success && log.contains(why), "{log}");
         assert_eq!(log.lines().count(), 1, "{log}");
         self.assert_untouched();
@@ -356,7 +361,9 @@ fn text(posted: &Value) -> &str {
 async fn the_first_review_posts_a_summary_and_a_comment_on_the_line() {
     let site = Site::new().await;
     let event = pull_request("opened", "abc1234def");
-    let Ended { is_success, log } = site.run("pull_request", &event).await;
+    let Ended {
+        is_success, log, ..
+    } = site.run("pull_request", &event).await;
     assert!(is_success, "{log}");
     assert!(log.contains("Using large to find problems and small for the rest"));
     assert!(log.contains("Findings: 1, new comments: 1"), "{log}");
@@ -540,7 +547,9 @@ async fn it_never_guesses_which_provider_to_pay() {
         ),
     ];
     for (settings, why) in cases {
-        let Ended { is_success, log } = site.run_with("pull_request", &event, settings).await;
+        let Ended {
+            is_success, log, ..
+        } = site.run_with("pull_request", &event, settings).await;
         assert!(!is_success, "{log}");
         assert!(log.starts_with("::error title=knightsaber::"), "{log}");
         assert!(log.contains(why), "{log}");
@@ -580,7 +589,9 @@ async fn a_failing_model_fails_the_run_and_posts_nothing() {
     let site = Site::new().await;
     site.world().model_fails = true;
     let event = pull_request("opened", "abc1234def");
-    let Ended { is_success, log } = site.run("pull_request", &event).await;
+    let Ended {
+        is_success, log, ..
+    } = site.run("pull_request", &event).await;
     assert!(!is_success);
     assert!(
         log.contains("::error title=knightsaber::") && log.contains("This model is broken."),
@@ -674,7 +685,8 @@ async fn a_cancelled_run_leaves_no_check_open() {
             .unwrap();
         let ended = Ended::from(program.wait_with_output().await);
         assert!(!ended.is_success, "{}", ended.log);
-        assert!(ended.log.contains("the run was cancelled"), "{}", ended.log);
+        let Ended { status, log, .. } = &ended;
+        assert!(log.contains("the run was cancelled"), "{status}\n{log}");
         assert_ended(&site.world(), "cancelled", "Cancelled");
         assert!(site.world().summaries.is_empty());
     }
