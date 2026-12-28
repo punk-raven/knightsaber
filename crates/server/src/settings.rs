@@ -420,6 +420,9 @@ pub struct Settings {
     /// Whether the search for bugs also sees who uses the changed code.
     #[serde(default)]
     pub shows_callers: bool,
+    /// Whether the check of a finding may read more of the repository.
+    #[serde(default)]
+    pub looks_up: bool,
     /// Whether the change is compared with the issues that it closes.
     #[serde(default)]
     pub checks_ticket: bool,
@@ -488,6 +491,7 @@ impl Default for Settings {
             answers_usd: default_answers_usd(),
             docs: DocChecks::default(),
             shows_callers: false,
+            looks_up: false,
             checks_ticket: false,
             finder: only(GatewayKind::OpenRouter, "openai/gpt-6.2-sol"),
             verifier: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),

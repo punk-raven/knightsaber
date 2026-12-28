@@ -49,11 +49,14 @@ pub async fn commit(repo: &Path, revision: &str) -> Result<String> {
     Ok(id.to_owned())
 }
 
+/// Reads a change and the code around it. With `whole`, that is also code in other languages and
+/// configuration, which only lookups need.
 pub async fn load(
     repo: &Path,
     base: &str,
     head: &str,
     filter: &ReviewFilter,
+    whole: bool,
 ) -> Result<PullRequest> {
     let range = format!("{base}...{head}");
     let patch = run(
@@ -91,7 +94,8 @@ pub async fn load(
         .map(|file| format!("{head}:{}", file.path))
         .collect();
     let contents = read_blobs(repo, &names).await?;
-    let whole = DocChecks::default().needs_whole_repository(diffs.iter().map(|d| d.path.as_str()));
+    let whole =
+        whole || DocChecks::default().needs_whole_repository(diffs.iter().map(|d| d.path.as_str()));
     let reads =
         |path: &str| Codebase::reads_callers(path) || (whole && Repository::reads(path, filter));
     Ok(PullRequest {

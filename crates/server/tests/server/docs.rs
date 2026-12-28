@@ -8,7 +8,7 @@ use tower::ServiceExt;
 
 use crate::admin::{form, sign_in};
 use crate::calls::StoredCall;
-use crate::fake::file;
+use crate::fake::{file, findings};
 use crate::faults::Site;
 
 const RULE: &str = "- Handlers call a service.";
@@ -179,4 +179,45 @@ async fn callers_are_found_in_a_repository_over_the_size_limit(pool: PgPool) {
         .map(|number| (format!("big/{number}.py"), text.clone()))
         .collect();
     review_with_callers(&site, &cookie, true, &more).await;
+}
+
+/// The verifier would leave the finding out, unless it sees a file in another language.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_check_looks_up_what_is_unclear_once_it_is_switched_on(pool: PgPool) {
+    let site = Site::with_finding(pool.clone()).await;
+    let cookie = sign_in(&site.router).await;
+    let verdict = |ruling: &str, proof: &str| {
+        json!([{"finding": 1, "proof": proof, "reason": "Seen.", "ruling": ruling,
+                "impact": "low", "repeats": null}])
+    };
+    for (is_on, head) in [(false, "aaa"), (true, "bbb")] {
+        let body = format!("lookups={is_on}");
+        let switch = form("/settings/checks", &cookie, "same-origin", &body);
+        let response = site.router.clone().oneshot(switch).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let line = format!("total({head})");
+        {
+            let mut world = site.fake.world();
+            world.open(7, head, vec![file("a.py", &line)]);
+            let store = (head.to_owned(), "shop/store.go".to_owned());
+            world
+                .tree
+                .insert(store, "func total() int {\n\treturn 0\n}\n".into());
+            world.findings = findings(&[("a.py", &line)]);
+            world.verdicts = verdict("unclear", "");
+            world.lookups =
+                json!([{"finding": 1, "path": "shop", "line": null, "text": "func total"}]);
+            world.later_verdicts = verdict("confirmed", "return 0");
+            world.verifier_prompts.clear();
+        }
+        site.push(head).await;
+        assert_eq!(site.outcome(head).await, "posted");
+        let world = site.fake.world();
+        assert_eq!(world.inline.len(), usize::from(is_on), "{:?}", world.inline);
+        assert_eq!(world.verifier_prompts.len(), 1 + usize::from(is_on));
+        let last = world.verifier_prompts.last().unwrap();
+        assert_eq!(last.contains("=== shop/store.go ==="), is_on, "{last}");
+    }
+    let stored = SettingsStore::new(pool).load().await.unwrap();
+    assert!(stored.looks_up && !stored.shows_callers);
 }

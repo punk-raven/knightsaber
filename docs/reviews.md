@@ -84,6 +84,16 @@ A new push compares again only when the issue, the pull request or the prompt ha
 
 Put `.knightsaber/instructions.md` in a repository to say what to look at hardest, up to 16 KB of text. It is read from the base branch, so a pull request cannot change how it is reviewed.
 
+## Look up unclear findings
+
+A second model checks every finding against the code around it. When that code is not enough, the finding is unclear, and a small one is left out. "Look up unclear findings" under Settings > Reviews lets that model ask for more: it can read a file of the repository, or search all files for a name. Then it decides again.
+
+It is off at first, because it costs up to two more model calls for each part of a change, and because no test has shown yet that it finds more bugs. The calls count for the spending limits.
+
+- **What it can see.** Code, configuration and Markdown files of the commit under review. It asks for at most 5 things for each check, and gets 8,000 characters. Known forms of keys and passwords are taken out, and files made to hold secrets are not read.
+- **What it cannot do.** It runs nothing, opens no address and sees no other repository or commit. A finding is still refuted only by lines that stand in the code.
+- **When something goes wrong,** what the model said before counts. When code and configuration are over 32 MB together, it only sees what a review reads anyway: Python and TypeScript, and JavaScript with "Look at callers".
+
 ## Who uses the changed code
 
 "Look at callers" under Settings > Reviews is off at first, because no test has shown yet that it finds more bugs. When it is on, the bug search also sees who uses what a pull request changes, renames or removes, also as a subclass or under another name. It reads Python, TypeScript and JavaScript with [tree-sitter](https://tree-sitter.github.io) and follows imports, so that something else with the same name is left out. It never runs any code and calls no model.

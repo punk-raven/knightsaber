@@ -233,6 +233,7 @@ impl Reviewer {
             earlier,
             docs,
             shows_callers: settings.shows_callers,
+            looks_up: settings.looks_up,
             doubt_must_fix: settings.is_on(CallStep::DoubtMustFix),
             summarize: settings.is_on(CallStep::Summarize),
             ..ReviewOptions::default()
@@ -288,7 +289,7 @@ pub(super) async fn read(
     let callers = settings.shows_callers;
     let changed = listed.iter().filter(|file| !is_reviewed(&file.diff.path));
     let changed = changed.map(|file| file.diff.path.as_str());
-    let whole = settings.docs.needs_whole_repository(changed);
+    let whole = settings.looks_up || settings.docs.needs_whole_repository(changed);
     let (files, instructions, codebase) = future::try_join3(
         download(repo, listed, |file| is_reviewed(&file.diff.path)),
         repo.branch_file(&info.base_ref, INSTRUCTIONS_PATH, MAX_INSTRUCTIONS_BYTES),
@@ -428,8 +429,8 @@ fn prompt_gap(gap: &PromptGap, names: &PromptNames) -> String {
 }
 
 /// Reads the code around the change, so that the review can look up definitions and callers.
-/// Changed rules can be about the `whole` repository, but a review does not fail for them. The files
-/// that are only read for `callers` go without a word when they do not fit.
+/// Changed rules and lookups can be about the `whole` repository, but a review does not fail for
+/// them. The files that are only read for `callers` go without a word when they do not fit.
 pub(crate) async fn fetch_codebase(
     repo: &RepoClient,
     commit: &str,

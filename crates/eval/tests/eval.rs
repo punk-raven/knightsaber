@@ -106,6 +106,7 @@ fn settings(model: &str) -> Settings {
         max_findings: 1,
         instructions: String::new(),
         shows_callers: false,
+        looks_up: false,
         as_server: false,
     }
 }
@@ -288,7 +289,9 @@ fn a_run_from_before_callers_could_be_shown_can_go_on() {
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let mut earlier = serde_json::to_value(settings("reviewer")).unwrap();
-    earlier.as_object_mut().unwrap().remove("shows_callers");
+    for later in ["shows_callers", "looks_up"] {
+        earlier.as_object_mut().unwrap().remove(later);
+    }
     std::fs::write(folder.join("run.json"), earlier.to_string()).unwrap();
     let results = RunDir::new(folder);
     results.start(&settings("reviewer")).unwrap();

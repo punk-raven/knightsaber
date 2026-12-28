@@ -87,7 +87,7 @@ async fn main() -> Result<()> {
 
 async fn run_review(args: ReviewArgs) -> Result<()> {
     let filter = ReviewFilter::new(&[])?;
-    let pull_request = git::load(&args.repo, &args.base, &args.head, &filter).await?;
+    let pull_request = git::load(&args.repo, &args.base, &args.head, &filter, false).await?;
     if args.dry_run {
         let settings = &args.settings;
         let plan = plan(

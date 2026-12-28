@@ -87,6 +87,9 @@ struct RunArgs {
     /// Also show the finder who uses what a change alters.
     #[arg(long, conflicts_with = "found_in")]
     callers: bool,
+    /// Also let the verifier ask for more code when a finding is unclear.
+    #[arg(long)]
+    lookups: bool,
     /// Read no more of a large repository than the server does.
     #[arg(long)]
     as_server: bool,
@@ -128,9 +131,10 @@ async fn main() -> Result<()> {
 
 /// The cases are about bugs and not about labels, and their results have to stay comparable with
 /// earlier ones.
-fn options(shows_callers: bool) -> ReviewOptions {
+fn options(args: &RunArgs) -> ReviewOptions {
     ReviewOptions {
-        shows_callers,
+        shows_callers: args.callers,
+        looks_up: args.lookups,
         docs: DocChecks {
             rules: false,
             comments: false,
@@ -145,7 +149,7 @@ async fn print_preview(manifest: &Manifest, args: &RunArgs) -> Result<()> {
         repo: &args.repo,
         as_server: args.as_server,
     };
-    let previews = preview(source, manifest, &options(args.callers), args.max_cases).await?;
+    let previews = preview(source, manifest, &options(args), args.max_cases).await?;
     for preview in &previews {
         println!("{preview}");
     }
@@ -166,7 +170,7 @@ async fn print_preview(manifest: &Manifest, args: &RunArgs) -> Result<()> {
 async fn run_reviews(manifest: &Manifest, args: RunArgs) -> Result<Progress> {
     let options = ReviewOptions {
         instructions: knightsaber::read_instructions(args.instructions.as_deref())?,
-        ..options(args.callers)
+        ..options(&args)
     };
     let limits = Limits {
         parallel: args.parallel,
@@ -188,6 +192,7 @@ async fn run_reviews(manifest: &Manifest, args: RunArgs) -> Result<Progress> {
         max_findings: options.max_findings,
         instructions: options.instructions.clone(),
         shows_callers: options.shows_callers,
+        looks_up: options.looks_up,
         as_server: args.as_server,
     };
     let finder = only_model(&args.models.finder)?;

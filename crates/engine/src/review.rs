@@ -21,6 +21,7 @@ use crate::crew::Crew;
 use crate::custom::{self, CustomPrompt, PromptGap};
 use crate::docs::{self, DocChecks};
 use crate::knowledge::{Background, Claimed, RuleBook, RulesInUse, is_limit};
+use crate::lookup::{Inquiry, MAX_LOOKUPS};
 use crate::memory::FinderMemory;
 use crate::must_fix::doubt_must_fix;
 use crate::prompt::{
@@ -95,6 +96,8 @@ pub struct ReviewOptions {
     /// Whether the finder also sees who uses what the change alters. It then gets fewer definitions,
     /// not more code.
     pub shows_callers: bool,
+    /// Whether the verifier may ask for more code when a finding is unclear.
+    pub looks_up: bool,
     /// Most comments on a large change. Smaller changes get fewer, and what must stop the merge is
     /// never left out.
     pub max_findings: usize,
@@ -132,6 +135,7 @@ impl Default for ReviewOptions {
             summary_chars: 160_000,
             related_chars: 8_000,
             shows_callers: false,
+            looks_up: false,
             max_findings: 5,
             max_minor: 10,
             already_reported: HashSet::new(),
@@ -800,6 +804,12 @@ impl BatchReview {
         self.finder_models.extend(other.finder_models);
     }
 
+    /// Adds what a call of the verifier used.
+    pub(crate) fn count_check(&mut self, checked: &Completion<Verdicts>) {
+        self.usage.verifier += checked.usage;
+        self.gateways.insert(checked.gateway);
+    }
+
     /// Goes on although a step gave no answer that can be used.
     fn go_without(&mut self, step: CallStep) {
         self.unanswered.insert(step);
@@ -999,7 +1009,7 @@ async fn review_batch(
             options,
             &batch,
             related,
-            &changed_files,
+            pull_request,
             &mut review,
         )
         .await?;
@@ -1200,7 +1210,7 @@ pub(crate) async fn check(
     options: &ReviewOptions,
     batch: &Batch<'_>,
     related: impl Fn(&[Finding]) -> String,
-    changed_files: &str,
+    pull_request: &PullRequest,
     review: &mut BatchReview,
 ) -> Result<(), LlmError> {
     let prompt = suspects.asked_by.map(|prompt| prompt.id);
@@ -1208,30 +1218,34 @@ pub(crate) async fn check(
         .in_part(suspects.part)
         .for_prompt(prompt);
     let background = options.background.list_for(batch.paths());
+    let changed_files = file_list(pull_request);
     let mut waiting = vec![(suspects.findings, None)];
     while let Some((mut candidates, asked_again)) = waiting.pop() {
         if candidates.is_empty() {
             continue;
         }
         let mut verified_by = None;
-        let verdicts = match verify(
+        let related = related(&candidates);
+        let shown = Shown {
+            code: &batch.text,
+            related: &related,
+            changed_files: &changed_files,
+            background: &background,
+            looked_up: None,
+            may_look_up: if options.looks_up { MAX_LOOKUPS } else { 0 },
+        };
+        let mut verdicts = match verify(
             purpose.after(asked_again),
             crew,
             suspects.asked_by,
             &candidates,
             &options.rules,
-            Shown {
-                code: &batch.text,
-                related: &related(&candidates),
-                changed_files,
-                background: &background,
-            },
+            shown,
         )
         .await
         {
             Ok(checked) => {
-                review.usage.verifier += checked.usage;
-                review.gateways.insert(checked.gateway);
+                review.count_check(&checked);
                 verified_by = checked.call;
                 if crew.prompts.is_edited(CallStep::Verify) && checked.output.verdicts.is_empty() {
                     review.go_without(CallStep::Verify);
@@ -1268,6 +1282,15 @@ pub(crate) async fn check(
             }
             Err(error) => return Err(error),
         };
+        let inquiry = Inquiry {
+            purpose,
+            crew,
+            asked_by: suspects.asked_by,
+            rules: &options.rules,
+            shown,
+            codebase: &pull_request.codebase,
+        };
+        let decided_by = inquiry.go_on(&candidates, &mut verdicts, review).await;
         let mut kept = HashSet::new();
         for (number, mut finding) in (1..).zip(candidates) {
             let verdict = verdicts.of(number);
@@ -1300,7 +1323,7 @@ pub(crate) async fn check(
                 label_reason: None,
                 calls: FindingCalls {
                     found_by: suspects.found_by,
-                    verified_by,
+                    verified_by: decided_by.get(&number).copied().or(verified_by),
                     ..FindingCalls::default()
                 },
             };

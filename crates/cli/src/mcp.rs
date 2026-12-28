@@ -329,7 +329,7 @@ impl Server {
             .context("head")?;
         let filter = ReviewFilter::new(&[])?;
         Ok(Change {
-            pull_request: git::load(&self.repo, &base, &head, &filter).await?,
+            pull_request: git::load(&self.repo, &base, &head, &filter, false).await?,
             base,
             head,
         })
