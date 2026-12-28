@@ -136,9 +136,15 @@ impl Stage {
         pull.body = body.map(str::to_owned);
     }
 
-    /// Merges a pull request and waits until the server has looked at it.
+    /// The day of the merge, as a review and the panel name it.
+    fn merged_on(&self, number: i64) -> String {
+        self.panel.world().pulls[&number].updated_at[..10].to_owned()
+    }
+
+    /// Merges a pull request and waits until the server has looked at it. A higher day is later. All
+    /// of them are in the last month, because old merges are forgotten.
     async fn merge(&self, number: i64, day: u32, body: Option<&str>) {
-        self.close(number, &format!("2026-12-{day:02}T10:00:00Z"), body);
+        self.close(number, &hours_ago(24 * i64::from(31 - day)), body);
         let mut event = Self::event("closed", number, &format!("head{number}"));
         event["pull_request"]["merged"] = json!(true);
         event["pull_request"]["body"] = json!(body);
@@ -209,7 +215,7 @@ async fn a_review_sees_what_was_merged_about_the_same_files_or_topic(pool: PgPoo
         .await;
 
     let same_file = stage.review(30, "Unrelated words", "src/price.py").await;
-    let line = format!("#20, merged on 2026-12-01: {PRICES}");
+    let line = format!("#20, merged on {}: {PRICES}", stage.merged_on(20));
     assert!(same_file.contains(&line), "{same_file}");
     assert!(!same_file.contains("#21"), "{same_file}");
     let same_topic = stage.review(31, "Store a price in cents", "new.py").await;
@@ -240,10 +246,9 @@ async fn what_no_longer_stands_is_marked_or_forgotten(pool: PgPool) {
 
     stage.has_files(&[("src/price.py", "euros")]);
     let changed = stage.review(30, "Unrelated", "src/price.py").await;
-    assert!(
-        changed.contains("#20, merged on 2026-12-01, may be outdated"),
-        "{changed}"
-    );
+    let entry = format!("#20, merged on {}", stage.merged_on(20));
+    let outdated = format!("{entry}, may be outdated");
+    assert!(changed.contains(&outdated), "{changed}");
     // Without an answer about the files, nobody can say that it still stands.
     stage.has_files(&[("src/price.py", "cents")]);
     let refuse = Trouble::Refuse(500, Vec::new(), "down");
@@ -254,7 +259,7 @@ async fn what_no_longer_stands_is_marked_or_forgotten(pool: PgPool) {
     assert!(unknown.contains("may be outdated"), "{unknown}");
     stage.panel.world().recover();
     let again = stage.review(32, "Unrelated", "src/price.py").await;
-    assert!(again.contains("#20, merged on 2026-12-01: "), "{again}");
+    assert!(again.contains(&format!("{entry}: ")), "{again}");
 
     stage.has_files(&[("other.py", "x")]);
     let gone = stage.review(33, "Unrelated", "src/price.py").await;
@@ -449,7 +454,7 @@ async fn the_panel_shows_what_is_remembered_and_what_can_go(pool: PgPool) {
     for part in [
         PRICES,
         "https://github.com/acme/web/pull/20",
-        "2026-12-01 into main",
+        &format!("{} into main", stage.merged_on(20)),
         "just now",
         "src/price.py",
     ] {
@@ -538,4 +543,30 @@ async fn the_hourly_search_looks_whether_the_files_of_a_rule_are_still_there(poo
             .unwrap();
     assert_eq!(seen, ["here"]);
     drop(panel);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn merged_changes_are_forgotten_after_180_days_also_when_they_are_used(pool: PgPool) {
+    sqlx::query(
+        "INSERT INTO memories
+             (repo_id, number, installation_id, repo, base_ref, merged_at, summary, last_used_at)
+         VALUES (9, 1, 5, 'acme/web', 'main', now() - interval '181 days', 'old', now()),
+                (9, 2, 5, 'acme/web', 'main', now() - interval '179 days', 'newer', NULL),
+                (9, 3, 5, 'acme/web', 'main', now() - interval '181 days', NULL, NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let _panel = Panel::start(pool.clone()).await;
+    let old = "SELECT count(*) FROM memories WHERE number = 1";
+    wait_until(async || number(&pool, old).await == 0).await;
+    let kept: Vec<i64> = sqlx::query_scalar("SELECT number FROM memories ORDER BY number")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        kept,
+        [2, 3],
+        "3 was forgotten by somebody and must not come back"
+    );
 }

@@ -1263,7 +1263,7 @@ impl<L: DataLoader> WebRenderSync<L> for MergedDetail {
                 },
             })}
             <p class="tc-quiet">
-                "The search for bugs sees this in later pull requests about the same files or topic. It is marked as possibly outdated once the files change again, and forgotten when they are gone or the change is reverted."
+                "The search for bugs sees this in later pull requests about the same files or topic. It is marked as possibly outdated once the files change again, and forgotten after 180 days, or when they are gone or the change is reverted."
             </p>
             <p>{quiet_link(&forget, "Forget it")}</p>
         }
