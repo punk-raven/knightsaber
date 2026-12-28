@@ -38,6 +38,7 @@ A rule pack is a list of 10 usual mistakes that make software behave wrongly, fo
 | SQL and migrations | A missing tenant or "deleted" filter that similar queries have, a change that locks a large table, a column removed while running code still reads it | Upper or lower case of keywords, formatting, small lookup tables | `*.sql` and folders for migrations. SQL inside other code is not covered |
 | GitHub workflows | The text of a title or branch inside `run`, code of a fork that runs with secrets, a token with more rights than needed | Names of steps, order of keys | `.github/workflows` and `action.yml` |
 | TypeScript and React | A promise that nobody waits for, an effect that uses an old value or never cleans up, outside data cast to a type, state changed in place | Missing memoization, `any` in tests, style of components | TypeScript and JavaScript files without tests |
+| Python | A mutable default, a blocking call in async code, an exception that is swallowed, times with and without a zone compared | Missing type hints and docstrings, line length | `*.py` without tests |
 
 - **Your own rules come first.** Packs are added to them and have a room of their own, so they never push one out. Where your rules, instructions or background say otherwise, the review is told to follow yours.
 - **A finding names its rule**, such as `go/ignored-error`, and you can answer and mark it like any other. These names stay the same in later versions.

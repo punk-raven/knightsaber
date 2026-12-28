@@ -54,6 +54,12 @@ const SAMPLES: &[Sample] = &[
         planted: include_str!("packs/typescript/planted.tsx"),
         clean: include_str!("packs/typescript/clean.tsx"),
     },
+    Sample {
+        pack: "python",
+        path: "shop/orders.py",
+        planted: include_str!("packs/python/planted.py"),
+        clean: include_str!("packs/python/clean.py"),
+    },
 ];
 
 impl Sample {

@@ -3,6 +3,7 @@
 
 mod github_workflows;
 mod go;
+mod python;
 mod sql;
 mod typescript;
 
@@ -20,6 +21,7 @@ pub static PACKS: &[&Pack] = &[
     &sql::PACK,
     &github_workflows::PACK,
     &typescript::PACK,
+    &python::PACK,
 ];
 
 /// Rules for one kind of file.
@@ -192,6 +194,16 @@ mod tests {
                 "typescript/valid-empty-value",
                 "typescript/unchecked-response",
                 "typescript/index-as-key",
+                "python/mutable-default",
+                "python/blocking-in-async",
+                "python/swallowed-exception",
+                "python/mixed-timezones",
+                "python/lost-task",
+                "python/late-loop-variable",
+                "python/changed-while-iterating",
+                "python/used-up-iterator",
+                "python/assert-as-check",
+                "python/unclosed-resource",
             ]
         );
     }
