@@ -27,7 +27,7 @@ mod vet;
 
 pub use again::{Earlier, EarlierFinding, Fate, changed_lines};
 pub use batch::{BatchPlan, NotReviewed, plan};
-pub use code_map::ChangedNames;
+pub use code_map::{ChangedNames, Clarity, Crossing, HarderFunction, Measure};
 pub use crew::{Crew, Role};
 pub use custom::{
     CUSTOM_PLACE, CustomPrompt, MAX_PROMPT_FINDINGS, MAX_PROMPT_PARTS, MAX_PROMPT_USD, PromptGap,

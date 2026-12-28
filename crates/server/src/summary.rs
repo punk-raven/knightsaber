@@ -5,7 +5,10 @@ use std::fmt::Write;
 
 use knightsaber_core::finding::Category;
 use knightsaber_engine::ticket::CheckedTicket;
-use knightsaber_engine::{ChangeType, Fingerprint, NotReviewed, Review, Summary, WalkthroughGroup};
+use knightsaber_engine::{
+    ChangeType, Clarity, Crossing, Fingerprint, HarderFunction, Measure, NotReviewed, Review,
+    Summary, WalkthroughGroup,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::answers::Decisions;
@@ -13,6 +16,7 @@ use crate::finding_text::{MAX_LINE_BYTES, prompt_to_fix_all};
 use crate::look::Look;
 use crate::markdown::{Fold, NOTE_BYTES, all_fit, code, fill, safe_line, shorten};
 use crate::publish::MAX_BODY_BYTES;
+use crate::queue::FileVersions;
 use crate::record::{FindingKind, StoredFinding};
 use crate::scans::Scans;
 use crate::score::Assessment;
@@ -26,6 +30,7 @@ const MAX_LISTED_FILES: usize = 20;
 const MAX_FILES_PER_GROUP: usize = 6;
 const MAX_NAMED_UNCHECKED: usize = 5;
 const MAX_SCAN_NOTES: usize = 6;
+const MAX_HARDER_FUNCTIONS: usize = 3;
 
 /// Addresses of the inline comments on GitHub.
 pub(crate) type Links = HashMap<Fingerprint, String>;
@@ -61,6 +66,9 @@ pub(crate) struct Report {
     /// How the change compares with the issues that it closes.
     #[serde(default)]
     tickets: Vec<CheckedTicket>,
+    /// What the change makes harder to read. It costs no points.
+    #[serde(default)]
+    pub(crate) clarity: Clarity,
     is_cut_short: bool,
     /// Findings that were left out because there were too many, or because they came up late.
     over_limit: usize,
@@ -96,6 +104,7 @@ impl Report {
             unanswered: Vec::new(),
             scans: None,
             tickets: Vec::new(),
+            clarity: review.clarity.clone(),
             is_cut_short: review.is_cut_short,
             over_limit: review.over_limit() + review.late(),
         }
@@ -137,6 +146,17 @@ impl Report {
             tickets: check.map(|check| check.tickets).unwrap_or_default(),
             ..self
         }
+    }
+
+    /// Replaces what is said about how easily the changed code can be read.
+    pub fn with_clarity(self, clarity: Clarity) -> Self {
+        Self { clarity, ..self }
+    }
+
+    /// Leaves out how easily code can be read that is no longer among the `covered` files.
+    pub fn only_about(self, covered: &FileVersions) -> Self {
+        let clarity = self.clarity.clone();
+        self.with_clarity(clarity.only(|path| covered.contains_key(path)))
     }
 
     /// The same for a newer commit that has nothing new for the models.
@@ -284,6 +304,7 @@ impl Report {
             }
             closing.push('.');
         }
+        closing.push_str(&clarity_lines(&self.clarity));
         for gap in self.unanswered.iter().chain(&self.prompt_gaps) {
             let _ = write!(closing, "\n\n{}", safe_line(gap, MAX_LINE_BYTES));
         }
@@ -427,6 +448,68 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// Says in one line what became harder to follow, and in another what could not be read.
+fn clarity_lines(clarity: &Clarity) -> String {
+    let mut lines = String::new();
+    if !clarity.harder.is_empty() {
+        let named = clarity.harder.iter().take(MAX_HARDER_FUNCTIONS);
+        let named: Vec<String> = named.map(harder_function).collect();
+        let _ = write!(lines, "\n\n**Harder to follow:** {}", named.join(", "));
+        lines.push_str(&and_more(&clarity.harder, MAX_HARDER_FUNCTIONS, "function"));
+    }
+    if !clarity.half_read.is_empty() {
+        let named = clarity.half_read.iter().take(MAX_NAMED_UNCHECKED);
+        let named: Vec<String> = named
+            .map(|path| code(&shorten(path, MAX_LINE_BYTES)))
+            .collect();
+        let _ = write!(
+            lines,
+            "\n\nNot read fully, because of syntax errors or syntax that knightsaber does not know: {}",
+            named.join(", ")
+        );
+        lines.push_str(&and_more(&clarity.half_read, MAX_NAMED_UNCHECKED, "file"));
+    }
+    lines
+}
+
+/// Ends a list of which only `shown` are named.
+fn and_more<T>(all: &[T], shown: usize, what: &str) -> String {
+    match all.len().saturating_sub(shown) {
+        0 => ".".to_owned(),
+        1 => format!(" and 1 more {what}."),
+        // Nobody counted further.
+        _ if all.len() >= Clarity::MAX => format!(" and many more {what}s."),
+        hidden => format!(" and {hidden} more {what}s."),
+    }
+}
+
+/// Such as "`Cart.total` in `shop/cart.py` (complexity 18, was 12)".
+fn harder_function(function: &HarderFunction) -> String {
+    let is_new = function.crossings.iter().all(|own| own.before.is_none());
+    let numbers = function.crossings.iter().map(|own| {
+        let Crossing {
+            measure,
+            before,
+            after,
+        } = own;
+        let measure = match measure {
+            Measure::Complexity => "complexity",
+            Measure::Nesting => "nesting",
+            Measure::Parameters => "parameters",
+            Measure::Block => "longest block",
+        };
+        let before = before.map_or(String::new(), |before| format!(", was {before}"));
+        format!("{measure} {after}{before}")
+    });
+    let numbers = numbers.collect::<Vec<_>>().join("; ");
+    format!(
+        "{} in {} ({}{numbers})",
+        code(&shorten(&function.name, MAX_LINE_BYTES)),
+        code(&shorten(&function.path, MAX_LINE_BYTES)),
+        if is_new { "new; " } else { "" },
+    )
+}
+
 fn change_name(change: ChangeType) -> &'static str {
     match change {
         ChangeType::BugFix => "bug fix",
@@ -487,6 +570,7 @@ mod tests {
             unanswered: Vec::new(),
             scans: None,
             tickets: Vec::new(),
+            clarity: Clarity::default(),
             is_cut_short: false,
             over_limit: 0,
         }
@@ -514,6 +598,63 @@ mod tests {
         let mut stored = serde_json::to_value(report()).unwrap();
         stored.as_object_mut().unwrap().remove("unchecked");
         stored.as_object_mut().unwrap().remove("unread_code");
+        assert!(serde_json::from_value::<Report>(stored).is_ok());
+    }
+
+    fn harder(path: &str, name: &str, crossings: &[(Measure, Option<u32>, u32)]) -> HarderFunction {
+        let crossings = crossings.iter().map(|(measure, before, after)| Crossing {
+            measure: *measure,
+            before: *before,
+            after: *after,
+        });
+        HarderFunction {
+            path: path.into(),
+            name: name.into(),
+            crossings: crossings.collect(),
+        }
+    }
+
+    #[test]
+    fn what_became_harder_to_follow_is_one_short_line_and_costs_no_points() {
+        let render = |report: &Report| {
+            report.render(&[], &Decisions::default(), &Links::new(), &Look::default())
+        };
+        let without = render(&report());
+        assert!(!without.contains("Harder to follow") && !without.contains("Not read fully"));
+        let mut own = report();
+        let grown = [
+            (Measure::Complexity, Some(12), 18),
+            (Measure::Nesting, Some(3), 4),
+        ];
+        own.clarity.harder = vec![
+            harder("shop/cart.py", "Cart.total", &grown),
+            harder(
+                "a.ts",
+                "load",
+                &[(Measure::Parameters, None, 7), (Measure::Block, None, 16)],
+            ),
+        ];
+        let line = "\n\n**Harder to follow:** `Cart.total` in `shop/cart.py` (complexity 18, was 12; nesting 4, was 3), `load` in `a.ts` (new; parameters 7; longest block 16).\n";
+        let text = render(&own);
+        assert_eq!(text.replacen(line, "\n", 1), without, "{text}");
+        assert!(own.is_complete());
+
+        let one = own.clarity.harder[0].clone();
+        own.clarity.harder = vec![one.clone(); 4];
+        assert!(render(&own).contains(") and 1 more function.\n"));
+        own.clarity.harder = vec![one.clone(); 9];
+        assert!(render(&own).contains(") and 6 more functions.\n"));
+        own.clarity.harder = vec![one; Clarity::MAX];
+        assert!(render(&own).contains(") and many more functions.\n"));
+
+        let mut broken = report();
+        broken.clarity.half_read = vec!["a.py".into(), "b.ts".into()];
+        let line = "\n\nNot read fully, because of syntax errors or syntax that knightsaber does not know: `a.py`, `b.ts`.\n";
+        assert_eq!(render(&broken).replacen(line, "\n", 1), without);
+        assert!(broken.is_complete());
+
+        let mut stored = serde_json::to_value(report()).unwrap();
+        stored.as_object_mut().unwrap().remove("clarity");
         assert!(serde_json::from_value::<Report>(stored).is_ok());
     }
 
@@ -775,6 +916,9 @@ mod tests {
         report.summary.focus = vec![long.clone(); 40];
         report.summary.walkthrough = vec![group(&long, &[&long, "x"], &long); 40];
         report.not_reviewed = (0..40).map(|_| left_out(&long)).collect();
+        let all = [Measure::Complexity, Measure::Nesting].map(|own| (own, None, u32::MAX));
+        report.clarity.harder = vec![harder(&long, &long, &all); 40];
+        report.clarity.half_read = vec![long.clone(); 40];
         let sizes = [1, 2, 7, 60].into_iter();
         for (count, look) in
             sizes.flat_map(|size| [(size, Look::default()), (size, with_address())])
@@ -828,6 +972,8 @@ mod tests {
                 group("Last", &["last.py"], "The end."),
             ];
             report.not_reviewed = vec![left_out(&path)];
+            report.clarity.harder = vec![harder(&path, &title, &[(Measure::Nesting, None, 4)])];
+            report.clarity.half_read = vec![path.clone()];
             let findings = all_kinds().into_iter().map(|finding| StoredFinding {
                 title: title.clone(),
                 explanation: explanation.clone(),

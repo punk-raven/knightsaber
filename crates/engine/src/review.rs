@@ -16,7 +16,7 @@ use thiserror::Error;
 
 use crate::again::Earlier;
 use crate::batch::{Batch, BatchPlan, NotReviewed, plan};
-use crate::code_map::{Callers, old_file};
+use crate::code_map::{Callers, Clarity, Compared, old_file};
 use crate::crew::Crew;
 use crate::custom::{self, CustomPrompt, PromptGap};
 use crate::docs::{self, DocChecks};
@@ -407,6 +407,8 @@ pub struct Review {
     /// Files whose rules or comments were not compared with the code. The files themselves can
     /// have been reviewed.
     pub unchecked: Vec<NotReviewed>,
+    /// What the change makes harder to read. It changes neither findings nor the score.
+    pub clarity: Clarity,
     /// What custom prompts did not look at. The files themselves can have been reviewed.
     pub prompt_gaps: Vec<PromptGap>,
     /// Everything the finder reported, for checking it again with another verifier.
@@ -540,10 +542,12 @@ async fn review_batches(
     } else {
         Callers::default()
     };
+    let compared = Compared::look_up(pull_request).await;
     let task = Task {
         options,
         pull_request,
         callers: &callers,
+        compared: &compared,
     };
     let calls: Vec<_> = (1..)
         .zip(plan.batches)
@@ -560,6 +564,7 @@ async fn review_batches(
     for review in reviews {
         merged.add(review);
     }
+    merged.clarity = compared.clarity;
     Ok(merged)
 }
 
@@ -767,6 +772,7 @@ async fn conclude(
         reviewed: merged.reviewed,
         not_reviewed: merged.not_reviewed,
         unchecked: merged.unchecked,
+        clarity: merged.clarity,
         prompt_gaps: merged.prompt_gaps,
         candidates: merged.candidates,
         dropped: merged.dropped,
@@ -792,6 +798,7 @@ pub(crate) struct BatchReview {
     reviewed: Vec<String>,
     not_reviewed: Vec<NotReviewed>,
     unchecked: Vec<NotReviewed>,
+    clarity: Clarity,
     pub(crate) prompt_gaps: Vec<PromptGap>,
     ungrounded: usize,
     repeated: Vec<Finding>,
@@ -915,6 +922,7 @@ struct Task<'a> {
     pull_request: &'a PullRequest,
     /// Empty unless the options ask for them.
     callers: &'a Callers,
+    compared: &'a Compared,
 }
 
 /// Collects candidates freely, then keeps only those a second model lets through.
@@ -929,6 +937,7 @@ async fn review_batch(
         options,
         pull_request,
         callers,
+        ..
     } = task;
     let mut review = BatchReview::default();
     let changed_files = file_list(pull_request);
@@ -1054,10 +1063,12 @@ pub fn finder_requests(
     } else {
         Callers::default()
     };
+    let compared = Compared::of(&pull_request.files, &pull_request.skipped);
     let task = Task {
         options,
         pull_request,
         callers: &callers,
+        compared: &compared,
     };
     let changed_files = file_list(pull_request);
     let plan = plan_new_files(options, pull_request).unwrap_or_default();
@@ -1076,6 +1087,7 @@ pub fn finder_requests(
 /// Code from elsewhere that a finder sees with its part of the change.
 struct Elsewhere {
     related: String,
+    /// With the hints for calls.
     callers: String,
 }
 
@@ -1085,6 +1097,8 @@ fn callers_for(task: Task<'_>, batch: &Batch<'_>) -> String {
     if !callers.is_empty() {
         callers.insert_str(0, CALLERS_FOR_REVIEW);
     }
+    let room = task.options.related_chars - callers.len();
+    callers.push_str(&task.compared.hints_for(batch, room));
     callers
 }
 

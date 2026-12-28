@@ -360,6 +360,99 @@ fn the_finder_sees_callers_only_when_asked_and_within_the_same_room() {
     assert_eq!(ask(true, 0).user.len(), nothing);
 }
 
+/// A change of `cart.py` that replaces the first line.
+fn first_line(old: &str, new: &str, rest: &str) -> PullRequest {
+    let diff = format!(
+        "diff --git a/cart.py b/cart.py\n--- a/cart.py\n+++ b/cart.py\n@@ -1,2 +1,2 @@\n-{old}\n+{new}\n {rest}\n"
+    );
+    pull_request(vec![ChangedFile {
+        diff: parse(&diff).unwrap().remove(0),
+        content: Some(format!("{new}\n{rest}\n")),
+        already_reviewed: false,
+    }])
+}
+
+#[tokio::test]
+async fn the_finder_is_told_what_calls_can_mix_up_only_when_a_signature_allows_more() {
+    let models = Models::start(|step, _| match step {
+        "summarizer" => summary(),
+        _ => found(&[]),
+    })
+    .await;
+    let old = "def move(source: str, amount: int):";
+    let new = "def move(source: str, target: str, amount: int):";
+    let changed = first_line(old, new, "    send(source)");
+    let options = ReviewOptions::default();
+    let result = models.review(&options, &changed).await;
+    assert!(result.findings.is_empty() && result.minor.is_empty());
+    assert!(!result.is_cut_short);
+
+    let sent = models.sent_to("finder").await.remove(0);
+    let hint = "\n- cart.py: move: source, target stand next to each other and are all str, so a call can swap them.\n";
+    assert!(sent.contains(hint), "{sent}");
+    let asked = finder_requests(&Prompts::default(), &options, &changed).remove(0);
+    assert_eq!(asked.user, sent);
+    for step in ["verifier", "summarizer", "triage"] {
+        let others = models.sent_to(step).await;
+        assert!(others.iter().all(|text| !text.contains("so a call can")));
+    }
+
+    // Without room there is no hint, and nothing else changes.
+    let ask = |related_chars, change: &PullRequest| {
+        let options = ReviewOptions {
+            related_chars,
+            ..ReviewOptions::default()
+        };
+        finder_requests(&Prompts::default(), &options, change).remove(0)
+    };
+    let without = ask(0, &changed);
+    assert!(!without.user.contains("so a call can"));
+    assert_eq!(asked.system, without.system);
+    assert!(asked.user.len() <= without.user.len() + 1_000);
+    let list = "\nAll files of the pull request:";
+    let (start, end) = without.user.split_once(list).unwrap();
+    assert!(asked.user.starts_with(start) && asked.user.ends_with(end));
+
+    // The same request as ever when the signature stays, or gets nothing to mix up.
+    for new in [
+        "def move(source: str, amount: int) :",
+        "def move(source: str, amount: Money):",
+    ] {
+        let change = first_line(old, new, "    send(source)");
+        assert_eq!(ask(8_000, &change).user, ask(0, &change).user, "{new}");
+    }
+}
+
+#[tokio::test]
+async fn a_review_names_what_became_harder_without_a_finding() {
+    let models = Models::start(|step, _| match step {
+        "summarizer" => summary(),
+        _ => found(&[]),
+    })
+    .await;
+    let change = first_line(
+        "def f(a, b, c, d, e):",
+        "def f(a, b, c, d, e, g):",
+        "    return a",
+    );
+    let result = models.review(&ReviewOptions::default(), &change).await;
+    let [own] = &result.clarity.harder[..] else {
+        panic!("{:?}", result.clarity);
+    };
+    assert_eq!((own.path.as_str(), own.name.as_str()), ("cart.py", "f"));
+    assert_eq!(
+        (own.crossings[0].before, own.crossings[0].after),
+        (Some(5), 6)
+    );
+    assert!(result.findings.is_empty() && result.not_reviewed.is_empty());
+
+    let mut known = change;
+    known.files[0].already_reviewed = true;
+    known.files.push(added("b.py", "b = 1\n"));
+    let result = models.review(&ReviewOptions::default(), &known).await;
+    assert_eq!(result.clarity, knightsaber_engine::Clarity::default());
+}
+
 #[tokio::test]
 async fn the_verifier_decides_what_is_reported_and_what_is_uncertain() {
     let models = Models::start(|step, _| match step {

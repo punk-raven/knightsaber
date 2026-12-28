@@ -11,12 +11,12 @@ use std::hash::{Hash, Hasher};
 use std::ops::{ControlFlow, Range};
 use std::time::Instant;
 
-use tree_sitter::{Node, ParseOptions, ParseState, Parser};
+use tree_sitter::{Node, ParseOptions, ParseState, Parser, Tree};
 
 /// A larger file is almost always generated, and its tree would take much memory.
 const MAX_PARSED_BYTES: usize = 512 << 10;
 /// How many parts of a file are read between two looks at the clock.
-const PARTS_PER_LOOK: usize = 4_096;
+pub(super) const PARTS_PER_LOOK: usize = 4_096;
 
 /// Files of one language family can use each other's code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -208,13 +208,11 @@ pub(super) fn read<'a>(
 }
 
 /// Returns nothing when the file is too large, cannot be parsed, or takes until after `deadline`.
-/// Code with mistakes still gives what can be read of it.
-pub(super) fn read_all<'a>(path: &str, content: &'a str, deadline: Instant) -> Option<Reading<'a>> {
+pub(super) fn parse(path: &str, content: &str, deadline: Instant) -> Option<Tree> {
     if content.len() > MAX_PARSED_BYTES {
         return None;
     }
-    let family = Family::of(path)?;
-    let language = match family {
+    let language = match Family::of(path)? {
         Family::Python => tree_sitter_python::LANGUAGE,
         // The other one takes `<T>value` for a tag, this one takes every tag for a type.
         Family::Script if path.ends_with("ts") => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
@@ -234,11 +232,18 @@ pub(super) fn read_all<'a>(path: &str, content: &'a str, deadline: Instant) -> O
     };
     let bytes = content.as_bytes();
     let options = ParseOptions::new().progress_callback(&mut keep_going);
-    let tree = parser.parse_with_options(
+    parser.parse_with_options(
         &mut |at, _| bytes.get(at..).unwrap_or_default(),
         None,
         Some(options),
-    )?;
+    )
+}
+
+/// Returns nothing when the file is too large, cannot be parsed, or takes until after `deadline`.
+/// Code with mistakes still gives what can be read of it.
+pub(super) fn read_all<'a>(path: &str, content: &'a str, deadline: Instant) -> Option<Reading<'a>> {
+    let family = Family::of(path)?;
+    let tree = parse(path, content, deadline)?;
     let mut reader = Reader {
         content,
         family,

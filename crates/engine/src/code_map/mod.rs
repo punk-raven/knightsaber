@@ -4,9 +4,12 @@
 mod altered;
 mod imports;
 mod modules;
+mod numbers;
 mod outline;
 mod packages;
+mod readability;
 mod search;
+mod signature;
 mod typed;
 
 use std::cmp::Reverse;
@@ -31,6 +34,8 @@ use crate::review::{ChangedFile, PullRequest, SkippedFile};
 pub(crate) use self::imports::imports_among;
 pub(crate) use self::outline::Family;
 pub(crate) use self::packages::{is_manifest, is_own};
+pub(crate) use self::readability::Compared;
+pub use self::readability::{Clarity, Crossing, HarderFunction, Measure};
 pub(crate) use self::typed::Typed;
 
 /// More names than this come only from changes that move or generate code.
@@ -427,6 +432,8 @@ fn show<'a>(
     text
 }
 
+#[cfg(test)]
+mod readability_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

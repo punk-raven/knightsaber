@@ -10,6 +10,7 @@ One summary comment per pull request, updated on every push:
 - a table of what changed in which files, and what to look at first
 - the findings by type, with links to their inline comments. Architecture findings are explained here, because they rarely belong to one line
 - the files that were not reviewed, and why
+- one line when the change makes code [harder to follow](#harder-to-follow)
 - one prompt that hands all findings to a coding agent
 
 Large changes are read in parts. A file stays together with its test and with the changed files that it imports, where they fit into one part. Imports are known in Python, TypeScript and JavaScript.
@@ -101,6 +102,36 @@ To undo it, press "Bring it back" on the review of #12.
 - **Suggested knowledge.** When people give the same reason in two pull requests of a repository, it appears as "Suggested" on the page Knowledge. So does what somebody with write access writes after [`/remember`](knowledge.md#asked-for-in-a-pull-request), and, when you switch it on, what people repeat in [their own review comments](knowledge.md#learned-from-review-comments). Reviews use it only after you press Add.
 
 Only findings with a comment of their own on a line can be answered, not those that are only in the summary.
+
+## Harder to follow
+
+Code costs more when a reader has to keep more possibilities in mind. A review compares each changed Python, TypeScript and JavaScript file with its old version. When a function goes over a limit that it did not cross before, or a new function is over it, the summary has one line such as:
+
+> **Harder to follow:** `Cart.total` in `shop/cart.py` (complexity 18, was 12; nesting 4, was 3).
+
+It names the worst three. It only informs: there is no comment on a line, and neither the score nor the check changes. No model is asked, so it costs nothing.
+
+| Number | Limit | What it counts |
+|---|---|---|
+| Complexity | 15 | Each break in the straight flow, see below |
+| Nesting | 3 | The most structures inside each other |
+| Parameters | 5 | What a call can give, without `self`, `cls` and `this`. `*args` and an object that is taken apart are one each |
+| Longest block | 15 | Statements directly in one block, or in one `case`. A statement counts once, whatever its number of lines |
+
+How complexity is counted:
+
+- `if`, a loop, `catch` or `except`, `a ? b : c` and a whole `switch` or `match` are one point each, and one more for each structure around them.
+- `else`, `else if` and `elif` are one point, however deep they are. An `else if` is not nested deeper than its `if`.
+- A run of the same `and` or `or` is one point. `a and b or c` has two runs.
+- A comprehension is a loop. Each further `for` in it, each `if` in it, and an `if` behind a `case` are one point.
+- A jump to a label is one point. `try`, `finally`, `with`, `??` and an early `return` are none.
+- A function without a name, such as a lambda or a callback, counts for the function around it and is one level of nesting. A function with a name is measured by itself, also inside of another one or of a class.
+
+What does not count: a new layout, a function or file that only has another name or place, tests, generated files, and code outside of functions with a name. What cannot be compared is left out: a file that the review could not download, one above 512 KB, a function with syntax errors, and one of several with the same name when their number changed. The line stays after a push until its file changes.
+
+When a change brings in code that cannot be read, the summary names the file under "Not read fully". The models still review it.
+
+**A hint for the bug search.** When a changed signature lets a call go wrong in a new way, the search for bugs is told so, in at most 1,000 characters that come out of the room for the code around the change. There are three such cases: parameters of the same plain type next to each other, a parameter that is only true or false, and a check of a plain value that returns no checked value. This is never a finding by itself.
 
 ## The ticket of a pull request
 

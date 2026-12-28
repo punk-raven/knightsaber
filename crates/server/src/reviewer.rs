@@ -1,10 +1,11 @@
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Result;
 use futures_util::future::OptionFuture;
 use knightsaber_core::diff::FileDiff;
-use knightsaber_engine::{FinderMemory, Review, ReviewError};
+use knightsaber_engine::{Clarity, FinderMemory, Review, ReviewError};
 use knightsaber_github::{
     ArchiveLimits, Author, CheckConclusion, CheckRunId, CommentId, GitHubError, InstallationId,
     PullRequestInfo, RepoClient, RepoName, ReviewComment,
@@ -25,7 +26,8 @@ use crate::prompts::EditedPrompts;
 use crate::providers::Providers;
 use crate::publish::{COMMENT_MARKER, Draft, DraftFindings, links, outdated_note, review_marker};
 use crate::queue::{
-    Failure, History, Job, Kept, NewReview, PullId, Queue, ReviewStatus, SummaryComment, Unsettled,
+    Failure, FileVersions, History, Job, Kept, NewReview, PullId, Queue, ReviewStatus,
+    SummaryComment, Unsettled,
 };
 use crate::record::{self, StoredFinding};
 use crate::scans::{Scanners, Scans, Subject};
@@ -495,6 +497,7 @@ impl Reviewer {
             let mut open = placed.open;
             open.extend(answer.findings);
             let unchanged = Unchanged {
+                covered: answer.covered,
                 open,
                 scans,
                 tickets,
@@ -530,6 +533,8 @@ impl Reviewer {
             .with_unread(unread)
             .with_scans(scans, placed.over_limit())
             .with_tickets(tickets);
+        let clarity = self.clarity(job, settings, &review, &answer.covered);
+        let report = report.with_clarity(clarity.await?);
         let mut findings = placed.open;
         findings.extend(answer.findings);
         let mut dropped = placed.dropped;
@@ -547,6 +552,28 @@ impl Reviewer {
         let to_post = (settings.mode == Mode::Live).then_some(&draft);
         self.queue.record(job, &review, kept, to_post).await?;
         Ok(Reviewed::Done(Box::new(draft)))
+    }
+
+    /// Says how easily all changed files can be read. Only new versions were compared for this
+    /// `review`, so what the last summary says about the others is added.
+    async fn clarity(
+        &self,
+        job: &Job,
+        settings: &Settings,
+        review: &Review,
+        covered: &FileVersions,
+    ) -> Result<Clarity> {
+        let new = review.clarity.clone();
+        if settings.mode != Mode::Live {
+            return Ok(new);
+        }
+        let last = self.queue.summary_comment(job.pull()).await?;
+        let Some(Json(last)) = last.and_then(|last| last.report) else {
+            return Ok(new);
+        };
+        let reviewed: HashSet<&str> = review.reviewed.iter().map(String::as_str).collect();
+        let is_same = |path: &str| covered.contains_key(path) && !reviewed.contains(path);
+        Ok(new.and(last.clarity.only(is_same)))
     }
 
     async fn publish(&self, job: &Job, repo: &RepoClient, draft: &Draft) -> Result<()> {
@@ -596,6 +623,7 @@ impl Reviewer {
         unchanged: Unchanged,
     ) -> Result<()> {
         let Unchanged {
+            covered,
             open,
             scans,
             tickets,
@@ -614,7 +642,12 @@ impl Reviewer {
                 .with_scans(scans, 0)
                 .with_tickets(tickets);
             self.queue
-                .remember_summary_comment(pull, CommentId(comment_id), &report, &open)
+                .remember_summary_comment(
+                    pull,
+                    CommentId(comment_id),
+                    &report.only_about(&covered),
+                    &open,
+                )
                 .await?;
             self.write_summary(pull, repo, None).await?;
         }
@@ -747,6 +780,7 @@ enum Reviewed {
 
 /// What the summary says anew although there is nothing new to review.
 struct Unchanged {
+    covered: FileVersions,
     /// The findings that are still open.
     open: Vec<StoredFinding>,
     scans: Scans,

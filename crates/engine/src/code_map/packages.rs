@@ -219,7 +219,7 @@ fn is_in(path: &str, folder: &str) -> bool {
     folder.is_empty() || rest.is_some_and(|rest| rest.starts_with('/'))
 }
 
-fn is_generated(content: &str) -> bool {
+pub(super) fn is_generated(content: &str) -> bool {
     content.lines().take(NOTICE_LINES).any(|line| {
         line.contains("@generated")
             || line.contains("Code generated") && line.contains("DO NOT EDIT")

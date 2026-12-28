@@ -10,6 +10,7 @@ mod docs;
 mod fake;
 mod faults;
 mod guides;
+mod harder;
 mod home;
 mod knowledge;
 mod load;
