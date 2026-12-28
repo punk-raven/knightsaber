@@ -2,6 +2,7 @@
 //! nothing about style. Every pack is off until an admin switches it on.
 
 mod go;
+mod sql;
 
 use std::collections::BTreeSet;
 
@@ -12,7 +13,7 @@ use super::rationale::Rationale;
 use super::scope::Scope;
 
 /// Every pack, in the order in which people see them.
-pub static PACKS: &[&Pack] = &[&go::PACK];
+pub static PACKS: &[&Pack] = &[&go::PACK, &sql::PACK];
 
 /// Rules for one kind of file.
 #[derive(Debug, PartialEq, Eq)]
@@ -154,6 +155,16 @@ mod tests {
                 "go/day-as-24-hours",
                 "go/valid-zero-enum",
                 "go/unclosed-resource",
+                "sql/missing-tenant-filter",
+                "sql/missing-deleted-filter",
+                "sql/blocking-index",
+                "sql/blocking-change",
+                "sql/removed-while-in-use",
+                "sql/required-without-default",
+                "sql/too-many-rows-changed",
+                "sql/null-comparison",
+                "sql/join-multiplies-rows",
+                "sql/float-money",
             ]
         );
     }

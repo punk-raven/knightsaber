@@ -29,12 +29,20 @@ struct Sample {
     clean: &'static str,
 }
 
-const SAMPLES: &[Sample] = &[Sample {
-    pack: "go",
-    path: "store/store.go",
-    planted: include_str!("packs/go/planted.go"),
-    clean: include_str!("packs/go/clean.go"),
-}];
+const SAMPLES: &[Sample] = &[
+    Sample {
+        pack: "go",
+        path: "store/store.go",
+        planted: include_str!("packs/go/planted.go"),
+        clean: include_str!("packs/go/clean.go"),
+    },
+    Sample {
+        pack: "sql",
+        path: "db/migrations/0042_billing.sql",
+        planted: include_str!("packs/sql/planted.sql"),
+        clean: include_str!("packs/sql/clean.sql"),
+    },
+];
 
 impl Sample {
     /// The file without the marks, and the line of each planted mistake with its rule.
