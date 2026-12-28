@@ -637,6 +637,7 @@ impl Answerer {
             .await?;
         // The finding already says which rule of a pack it is about.
         let no_packs = BTreeSet::new();
+        let changed = [case.finding.path.clone()];
         let (
             codebase,
             Known {
@@ -644,7 +645,7 @@ impl Answerer {
             },
             known,
         ) = tokio::join!(
-            fetch_codebase(repo, &case.pull.head_sha, false, false),
+            fetch_codebase(repo, &case.pull.head_sha, &changed, false, false),
             knowledge_for_review(
                 &self.reviewer.knowledge,
                 repo,

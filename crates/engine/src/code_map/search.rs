@@ -23,7 +23,7 @@ const MAX_PARSED_BYTES: usize = 24 << 20;
 /// which one is meant.
 const MAX_UNSURE_FILES: usize = 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Relation {
     Uses,
     Extends,
@@ -31,7 +31,7 @@ pub(super) enum Relation {
 }
 
 /// How well it is known that a place means the target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Certainty {
     /// The imports show it.
     Sure,
@@ -201,6 +201,10 @@ impl<'a> Search<'a> {
     }
 
     fn target(&self, altered: &'a Altered, file: usize) -> Option<Target<'a>> {
+        // Those have a search of their own.
+        if Family::of(&altered.path).is_some_and(Family::is_typed) {
+            return None;
+        }
         let name = altered.owner.as_deref().unwrap_or(&altered.name);
         let mut target = Target {
             altered,
@@ -252,7 +256,7 @@ impl<'a> Search<'a> {
         };
         let mut found = Vec::new();
         for (index, file) in (0..).zip(&self.files[..self.first_gone]) {
-            if Instant::now() > self.deadline {
+            if !self.is_in_time() {
                 break;
             }
             let words: HashSet<&str> = pattern.find(&file.content).map(|(_, word)| word).collect();
@@ -280,6 +284,15 @@ impl<'a> Search<'a> {
         parsed
     }
 
+    fn is_in_time(&self) -> bool {
+        Instant::now() < self.deadline
+    }
+
+    /// How many bytes it may still parse.
+    pub fn bytes_left(&self) -> usize {
+        MAX_PARSED_BYTES - *self.parsed_bytes.borrow()
+    }
+
     fn outline(&self, file: usize) -> Option<Rc<Outline<'a>>> {
         if let Some(known) = self.outlines.borrow().get(&file) {
             return known.clone();
@@ -298,7 +311,7 @@ impl<'a> Search<'a> {
         }
         let mut links = outline.links.iter();
         if let Some(link) = links.find(|link| link.exported == Some(name)) {
-            match (link.module, link.taken) {
+            match (link.module.as_deref(), link.taken) {
                 (Some(module), Taken::Name(taken)) => {
                     self.taken(file, module, taken, step, origins);
                 }
@@ -308,7 +321,7 @@ impl<'a> Search<'a> {
             return;
         }
         let passes_all = outline.links.iter().filter(|link| link.taken == Taken::All);
-        for module in passes_all.filter_map(|link| link.module) {
+        for module in passes_all.filter_map(|link| link.module.as_deref()) {
             for file in self.modules.find(&self.files[file].path, module) {
                 self.origins(file, name, step + 1, origins);
             }
@@ -328,7 +341,7 @@ impl<'a> Search<'a> {
         let mut links = outline.links.iter();
         let link = links.find(|link| link.local == Some(name));
         if let Some(link) = link
-            && let (Some(module), Taken::Name(taken)) = (link.module, link.taken)
+            && let (Some(module), Taken::Name(taken)) = (link.module.as_deref(), link.taken)
         {
             self.taken(file, module, taken, step, origins);
         }
@@ -385,6 +398,63 @@ impl<'a> Search<'a> {
     }
 }
 
+/// A sure use of a target, given with its index, at a line of a file. It reads the lines around,
+/// so it is only for one use of each line.
+pub(super) fn use_at(
+    outline: &Outline<'_>,
+    lines: &[&str],
+    (index, altered): (usize, &Altered),
+    file: usize,
+    line: usize,
+) -> Use {
+    let inside = outline.around(line, |own| own.kind != Kind::Class);
+    let inside = inside.or_else(|| outline.around(line, |_| true));
+    let near = lines.iter().skip(line.saturating_sub(1)).take(6);
+    let near: HashSet<&str> = near.flat_map(|line| words_of(line)).collect();
+    let words = altered.words.iter().map(String::as_str);
+    let shared = words.filter(|word| *word != altered.name && near.contains(word));
+    Use {
+        target: index,
+        file,
+        line,
+        relation: Relation::Uses,
+        certainty: Certainty::Sure,
+        inside: inside.map(|own| match own.owner {
+            Some(class) => format!("{class}.{}", own.name),
+            None => own.name.to_owned(),
+        }),
+        is_type: false,
+        shared: shared.count(),
+    }
+}
+
+/// A use before the lines around it are read. A line can have thousands of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Hit {
+    line: usize,
+    certainty: Certainty,
+    relation: Relation,
+    is_type: bool,
+}
+
+impl Hit {
+    fn new(line: usize, certainty: Certainty) -> Self {
+        Self {
+            line,
+            certainty,
+            relation: Relation::Uses,
+            is_type: false,
+        }
+    }
+}
+
+/// Keeps the first of those that are the same.
+fn without_doubles(hits: impl IntoIterator<Item = Hit>) -> Vec<Hit> {
+    let mut seen = HashSet::new();
+    let hits = hits.into_iter();
+    hits.filter(|hit| seen.insert(*hit)).collect()
+}
+
 /// A file that may use a target.
 struct Place<'s, 'a> {
     search: &'s Search<'a>,
@@ -395,41 +465,31 @@ struct Place<'s, 'a> {
 
 impl<'a> Place<'_, 'a> {
     fn uses(&self, index: usize, target: &Target<'a>) -> Vec<Use> {
-        let mut uses = if target.altered.owner.is_some() {
-            self.uses_of_method(index, target)
+        let mut hits = if target.altered.owner.is_some() {
+            self.uses_of_method(target)
         } else {
-            self.uses_of_outer(index, target)
+            self.uses_of_outer(target)
         };
-        uses.sort_by_key(|own| (own.line, own.certainty));
-        uses.dedup_by_key(|own| own.line);
-        uses
-    }
-
-    fn found(&self, index: usize, target: &Target<'_>, line: usize, certainty: Certainty) -> Use {
-        let inside = self.outline.around(line, |own| own.kind != Kind::Class);
-        let inside = inside.or_else(|| self.outline.around(line, |_| true));
-        let content = &self.search.files[self.file].content;
-        let near = content.lines().skip(line.saturating_sub(1)).take(6);
-        let near: HashSet<&str> = near.flat_map(words_of).collect();
-        let words = target.altered.words.iter().map(String::as_str);
-        let shared = words.filter(|word| *word != target.altered.name && near.contains(word));
-        Use {
-            target: index,
-            file: self.file,
-            line,
-            relation: Relation::Uses,
-            certainty,
-            inside: inside.map(|own| match own.owner {
-                Some(class) => format!("{class}.{}", own.name),
-                None => own.name.to_owned(),
-            }),
-            is_type: false,
-            shared: shared.count(),
+        hits.sort_by_key(|own| (own.line, own.certainty));
+        hits.dedup_by_key(|own| own.line);
+        if hits.is_empty() {
+            return Vec::new();
         }
+        let content = &self.search.files[self.file].content;
+        let lines: Vec<&str> = content.lines().collect();
+        let target = (index, target.altered);
+        let hits = hits.into_iter().take_while(|_| self.search.is_in_time());
+        let uses = hits.map(|hit| Use {
+            relation: hit.relation,
+            certainty: hit.certainty,
+            is_type: hit.is_type,
+            ..use_at(self.outline, &lines, target, self.file, hit.line)
+        });
+        uses.collect()
     }
 
     /// Finds uses of what stands outside of any class.
-    fn uses_of_outer(&self, index: usize, target: &Target<'a>) -> Vec<Use> {
+    fn uses_of_outer(&self, target: &Target<'a>) -> Vec<Hit> {
         let locals = self.local_names(target);
         let modules = self.modules_with(target);
         let own_lines = (self.file == target.file)
@@ -437,10 +497,11 @@ impl<'a> Place<'_, 'a> {
             .flatten()
             .map(|own| own.lines.clone())
             .unwrap_or_default();
-        let mut uses: Vec<Use> = Vec::new();
-        for mention in self.mentions {
+        let mentions = self.mentions.iter();
+        let hits = mentions.take_while(|_| self.search.is_in_time());
+        let hits = hits.filter_map(|mention| {
             if own_lines.contains(&mention.line) {
-                continue;
+                return None;
             }
             let is_sure = match mention.receiver {
                 Receiver::Nothing => locals.get(mention.name),
@@ -455,35 +516,38 @@ impl<'a> Place<'_, 'a> {
                 {
                     Certainty::Unsure
                 }
-                _ => continue,
+                _ => return None,
             };
-            let mut found = self.found(index, target, mention.line, certainty);
-            found.is_type = mention.is_type;
+            let mut hit = Hit::new(mention.line, certainty);
+            hit.is_type = mention.is_type;
             if self.extends_at(mention).is_some() {
-                found.relation = Relation::Extends;
+                hit.relation = Relation::Extends;
             }
-            uses.push(found);
-        }
-        self.follow_constants(index, target, &mut uses);
+            Some(hit)
+        });
+        let mut uses = without_doubles(hits);
+        self.follow_constants(&mut uses);
         if uses.is_empty() && target.altered.how == How::Gone {
             // The import alone fails already.
             let links = self.outline.links.iter();
-            let link = links
-                .filter(|link| link.module.is_some())
-                .find(|link| self.leads_to(link.taken, link.module, target).is_some());
-            uses.extend(link.map(|link| self.found(index, target, link.line, Certainty::Sure)));
+            let link = links.filter(|link| link.module.is_some()).find(|link| {
+                let module = link.module.as_deref();
+                self.leads_to(link.taken, module, target).is_some()
+            });
+            uses.extend(link.map(|link| Hit::new(link.line, Certainty::Sure)));
         }
         uses
     }
 
     /// Puts the uses of a constant that is made of the target, such as `styled(Target)`, in the place
     /// of the line that makes it.
-    fn follow_constants(&self, index: usize, target: &Target<'a>, uses: &mut Vec<Use>) {
-        for constant in &self.outline.definitions {
+    fn follow_constants(&self, uses: &mut Vec<Hit>) {
+        let constants = self.outline.definitions.iter();
+        for constant in constants.take_while(|_| self.search.is_in_time()) {
             if constant.kind != Kind::Value || constant.owner.is_some() {
                 continue;
             }
-            let is_made_here = |own: &Use| constant.lines.contains(&own.line) && !own.is_type;
+            let is_made_here = |own: &Hit| constant.lines.contains(&own.line) && !own.is_type;
             if !uses.iter().any(is_made_here) {
                 continue;
             }
@@ -493,11 +557,11 @@ impl<'a> Place<'_, 'a> {
                     && !mention.is_type
                     && !constant.lines.contains(&mention.line)
             });
-            let followed = followed.map(|own| self.found(index, target, own.line, Certainty::Sure));
-            let followed: Vec<Use> = followed.collect();
+            let followed = followed.map(|own| Hit::new(own.line, Certainty::Sure));
+            let followed = without_doubles(followed);
             if !followed.is_empty() {
-                uses.retain(|own| !is_made_here(own));
-                uses.extend(followed);
+                let others = uses.iter().copied().filter(|own| !is_made_here(own));
+                *uses = without_doubles(others.chain(followed));
             }
         }
     }
@@ -518,7 +582,7 @@ impl<'a> Place<'_, 'a> {
         }
         for link in &self.outline.links {
             let Some(local) = link.local else { continue };
-            if let Some(is_sure) = self.leads_to(link.taken, link.module, target) {
+            if let Some(is_sure) = self.leads_to(link.taken, link.module.as_deref(), target) {
                 names.insert(local, is_sure);
             }
         }
@@ -533,7 +597,8 @@ impl<'a> Place<'_, 'a> {
             let all = self.outline.links.iter();
             let all = all.filter(|link| link.taken == Taken::All && link.exported.is_none());
             for link in all {
-                let is_sure = self.leads_to(Taken::Name(target.name), link.module, target);
+                let module = link.module.as_deref();
+                let is_sure = self.leads_to(Taken::Name(target.name), module, target);
                 names.extend(is_sure.map(|is_sure| (target.name, is_sure)));
             }
         }
@@ -565,7 +630,7 @@ impl<'a> Place<'_, 'a> {
         let path = &self.search.files[self.file].path;
         let mut names = HashMap::new();
         for link in &self.outline.links {
-            let (Some(local), Some(module)) = (link.local, link.module) else {
+            let (Some(local), Some(module)) = (link.local, link.module.as_deref()) else {
                 continue;
             };
             let files = match link.taken {
@@ -591,14 +656,15 @@ impl<'a> Place<'_, 'a> {
         names
     }
 
-    fn uses_of_method(&self, index: usize, target: &Target<'a>) -> Vec<Use> {
+    fn uses_of_method(&self, target: &Target<'a>) -> Vec<Hit> {
         let name = target.altered.name.as_str();
         let classes = self.local_names(target);
         let content = &self.search.files[self.file].content;
         // Nothing says what most objects are. Code that uses one often names its class or file.
         let is_near = !classes.is_empty() || words_of(content).any(|word| word == target.name);
         let mut uses = Vec::new();
-        for mention in self.mentions.iter().filter(|mention| mention.name == name) {
+        let named = self.mentions.iter().filter(|mention| mention.name == name);
+        for mention in named.take_while(|_| self.search.is_in_time()) {
             let certainty = match mention.receiver {
                 Receiver::Nothing => continue,
                 Receiver::Own => {
@@ -613,9 +679,10 @@ impl<'a> Place<'_, 'a> {
                 _ if is_near => Certainty::Likely,
                 _ => Certainty::Unsure,
             };
-            uses.push(self.found(index, target, mention.line, certainty));
+            uses.push(Hit::new(mention.line, certainty));
         }
-        for own in &self.outline.definitions {
+        let definitions = self.outline.definitions.iter();
+        for own in definitions.take_while(|_| self.search.is_in_time()) {
             let is_override = own.name == name
                 && !(self.file == target.file && own.owner == Some(target.name))
                 && own
@@ -623,9 +690,9 @@ impl<'a> Place<'_, 'a> {
                     .and_then(|class| self.outline.outer(class))
                     .is_some_and(|class| self.is_kind_of(class, target));
             if is_override {
-                uses.push(Use {
+                uses.push(Hit {
                     relation: Relation::Overrides,
-                    ..self.found(index, target, own.lines.start, Certainty::Sure)
+                    ..Hit::new(own.lines.start, Certainty::Sure)
                 });
             }
         }
@@ -672,7 +739,7 @@ impl<'a> Place<'_, 'a> {
         links.filter_map(move |link| {
             let exported = link.exported?;
             let word = self.search.word_for(self.file, exported)?;
-            let module = link.module;
+            let module = link.module.as_deref();
             let is_target = match (module, link.taken) {
                 (Some(_), taken) => self.leads_to(taken, module, target).is_some(),
                 (None, Taken::Name(own)) => self.local_names(target).contains_key(own),
@@ -680,5 +747,48 @@ impl<'a> Place<'_, 'a> {
             };
             (is_target && !target.words.contains(&word)).then_some(word)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn uses_are_no_longer_looked_for_when_the_time_is_over() {
+        let source = |path: &str, content: &str| SourceFile {
+            path: path.to_owned(),
+            content: content.to_owned(),
+        };
+        let cart = source("cart.py", "def total(price):\n    return price\n");
+        let user = source("user.py", "from cart import total\ntotal(1)\n");
+        let files = [&cart, &user];
+        let altered = Altered {
+            path: cart.path.clone(),
+            owner: None,
+            name: "total".to_owned(),
+            how: How::Head,
+            is_class: false,
+            words: HashSet::new(),
+        };
+        let count = |is_over: bool| {
+            let later = Instant::now() + Duration::from_secs(60);
+            let mut search = Search::new(&files, 2, later);
+            let target = search.target(&altered, 0).unwrap();
+            let (outline, mentions) = search.parse(1).unwrap();
+            if is_over {
+                search.deadline = Instant::now();
+            }
+            let place = Place {
+                search: &search,
+                file: 1,
+                outline: &outline,
+                mentions: &mentions,
+            };
+            place.uses(0, &target).len()
+        };
+        assert_eq!((count(false), count(true)), (1, 0));
     }
 }

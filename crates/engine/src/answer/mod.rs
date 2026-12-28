@@ -171,7 +171,7 @@ impl Talk<'_> {
 
 /// Returns the answer to the newest comment.
 pub async fn answer(crew: &Crew, talk: &Talk<'_>) -> Result<Answer, LlmError> {
-    let code = ShownCode::new(talk);
+    let code = ShownCode::new(talk).await;
     let about = talk.describe(&code);
     let mut user = format!("{about}\nConversation:\n{}", talk.conversation());
     if !talk.lessons.is_empty() {

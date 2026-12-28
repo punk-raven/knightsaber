@@ -32,11 +32,14 @@ impl Source<'_> {
         let mut pull_request = case.load(self.repo, options.looks_up).await?;
         if self.as_server {
             let changed = ChangedNames::of(&pull_request.files, &pull_request.skipped).filter();
+            let paths = pull_request.files.iter().map(|file| &file.diff.path);
+            let paths: Vec<&str> = paths.map(String::as_str).collect();
+            let reads = Codebase::reader(&paths, false);
             let has_use = |path: &str, text: &str| {
                 if options.shows_callers {
                     changed(path, text)
                 } else {
-                    options.looks_up && Codebase::reads(path)
+                    options.looks_up && reads(path)
                 }
             };
             let codebase = std::mem::take(&mut pull_request.codebase);

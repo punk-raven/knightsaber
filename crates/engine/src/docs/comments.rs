@@ -458,7 +458,7 @@ async fn doubt(
         found.drop(claim.finding, claim.calls, Drop::OverLimit);
     }
     let findings: Vec<Finding> = claims.iter().map(|claim| claim.finding.clone()).collect();
-    let related = codebase.around(&findings, &code, RELATED_CHARS);
+    let related = codebase.look_around(&findings, &code, RELATED_CHARS).await;
     let _ = write!(user, "\nCode:\n{code}\nRelated code:\n{related}");
     let answer = match asker.ask::<Doubts>(Step::DoubtComments, &user).await {
         Ok(answer) => answer,

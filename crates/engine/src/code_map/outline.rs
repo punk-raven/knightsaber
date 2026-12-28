@@ -1,5 +1,11 @@
 //! Reads what one file defines, imports and names. Nothing is run and nothing is looked up elsewhere.
 
+mod go;
+mod java;
+mod rust;
+
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::{ControlFlow, Range};
@@ -9,19 +15,33 @@ use tree_sitter::{Node, ParseOptions, ParseState, Parser};
 
 /// A larger file is almost always generated, and its tree would take much memory.
 const MAX_PARSED_BYTES: usize = 512 << 10;
+/// How many parts of a file are read between two looks at the clock.
+const PARTS_PER_LOOK: usize = 4_096;
 
 /// Files of one language family can use each other's code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Family {
     Python,
     Script,
+    Go,
+    Rust,
+    Java,
 }
 
 impl Family {
+    /// Whether the code says what type things have, so that a method can be told from others with
+    /// its name.
+    pub fn is_typed(self) -> bool {
+        matches!(self, Self::Go | Self::Rust | Self::Java)
+    }
+
     pub fn of(path: &str) -> Option<Self> {
         match path.rsplit_once('.')?.1 {
             "py" => Some(Self::Python),
             "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" => Some(Self::Script),
+            "go" => Some(Self::Go),
+            "rs" => Some(Self::Rust),
+            "java" => Some(Self::Java),
             _ => None,
         }
     }
@@ -46,10 +66,56 @@ pub(super) struct Definition<'a> {
     pub lines: Range<usize>,
     /// What a class extends or implements.
     pub bases: Vec<&'a str>,
+    /// Types whose methods it has too, or the trait that a method belongs to. Typed languages only.
+    pub parents: Vec<TypeName<'a>>,
+    /// The type of what a function returns. Typed languages only.
+    pub result: Option<TypeName<'a>>,
+    /// The same when that can be an error or nothing.
+    pub success: Option<TypeName<'a>>,
     /// Everything before the body, without comments and spaces.
     pub head: u64,
     /// The body. That of a class leaves out its methods.
     pub body: u64,
+}
+
+/// A type as the code writes it, without what surrounds it, such as pointers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TypeName<'a> {
+    pub module: Option<&'a str>,
+    pub name: &'a str,
+}
+
+/// What is known about the type of a variable.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Source<'a> {
+    Type(TypeName<'a>),
+    /// It holds what a function returns.
+    Call {
+        receiver: Receiver<'a>,
+        name: &'a str,
+        /// Whether `?` takes the success out of it.
+        is_tried: bool,
+    },
+    Unknown,
+}
+
+/// A parameter or a variable inside of a function. Places are bytes.
+#[derive(Debug, Clone)]
+pub(super) struct Variable<'a> {
+    pub name: &'a str,
+    pub source: Source<'a>,
+    /// Where it is declared.
+    pub at: usize,
+    /// Where its name means it.
+    pub scope: Range<usize>,
+}
+
+/// A part of a type that has a name.
+#[derive(Debug)]
+pub(super) struct Field<'a> {
+    pub owner: &'a str,
+    pub name: &'a str,
+    pub kind: TypeName<'a>,
 }
 
 /// What an import or export takes from a module.
@@ -63,10 +129,10 @@ pub(super) enum Taken<'a> {
 }
 
 /// A name that a file gets from a module, passes on, or both.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct Link<'a> {
     /// `None` when the file exports something of its own under this name.
-    pub module: Option<&'a str>,
+    pub module: Option<Cow<'a, str>>,
     pub taken: Taken<'a>,
     pub local: Option<&'a str>,
     pub exported: Option<&'a str>,
@@ -80,6 +146,10 @@ pub(super) enum Receiver<'a> {
     /// `self` or `this`.
     Own,
     Named(&'a str),
+    /// A field of a variable, such as `cart.store`.
+    Member(&'a str, &'a str),
+    /// A path in Rust, such as `crate::tax`.
+    Path(&'a str),
     Unknown,
 }
 
@@ -88,6 +158,8 @@ pub(super) struct Mention<'a> {
     pub name: &'a str,
     pub receiver: Receiver<'a>,
     pub line: usize,
+    /// The byte where it starts.
+    pub at: usize,
     /// Whether it only says what type something has.
     pub is_type: bool,
 }
@@ -96,6 +168,14 @@ pub(super) struct Mention<'a> {
 pub(super) struct Outline<'a> {
     pub definitions: Vec<Definition<'a>>,
     pub links: Vec<Link<'a>>,
+    pub fields: Vec<Field<'a>>,
+}
+
+/// Everything that one file says.
+pub(super) struct Reading<'a> {
+    pub outline: Outline<'a>,
+    pub mentions: Vec<Mention<'a>>,
+    pub variables: Vec<Variable<'a>>,
 }
 
 impl<'a> Outline<'a> {
@@ -117,13 +197,19 @@ impl<'a> Outline<'a> {
     }
 }
 
-/// Returns nothing when the file is too large, cannot be parsed, or takes until after `deadline`.
-/// Code with mistakes still gives what can be read of it.
+/// Like [`read_all`], without the variables.
 pub(super) fn read<'a>(
     path: &str,
     content: &'a str,
     deadline: Instant,
 ) -> Option<(Outline<'a>, Vec<Mention<'a>>)> {
+    let reading = read_all(path, content, deadline)?;
+    Some((reading.outline, reading.mentions))
+}
+
+/// Returns nothing when the file is too large, cannot be parsed, or takes until after `deadline`.
+/// Code with mistakes still gives what can be read of it.
+pub(super) fn read_all<'a>(path: &str, content: &'a str, deadline: Instant) -> Option<Reading<'a>> {
     if content.len() > MAX_PARSED_BYTES {
         return None;
     }
@@ -133,6 +219,9 @@ pub(super) fn read<'a>(
         // The other one takes `<T>value` for a tag, this one takes every tag for a type.
         Family::Script if path.ends_with("ts") => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
         Family::Script => tree_sitter_typescript::LANGUAGE_TSX,
+        Family::Go => tree_sitter_go::LANGUAGE,
+        Family::Rust => tree_sitter_rust::LANGUAGE,
+        Family::Java => tree_sitter_java::LANGUAGE,
     };
     let mut parser = Parser::new();
     parser.set_language(&language.into()).ok()?;
@@ -157,17 +246,24 @@ pub(super) fn read<'a>(
         prints: Vec::new(),
         outline: Outline::default(),
         mentions: Vec::new(),
+        variables: Vec::new(),
+        labels: HashSet::new(),
     };
-    reader.walk(tree.root_node());
-    Some((reader.outline, reader.mentions))
+    reader.walk(tree.root_node(), deadline).then_some(Reading {
+        outline: reader.outline,
+        mentions: reader.mentions,
+        variables: reader.variables,
+    })
 }
 
 /// What the walk is inside of.
-struct Frame {
+struct Frame<'a> {
     /// The id of the node that opened it.
     node: usize,
     /// `None` for a function without a name, whose content nobody else can name.
     definition: Option<usize>,
+    /// The type that functions directly inside belong to, where that is not the definition itself.
+    owner: Option<TypeName<'a>>,
     /// Where the body begins, as a byte.
     body: usize,
 }
@@ -175,22 +271,31 @@ struct Frame {
 struct Reader<'a> {
     content: &'a str,
     family: Family,
-    frames: Vec<Frame>,
+    frames: Vec<Frame<'a>>,
     /// Head and body of each definition.
     prints: Vec<(DefaultHasher, DefaultHasher)>,
     outline: Outline<'a>,
     mentions: Vec<Mention<'a>>,
+    variables: Vec<Variable<'a>>,
+    /// The bytes where names start that only declare something.
+    labels: HashSet<usize>,
 }
 
 impl<'a> Reader<'a> {
     /// Goes through all nodes without recursion, because the nesting can be as deep as the file is
-    /// long.
-    fn walk(&mut self, root: Node<'_>) {
+    /// long. Returns whether there was enough time.
+    fn walk(&mut self, root: Node<'_>, deadline: Instant) -> bool {
         let mut cursor = root.walk();
-        loop {
+        // Asking a node for its parent searches from the root each time.
+        let mut above: Vec<Node<'_>> = Vec::new();
+        for count in 1_usize.. {
+            if count.is_multiple_of(PARTS_PER_LOOK) && Instant::now() > deadline {
+                return false;
+            }
             let node = cursor.node();
-            let goes_deeper = self.enter(node) && cursor.goto_first_child();
+            let goes_deeper = self.enter(node, &above) && cursor.goto_first_child();
             if goes_deeper {
+                above.push(node);
                 continue;
             }
             loop {
@@ -200,15 +305,17 @@ impl<'a> Reader<'a> {
                 }
                 if !cursor.goto_parent() {
                     self.finish();
-                    return;
+                    return true;
                 }
+                above.pop();
             }
         }
+        true
     }
 
     /// Returns whether to look inside.
-    fn enter(&mut self, node: Node<'_>) -> bool {
-        let is_comment = node.kind() == "comment";
+    fn enter(&mut self, node: Node<'_>, above: &[Node<'_>]) -> bool {
+        let is_comment = matches!(node.kind(), "comment" | "line_comment" | "block_comment");
         // The text that describes a Python definition.
         let is_description = node.kind() == "expression_statement"
             && node.named_child_count() == 1
@@ -218,9 +325,25 @@ impl<'a> Reader<'a> {
         if is_comment || is_description {
             return false;
         }
-        match self.family {
-            Family::Python => self.enter_python(node),
-            Family::Script => self.enter_script(node),
+        // What the parser makes of a mistake can look like other code.
+        if self.family.is_typed() && node.is_error() && !above.is_empty() {
+            return false;
+        }
+        let goes_on = match self.family {
+            Family::Python => {
+                self.enter_python(node);
+                true
+            }
+            Family::Script => {
+                self.enter_script(node);
+                true
+            }
+            Family::Go => self.enter_go(node, above),
+            Family::Rust => self.enter_rust(node, above),
+            Family::Java => self.enter_java(node, above),
+        };
+        if !goes_on {
+            return false;
         }
         if node.child_count() == 0 {
             self.print(node);
@@ -324,6 +447,14 @@ impl<'a> Reader<'a> {
     ) {
         let owner = match self.frames.last() {
             None => None,
+            Some(Frame {
+                owner: Some(owner), ..
+            }) => {
+                if kind != Kind::Function {
+                    return self.open_unnamed(node);
+                }
+                Some(owner.name)
+            }
             Some(frame) => {
                 let own = frame.definition.map(|at| &self.outline.definitions[at]);
                 match own {
@@ -338,6 +469,7 @@ impl<'a> Reader<'a> {
         self.frames.push(Frame {
             node: node.id(),
             definition: Some(self.outline.definitions.len()),
+            owner: None,
             body: body.map_or(node.end_byte(), |body| body.start_byte()),
         });
         self.prints.push(Default::default());
@@ -347,6 +479,9 @@ impl<'a> Reader<'a> {
             kind,
             lines: node.start_position().row..node.end_position().row + 1,
             bases,
+            parents: Vec::new(),
+            result: None,
+            success: None,
             head: 0,
             body: 0,
         });
@@ -356,8 +491,60 @@ impl<'a> Reader<'a> {
         self.frames.push(Frame {
             node: node.id(),
             definition: None,
+            owner: None,
             body: 0,
         });
+    }
+
+    /// Functions directly inside of this node belong to `owner`.
+    fn open_owned(&mut self, node: Node<'_>, owner: TypeName<'a>) {
+        self.frames.push(Frame {
+            node: node.id(),
+            definition: None,
+            owner: Some(owner),
+            body: 0,
+        });
+    }
+
+    /// The definition that this node has just opened.
+    fn opened(&mut self, node: Node<'_>) -> Option<&mut Definition<'a>> {
+        let frame = self.frames.last().filter(|own| own.node == node.id())?;
+        self.outline.definitions.get_mut(frame.definition?)
+    }
+
+    /// Notes a name that means something of its own from the end of `declaration` to the end of
+    /// the closest node above it that is one of `scopes`.
+    fn declare(
+        &mut self,
+        name: Node<'_>,
+        source: Source<'a>,
+        declaration: Node<'_>,
+        above: &[Node<'_>],
+        scopes: &[&str],
+    ) {
+        self.labels.insert(name.start_byte());
+        let mut around = above.iter().rev();
+        if let Some(around) = around.find(|own| scopes.contains(&own.kind())) {
+            self.variables.push(Variable {
+                name: self.text(name),
+                source,
+                at: declaration.start_byte(),
+                scope: declaration.end_byte()..around.end_byte(),
+            });
+        }
+    }
+
+    /// Notes a name with what stands before it.
+    fn note(&mut self, node: Node<'_>, receiver: Receiver<'a>, is_type: bool) {
+        if !self.labels.contains(&node.start_byte()) {
+            self.mentions.push(Mention {
+                name: self.text(node),
+                receiver,
+                line: node.start_position().row,
+                at: node.start_byte(),
+                is_type,
+            });
+        }
     }
 
     fn leave(&mut self, node: Node<'_>) {
@@ -425,6 +612,7 @@ impl<'a> Reader<'a> {
             name: self.text(node),
             receiver: owner.map_or(Receiver::Nothing, |owner| self.receiver(owner)),
             line: node.start_position().row,
+            at: node.start_byte(),
             is_type: node.kind() == "type_identifier" || parent.kind() == "type",
         });
     }
@@ -479,7 +667,7 @@ impl<'a> Reader<'a> {
             let last = name.rsplit('.').next();
             let local = alias.map(|alias| self.text(alias)).or(last);
             self.outline.links.push(Link {
-                module: module.or(Some(name)),
+                module: module.or(Some(name)).map(Cow::Borrowed),
                 taken: module.map_or(Taken::Module, |_| Taken::Name(name)),
                 local,
                 // Python passes on everything that a file imports.
@@ -491,7 +679,7 @@ impl<'a> Reader<'a> {
         let mut children = node.children(&mut cursor);
         if children.any(|child| child.kind() == "wildcard_import") {
             self.outline.links.push(Link {
-                module,
+                module: module.map(Cow::Borrowed),
                 taken: Taken::All,
                 local: None,
                 exported: None,
@@ -507,7 +695,7 @@ impl<'a> Reader<'a> {
         let is_export = node.kind() == "export_statement";
         let line = node.start_position().row;
         let link = |taken, name| Link {
-            module,
+            module: module.map(Cow::Borrowed),
             taken,
             local: (!is_export).then_some(name),
             exported: is_export.then_some(name),
@@ -576,7 +764,7 @@ impl<'a> Reader<'a> {
         let module = value.and_then(|value| self.required(value));
         if module.is_some() {
             let link = |taken, local| Link {
-                module,
+                module: module.map(Cow::Borrowed),
                 taken,
                 local: Some(local),
                 exported: None,

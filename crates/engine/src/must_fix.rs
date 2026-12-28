@@ -152,7 +152,8 @@ pub async fn doubt_must_fix(
 ) -> Result<Completion<Vec<Option<(Facts, Label)>>>, LlmError> {
     let code = code_for(findings, options, pull_request);
     let codebase = &pull_request.codebase;
-    let related = codebase.around(findings, &code, options.related_chars);
+    let related = codebase.look_around(findings, &code, options.related_chars);
+    let related = related.await;
     let mut user = user_prompt(pull_request, &options.instructions, &code, &related);
     let _ = write!(
         user,

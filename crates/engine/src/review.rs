@@ -470,7 +470,7 @@ pub async fn review(
     let finder = Finder::Model(Searcher { crew, memory });
     if !options.summarize {
         let (merged, sorted) = find_and_sort(plan, finder, crew, options, pull_request).await?;
-        return Ok(conclude(Summary::default(), merged, sorted, pull_request));
+        return Ok(conclude(Summary::default(), merged, sorted, pull_request).await);
     }
     let ((summary, cut_off), (mut merged, sorted)) = futures_util::try_join!(
         async { Ok(summarize(crew, options, pull_request).await?) },
@@ -499,7 +499,7 @@ pub async fn review(
             }
         }
     };
-    Ok(conclude(summary, merged, sorted, pull_request))
+    Ok(conclude(summary, merged, sorted, pull_request).await)
 }
 
 /// Checks and sorts candidates of an earlier review again, without finding more and without a
@@ -513,7 +513,7 @@ pub async fn recheck(
     let plan = plan_new_files(options, pull_request)?;
     let source = Finder::Earlier(candidates);
     let (merged, sorted) = find_and_sort(plan, source, crew, options, pull_request).await?;
-    Ok(conclude(Summary::default(), merged, sorted, pull_request))
+    Ok(conclude(Summary::default(), merged, sorted, pull_request).await)
 }
 
 fn plan_new_files<'a>(
@@ -691,7 +691,7 @@ async fn label_again(
 }
 
 /// Places the findings and adds what does not depend on their order.
-fn conclude(
+async fn conclude(
     summary: Summary,
     mut merged: BatchReview,
     sorted: Sorted,
@@ -724,34 +724,37 @@ fn conclude(
     // behavior.
     let mut paths = pull_request.files.iter().map(|file| &file.diff.path);
     let has_tests = paths.any(|path| is_test(path));
-    let mut missing_tests = merged.untested.into_iter();
-    let missing_test = missing_tests
-        .find(|(missing, _)| {
-            !has_tests
-                && missing.harm != Harm::Other
-                && !pull_request.codebase.is_tested(&missing.finding)
-        })
-        .map(|(MissingTest { finding, .. }, found_by)| Checked {
-            finding: Finding {
-                severity: finding.severity.min(Severity::ShouldFix),
-                category: Category::Tests,
-                replacement: None,
-                rule: None,
-                ..finding
-            },
-            ruling: Ruling::Confirmed,
-            impact: Impact::Low,
-            is_checked: false,
-            prompt: None,
-            is_from_docs: false,
-            must_stop: false,
-            label_reason: None,
-            // Nobody checks or sorts it.
-            calls: FindingCalls {
-                found_by,
-                ..FindingCalls::default()
-            },
-        });
+    let mut untested = None;
+    for (missing, found_by) in merged.untested {
+        if !has_tests
+            && missing.harm != Harm::Other
+            && !pull_request.codebase.look_is_tested(&missing.finding).await
+        {
+            untested = Some((missing, found_by));
+            break;
+        }
+    }
+    let missing_test = untested.map(|(MissingTest { finding, .. }, found_by)| Checked {
+        finding: Finding {
+            severity: finding.severity.min(Severity::ShouldFix),
+            category: Category::Tests,
+            replacement: None,
+            rule: None,
+            ..finding
+        },
+        ruling: Ruling::Confirmed,
+        impact: Impact::Low,
+        is_checked: false,
+        prompt: None,
+        is_from_docs: false,
+        must_stop: false,
+        label_reason: None,
+        // Nobody checks or sorts it.
+        calls: FindingCalls {
+            found_by,
+            ..FindingCalls::default()
+        },
+    });
     comments.extend(missing_test);
     merged.dropped.extend(sorted.dropped);
     let mut usage = merged.usage.finder;
@@ -1013,13 +1016,6 @@ async fn review_batch(
         review
             .untested
             .extend(untested.map(|missing| (missing, found_by)));
-        let related = |findings: &[Finding]| {
-            let mut related = callers.list_about(findings, &batch, options.related_chars / 2);
-            let room = options.related_chars - related.len();
-            let around = pull_request.codebase.around(findings, &batch.text, room);
-            related.push_str(&around);
-            related
-        };
         check(
             crew,
             Suspects {
@@ -1030,7 +1026,7 @@ async fn review_batch(
             },
             options,
             &batch,
-            related,
+            callers,
             pull_request,
             &mut review,
         )
@@ -1067,9 +1063,29 @@ pub fn finder_requests(
     let plan = plan_new_files(options, pull_request).unwrap_or_default();
     let requests = plan.batches.iter().map(|batch| {
         let rules = options.rules.for_files(batch.paths());
-        finder_request(prompts, task, batch, &rules, &changed_files)
+        let callers = callers_for(task, batch);
+        let room = options.related_chars - callers.len();
+        let diffs = batch.files.iter().map(|file| &file.diff);
+        let related = pull_request.codebase.used_by(diffs, &batch.text, room);
+        let elsewhere = Elsewhere { related, callers };
+        finder_request(prompts, task, batch, &rules, &changed_files, &elsewhere)
     });
     requests.collect()
+}
+
+/// Code from elsewhere that a finder sees with its part of the change.
+struct Elsewhere {
+    related: String,
+    callers: String,
+}
+
+fn callers_for(task: Task<'_>, batch: &Batch<'_>) -> String {
+    let room = (task.options.related_chars / 2).saturating_sub(CALLERS_FOR_REVIEW.len());
+    let mut callers = task.callers.list_for(batch, room);
+    if !callers.is_empty() {
+        callers.insert_str(0, CALLERS_FOR_REVIEW);
+    }
+    callers
 }
 
 fn finder_request(
@@ -1078,24 +1094,16 @@ fn finder_request(
     batch: &Batch<'_>,
     rules: &RulesInUse<'_>,
     changed_files: &str,
+    elsewhere: &Elsewhere,
 ) -> FinderRequest {
     let Task {
         options,
         pull_request,
-        callers,
+        ..
     } = task;
-    let room = (options.related_chars / 2).saturating_sub(CALLERS_FOR_REVIEW.len());
-    let mut callers = callers.list_for(batch, room);
-    if !callers.is_empty() {
-        callers.insert_str(0, CALLERS_FOR_REVIEW);
-    }
-    let related = pull_request.codebase.used_by(
-        batch.files.iter().map(|file| &file.diff),
-        &batch.text,
-        options.related_chars - callers.len(),
-    );
-    let mut user = user_prompt(pull_request, &options.instructions, &batch.text, &related);
-    user.push_str(&callers);
+    let Elsewhere { related, callers } = elsewhere;
+    let mut user = user_prompt(pull_request, &options.instructions, &batch.text, related);
+    user.push_str(callers);
     let has_own_rules = rules.of_team().next().is_some();
     let mut system = prompts.system_with_rules(&REVIEW, has_own_rules);
     if has_own_rules {
@@ -1132,8 +1140,14 @@ impl Searcher<'_> {
         changed_files: &str,
     ) -> Result<Completion<Candidates>, LlmError> {
         let Self { crew, memory } = self;
+        let callers = callers_for(task, batch);
+        let room = task.options.related_chars - callers.len();
+        let diffs = batch.files.iter().map(|file| &file.diff);
+        let codebase = &task.pull_request.codebase;
+        let related = codebase.look_used_by(diffs, &batch.text, room).await;
+        let elsewhere = Elsewhere { related, callers };
         let FinderRequest { system, user } =
-            finder_request(&crew.prompts, task, batch, rules, changed_files);
+            finder_request(&crew.prompts, task, batch, rules, changed_files, &elsewhere);
         if let Some(answer) = memory.recall(&system, &user) {
             return Ok(answer);
         }
@@ -1239,7 +1253,7 @@ pub(crate) async fn check(
     suspects: Suspects<'_>,
     options: &ReviewOptions,
     batch: &Batch<'_>,
-    related: impl Fn(&[Finding]) -> String,
+    callers: &Callers,
     pull_request: &PullRequest,
     review: &mut BatchReview,
 ) -> Result<(), LlmError> {
@@ -1255,7 +1269,11 @@ pub(crate) async fn check(
             continue;
         }
         let mut verified_by = None;
-        let related = related(&candidates);
+        let mut related = callers.list_about(&candidates, batch, options.related_chars / 2);
+        let room = options.related_chars - related.len();
+        let codebase = &pull_request.codebase;
+        let around = codebase.look_around(&candidates, &batch.text, room).await;
+        related.push_str(&around);
         let shown = Shown {
             code: &batch.text,
             related: &related,

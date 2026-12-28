@@ -124,12 +124,14 @@ It is off at first, because it costs up to two more model calls for each part of
 
 - **What it can see.** Code, configuration and Markdown files of the commit under review. It asks for at most 5 things for each check, and gets 8,000 characters. Known forms of keys and passwords are taken out, and files made to hold secrets are not read.
 - **What it cannot do.** It runs nothing, opens no address and sees no other repository or commit. A finding is still refuted only by lines that stand in the code.
-- **When something goes wrong,** what the model said before counts. When code and configuration are over 32 MB together, it only sees what a review reads anyway: Python and TypeScript, and JavaScript with "Look at callers".
+- **When something goes wrong,** what the model said before counts. When code and configuration are over 32 MB together, it only sees what a review reads anyway: Python and TypeScript, JavaScript with "Look at callers", and Go, Rust or Java when the pull request changes a file in that language.
 
 ## Who uses the changed code
 
-"Look at callers" under Settings > Reviews is off at first, because no test has shown yet that it finds more bugs. When it is on, the bug search also sees who uses what a pull request changes, renames or removes, also as a subclass or under another name. It reads Python, TypeScript and JavaScript with [tree-sitter](https://tree-sitter.github.io) and follows imports, so that something else with the same name is left out. It never runs any code and calls no model.
+"Look at callers" under Settings > Reviews is off at first, because no test has shown yet that it finds more bugs. When it is on, the bug search also sees who uses what a pull request changes, renames or removes, also as a subclass or under another name. It reads Python, TypeScript, JavaScript, Go, Rust and Java with [tree-sitter](https://tree-sitter.github.io) and follows imports, so that something else with the same name is left out. It never runs any code and calls no model.
 
 The places share the room of the other code around the change, so a review gets no more than 4,000 characters of them for each part of the change. A repository above 32 MB is read a second time, and only the files that mention the changed names are kept. A file above 512 KB, or one that cannot be read, is left out. After 10 seconds or 24 MB of parsed code the review goes on with what was found.
+
+In Go, Rust and Java, the types in the code decide which method is meant. This also holds for the definitions of what a change uses, which every review looks up. When it is not clear what a name means, it is left out: for example a method of a value whose type the code does not say, one that is called through an interface, or a function that exists once for each system. Imports are followed with the names in `go.mod` and `Cargo.toml`, and with the `package` line in Java. Folders such as `vendor`, `build` and `generated`, and files that say that a program wrote them, are left out.
 
 What it cannot see: values in a database, settings and data files, addresses of pages, messages between programs, and code that is only reached over two or more steps.

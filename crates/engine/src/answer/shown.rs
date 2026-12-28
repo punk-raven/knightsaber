@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
+use std::slice;
 
 use knightsaber_core::finding::Finding;
 
@@ -38,7 +39,7 @@ struct Line<'a> {
 pub(super) struct ShownCode(String);
 
 impl ShownCode {
-    pub fn new(talk: &Talk<'_>) -> Self {
+    pub async fn new(talk: &Talk<'_>) -> Self {
         let Talk {
             finding, codebase, ..
         } = talk;
@@ -62,10 +63,12 @@ impl ShownCode {
             None => text.push_str("The file of the finding is no longer part of the change.\n"),
         }
         let said = talk.newest();
-        let named = codebase.named_in(said, &finding.path, NAMED_CHARS);
+        let named = codebase.look_named_in(said, &finding.path, NAMED_CHARS);
+        let named = named.await;
         around.explanation = format!("{} {said}", finding.explanation);
         let shown = format!("{text}{named}");
-        let related = codebase.around(&[around], &shown, RELATED_CHARS);
+        let related = codebase.look_around(slice::from_ref(&around), &shown, RELATED_CHARS);
+        let related = related.await;
         Self(format!("{shown}{related}"))
     }
 

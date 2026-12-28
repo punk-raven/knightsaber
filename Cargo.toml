@@ -65,7 +65,10 @@ toml = { version = "1.2.3", default-features = false, features = ["parse", "serd
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1.45"
 tree-sitter = "0.27.3"
+tree-sitter-go = "0.25.0"
+tree-sitter-java = "0.23.5"
 tree-sitter-python = "0.25.0"
+tree-sitter-rust = "0.24.2"
 tree-sitter-typescript = "0.23.2"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 wiremock = "0.6.5"
