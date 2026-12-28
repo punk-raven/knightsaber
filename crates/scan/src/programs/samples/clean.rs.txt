@@ -1,0 +1,24 @@
+async fn a() {
+    Command::new("convert").arg(format!("{name}.png")).status();
+    Command::new("sh").arg("-c").arg("ls | wc -l").status();
+    sqlx::query("SELECT * FROM users WHERE name = $1").bind(name).fetch_all(&pool).await?;
+    sqlx::query!("SELECT * FROM users WHERE name = $1", name).fetch_all(&pool).await?;
+    sqlx::query(&format!("SELECT {COLUMNS} FROM users WHERE id = $1")).bind(id).fetch_all(&pool).await?;
+    println!("select one from {name}");
+    log.info(&format!("saved {name}"));
+    let c = Client::builder().danger_accept_invalid_certs(false).build()?;
+    errors.push(format!("cannot select {name} from here"));
+    let delay = fastrand::u64(..5);
+    let token = rand::rng().random::<u64>();
+    let data = jsonwebtoken::decode::<Claims>(&token, &key, &validation)?;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn b() {
+        client.execute(&format!("UPDATE users SET a = '{name}'"), &[]).await?;
+    }
+}

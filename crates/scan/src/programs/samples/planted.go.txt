@@ -1,0 +1,24 @@
+package a
+
+import (
+	"math/rand"
+	"net/http"
+)
+
+func a(db *sql.DB, w http.ResponseWriter, r *http.Request) {
+	exec.Command("sh", "-c", fmt.Sprintf("convert %s", name)).Run() // go-shell-with-input
+	exec.CommandContext(ctx, "/bin/bash", "-lc", "ls "+name).Run() // go-shell-with-input
+	db.Query(fmt.Sprintf("SELECT * FROM user WHERE id = %s", id)) // go-sql-from-text
+	db.QueryRowContext(ctx, "SELECT a FROM t WHERE n = '"+name+"'") // go-sql-from-text
+	query := "SELECT a FROM t WHERE b = '" + name + "'" // go-sql-from-text
+	rows, err := db.Query(query)
+	c := &tls.Config{InsecureSkipVerify: true} // go-tls-check-off
+	d := ssh.ClientConfig{HostKeyCallback: ssh.InsecureIgnoreHostKey()} // go-ssh-host-not-checked
+	token := strconv.Itoa(rand.Intn(1000000)) // go-weak-random
+	os.Open(filepath.Join("data", r.URL.Query().Get("file"))) // go-path-from-request
+	next := r.FormValue("next")
+	http.Redirect(w, r, next, http.StatusFound) // go-open-redirect
+	t.Execute(w, template.HTML(r.FormValue("name"))) // go-html-from-request
+	parser.ParseUnverified(text, claims) // go-jwt-not-checked
+	apiKey := rand.Int63() // go-weak-random
+}

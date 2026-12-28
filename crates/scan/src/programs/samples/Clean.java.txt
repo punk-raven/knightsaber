@@ -1,0 +1,28 @@
+class A {
+  void a(HttpServletRequest request, HttpServletResponse response) {
+    new ProcessBuilder("convert", name).start();
+    Runtime.getRuntime().exec("ls " + "-l");
+    statement.executeQuery("SELECT * FROM users " + "WHERE name = ?");
+    statement.executeQuery("SELECT * FROM users");
+    statement.executeUpdate("DELETE FROM " + table + " WHERE id = 3");
+    log.update("select " + name);
+    ObjectInputStream in = new ObjectInputStream(raw);
+    in.setObjectInputFilter(filter);
+    String token = HexFormat.of().formatHex(bytes);
+    int delay = new Random().nextInt(5);
+    SecureRandom secure = new SecureRandom();
+    String password = "" + secure.nextInt();
+    Files.readString(Path.of("data", FilenameUtils.getName(request.getParameter("file"))));
+    response.sendRedirect("/home");
+    response.getWriter().write(Encode.forHtml(request.getParameter("name")));
+    DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
+    f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    f.newDocumentBuilder().parse(in);
+  }
+  Resource c(@PathVariable long id) { return new FileSystemResource(new File("data/" + id)); }
+}
+class T implements X509TrustManager {
+  public void checkServerTrusted(X509Certificate[] chain, String type) throws CertificateException {
+    delegate.checkServerTrusted(chain, type);
+  }
+}

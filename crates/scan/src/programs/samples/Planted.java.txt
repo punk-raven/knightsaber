@@ -1,0 +1,41 @@
+class A {
+  void a(HttpServletRequest request, HttpServletResponse response, Runtime r) {
+    Runtime.getRuntime().exec("convert " + name); // java-command-with-input
+    new ProcessBuilder("sh", "-c", "convert " + name).start(); // java-command-with-input
+    statement.executeQuery("SELECT * FROM users WHERE name = '" + name + "'"); // java-sql-from-text
+    jdbc.queryForList(String.format("SELECT * FROM users WHERE id = %s", id)); // java-sql-from-text
+    String query = "SELECT * FROM users WHERE name = '" + name + "'"; // java-sql-from-text
+    ResultSet rows = statement.executeQuery(query);
+    Object o = new ObjectInputStream(in).readObject(); // java-unsafe-deserialization
+    mapper.enableDefaultTyping(); // java-json-any-class
+    connection.setHostnameVerifier((host, session) -> true); // java-tls-check-off
+    String token = Long.toHexString(new Random().nextLong()); // java-weak-random
+    String path = request.getParameter("file");
+    Files.readString(Path.of("data", path)); // java-path-from-request
+    response.sendRedirect(request.getParameter("next")); // java-open-redirect
+    response.getWriter().write("<b>" + request.getParameter("name")); // java-html-from-request
+    DocumentBuilderFactory f = DocumentBuilderFactory.newInstance(); // java-xml-outside-files
+    f.newDocumentBuilder().parse(in);
+  }
+
+  void b(Random random) {
+    String password = "" + random.nextInt(); // java-weak-random
+  }
+
+  @GetMapping("/files/{name}")
+  Resource c(@PathVariable String name) {
+    return new FileSystemResource(new File("data/" + name)); // java-path-from-request
+  }
+
+  @GetMapping("/go")
+  String d(@RequestParam("to") String to) {
+    return "redirect:" + to; // java-open-redirect
+  }
+}
+
+class T implements X509TrustManager {
+  @Override // java-tls-check-off
+  public void checkServerTrusted(X509Certificate[] chain, String type) throws CertificateException {
+  }
+  public X509Certificate[] getAcceptedIssuers() { return null; }
+}
