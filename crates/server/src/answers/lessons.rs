@@ -1,5 +1,6 @@
 //! Reasons that people gave, which can become knowledge. The same one in two pull requests makes a
-//! suggestion, and only an admin turns that into something that reviews know.
+//! suggestion, and so does a single comment with /remember. Only an admin turns that into something
+//! that reviews know.
 
 use knightsaber_engine::answer::Lesson;
 use sqlx::PgPool;
@@ -27,6 +28,8 @@ pub(crate) struct Suggestion {
     pub text: String,
     /// The pull requests that it comes from.
     pub numbers: Vec<i64>,
+    /// Who asked for it with /remember.
+    pub asked_by: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -36,7 +39,7 @@ pub(crate) struct Lessons {
 
 /// Where a lesson was given.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Place<'a> {
+pub(crate) struct Place<'a> {
     pub installation_id: i64,
     pub repo: &'a str,
     pub pull: PullId,
@@ -91,11 +94,61 @@ impl Lessons {
         Ok(())
     }
 
+    /// Suggests what somebody with write access asked to remember. What an admin has decided about
+    /// already does not come up again.
+    pub async fn remember(&self, place: Place<'_>, text: &str, by: &str) -> sqlx::Result<()> {
+        let mut transaction = self.pool.begin().await?;
+        let known: Option<i64> = sqlx::query_scalar(
+            "UPDATE lessons SET asked_by = COALESCE(asked_by, $3)
+             WHERE id = (SELECT id FROM lessons WHERE repo_id = $1 AND text = $2 LIMIT 1)
+             RETURNING id",
+        )
+        .bind(place.pull.repo_id)
+        .bind(text)
+        .bind(by)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let id = match known {
+            Some(id) => id,
+            None => {
+                sqlx::query_scalar(
+                    "INSERT INTO lessons (repo_id, installation_id, repo, text, asked_by)
+                     VALUES ($1, $2, $3, $4, $5) RETURNING id",
+                )
+                .bind(place.pull.repo_id)
+                .bind(place.installation_id)
+                .bind(place.repo)
+                .bind(text)
+                .bind(by)
+                .fetch_one(&mut *transaction)
+                .await?
+            }
+        };
+        sqlx::query(
+            "INSERT INTO lesson_sources (lesson_id, number) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(place.pull.number)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query(
+            "DELETE FROM lessons WHERE id IN (
+                 SELECT id FROM lessons WHERE repo_id = $1 ORDER BY id DESC OFFSET $2
+             )",
+        )
+        .bind(place.pull.repo_id)
+        .bind(MAX_KEPT)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await
+    }
+
     pub async fn suggestions(&self) -> sqlx::Result<Vec<Suggestion>> {
         sqlx::query_as(
-            "SELECT id, repo_id, repo, text, array_agg(number ORDER BY number) AS numbers
+            "SELECT id, repo_id, repo, text, asked_by, array_agg(number ORDER BY number) AS numbers
              FROM lessons JOIN lesson_sources ON lesson_id = id
-             WHERE NOT is_settled GROUP BY id HAVING count(*) >= $1 ORDER BY id DESC",
+             WHERE NOT is_settled GROUP BY id
+             HAVING count(*) >= $1 OR asked_by IS NOT NULL ORDER BY id DESC",
         )
         .bind(NEEDED)
         .fetch_all(&self.pool)

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use knightsaber_engine::{DocChecks, Role};
-use knightsaber_llm::{CallStep, GatewayConfig, GatewayKind};
+use knightsaber_llm::{CallStep, Connection, GatewayConfig, GatewayKind, Price, Retention};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sqlx::postgres::PgTransaction;
@@ -426,6 +426,9 @@ pub struct Settings {
     /// Whether the change is compared with the issues that it closes.
     #[serde(default)]
     pub checks_ticket: bool,
+    /// What later reviews get to know about merged pull requests.
+    #[serde(default)]
+    pub memory: MemorySettings,
     /// What the steps of each role use that have no choice of their own.
     pub finder: StepModels,
     pub verifier: StepModels,
@@ -446,6 +449,20 @@ pub struct Settings {
     #[serde(skip)]
     pub(crate) prompts: OwnPrompts,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MemorySettings {
+    /// Whether merged changes are kept and shown to the search for bugs.
+    #[serde(default)]
+    pub is_on: bool,
+    /// Turns them into vectors, so that they are also found by what they mean. Without one, files and
+    /// words have to be the same.
+    #[serde(default)]
+    pub embedding: Option<ModelChoice>,
+}
+
+/// What people call the search with [`MemorySettings::embedding`].
+pub(crate) const BY_MEANING: &str = "Search by meaning";
 
 /// Skips what a newer version may have saved. One entry must not cost all the other settings.
 fn known_models<'de, D: Deserializer<'de>>(
@@ -493,6 +510,7 @@ impl Default for Settings {
             shows_callers: false,
             looks_up: false,
             checks_ticket: false,
+            memory: MemorySettings::default(),
             finder: only(GatewayKind::OpenRouter, "openai/gpt-6.2-sol"),
             verifier: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),
             summarizer: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),
@@ -654,6 +672,16 @@ impl Settings {
                 None => missing.push(MissingModel::of(&name, models, reason)),
             }
         }
+        if let Some(choice) = self.memory.embedding.as_ref().filter(|_| self.memory.is_on)
+            && let Err(reason) = choice.embedding(providers)
+            && reason != Unusable::NoneYet
+        {
+            missing.push(MissingModel {
+                users: vec![BY_MEANING.to_owned()],
+                first: choice.clone(),
+                reason,
+            });
+        }
         missing
     }
 }
@@ -689,6 +717,33 @@ impl MissingModel {
 
 impl ModelChoice {
     fn gateway(&self, providers: &[Provider]) -> Result<GatewayConfig, Unusable> {
+        let (provider, connection) = self.connected(providers)?;
+        let model = provider.model(&self.model).ok_or(Unusable::ModelOff)?;
+        Ok(model.gateway(connection, self.retention(provider)?))
+    }
+
+    /// Like [`Self::gateway`], for a model that makes vectors. The lists of the providers leave these
+    /// out, so nobody has to switch it on there.
+    fn embedding(&self, providers: &[Provider]) -> Result<GatewayConfig, Unusable> {
+        let (provider, connection) = self.connected(providers)?;
+        Ok(GatewayConfig {
+            connection,
+            model: self.model.clone(),
+            price: Some(Price::of_embedding(&self.model)),
+            max_output_tokens: None,
+            retention: self.retention(provider)?,
+        })
+    }
+
+    /// The same without a reason, for work that can do without it.
+    pub(crate) fn embedding_gateway(&self, providers: &[Provider]) -> Option<GatewayConfig> {
+        self.embedding(providers).ok()
+    }
+
+    fn connected<'a>(
+        &self,
+        providers: &'a [Provider],
+    ) -> Result<(&'a Provider, Connection), Unusable> {
         if providers.is_empty() {
             return Err(Unusable::NoneYet);
         }
@@ -700,10 +755,12 @@ impl ModelChoice {
         if !provider.is_on {
             return Err(Unusable::ProviderOff);
         }
-        let model = provider.model(&self.model).ok_or(Unusable::ModelOff)?;
+        Ok((provider, connection))
+    }
+
+    fn retention(&self, provider: &Provider) -> Result<Retention, Unusable> {
         let retention = provider.promise.for_model(&self.model);
-        let retention = retention.map_err(Unusable::KeepsData)?;
-        Ok(model.gateway(connection, retention))
+        retention.map_err(Unusable::KeepsData)
     }
 }
 

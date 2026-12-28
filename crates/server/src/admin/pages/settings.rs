@@ -1,7 +1,7 @@
 //! The settings, one part at a time.
 
 use knightsaber_engine::DocChecks;
-use knightsaber_llm::GatewayKind;
+use knightsaber_llm::{GatewayKind, SUGGESTED_EMBEDDINGS};
 use knightsaber_ui::components::{
     Alert, AlertDescription, AlertVariant, ButtonColor, ButtonSize, ButtonVariant, Field,
     FieldLabel, TableCell, TableRow,
@@ -9,7 +9,7 @@ use knightsaber_ui::components::{
 use knightsaber_ui::icons;
 use knightsaber_ui::parts::{
     ActionButton, AmountStepper, AmountUnit, ButtonLink, Column, FramedTable, FullRow, PhoneLabel,
-    SwitchButton, TextArea, ValueGroup, ValueOption, ValueSelect,
+    SwitchButton, TextArea, TextField, TextKind, ValueGroup, ValueOption, ValueSelect,
 };
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
@@ -20,6 +20,7 @@ use super::columns::{
 };
 use super::finding::tag;
 use super::github::GitHubSection;
+use super::model_fields::value_of;
 use super::provider_parts::{
     ConfirmData, DataPromise, KeepsDataTag, Meter, PriceText, SaveWithoutScript, UsedBy, tile,
 };
@@ -27,11 +28,12 @@ use super::{amount, dollars, link_button};
 use crate::admin::agent_setup::PROMPTS;
 use crate::admin::notice::NO_SECRET;
 use crate::admin::settings::{HIGHEST_PROOF_USD, LOWEST_PROOF_USD, Section};
+use crate::memory::ByMeaning;
 use crate::proofs::{AutomaticProofs, ProofSettings, RunnerChoice};
 use crate::providers::{KeySource, Model, Provider};
 use crate::repos::KnownRepo;
 use crate::scans::ScanSettings;
-use crate::settings::{AnswersMode, Limits, Mode, Settings};
+use crate::settings::{AnswersMode, BY_MEANING, Limits, MemorySettings, Mode, Settings};
 use crate::spending::{ModelSpending, ProviderSpending};
 
 pub(in crate::admin) struct SettingsPage<D = ()> {
@@ -49,6 +51,7 @@ pub(in crate::admin) enum SectionContent {
     Reviews(ReviewSettings),
     Automation(AutomationSettings),
     ProofsAndRules(ProofAndRuleSettings),
+    Memory(MemoryPage),
     Spending(SpendingSettings),
     Providers(Box<ProviderList>),
     GitHub(GitHubSection),
@@ -60,6 +63,7 @@ impl<L: DataLoader> WebRenderSync<L> for SectionContent {
             Self::Reviews(content) => content.render(cx),
             Self::Automation(content) => content.render(cx),
             Self::ProofsAndRules(content) => content.render(cx),
+            Self::Memory(content) => content.render(cx),
             Self::Spending(content) => content.render(cx),
             Self::Providers(content) => content.render(cx),
             Self::GitHub(content) => content.render(cx),
@@ -707,6 +711,173 @@ impl<L: DataLoader> WebRenderSync<L> for ProofAndRuleSettings {
                     },
                 }}
             </div>
+        }
+        .render(cx)
+    }
+}
+
+/// What later reviews get to know about merged pull requests.
+pub(in crate::admin) struct MemoryPage {
+    pub settings: MemorySettings,
+    pub progress: ByMeaning,
+    /// Those that are on and can make vectors.
+    pub providers: Vec<GatewayKind>,
+}
+
+/// How the form writes that no model is wanted.
+pub(in crate::admin) const NO_MODEL: &str = "none";
+
+impl MemoryPage {
+    fn status(&self) -> String {
+        let ByMeaning {
+            memories,
+            ready,
+            error,
+            ..
+        } = &self.progress;
+        let prepared = match memories {
+            0 => "Nothing has been remembered yet.".to_owned(),
+            1 if *ready == 1 => "The only memory is prepared.".to_owned(),
+            memories if ready >= memories => format!("All {memories} memories are prepared."),
+            memories => format!("{ready} of {memories} memories are prepared."),
+        };
+        match error {
+            Some(error) => format!("{prepared} The last try failed: {error}."),
+            None => prepared,
+        }
+    }
+}
+
+impl<L: DataLoader> WebRenderSync<L> for MemoryPage {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let chosen = self.settings.embedding.as_ref();
+        let current = chosen.map_or_else(|| NO_MODEL.to_owned(), value_of);
+        let suggested = self.providers.iter().map(|kind| {
+            let models = SUGGESTED_EMBEDDINGS.iter();
+            let models = models.filter(|model| model.provider == *kind);
+            let models =
+                models.map(|model| (format!("{} {}", kind.id(), model.model), model.model));
+            (kind.name(), models.collect::<Vec<_>>())
+        });
+        let mut offered: Vec<_> = suggested.filter(|(_, models)| !models.is_empty()).collect();
+        let is_offered = |(_, models): &(_, Vec<(String, &str)>)| {
+            models.iter().any(|(value, _)| *value == current)
+        };
+        if let Some(choice) = chosen.filter(|_| !offered.iter().any(is_offered)) {
+            let other = (current.clone(), choice.model());
+            offered.push((choice.provider().name(), vec![other]));
+        }
+        let option = |value, label| ValueOption {
+            value,
+            label,
+            disabled: false,
+        };
+        let none = [option(NO_MODEL, "Off")];
+        let options = offered.iter().map(|(_, models)| {
+            let models = models.iter();
+            models.map(|(value, label)| option(value, label)).collect()
+        });
+        let options: Vec<Vec<_>> = options.collect();
+        let mut groups = vec![ValueGroup {
+            label: None,
+            options: &none,
+        }];
+        groups.extend(
+            offered
+                .iter()
+                .zip(&options)
+                .map(|((name, _), options)| ValueGroup {
+                    label: Some(name),
+                    options,
+                }),
+        );
+        let kinds = self.providers.iter();
+        let kinds: Vec<_> = kinds.map(|kind| option(kind.id(), kind.name())).collect();
+        let kinds = [ValueGroup {
+            label: None,
+            options: &kinds,
+        }];
+        let status = self.status();
+        html_sync! {
+            {DetailHead { title: Section::Memory.title(), children: () }}
+            <p class="tc-quiet">
+                "When a reviewed pull request is merged, its summary is kept. Later reviews of the same repository see up to five that fit. They can only lead to more findings, never to fewer."
+            </p>
+            <div>
+                {Setting {
+                    name: "Remember merged pull requests",
+                    about: "You can look at them under Knowledge and forget any. Still being tested.",
+                    control: SwitchForm {
+                        action: Section::Memory.page(),
+                        name: "memory",
+                        label: "Remember merged pull requests",
+                        is_on: self.settings.is_on,
+                    },
+                }}
+            </div>
+            {self.settings.is_on.then(|| html_sync! {
+                <h3>{BY_MEANING}</h3>
+                {if !self.progress.is_possible {
+                    html_sync! {
+                        <p class="tc-quiet">
+                            "Files and words are compared. To find changes that say the same in other words, the database needs pgvector. The image of Postgres in the current compose.yaml has it."
+                        </p>
+                    }.render(cx)?;
+                } else if self.providers.is_empty() && chosen.is_none() {
+                    html_sync! {
+                        <p class="tc-quiet">
+                            "Files and words are compared. To find changes that say the same in other words, first add OpenAI, Mistral, OpenRouter, Vercel, Together, Fireworks, DeepInfra or your own server under Providers."
+                        </p>
+                    }.render(cx)?;
+                } else {
+                    html_sync! {
+                        <p class="tc-quiet">
+                            "Finds changes that say the same in other words. The summaries, and the title and description of each new pull request, go to this provider."
+                        </p>
+                        <form method="post" action="/settings/memory/model" data-inplace="change">
+                            {Setting {
+                                name: "Model",
+                                about: if chosen.is_some() { &status } else { "Files and words are always compared" },
+                                control: ValueSelect {
+                                    id: Some("embedding"),
+                                    name: Some("provider"),
+                                    groups: &groups,
+                                    value: Some(&current),
+                                    aria_label: Some("Model for the search by meaning"),
+                                    ..ValueSelect::default()
+                                },
+                            }}
+                            {SaveWithoutScript}
+                        </form>
+                        {(!self.providers.is_empty()).then(|| html_sync! {
+                            <form class="tc-lines" method="post" action="/settings/memory/model" data-inplace>
+                                <label for="other-model">"Another model"</label>
+                                <p id="other-model-about">
+                                    "Any model of these providers that makes embeddings, by the name that its API uses."
+                                </p>
+                                <div class="tc-pair">
+                                    {ValueSelect {
+                                        name: Some("provider"),
+                                        groups: &kinds,
+                                        aria_label: Some("Provider of the other model"),
+                                        ..ValueSelect::default()
+                                    }}
+                                    {TextField {
+                                        kind: TextKind::Code,
+                                        id: Some("other-model"),
+                                        name: Some("model"),
+                                        placeholder: Some("Name of the model"),
+                                        required: true,
+                                        described_by: Some("other-model-about"),
+                                        ..TextField::default()
+                                    }}
+                                    {save_button()}
+                                </div>
+                            </form>
+                        })}
+                    }.render(cx)?;
+                }}
+            })}
         }
         .render(cx)
     }

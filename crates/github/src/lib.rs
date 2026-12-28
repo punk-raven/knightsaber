@@ -16,12 +16,14 @@ mod workflow;
 pub use app::{GitHubApp, GitHubError, InstallationId, RepoClient, RepoName};
 pub use archive::{ArchiveError, ArchiveLimits, ArchivedFile};
 pub use compare::CommitChanges;
-pub use installation::{Installation, InstalledRepo, OpenPullRequest, PostedComment};
+pub use installation::{
+    Installation, InstalledRepo, MergedPullRequest, OpenPullRequest, PostedComment,
+};
 pub use issues::{Issue, closing_references};
 pub use limited::{BranchCommits, CommitPatches, LimitedReads, ReadError, ReadLimits};
 pub use pull_request::{
-    Author, BranchFile, CheckConclusion, CheckRunId, CommentId, FolderEntry, LineComment,
-    PatchFile, PullRequestInfo, ReviewComment,
+    Author, BranchFile, CheckConclusion, CheckRunId, CommentId, FolderEntry, LineComment, Merge,
+    PatchFile, PullRequestInfo, ReviewComment, Versions,
 };
 pub use registration::{AppInfo, CreatedApp, DESCRIPTION, Manifest, fetch_created_app};
 pub use threads::{FoundReply, REPLY_EVENT, ThreadComment};

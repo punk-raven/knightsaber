@@ -8,6 +8,7 @@ mod docs;
 pub mod knowledge;
 mod lookup;
 mod memory;
+mod merged;
 mod must_fix;
 mod prompt;
 mod prompts;
@@ -31,6 +32,7 @@ pub use custom::{
 };
 pub use docs::DocChecks;
 pub use memory::FinderMemory;
+pub use merged::MergedChange;
 pub use must_fix::{Facts, Label, doubt_must_fix};
 pub use prompts::{DATA_PHRASES, DefaultPrompt, Prompts, default_prompts, says_text_is_data};
 pub use redact::hide_tokens;

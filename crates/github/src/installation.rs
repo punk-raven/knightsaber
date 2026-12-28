@@ -1,9 +1,10 @@
-//! Finds open pull requests across everything the App is installed on.
+//! Finds pull requests across everything the App is installed on.
 
 use std::sync::Arc;
 
 use reqwest::Method;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use time::OffsetDateTime;
 use time::serde::rfc3339;
 
@@ -80,6 +81,23 @@ struct Head {
 #[derive(Debug, Clone, Deserialize)]
 struct Base {
     r#ref: String,
+}
+
+/// A pull request that is in its base branch now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedPullRequest {
+    pub number: i64,
+    pub description: String,
+}
+
+#[derive(Deserialize)]
+struct ClosedPullRequest {
+    number: i64,
+    body: Option<String>,
+    #[serde(default, with = "rfc3339::option")]
+    merged_at: Option<OffsetDateTime>,
+    #[serde(with = "rfc3339")]
+    updated_at: OffsetDateTime,
 }
 
 /// A comment in the conversation of a pull request.
@@ -190,20 +208,50 @@ impl GitHubApp {
         repo: &InstalledRepo,
         since: OffsetDateTime,
     ) -> Result<Vec<OpenPullRequest>, GitHubError> {
+        self.updated_pulls(installation, repo, "open", |pull: &OpenPullRequest| {
+            pull.updated_at > since
+        })
+        .await
+    }
+
+    /// Lists merged pull requests that changed after `since`, newest change first.
+    pub async fn merged_pull_requests(
+        self: &Arc<Self>,
+        installation: InstallationId,
+        repo: &InstalledRepo,
+        since: OffsetDateTime,
+    ) -> Result<Vec<MergedPullRequest>, GitHubError> {
+        let closed = self
+            .updated_pulls(installation, repo, "closed", |pull: &ClosedPullRequest| {
+                pull.updated_at > since
+            })
+            .await?;
+        let merged = closed.into_iter().filter(|pull| pull.merged_at.is_some());
+        let merged = merged.map(|pull| MergedPullRequest {
+            number: pull.number,
+            description: pull.body.unwrap_or_default(),
+        });
+        Ok(merged.collect())
+    }
+
+    /// Reads pages until one has a pull request that is not new, because the newest come first.
+    async fn updated_pulls<T: DeserializeOwned>(
+        self: &Arc<Self>,
+        installation: InstallationId,
+        repo: &InstalledRepo,
+        state: &str,
+        is_new: impl Fn(&T) -> bool,
+    ) -> Result<Vec<T>, GitHubError> {
         let mut found = Vec::new();
         self.client(Scope::Installation(installation))
             .pages(
                 "listing pull requests",
                 &format!("/repos/{}/pulls", repo.full_name),
-                &[
-                    ("state", "open"),
-                    ("sort", "updated"),
-                    ("direction", "desc"),
-                ],
-                |page: Vec<OpenPullRequest>| {
+                &[("state", state), ("sort", "updated"), ("direction", "desc")],
+                |page: Vec<T>| {
                     let listed = page.len();
                     let before = found.len();
-                    found.extend(page.into_iter().filter(|pull| pull.updated_at > since));
+                    found.extend(page.into_iter().filter(&is_new));
                     listed == PAGE_SIZE && found.len() == before + listed
                 },
             )

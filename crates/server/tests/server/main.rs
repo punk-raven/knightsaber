@@ -12,6 +12,7 @@ mod faults;
 mod home;
 mod knowledge;
 mod load;
+mod memory;
 mod missing;
 mod must_fix;
 mod onboarding;

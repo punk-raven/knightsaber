@@ -17,9 +17,10 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::answers::{Answers, Reply};
 use crate::github_app::{GitHubLink, WEBHOOK_PATH};
+use crate::memory::{Memories, Merge};
 use crate::proofs::{ProofRequest, ProofStore, asks_for_proof};
 use crate::queue::{Held, NewReview, Queue, STARTED_BY_HAND};
-use crate::requests::{Requests, ReviewRequest, asks_for_review};
+use crate::requests::{Asked, Requests, ReviewRequest};
 use crate::settings::SettingsStore;
 
 /// The largest payload GitHub sends.
@@ -36,6 +37,7 @@ pub(crate) struct Webhook {
     requests: Requests,
     proofs: ProofStore,
     answers: Answers,
+    memories: Memories,
     /// Counts free KiB.
     memory: Arc<Semaphore>,
 }
@@ -145,6 +147,9 @@ struct PullRequest {
     draft: bool,
     #[serde(default)]
     title: String,
+    body: Option<String>,
+    #[serde(default)]
+    merged: bool,
     /// Missing when the account was deleted.
     user: Option<Commenter>,
     head: Head,
@@ -175,6 +180,7 @@ impl Webhook {
         requests: Requests,
         proofs: ProofStore,
         answers: Answers,
+        memories: Memories,
     ) -> Self {
         Self {
             github,
@@ -183,6 +189,7 @@ impl Webhook {
             requests,
             proofs,
             answers,
+            memories,
             memory: Arc::new(Semaphore::new(BODY_MEMORY_KIB)),
         }
     }
@@ -288,7 +295,31 @@ impl Webhook {
         StatusCode::NO_CONTENT
     }
 
+    /// Only notes the merge. What it changed is read later.
+    async fn merged(&self, event: Event) -> StatusCode {
+        if let Err(status) = self.check(&event.repository) {
+            return status;
+        }
+        let noted = async {
+            if !self.settings.load().await?.memory.is_on {
+                return Ok(());
+            }
+            let merge = Merge {
+                installation_id: event.installation.id,
+                repo_id: event.repository.id,
+                repo: event.repository.full_name,
+                number: event.number,
+            };
+            let description = event.pull_request.body.unwrap_or_default();
+            self.memories.note_merge(&merge, &description).await
+        };
+        accepted(noted.await)
+    }
+
     async fn pull_request(&self, event: Event) -> StatusCode {
+        if event.action == "closed" && event.pull_request.merged {
+            return self.merged(event).await;
+        }
         if event.action == "synchronize"
             && self.check(&event.repository).is_ok()
             && let Err(error) = self
@@ -408,11 +439,11 @@ impl Webhook {
         let Some(commenter) = comment.user else {
             return StatusCode::NO_CONTENT;
         };
-        let wants_review = asks_for_review(&comment.body);
+        let asked = Asked::read(&comment.body);
         let wants_proof = asks_for_proof(&comment.body);
         if event.action != "created"
             || issue.pull_request.is_none()
-            || !(wants_review || wants_proof)
+            || !(asked.is_some() || wants_proof)
         {
             return StatusCode::NO_CONTENT;
         }
@@ -432,10 +463,10 @@ impl Webhook {
                 tracing::error!(%error, "could not store a request for a proof");
                 return StatusCode::INTERNAL_SERVER_ERROR;
             }
-            if !wants_review {
-                return StatusCode::ACCEPTED;
-            }
         }
+        let Some(asked) = asked else {
+            return StatusCode::ACCEPTED;
+        };
         let request = ReviewRequest {
             comment_id: comment.id,
             installation_id: event.installation.id,
@@ -443,6 +474,8 @@ impl Webhook {
             repo: repository.full_name,
             number: issue.number,
             commenter: commenter.login,
+            wants_review: asked.wants_review,
+            remember: asked.remember,
         };
         accepted(self.requests.add(&request).await)
     }

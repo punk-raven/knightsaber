@@ -42,6 +42,8 @@ pub(crate) struct Provider {
     pub lists: &'static [List],
     /// The name in the price catalog.
     pub catalog_id: Option<&'static str>,
+    /// Whether it turns texts into vectors in the format of OpenAI, which most have taken over.
+    pub has_embeddings: bool,
     pub zero_retention: ZeroRetention,
 }
 

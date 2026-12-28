@@ -23,6 +23,7 @@ use super::{CODEBASE_LIMITS, DOWNLOADED_BYTES, REVIEW_MIB, Reviewer};
 use crate::answers::{Decisions, settled_elsewhere};
 use crate::calls::{AttemptLog, Payer, Work};
 use crate::knowledge::{Known, knowledge_for_review};
+use crate::memory::{Embedder, Found, Question};
 use crate::open::{add_repeated, already_known, still_open};
 use crate::panics::without_message;
 use crate::prompts::{PromptNames, explained, without};
@@ -150,6 +151,43 @@ impl Reviewer {
         Ok((crew(&settings, &providers, client)?, start))
     }
 
+    /// The model that looks for memories by their meaning, if one is chosen and can be used.
+    async fn embedder(&self, job: &Job, settings: &Settings) -> Option<Embedder> {
+        let choice = settings.memory.embedding.as_ref()?;
+        let providers = self.providers.list().await;
+        let providers = providers.inspect_err(|error| {
+            let error = format!("{error:#}");
+            tracing::warn!(error, "looking for merged changes without their meaning");
+        });
+        Some(Embedder {
+            http: self.http.clone(),
+            gateway: choice.embedding_gateway(&providers.ok()?)?,
+            budget: self
+                .spending
+                .budget(job.id, settings.limits, CallStep::Find),
+        })
+    }
+
+    /// Notes what the review was told, for people. This comes after the models, because it can have to
+    /// wait for a lock.
+    async fn note_use(
+        &self,
+        job: &Job,
+        options: &ReviewOptions,
+        own: &[(i64, Vec<String>)],
+        pull_request: &PullRequest,
+    ) {
+        let files = pull_request.files.iter();
+        let paths: Vec<_> = files.map(|file| file.diff.path.as_str()).collect();
+        let (memories, knowledge) = tokio::join!(
+            self.memories.note_use(job, &options.merged),
+            self.knowledge.note_use(own, &paths),
+        );
+        if let Err(error) = memories.and(knowledge) {
+            tracing::warn!(%error, "could not note what a review was told");
+        }
+    }
+
     pub(super) async fn ask_models(
         &self,
         job: &Job,
@@ -180,7 +218,9 @@ impl Reviewer {
             .await?;
         let mut notes = Vec::new();
         let docs = settings.docs;
-        let (read, known) = future::try_join(
+        let paths = listed.iter().map(|file| file.diff.path.as_str());
+        let question = Question::new(job, &info.title, &info.description, paths);
+        let (read, known, merged) = future::try_join3(
             read(
                 repo,
                 info,
@@ -196,8 +236,17 @@ impl Reviewer {
                         .await,
                 )
             },
+            async {
+                if !settings.memory.is_on {
+                    return Ok(Found::default());
+                }
+                let embedder = self.embedder(job, settings).await;
+                let found = self.memories.for_review(repo, &question, embedder.as_ref());
+                Ok(found.await)
+            },
         )
         .await?;
+        notes.extend(merged.note);
         let Read {
             pull_request,
             instructions,
@@ -223,7 +272,11 @@ impl Reviewer {
             findings: already_known(undecided, history.left_out),
             changed,
         };
-        let Known { rules, background } = known;
+        let Known {
+            rules,
+            background,
+            own,
+        } = known;
         let options = ReviewOptions {
             settled: decisions.settled(&history.rejected, files),
             settled_elsewhere: settled_elsewhere(&self.pool, job.pull(), files, repo).await?,
@@ -232,6 +285,7 @@ impl Reviewer {
             background,
             already_reported,
             earlier,
+            merged: merged.changes,
             docs,
             shows_callers: settings.shows_callers,
             looks_up: settings.looks_up,
@@ -253,6 +307,7 @@ impl Reviewer {
                 ));
             }
         };
+        self.note_use(job, &options, &own, &pull_request).await;
         let Missing { gaps, without } = complete(&mut review, unlisted, settings, &mut notes);
         let covered = of(&versions, |path| {
             is_reviewed(path) || review.reviewed.contains(path)

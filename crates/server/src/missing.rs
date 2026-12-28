@@ -15,7 +15,7 @@ const LONGEST_PAUSE_DAYS: i32 = 1;
 /// The tables that name the repository and the installation of a row. What hangs on their rows goes
 /// with them. Reviews are not here, because they are deleted by their age. Prompts, knowledge and
 /// proofs for chosen repositories are not here either, see [`repos::forget`].
-const TABLES: [&str; 11] = [
+const TABLES: [&str; 13] = [
     "sweeps",
     "rules",
     "rule_blocks",
@@ -27,6 +27,8 @@ const TABLES: [&str; 11] = [
     "answers",
     "lessons",
     "unwritten_rules",
+    "memories",
+    "merges",
 ];
 
 /// These name them too. They are deleted by their age, but follow a repository to another

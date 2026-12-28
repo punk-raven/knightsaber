@@ -16,6 +16,39 @@ When the text of a rule changes or goes away, the rule is paused until you read 
 
 Each entry has a short title and up to 500 characters, is for all repositories or for those you choose, and can be limited to folders or files. It counts from the next review on, and only when a changed file matches. At most 20 can be on for a repository, with those for all repositories, so that they leave room for the code. Reading the rule files again never changes them. They are lines in a list of their own and never change a prompt, and nothing in a pull request can pass as one of them.
 
+When you add a suggestion, the page names up to three entries of yours that share words with it, so that nothing is there twice. Each entry shows when a review last looked at one of its files. "Clean up" appears when there is something to look at again: entries that no review has used for 90 days, and those whose files have matched nothing in any repository for a week. The files are compared once a day. Nothing is switched off or deleted because of it.
+
+## Asked for in a pull request
+
+Anybody with write access can write `/remember` and a sentence in a pull request:
+
+```
+/remember Prices are stored as whole cents.
+```
+
+It appears as "Suggested" with their name. Reviews use it only after an admin presses Add. A comment has room for 5 such lines, and lines from people without write access do nothing. A suggestion that was added or dismissed does not come back.
+
+## Merged pull requests
+
+The server can remember what merged pull requests changed. It is still being tested, so it is off until you switch it on under Settings > Memory.
+
+When a pull request that knightsaber has reviewed is merged, the summary of its last review is kept, with the names and versions of the changed files. No code is kept. Later reviews are told about at most five of them, 3,000 characters together. They have to be about the same files, share two words with the title and description, or mean something similar, and be merged into the same branch of the same repository.
+
+- **It can only add findings.** The search for bugs sees them, as something to know. The steps that check, drop and sort findings do not.
+- **Old ones are recognized.** Before each review, the server compares the files with the branch as it is now. When one has changed since, the entry is marked as possibly outdated and comes after the others. When all of them are gone, or the change was reverted with the button on GitHub, it is forgotten.
+- **Being used changes nothing.** The newest merge comes first, always with its date. A repository keeps the newest 1,000.
+- **You can forget any.** "Merged changes" on the page Knowledge lists them with their source and last use. Forgetting deletes the text and keeps only the number, so that it does not come back. The page of a review names the ones it was told about.
+
+Pull requests that nobody reviewed are not remembered, and neither are those merged before you switched it on.
+
+### Search by meaning
+
+Without more, "Store money as integers" does not find "Prices are whole cents". With a model for embeddings, it can. Choose one in the same place. The list has models of OpenAI, Mistral, OpenRouter and Vercel, and any other that one of your [providers](providers.md#models-for-the-search-by-meaning) has works by its name.
+
+It needs a Postgres with pgvector, which the image in `compose.yaml` [has](server.md#postgres-with-pgvector). Without pgvector, or when the model does not answer within 3 seconds, files and words are still compared.
+
+How similar two texts have to be is a first guess and was not measured yet. It fits the models of OpenAI best. Others can find too much or too little.
+
 ## Unwritten rules
 
 "Find unwritten rules" on the same page looks for rules that the code of a repository clearly follows although nobody wrote them down, such as "Every route checks access through `require_access`". It never runs by itself, and it says what it costs before it begins.

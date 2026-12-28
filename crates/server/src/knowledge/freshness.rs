@@ -24,6 +24,8 @@ const FULL_FOLDER: usize = 1_000;
 pub(crate) struct Known {
     pub rules: RuleBook,
     pub background: Background,
+    /// What the admin wrote, by its number, with the files that it is about.
+    pub own: Vec<(i64, Vec<String>)>,
 }
 
 /// Never fails. Without an answer from GitHub, the rules are used as they were confirmed.
@@ -54,6 +56,7 @@ pub(crate) async fn knowledge_for_review(
     Known {
         rules: RuleBook::new(rules),
         background: Background::new(own.background),
+        own: own.entries,
     }
 }
 

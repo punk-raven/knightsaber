@@ -1,9 +1,13 @@
+use std::collections::HashMap;
+
 use knightsaber_core::diff::{FileDiff, FileStatus, PatchKind};
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
 use reqwest::{Method, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
+use time::serde::rfc3339;
 
 use crate::app::{GitHubError, RepoClient, is_name};
 
@@ -29,11 +33,21 @@ pub struct PullRequestInfo {
     pub base_ref: String,
     pub is_open: bool,
     pub is_merged: bool,
+    /// Missing until it is merged.
+    pub merge: Option<Merge>,
     pub is_draft: bool,
     /// Every changed file, including those that GitHub does not list.
     pub changed_files: usize,
     /// Missing when the account was deleted.
     pub author: Option<Author>,
+}
+
+/// How a pull request got into its base branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Merge {
+    pub at: OffsetDateTime,
+    /// The state of the base branch right after it.
+    pub commit: String,
 }
 
 /// Who opened a pull request, as GitHub reports it.
@@ -99,6 +113,14 @@ pub struct FolderEntry {
     pub sha: String,
 }
 
+/// Files of a commit, each with a hash that changes with its content.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Versions {
+    pub files: HashMap<String, String>,
+    /// GitHub ends the list of a huge repository early. Then a file can be there without being here.
+    pub is_complete: bool,
+}
+
 impl RepoClient {
     pub async fn pull_request(&self, number: i64) -> Result<PullRequestInfo, GitHubError> {
         #[derive(Deserialize)]
@@ -109,6 +131,9 @@ impl RepoClient {
             draft: bool,
             #[serde(default)]
             merged: bool,
+            #[serde(default, with = "rfc3339::option")]
+            merged_at: Option<OffsetDateTime>,
+            merge_commit_sha: Option<String>,
             changed_files: usize,
             head: Head,
             base: Base,
@@ -136,6 +161,11 @@ impl RepoClient {
             base_ref: pull.base.r#ref,
             is_open: pull.state == "open",
             is_merged: pull.merged,
+            // The commit alone proves nothing: before the merge, it is one that GitHub tries out.
+            merge: pull
+                .merged_at
+                .zip(pull.merge_commit_sha)
+                .map(|(at, commit)| Merge { at, commit }),
             is_draft: pull.draft,
             changed_files: pull.changed_files,
             author: pull
@@ -214,15 +244,28 @@ impl RepoClient {
 
     /// Returns the newest commit of the default branch, or `None` for an empty repository.
     pub async fn default_commit(&self) -> Result<Option<String>, GitHubError> {
+        self.newest_commit(None).await
+    }
+
+    /// Returns the newest commit of a branch, or `None` when there is no such branch.
+    pub async fn branch_commit(&self, branch: &str) -> Result<Option<String>, GitHubError> {
+        match self.newest_commit(Some(branch)).await {
+            Err(error) if error.is_not_found() => Ok(None),
+            result => result,
+        }
+    }
+
+    /// Without a branch, GitHub lists the default one.
+    async fn newest_commit(&self, branch: Option<&str>) -> Result<Option<String>, GitHubError> {
         #[derive(Deserialize)]
         struct Commit {
             sha: String,
         }
-        // Without a branch, GitHub lists the default one.
         let request = self
             .request(Method::GET, "/commits")
-            .query(&[("per_page", "1")]);
-        match self.send("reading the default branch", request).await {
+            .query(&[("per_page", "1")])
+            .query(&branch.map(|branch| [("sha", branch)]));
+        match self.send("reading a branch", request).await {
             Err(GitHubError::Rejected { status, .. }) if status == StatusCode::CONFLICT => Ok(None),
             response => {
                 let commits: Vec<Commit> = response?.json().await?;
@@ -238,6 +281,31 @@ impl RepoClient {
             Err(error) if error.is_not_found() => Ok(Vec::new()),
             response => Ok(response?.json().await?),
         }
+    }
+
+    /// Lists the wanted files of a commit, each with its version.
+    pub async fn versions(
+        &self,
+        commit: &str,
+        is_wanted: impl Fn(&str) -> bool,
+    ) -> Result<Versions, GitHubError> {
+        #[derive(Deserialize)]
+        struct Tree {
+            tree: Vec<FolderEntry>,
+            #[serde(default)]
+            truncated: bool,
+        }
+        let request = self
+            .request(Method::GET, &format!("/git/trees/{commit}"))
+            .query(&[("recursive", "1")]);
+        let response = self.send("listing the files", request).await?;
+        let Tree { tree, truncated } = response.json().await?;
+        let wanted = tree.into_iter();
+        let wanted = wanted.filter(|entry| is_wanted(&entry.path));
+        Ok(Versions {
+            files: wanted.map(|entry| (entry.path, entry.sha)).collect(),
+            is_complete: !truncated,
+        })
     }
 
     /// Lists every folder of the default branch. GitHub ends the list of a huge repository early.

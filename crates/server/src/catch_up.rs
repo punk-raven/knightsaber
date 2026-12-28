@@ -7,10 +7,12 @@ use time::{Duration, OffsetDateTime};
 
 use crate::accounts::AllowedAccounts;
 use crate::answers::{Answers, Reply};
+use crate::knowledge::KnowledgeStore;
+use crate::memory::{Memories, Merge};
 use crate::missing::MissingRepos;
 use crate::proofs::{ProofRequest, ProofStore, asks_for_proof};
 use crate::queue::{Held, NewReview, Queue, STARTED_BY_HAND, Sweep};
-use crate::requests::{Requests, ReviewRequest, asks_for_review};
+use crate::requests::{Asked, Requests, ReviewRequest};
 use crate::settings::SettingsStore;
 
 const NOT_YET_REVIEWED: &str = "It was already open when this server began to look at the repository. \
@@ -34,6 +36,8 @@ pub(crate) struct CatchUp<'a> {
     pub requests: &'a Requests,
     pub proofs: &'a ProofStore,
     pub answers: &'a Answers,
+    pub memories: &'a Memories,
+    pub knowledge: &'a KnowledgeStore,
     pub limits: SearchLimits,
 }
 
@@ -141,6 +145,9 @@ impl CatchUp<'_> {
                     continue;
                 }
             };
+            if let Err(error) = self.check_files(installation, repo).await {
+                warn(error, "could not check which knowledge still has files");
+            }
             if sweep.searched {
                 let start = self.settings.load().await?.review_start;
                 for missed in found {
@@ -189,6 +196,9 @@ impl CatchUp<'_> {
         repo: &InstalledRepo,
         sweep: &Sweep,
     ) -> anyhow::Result<Vec<Missed>> {
+        if self.settings.load().await?.memory.is_on {
+            self.take_merges(installation, repo, sweep).await?;
+        }
         let updated = self
             .github
             .updated_pull_requests(installation.id, repo, sweep.since)
@@ -224,6 +234,52 @@ impl CatchUp<'_> {
             });
         }
         Ok(missed)
+    }
+
+    /// Looks whether what the admin wrote is about files that are still there.
+    async fn check_files(
+        &self,
+        installation: &Installation,
+        repo: &InstalledRepo,
+    ) -> anyhow::Result<()> {
+        let entries = self.knowledge.files_to_check(repo.id).await?;
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let name = repo.full_name.parse()?;
+        let client = self.github.repo(installation.id, name).await?;
+        let versions = match client.default_commit().await? {
+            Some(commit) => client.versions(&commit, |_| true).await?,
+            None => return Ok(()),
+        };
+        let paths: Vec<String> = versions.files.into_keys().collect();
+        let paths = versions.is_complete.then_some(&paths[..]);
+        self.knowledge
+            .files_checked(repo.id, &entries, paths)
+            .await?;
+        Ok(())
+    }
+
+    async fn take_merges(
+        &self,
+        installation: &Installation,
+        repo: &InstalledRepo,
+        sweep: &Sweep,
+    ) -> anyhow::Result<()> {
+        let merged = self
+            .github
+            .merged_pull_requests(installation.id, repo, sweep.since)
+            .await?;
+        for pull in merged {
+            let merge = Merge {
+                installation_id: installation.id.0,
+                repo_id: repo.id,
+                repo: repo.full_name.clone(),
+                number: pull.number,
+            };
+            self.memories.note_merge(&merge, &pull.description).await?;
+        }
+        Ok(())
     }
 
     async fn take_replies(
@@ -269,7 +325,7 @@ impl CatchUp<'_> {
                     })
                     .await?;
             }
-            if asks_for_review(&comment.body) {
+            if let Some(asked) = Asked::read(&comment.body) {
                 self.requests
                     .add(&ReviewRequest {
                         comment_id: comment.id,
@@ -278,6 +334,8 @@ impl CatchUp<'_> {
                         repo: repo.full_name.clone(),
                         number: comment.number,
                         commenter: comment.author,
+                        wants_review: asked.wants_review,
+                        remember: asked.remember,
                     })
                     .await?;
             }

@@ -13,8 +13,8 @@ use super::notice::{Done, Refusal};
 use super::pages::add_provider::Dialog;
 use super::pages::columns::Told;
 use super::pages::settings::{
-    AutomationSettings, ProofAndRuleSettings, ProviderList, ProviderRow, ReviewSettings,
-    SectionContent, SettingsPage, SpendingSettings,
+    AutomationSettings, MemoryPage, NO_MODEL, ProofAndRuleSettings, ProviderList, ProviderRow,
+    ReviewSettings, SectionContent, SettingsPage, SpendingSettings,
 };
 use super::pages::starts::{ProofStart, Starts};
 use super::pages::{Nav, Page};
@@ -22,7 +22,7 @@ use super::{Admin, PageError};
 use crate::proofs::{AutomaticProofs, ProofSettings, RunnerChoice};
 use crate::repos::ChosenRepos;
 use crate::scans::read_private_packages;
-use crate::settings::{AnswersMode, Limits, Mode, Settings, StepModels};
+use crate::settings::{AnswersMode, InvalidStep, Limits, Mode, ModelChoice, Settings, StepModels};
 use crate::steps::{self, StepGroup};
 
 /// The limit for the model calls of one proof.
@@ -36,16 +36,18 @@ pub(super) enum Section {
     Reviews,
     Automation,
     ProofsAndRules,
+    Memory,
     Spending,
     Providers,
     GitHub,
 }
 
 impl Section {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Reviews,
         Self::Automation,
         Self::ProofsAndRules,
+        Self::Memory,
         Self::Spending,
         Self::Providers,
         Self::GitHub,
@@ -56,6 +58,7 @@ impl Section {
             Self::Reviews => "Reviews",
             Self::Automation => "Automation",
             Self::ProofsAndRules => "Proofs and rules",
+            Self::Memory => "Memory",
             Self::Spending => "Spending",
             Self::Providers => "Providers",
             Self::GitHub => "GitHub",
@@ -67,6 +70,7 @@ impl Section {
             Self::Reviews => "/settings",
             Self::Automation => "/settings/automation",
             Self::ProofsAndRules => "/settings/proofs-and-rules",
+            Self::Memory => "/settings/memory",
             Self::Spending => "/settings/spending",
             Self::Providers => "/settings/providers",
             Self::GitHub => "/settings/github",
@@ -98,6 +102,11 @@ pub(super) fn routes() -> Router<Admin> {
             "/settings/automatic-reviews",
             post(switch_automatic_reviews),
         )
+        .route(
+            Section::Memory.page(),
+            show(Section::Memory).post(switch_memory),
+        )
+        .route("/settings/memory/model", post(choose_embedding))
         .route(Section::Spending.page(), show(Section::Spending))
         .route(Section::Providers.page(), show(Section::Providers))
         .route(Section::GitHub.page(), show(Section::GitHub))
@@ -373,6 +382,65 @@ async fn save_proofs_and_rules(
 }
 
 #[derive(Deserialize)]
+struct MemoryForm {
+    memory: bool,
+}
+
+async fn switch_memory(
+    State(admin): State<Admin>,
+    Form(MemoryForm { memory }): Form<MemoryForm>,
+) -> Result<Response, PageError> {
+    admin
+        .settings
+        .change(|settings| settings.memory.is_on = memory)
+        .await?;
+    admin.reviewer.memories.settings_changed();
+    tracing::info!(memory, "memory switched");
+    Ok(done(Section::Memory.page(), Done::Saved))
+}
+
+#[derive(Deserialize)]
+struct EmbeddingForm {
+    /// Either the provider and the model, or the provider alone with the model beside it.
+    provider: String,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+/// Chooses the model for the search by meaning. Any name is taken, because the lists of the providers
+/// leave these models out.
+async fn choose_embedding(
+    State(admin): State<Admin>,
+    Form(EmbeddingForm { provider, model }): Form<EmbeddingForm>,
+) -> Result<Response, PageError> {
+    let section = Section::Memory;
+    let (provider, model) = match (&model, provider.split_once(' ')) {
+        (Some(model), _) => (provider.as_str(), model.as_str()),
+        (None, Some(pair)) => pair,
+        (None, None) => (provider.as_str(), ""),
+    };
+    let chosen = if provider == NO_MODEL {
+        None
+    } else {
+        let kind = GatewayKind::from_id(provider).filter(|kind| kind.has_embeddings());
+        let choice = kind
+            .ok_or(InvalidStep::MissingModel)
+            .and_then(|kind| ModelChoice::new(kind, model));
+        match choice {
+            Ok(choice) => Some(choice),
+            Err(reason) => return admin.refuse(section, Refusal::Models(reason)).await,
+        }
+    };
+    tracing::info!(?chosen, "model for the search by meaning chosen");
+    admin
+        .settings
+        .change(|settings| settings.memory.embedding = chosen)
+        .await?;
+    admin.reviewer.memories.settings_changed();
+    Ok(done(section.page(), Done::Saved))
+}
+
+#[derive(Deserialize)]
 struct PreviewsForm {
     previews: bool,
 }
@@ -581,6 +649,17 @@ impl Admin {
                 proofs: self.proofs.settings().await?,
                 can_be_public: self.github.look().origin().is_some(),
             }),
+            Section::Memory => {
+                let embedding = settings.memory.embedding.as_ref();
+                let progress = self.reviewer.memories.progress(embedding).await?;
+                let usable = providers.iter().filter(|provider| provider.is_usable());
+                let usable = usable.map(|provider| provider.kind);
+                SectionContent::Memory(MemoryPage {
+                    providers: usable.filter(|kind| kind.has_embeddings()).collect(),
+                    settings: settings.memory,
+                    progress,
+                })
+            }
             Section::Spending => SectionContent::Spending(SpendingSettings {
                 limits: settings.limits,
                 answers_usd: settings.answers_usd,

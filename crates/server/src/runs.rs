@@ -337,6 +337,8 @@ pub(crate) struct ReviewDetails {
     pub findings: Json<Vec<StoredFinding>>,
     pub dropped: Json<Vec<StoredDrop>>,
     pub notes: Vec<String>,
+    /// The merged pull requests that it was told about.
+    pub memories: Vec<i64>,
     /// The ids of the providers that answered.
     pub gateways: Vec<String>,
     /// Missing when the scanners did not run.
@@ -570,7 +572,7 @@ impl Runs {
         let review: Option<ReviewDetails> = sqlx::query_as(
             "SELECT id, claim, finished_at IS NOT NULL AS is_finished, installation_id, repo_id,
                     head_sha, head_ref, base_ref, summary, findings, dropped, notes,
-                    gateways, scans, tickets
+                    memories, gateways, scans, tickets
              FROM reviews WHERE id = $1",
         )
         .bind(id)

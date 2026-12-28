@@ -23,6 +23,7 @@ use crate::docs::{self, DocChecks};
 use crate::knowledge::{Background, Claimed, RuleBook, RulesInUse, is_limit};
 use crate::lookup::{Inquiry, MAX_LOOKUPS};
 use crate::memory::FinderMemory;
+use crate::merged::{MERGED_FOR_REVIEW, MergedChange, merged_list};
 use crate::must_fix::doubt_must_fix;
 use crate::prompt::{
     AGAIN_FOR_REVIEW, CALLERS_FOR_REVIEW, REVIEW, SUMMARY, add_background, rule_list, user_prompt,
@@ -107,6 +108,8 @@ pub struct ReviewOptions {
     pub already_reported: HashSet<Fingerprint>,
     /// What else is known from earlier reviews of the same pull request.
     pub earlier: Earlier,
+    /// What other pull requests changed. It can only add findings.
+    pub merged: Vec<MergedChange>,
     /// Findings that people decided about, so that nothing like them is reported.
     pub settled: Vec<Settled>,
     /// The same for other pull requests. They count only after the check against the code, and never
@@ -143,6 +146,7 @@ impl Default for ReviewOptions {
             max_minor: 10,
             already_reported: HashSet::new(),
             earlier: Earlier::default(),
+            merged: Vec::new(),
             settled: Vec::new(),
             settled_elsewhere: Vec::new(),
             docs: DocChecks::default(),
@@ -1085,6 +1089,11 @@ fn finder_request(
     let mut system = prompts.system_with_rules(&REVIEW, !rules.is_empty());
     let background = options.background.list_for(batch.paths());
     add_background(&mut system, &mut user, CallStep::Find, &background);
+    if !options.merged.is_empty() {
+        system.push_str(MERGED_FOR_REVIEW);
+        let list = merged_list(&options.merged);
+        let _ = write!(user, "\nEarlier merged changes:\n{list}");
+    }
     let new_places = options.earlier.new_places(batch.paths());
     if !new_places.is_empty() {
         system.push_str(AGAIN_FOR_REVIEW);

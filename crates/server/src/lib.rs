@@ -18,6 +18,7 @@ mod health;
 mod knowledge;
 mod look;
 mod markdown;
+mod memory;
 mod missing;
 mod open;
 mod panics;

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use reqwest::header::HeaderMap;
 use reqwest::{RequestBuilder, Response, Url};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -344,13 +345,50 @@ impl ModelClient {
     }
 
     async fn send(&self, gateway: &GatewayConfig, body: String) -> Result<Answer, LlmError> {
+        let provider = gateway.connection.kind.provider();
+        let sent_bytes = body.len();
+        let Sent {
+            headers,
+            text,
+            broken,
+        } = self.http.post(gateway, provider.path(), body).await?;
+        let reply = Reply {
+            model: &gateway.model,
+            sent_bytes,
+            headers: &headers,
+            text: &text,
+        };
+        let mut answer = provider
+            .read(&reply)
+            .map_err(|unread| gateway.explain(unread))?;
+        if let Some(error) = broken {
+            // The answer still has to be paid.
+            answer.text = Err(Unread::Failed(error));
+        }
+        Ok(answer)
+    }
+}
+
+/// The successful response of a gateway.
+pub(crate) struct Sent {
+    pub headers: HeaderMap,
+    pub text: String,
+    /// The promise to keep nothing does not hold.
+    pub broken: Option<LlmError>,
+}
+
+impl HttpClient {
+    pub(crate) async fn post(
+        &self,
+        gateway: &GatewayConfig,
+        path: &str,
+        body: String,
+    ) -> Result<Sent, LlmError> {
         let connection = &gateway.connection;
         let provider = connection.kind.provider();
-        let url = format!("{}{}", connection.base_url, provider.path());
+        let url = format!("{}{path}", connection.base_url);
         let url = Url::parse(&url).map_err(|_| LlmError::BadAddress)?;
-        let sent_bytes = body.len();
         let request = self
-            .http
             .request(reqwest::Method::POST, url)?
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body);
@@ -366,29 +404,23 @@ impl ModelClient {
             let rejection = Rejection::new(status, retry_after(&headers), &text);
             return Err(gateway.explain(Unread::Rejected(rejection)));
         }
-        let reply = Reply {
-            model: &gateway.model,
-            sent_bytes,
-            headers: &headers,
-            text: &text,
-        };
-        let mut answer = provider
-            .read(&reply)
-            .map_err(|unread| gateway.explain(unread))?;
-        if let (Retention::Zero(_), Some(header)) =
-            (&gateway.retention, provider.zero_retention.header)
-            && says_no(&headers, header)
-        {
-            // The answer still has to be paid.
-            let error = gateway.cannot_promise("the account does not have zero data retention");
-            answer.text = Err(Unread::Failed(error));
-        }
-        Ok(answer)
+        let is_broken = matches!(gateway.retention, Retention::Zero(_))
+            && provider
+                .zero_retention
+                .header
+                .is_some_and(|header| says_no(&headers, header));
+        let broken = is_broken
+            .then(|| gateway.cannot_promise("the account does not have zero data retention"));
+        Ok(Sent {
+            headers,
+            text,
+            broken,
+        })
     }
 }
 
 impl GatewayConfig {
-    fn explain(&self, unread: Unread) -> LlmError {
+    pub(crate) fn explain(&self, unread: Unread) -> LlmError {
         match unread {
             Unread::Failed(error) => error,
             Unread::Rejected(rejection) => {
@@ -404,7 +436,7 @@ impl GatewayConfig {
         }
     }
 
-    fn cannot_promise(&self, message: &str) -> LlmError {
+    pub(crate) fn cannot_promise(&self, message: &str) -> LlmError {
         LlmError::NoZeroRetention {
             gateway: self.connection.kind,
             model: self.model.clone(),
@@ -414,7 +446,7 @@ impl GatewayConfig {
 }
 
 /// What a request cost, whether or not its answer can be used.
-fn cost(price: &Price, answer: &Result<Answer, LlmError>, most_usd: f64) -> Cost {
+pub(crate) fn cost(price: &Price, answer: &Result<Answer, LlmError>, most_usd: f64) -> Cost {
     let reported = |usd| Cost {
         usd,
         is_estimate: false,

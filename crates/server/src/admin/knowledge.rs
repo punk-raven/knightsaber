@@ -19,8 +19,8 @@ use super::notice::{Done, Refusal};
 use super::pages::agent_setup::{Explained, SetupPage};
 use super::pages::columns::{List, Question, Told};
 use super::pages::knowledge::{
-    Actions, Chosen, Entries, KnowledgeDetail, Origin, OwnDetail, OwnForm, RuleDetail, Show, Spot,
-    ask_delete, ask_search, show_value,
+    Actions, Chosen, Entries, KnowledgeDetail, MergedDetail, Origin, OwnDetail, OwnForm,
+    RuleDetail, Show, Spot, ask_delete, ask_forgetting, ask_search, show_value,
 };
 use super::pages::prompts::{Show as PromptShow, Spot as PromptSpot};
 use super::pages::{Nav, dollars};
@@ -70,6 +70,14 @@ pub(super) fn routes() -> Router<Admin> {
         .route(
             "/agent-setup/knowledge/own/{id}/delete",
             get(ask_delete_own).post(delete_own),
+        )
+        .route(
+            "/agent-setup/knowledge/merged/{repo}/{number}",
+            get(show_merged),
+        )
+        .route(
+            "/agent-setup/knowledge/merged/{repo}/{number}/forget",
+            get(ask_forget).post(forget),
         )
 }
 
@@ -370,6 +378,41 @@ async fn ask_delete_own(
     admin.knowledge_page(spot, view).await
 }
 
+async fn show_merged(
+    State(admin): State<Admin>,
+    Path((repo, number)): Path<(i64, i64)>,
+    Query(spot): Query<Spot>,
+) -> Result<Response, PageError> {
+    let view = View {
+        chosen: Some(Chosen::Merged(repo, number)),
+        ..View::default()
+    };
+    admin.knowledge_page(spot, view).await
+}
+
+async fn ask_forget(
+    State(admin): State<Admin>,
+    Path((repo, number)): Path<(i64, i64)>,
+    Query(spot): Query<Spot>,
+) -> Result<Response, PageError> {
+    let view = View {
+        chosen: Some(Chosen::Merged(repo, number)),
+        asks_delete: true,
+        ..View::default()
+    };
+    admin.knowledge_page(spot, view).await
+}
+
+async fn forget(
+    State(admin): State<Admin>,
+    Path((repo, number)): Path<(i64, i64)>,
+    Query(spot): Query<Spot>,
+) -> Result<Response, PageError> {
+    admin.reviewer.memories.forget(repo, &[number]).await?;
+    tracing::info!(repo, number, "merged change forgotten");
+    Ok(done(&spot.page(""), Done::Forgotten))
+}
+
 fn read_own(fields: &Fields) -> OwnForm {
     let kind = match fields.one("kind").as_str() {
         "background" => OwnKind::Background,
@@ -555,6 +598,7 @@ impl Admin {
         let own = self.knowledge.own_entries(repos.place.repo).await?;
         let mut suggestions = self.lessons.suggestions().await?;
         let mut unwritten = self.knowledge.suggested_rules().await?;
+        let (merged, merged_count) = self.reviewer.memories.entries(repos.place.repo).await?;
         if let Some(repo) = repos.place.repo {
             suggestions.retain(|suggestion| suggestion.repo_id == repo);
             unwritten.retain(|own| own.repo_id == repo);
@@ -569,6 +613,8 @@ impl Admin {
                 own,
                 suggestions,
                 unwritten,
+                merged,
+                merged_count,
                 questions: self.knowledge.questions().await?,
                 ..Entries::default()
             });
@@ -583,6 +629,8 @@ impl Admin {
             own,
             suggestions,
             unwritten,
+            merged,
+            merged_count,
             readings: self.knowledge.readings(repo, ReadingKind::Written).await?,
             searches: self
                 .knowledge
@@ -624,9 +672,17 @@ impl Admin {
                     repos: repos.clone(),
                     stored: Some(stored),
                     origin: None,
+                    similar: Vec::new(),
                     form,
                     place: spot,
                 })
+            }
+            (Some(Chosen::Merged(repo, number)), _) => {
+                let Some(entry) = self.reviewer.memories.entry(repo, number).await? else {
+                    return Ok(Redirect::to(&spot.page("")).into_response());
+                };
+                question = view.asks_delete.then(|| ask_forgetting(&entry, spot));
+                KnowledgeDetail::Merged(MergedDetail { entry, place: spot })
             }
             (Some(Chosen::Suggested(id)), _) => {
                 let mut all = entries.suggestions.iter();
@@ -639,6 +695,7 @@ impl Admin {
                     repos: repos.clone(),
                     form: form.unwrap_or_else(|| OwnForm::suggested(suggestion, &repos.known)),
                     origin: Some(Origin::Lesson(suggestion.clone())),
+                    similar: self.knowledge.similar_own(&suggestion.text).await?,
                     place: spot,
                 })
             }
@@ -653,12 +710,14 @@ impl Admin {
                     repos: repos.clone(),
                     form: form.unwrap_or_else(|| OwnForm::unwritten(own, &repos.known)),
                     origin: Some(Origin::Unwritten(own.clone())),
+                    similar: self.knowledge.similar_own(&own.rule.text).await?,
                     place: spot,
                 })
             }
             (Some(Chosen::New), _) => KnowledgeDetail::Own(OwnDetail {
                 stored: None,
                 origin: None,
+                similar: Vec::new(),
                 repos: repos.clone(),
                 form: view.form.unwrap_or_default(),
                 place: spot,
@@ -667,7 +726,7 @@ impl Admin {
                 KnowledgeDetail::LeftOut(entries.left_out().to_vec())
             }
             _ => {
-                self.nothing_chosen(!repos.known.is_empty(), &entries)
+                self.nothing_chosen(!repos.known.is_empty(), &entries, spot.show)
                     .await?
             }
         };
@@ -699,7 +758,10 @@ impl Admin {
         // Shows progress without a script, but never takes a page away that is being filled in.
         let is_quiet = matches!(
             &detail,
-            KnowledgeDetail::Explained(_) | KnowledgeDetail::NoFiles | KnowledgeDetail::Rule(_)
+            KnowledgeDetail::Explained(_)
+                | KnowledgeDetail::NoFiles
+                | KnowledgeDetail::Rule(_)
+                | KnowledgeDetail::Merged(_)
         );
         let reloads = entries.is_reading() && !entries.has_questions() && is_quiet;
         let settings = match spot.repo {
@@ -739,7 +801,19 @@ impl Admin {
         &self,
         has_repo: bool,
         entries: &Entries,
+        show: Show,
     ) -> Result<KnowledgeDetail, PageError> {
+        if has_repo && show == Show::Merged {
+            let text = if self.settings.load().await?.memory.is_on {
+                "When a reviewed pull request is merged, what it changed appears here."
+            } else {
+                "Reviews can remember what merged pull requests changed. Switch it on in the settings, under Memory."
+            };
+            return Ok(KnowledgeDetail::Explained(Explained {
+                title: "No merged changes yet",
+                text: text.to_owned(),
+            }));
+        }
         let complete = entries.readings.complete.as_ref();
         if complete.is_some_and(|reading| reading.files.is_empty() && reading.left_out.0.is_empty())
         {
