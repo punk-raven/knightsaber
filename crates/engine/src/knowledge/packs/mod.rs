@@ -4,6 +4,7 @@
 mod github_workflows;
 mod go;
 mod sql;
+mod typescript;
 
 use std::collections::BTreeSet;
 
@@ -14,7 +15,12 @@ use super::rationale::Rationale;
 use super::scope::Scope;
 
 /// Every pack, in the order in which people see them.
-pub static PACKS: &[&Pack] = &[&go::PACK, &sql::PACK, &github_workflows::PACK];
+pub static PACKS: &[&Pack] = &[
+    &go::PACK,
+    &sql::PACK,
+    &github_workflows::PACK,
+    &typescript::PACK,
+];
 
 /// Rules for one kind of file.
 #[derive(Debug, PartialEq, Eq)]
@@ -176,6 +182,16 @@ mod tests {
                 "github-workflows/release-after-failure",
                 "github-workflows/always-true-condition",
                 "github-workflows/outside-text-in-env-file",
+                "typescript/unawaited-promise",
+                "typescript/promise-in-foreach",
+                "typescript/stale-value",
+                "typescript/effect-without-cleanup",
+                "typescript/late-answer",
+                "typescript/unchecked-cast",
+                "typescript/changed-in-place",
+                "typescript/valid-empty-value",
+                "typescript/unchecked-response",
+                "typescript/index-as-key",
             ]
         );
     }

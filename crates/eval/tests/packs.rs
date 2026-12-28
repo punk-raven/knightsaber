@@ -48,6 +48,12 @@ const SAMPLES: &[Sample] = &[
         planted: include_str!("packs/github-workflows/planted.yml"),
         clean: include_str!("packs/github-workflows/clean.yml"),
     },
+    Sample {
+        pack: "typescript",
+        path: "src/order.tsx",
+        planted: include_str!("packs/typescript/planted.tsx"),
+        clean: include_str!("packs/typescript/clean.tsx"),
+    },
 ];
 
 impl Sample {
