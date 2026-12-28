@@ -9,6 +9,7 @@ use regex::Regex;
 
 use super::modules::{Modules, module_path};
 use super::outline::Family;
+use super::typed_imports::TypedFiles;
 use crate::review::ChangedFile;
 
 /// `from shop.cart import total` or `import shop.cart as cart, shop.tax`.
@@ -28,6 +29,7 @@ static SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
 pub(crate) fn imports_among(files: &[&ChangedFile]) -> Vec<(usize, usize)> {
     let paths = || files.iter().map(|file| file.diff.path.as_str());
     let modules = Modules::new(paths());
+    let typed = TypedFiles::new(paths());
     let mut pairs = BTreeSet::new();
     for (index, file) in files.iter().enumerate() {
         let path = &file.diff.path;
@@ -45,7 +47,8 @@ pub(crate) fn imports_among(files: &[&ChangedFile]) -> Vec<(usize, usize)> {
         let is_same_family = |other: &usize| Family::of(&files[*other].diff.path) == Some(family);
         let mut found = match family {
             Family::Python => python_imports(text, path, &modules, files),
-            _ => {
+            Family::Go | Family::Rust | Family::Java => typed.imported(family, path, text),
+            Family::Script => {
                 let names = SCRIPT.captures_iter(text).filter_map(|found| found.get(1));
                 names
                     .flat_map(|name| modules.find(path, name.as_str()))
@@ -142,6 +145,23 @@ mod tests {
         );
         assert_eq!(user("from elsewhere import total"), []);
         assert_eq!(user("x = 'import'"), []);
+    }
+
+    #[test]
+    fn imports_of_typed_languages_are_found_too() {
+        let go = "package a\n\nimport \"acme.test/shop/b\"";
+        let rust = "use crate::b::B;";
+        let java = "import com.b.B;";
+        let files = [
+            ("a/a.go", go),
+            ("b/b.go", "package b"),
+            ("b/b.rs", "x"),
+            ("src/a.rs", rust),
+            ("src/b.rs", "x"),
+            ("com/a/A.java", java),
+            ("com/b/B.java", "x"),
+        ];
+        assert_eq!(pairs(&files), [(0, 1), (3, 4), (5, 6)]);
     }
 
     #[test]

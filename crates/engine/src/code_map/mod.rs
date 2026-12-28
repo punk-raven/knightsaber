@@ -11,6 +11,7 @@ mod readability;
 mod search;
 mod signature;
 mod typed;
+mod typed_imports;
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};

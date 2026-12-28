@@ -13,7 +13,7 @@ One summary comment per pull request, updated on every push:
 - one line when the change makes code [harder to follow](#harder-to-follow)
 - one prompt that hands all findings to a coding agent
 
-Large changes are read in parts. A file stays together with its test and with the changed files that it imports, where they fit into one part. Imports are known in Python, TypeScript and JavaScript.
+Large changes are read in parts. A file stays together with its test and with the changed files that it imports, where they fit into one part. Imports are known in Python, TypeScript, JavaScript, Go, Rust and Java.
 
 Every other finding worth a comment is posted on its line, with a one-click fix where that is safe and a prompt for a coding agent. When the code that a finding quotes stands at other lines than the model said, the comment goes to the quoted code.
 
