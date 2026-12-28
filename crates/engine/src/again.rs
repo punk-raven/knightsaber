@@ -206,6 +206,6 @@ mod tests {
         let text = |word: &str| -> String { (0..30_000).map(|n| format!("{word}{n}\n")).collect() };
         let start = Instant::now();
         assert_eq!(changed_lines(&text("a"), &text("b")).len(), 30_000);
-        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 }

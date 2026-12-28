@@ -6,6 +6,9 @@ pub(super) static PACK: Pack = Pack {
     files: &["*.go", "!*_test.go"],
     not_reported: "names, the order of imports, line length, how declarations are grouped, and speed \
                    outside of code that runs very often.",
+    sources: &[super::UBER_GO_GUIDE],
+    is_style: false,
+    is_on_by_default: true,
     rules: &[
         PackRule {
             id: "go/shared-slice-or-map",
@@ -13,6 +16,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "Both sides then hold the same memory, so a later change on one side silently changes the other, also past a lock.",
             bad: "func (c *Cart) Items() []Item {\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\treturn c.items\n}",
             good: "func (c *Cart) Items() []Item {\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\treturn slices.Clone(c.items)\n}",
+            needs: &[],
+            source: None,
         },
         PackRule {
             id: "go/unstopped-goroutine",
@@ -20,6 +25,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "Nothing ever stops it, so every call leaves one more behind, with its memory and connections, and work goes on after a shutdown.",
             bad: "go func() {\n\tfor {\n\t\tsync()\n\t\ttime.Sleep(time.Minute)\n\t}\n}()",
             good: "go func() {\n\tfor {\n\t\tselect {\n\t\tcase <-ctx.Done():\n\t\t\treturn\n\t\tcase <-ticker.C:\n\t\t\tsync()\n\t\t}\n\t}\n}()",
+            needs: &["go ", "for "],
+            source: None,
         },
         PackRule {
             id: "go/unchecked-type-assertion",
@@ -27,6 +34,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "With only one result, a value of any other type stops the program with a panic.",
             bad: "user := ctx.Value(userKey).(*User)",
             good: "user, ok := ctx.Value(userKey).(*User)\nif !ok {\n\treturn errNoUser\n}",
+            needs: &[".("],
+            source: None,
         },
         PackRule {
             id: "go/panic-or-exit",
@@ -34,6 +43,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "One bad request or file ends the whole process, callers cannot react, and an exit also skips every deferred cleanup.",
             bad: "func load(path string) Config {\n\tdata, err := os.ReadFile(path)\n\tif err != nil {\n\t\tlog.Fatal(err)\n\t}",
             good: "func load(path string) (Config, error) {\n\tdata, err := os.ReadFile(path)\n\tif err != nil {\n\t\treturn Config{}, err\n\t}",
+            needs: &["panic(", "Exit(", "Fatal", "Must"],
+            source: None,
         },
         PackRule {
             id: "go/mixed-atomic",
@@ -41,6 +52,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "A plain read or write next to an atomic one is a data race, so it can see an old value or lose an update.",
             bad: "atomic.AddInt64(&s.open, 1)\n// in another method\nif s.open > limit {",
             good: "s.open.Add(1) // open is an atomic.Int64\n// in another method\nif s.open.Load() > limit {",
+            needs: &[],
+            source: None,
         },
         PackRule {
             id: "go/ignored-error",
@@ -48,6 +61,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "The caller believes that the work succeeded, so data is lost or a wrong value is used later, far from the cause.",
             bad: "tx.Commit()\nreturn nil",
             good: "return tx.Commit()",
+            needs: &[],
+            source: None,
         },
         PackRule {
             id: "go/unmatchable-error",
@@ -55,6 +70,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "With %v or a new text the original is gone, so the check of the caller never matches and it takes the wrong path.",
             bad: "return fmt.Errorf(\"find user: %v\", err) // callers check for sql.ErrNoRows",
             good: "return fmt.Errorf(\"find user: %w\", err)",
+            needs: &["rror"],
+            source: None,
         },
         PackRule {
             id: "go/day-as-24-hours",
@@ -62,6 +79,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "On days when the clocks change, a day has 23 or 25 hours, so the result has the wrong hour or even the wrong date.",
             bad: "nextRun := lastRun.Add(24 * time.Hour) // every day at 9:00",
             good: "nextRun := lastRun.AddDate(0, 0, 1)",
+            needs: &["24", "Hour"],
+            source: None,
         },
         PackRule {
             id: "go/valid-zero-enum",
@@ -69,6 +88,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "A field that nobody filled in is zero, so it silently counts as the first real value.",
             bad: "const (\n\tAdmin Role = iota\n\tMember\n)",
             good: "const (\n\tUnknownRole Role = iota\n\tAdmin\n\tMember\n)",
+            needs: &["iota", "= 0"],
+            source: None,
         },
         PackRule {
             id: "go/unclosed-resource",
@@ -76,6 +97,53 @@ pub(super) static PACK: Pack = Pack {
             reason: "Each one that stays open holds a file handle or a connection, until no new one can be opened.",
             bad: "resp, err := client.Get(url)\nif err != nil {\n\treturn err\n}\nif resp.StatusCode != http.StatusOK {\n\treturn errStatus\n}\ndefer resp.Body.Close()",
             good: "resp, err := client.Get(url)\nif err != nil {\n\treturn err\n}\ndefer resp.Body.Close()\nif resp.StatusCode != http.StatusOK {\n\treturn errStatus\n}",
+            needs: &[],
+            source: None,
+        },
+        PackRule {
+            id: "go/mutable-global",
+            text: "Pass a value that changes, or that a test has to replace, into a struct or function. Do not keep it in a package variable that is assigned while the program runs.",
+            reason: "Every caller and every test shares it, so one use silently changes another, and two at the same time are a data race.",
+            bad: "var now = time.Now // tests replace it\n\nfunc sign(msg string) string {\n\treturn signAt(msg, now())\n}",
+            good: "type signer struct{ now func() time.Time }\n\nfunc (s *signer) Sign(msg string) string {\n\treturn signAt(msg, s.now())\n}",
+            needs: &[],
+            source: None,
+        },
+        PackRule {
+            id: "go/missing-field-tag",
+            text: "Give every field of a struct that is written to or read from JSON, YAML or a similar format a tag with its name.",
+            reason: "Without one the name of the field is the format, so renaming it in the code breaks stored data and other programs without any error.",
+            bad: "type Stock struct {\n\tPrice int\n}\nbody, err := json.Marshal(Stock{Price: 137})",
+            good: "type Stock struct {\n\tPrice int `json:\"price\"`\n}\nbody, err := json.Marshal(Stock{Price: 137})",
+            needs: &[],
+            source: None,
+        },
+        PackRule {
+            id: "go/work-in-init",
+            text: "Do not read files, the environment or the network in init, nor start goroutines there. Do it in a function that main calls and that can return an error.",
+            reason: "It runs in every program and test that imports the package, in an order that is easy to get wrong, and it cannot report a failure.",
+            bad: "var config Config\n\nfunc init() {\n\traw, _ := os.ReadFile(\"config.yaml\")\n\tyaml.Unmarshal(raw, &config)\n}",
+            good: "func loadConfig(path string) (Config, error) {\n\traw, err := os.ReadFile(path)\n\tif err != nil {\n\t\treturn Config{}, err\n\t}",
+            needs: &[],
+            source: None,
+        },
+        PackRule {
+            id: "go/large-channel-buffer",
+            text: "Make a channel without a buffer or with room for one. A larger one needs a reason for its size and for what happens when it is full.",
+            reason: "A guessed size hides that the reader is too slow until there is real load. Then writers block, or what waits in it is lost at a stop.",
+            bad: "jobs := make(chan Job, 64) // should be enough",
+            good: "jobs := make(chan Job)",
+            needs: &["make("],
+            source: None,
+        },
+        PackRule {
+            id: "go/embedded-type-in-public-struct",
+            text: "Do not embed a type in an exported struct only to save writing its methods. Keep it in a private field and write the methods that callers need.",
+            reason: "All its exported methods and fields become part of your own API, so callers can go around your checks, and changing it later breaks them.",
+            bad: "type ConcreteList struct {\n\t*AbstractList\n}",
+            good: "type ConcreteList struct {\n\tlist *AbstractList\n}\n\nfunc (l *ConcreteList) Add(e Entity) {\n\tl.list.Add(e)\n}",
+            needs: &[],
+            source: None,
         },
     ],
 };

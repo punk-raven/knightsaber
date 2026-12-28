@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -23,7 +23,9 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::admin::{form, sign_in, text};
-use crate::support::{WEBHOOK_SECRET, found, opened, serve_with, signed, summary, webhook};
+use crate::support::{
+    PATIENCE, WEBHOOK_SECRET, found, opened, serve_with, signed, summary, webhook,
+};
 
 mod automatic;
 mod own;
@@ -375,7 +377,8 @@ impl Site {
     }
 
     async fn until(&self, what: &str, is_done: impl AsyncFn() -> bool) {
-        for _ in 0..1200 {
+        let began = Instant::now();
+        while began.elapsed() < PATIENCE {
             if is_done().await {
                 return;
             }

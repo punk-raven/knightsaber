@@ -133,6 +133,11 @@ impl Codebase {
         }
     }
 
+    /// The files with code.
+    pub(crate) fn code(&self) -> &[Arc<SourceFile>] {
+        &self.files
+    }
+
     /// Looks something up without holding up the threads that serve requests. A thread cannot be
     /// stopped from outside, so the work asks by itself whether the review still waits for it.
     async fn aside<T: Send + 'static>(&self, look: impl FnOnce(&Self) -> T + Send + 'static) -> T {

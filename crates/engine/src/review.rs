@@ -1,42 +1,45 @@
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::ops::AddAssign;
 
 use futures_util::{StreamExt, TryStreamExt, stream};
-use knightsaber_core::diff::{FileDiff, FileStatus};
+use knightsaber_core::diff::{FileDiff, FileStatus, PatchKind};
 use knightsaber_core::finding::{Category, Finding, RuleId, Severity};
 use knightsaber_core::placement::{Placement, place};
 use knightsaber_llm::{
-    CallId, CallProblem, CallStep, Completion, GatewayKind, LlmError, Prompt, PromptId, Purpose,
-    Usage,
+    BYTES_FOR_A_TOKEN, CallId, CallProblem, CallStep, Completion, GatewayKind, LlmError, Prompt,
+    PromptId, Purpose, Usage,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
 use crate::again::Earlier;
-use crate::batch::{Batch, BatchPlan, NotReviewed, plan};
+use crate::batch::{Batch, BatchPlan, NotReviewed, TOO_LARGE, plan};
 use crate::code_map::{Callers, Clarity, Compared, old_file};
 use crate::crew::Crew;
 use crate::custom::{self, CustomPrompt, PromptGap};
 use crate::docs::{self, DocChecks};
+use crate::guides::{self, GuideGap};
 use crate::knowledge::{Background, Claimed, RuleBook, RulesInUse, is_limit};
 use crate::lookup::{Inquiry, MAX_LOOKUPS};
 use crate::memory::FinderMemory;
 use crate::merged::{MERGED_FOR_REVIEW, MergedChange, merged_list};
 use crate::must_fix::doubt_must_fix;
 use crate::prompt::{
-    AGAIN_FOR_REVIEW, CALLERS_FOR_REVIEW, REVIEW, SUMMARY, add_background, add_packs,
-    add_rationales, rule_list, user_prompt,
+    AGAIN_FOR_REVIEW, CALLERS_FOR_REVIEW, REVIEW, SUMMARY, add_background, add_rationales,
+    rule_list, user_prompt,
 };
 use crate::prompts::Prompts;
 use crate::quote::take_quoted_lines;
 use crate::redact::{HIDDEN, hide_tokens, show_line};
 use crate::related::{Codebase, SourceFile, is_test};
+use crate::render::render_file;
 use crate::settled::Settled;
 use crate::triage::{Sorted, Triage, sort, triage};
 use crate::verify::{Impact, Ruling, Shown, Verdict, Verdicts, verify};
-use crate::vet::{Checked, FindingCalls, Fingerprint, is_grounded, rank};
+use crate::vet::{Checked, FindingCalls, Fingerprint, is_grounded, quotes_added, rank};
 
 const PARALLEL_BATCHES: usize = 12;
 /// Every call repeats the list of files.
@@ -104,6 +107,8 @@ pub struct ReviewOptions {
     /// Whether the finder also sees who uses what the change alters. It then gets fewer definitions,
     /// not more code.
     pub shows_callers: bool,
+    /// Tells the finder about copies of a changed function that the change leaves as they are.
+    pub finds_copies: bool,
     /// Whether the verifier may ask for more code when a finding is unclear.
     pub looks_up: bool,
     /// Most comments on a large change. Smaller changes get fewer, and what must stop the merge is
@@ -130,7 +135,53 @@ pub struct ReviewOptions {
     pub summarize: bool,
 }
 
+/// With fewer characters than this in one request, a model sees too little of a change to judge it.
+const MIN_BATCH_CHARS: usize = 2_000;
+/// The titles, the list of files and the like, which stand in every request.
+const FRAME_CHARS: usize = 2_000;
+
 impl ReviewOptions {
+    /// Shows no more code at once than a model with this context can read, with its instructions and
+    /// with room for an answer. Smaller parts then make up for it.
+    fn fit(&self, window: Option<u32>) -> Cow<'_, Self> {
+        let Some(window) = window.and_then(|window| usize::try_from(window).ok()) else {
+            return Cow::Borrowed(self);
+        };
+        let answer = (window / 4).clamp(2_000, 8_000);
+        let room = window
+            .saturating_sub(answer)
+            .saturating_mul(BYTES_FOR_A_TOKEN);
+        let room = room.saturating_sub(REVIEW.text.len() + FRAME_CHARS + self.instructions.len());
+        if room >= self.batch_chars + self.related_chars {
+            return Cow::Borrowed(self);
+        }
+        let batch_chars =
+            (room / 4 * 3).clamp(MIN_BATCH_CHARS, self.batch_chars.max(MIN_BATCH_CHARS));
+        let all = self.max_batches.saturating_mul(self.batch_chars);
+        Cow::Owned(Self {
+            batch_chars,
+            related_chars: (room / 4).min(self.related_chars),
+            max_batches: all.div_ceil(batch_chars).max(self.max_batches),
+            summary_chars: self.summary_chars.min(room),
+            ..self.clone()
+        })
+    }
+
+    /// Names the model as the reason for files that would fit with a usual one.
+    fn blame_model(&self, plan: &mut BatchPlan<'_>, pull_request: &PullRequest) {
+        for left_out in &mut plan.not_reviewed {
+            let mut files = pull_request.files.iter();
+            let fits = files.any(|file| {
+                file.diff.path == left_out.path
+                    && file.diff.kind != PatchKind::TooLarge
+                    && render_file(&file.diff, None).len() <= self.batch_chars
+            });
+            if left_out.reason == TOO_LARGE && fits {
+                left_out.reason = TOO_LONG;
+            }
+        }
+    }
+
     fn decision_on(&self, finding: &Finding) -> Option<&str> {
         let settled = self.settled.iter().find(|own| own.covers(finding));
         settled.map(|own| own.decision.as_str())
@@ -148,6 +199,7 @@ impl Default for ReviewOptions {
             summary_chars: 160_000,
             related_chars: 8_000,
             shows_callers: false,
+            finds_copies: false,
             looks_up: false,
             max_findings: 5,
             max_minor: 10,
@@ -260,6 +312,24 @@ impl Candidates {
         self.missing_tests.extend(other.missing_tests);
     }
 
+    /// Notes on each finding which rule it breaks.
+    pub(crate) fn with_rules(
+        mut findings: Vec<Finding>,
+        missing_tests: Vec<MissingTest>,
+        breaks: Vec<RuleBreak>,
+    ) -> Self {
+        for RuleBreak { finding, rule } in breaks {
+            let finding = finding.checked_sub(1);
+            if let Some(finding) = finding.and_then(|at| findings.get_mut(at)) {
+                finding.rule = Some(rule);
+            }
+        }
+        Self {
+            findings,
+            missing_tests,
+        }
+    }
+
     fn in_batch(&self, batch: &Batch<'_>) -> Self {
         let has = |finding: &Finding| batch.files.iter().any(|f| f.diff.path == finding.path);
         let mut own = self.clone();
@@ -280,24 +350,15 @@ struct RuledCandidates {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RuleBreak {
+pub(crate) struct RuleBreak {
     /// The position in `findings`, counted from 1.
     finding: usize,
     rule: RuleId,
 }
 
 impl From<RuledCandidates> for Candidates {
-    fn from(mut answer: RuledCandidates) -> Self {
-        for RuleBreak { finding, rule } in answer.rule_breaks {
-            let finding = finding.checked_sub(1);
-            if let Some(finding) = finding.and_then(|at| answer.findings.get_mut(at)) {
-                finding.rule = Some(rule);
-            }
-        }
-        Self {
-            findings: answer.findings,
-            missing_tests: answer.missing_tests,
-        }
+    fn from(answer: RuledCandidates) -> Self {
+        Self::with_rules(answer.findings, answer.missing_tests, answer.rule_breaks)
     }
 }
 
@@ -411,6 +472,8 @@ pub struct Review {
     pub clarity: Clarity,
     /// What custom prompts did not look at. The files themselves can have been reviewed.
     pub prompt_gaps: Vec<PromptGap>,
+    /// The same for the guides that are on.
+    pub guide_gaps: Vec<GuideGap>,
     /// Everything the finder reported, for checking it again with another verifier.
     pub candidates: Candidates,
     pub dropped: Vec<DroppedFinding>,
@@ -459,6 +522,9 @@ pub enum ReviewError {
     EditedPrompt(CallStep),
 }
 
+/// Why files were not reviewed by a model with a short context.
+pub(crate) const TOO_LONG: &str = "it is too long for the model, whose context length is too small";
+
 /// Why files were not reviewed when an admin has edited the prompt that looks for bugs.
 const EDITED_FIND: &str = "the model gave no usable answer, and the prompt Find was edited";
 
@@ -468,7 +534,11 @@ pub async fn review(
     pull_request: &PullRequest,
     memory: &FinderMemory,
 ) -> Result<Review, ReviewError> {
-    let plan = plan_new_files(options, pull_request)?;
+    let crew = &crew.measured().await;
+    let usual = options;
+    let options = &*usual.fit(crew.window());
+    let mut plan = plan_new_files(options, pull_request)?;
+    usual.blame_model(&mut plan, pull_request);
     let finder = Finder::Model(Searcher { crew, memory });
     if !options.summarize {
         let (merged, sorted) = find_and_sort(plan, finder, crew, options, pull_request).await?;
@@ -512,7 +582,11 @@ pub async fn recheck(
     options: &ReviewOptions,
     pull_request: &PullRequest,
 ) -> Result<Review, ReviewError> {
-    let plan = plan_new_files(options, pull_request)?;
+    let crew = &crew.measured().await;
+    let usual = options;
+    let options = &*usual.fit(crew.window());
+    let mut plan = plan_new_files(options, pull_request)?;
+    usual.blame_model(&mut plan, pull_request);
     let source = Finder::Earlier(candidates);
     let (merged, sorted) = find_and_sort(plan, source, crew, options, pull_request).await?;
     Ok(conclude(Summary::default(), merged, sorted, pull_request).await)
@@ -542,7 +616,7 @@ async fn review_batches(
     } else {
         Callers::default()
     };
-    let compared = Compared::look_up(pull_request).await;
+    let compared = Compared::look_up(pull_request, options.finds_copies).await;
     let task = Task {
         options,
         pull_request,
@@ -578,7 +652,11 @@ async fn find_and_sort(
     let looks = async {
         Ok(match source {
             Finder::Model(Searcher { memory, .. }) => {
-                custom::look(crew, options, pull_request, memory).await
+                let guides = guides::look(crew, options, pull_request, memory);
+                let custom = custom::look(crew, options, pull_request, memory);
+                let (mut looks, custom) = futures_util::join!(guides, custom);
+                looks.add_looks(custom);
+                looks
             }
             Finder::Earlier(_) => BatchReview::default(),
         })
@@ -625,8 +703,8 @@ async fn find_and_sort(
             merged.go_without(CallStep::Sort);
             Triage::default()
         }
-        Err(LlmError::Incomplete { reason }) => {
-            tracing::warn!(reason, findings = findings.len(), "the triage was cut off");
+        Err(error) if error.is_cut_off() => {
+            tracing::warn!(%error, findings = findings.len(), "the triage was cut off");
             merged.cut_off += 1;
             Triage::default()
         }
@@ -688,7 +766,7 @@ async fn label_again(
             if is_limit(&error) {
                 merged.is_cut_short = true;
             } else {
-                merged.cut_off += u32::from(matches!(error, LlmError::Incomplete { .. }));
+                merged.cut_off += u32::from(error.is_cut_off());
                 merged.go_without(CallStep::DoubtMustFix);
             }
         }
@@ -774,6 +852,7 @@ async fn conclude(
         unchecked: merged.unchecked,
         clarity: merged.clarity,
         prompt_gaps: merged.prompt_gaps,
+        guide_gaps: merged.guide_gaps,
         candidates: merged.candidates,
         dropped: merged.dropped,
         ungrounded: merged.ungrounded,
@@ -800,13 +879,14 @@ pub(crate) struct BatchReview {
     unchecked: Vec<NotReviewed>,
     clarity: Clarity,
     pub(crate) prompt_gaps: Vec<PromptGap>,
+    pub(crate) guide_gaps: Vec<GuideGap>,
     ungrounded: usize,
     repeated: Vec<Finding>,
     is_cut_short: bool,
     unanswered: BTreeSet<CallStep>,
     /// The edited prompt of the finder led to an answer that cannot be used.
     is_find_unusable: bool,
-    cut_off: u32,
+    pub(crate) cut_off: u32,
     /// The spending limit, when it kept the finder from reading everything.
     over_limit_usd: Option<f64>,
     pub(crate) usage: StepUsage,
@@ -824,6 +904,7 @@ impl BatchReview {
         self.not_reviewed.extend(other.not_reviewed);
         self.unchecked.extend(other.unchecked);
         self.prompt_gaps.extend(other.prompt_gaps);
+        self.guide_gaps.extend(other.guide_gaps);
         self.ungrounded += other.ungrounded;
         self.repeated.extend(other.repeated);
         self.is_cut_short |= other.is_cut_short;
@@ -834,6 +915,10 @@ impl BatchReview {
         self.usage += other.usage;
         self.gateways.extend(other.gateways);
         self.finder_models.extend(other.finder_models);
+    }
+
+    pub(crate) fn keep_candidates(&mut self, candidates: &Candidates) {
+        self.candidates.extend(candidates.clone());
     }
 
     /// Adds what a call of the verifier used.
@@ -925,6 +1010,15 @@ struct Task<'a> {
     compared: &'a Compared,
 }
 
+/// A part of the change that is still to be asked about.
+struct Waiting<'a> {
+    batch: Batch<'a>,
+    /// Why this is not the first time.
+    asked_again: Option<CallProblem>,
+    /// Whether it goes without any code that did not change.
+    is_bare: bool,
+}
+
 /// Collects candidates freely, then keeps only those a second model lets through.
 async fn review_batch(
     finder: Finder<'_>,
@@ -941,10 +1035,23 @@ async fn review_batch(
     } = task;
     let mut review = BatchReview::default();
     let changed_files = file_list(pull_request);
-    let mut waiting = vec![(batch, None)];
-    while let Some((batch, asked_again)) = waiting.pop() {
+    let mut waiting = vec![Waiting {
+        batch,
+        asked_again: None,
+        is_bare: false,
+    }];
+    while let Some(Waiting {
+        batch,
+        asked_again,
+        is_bare,
+    }) = waiting.pop()
+    {
         let mut found_by = None;
-        let rules = options.rules.for_files(batch.paths());
+        let mut rules = options.rules.for_change(&batch.files);
+        if matches!(finder, Finder::Model(_)) {
+            // Those of the packs are asked about apart.
+            rules = rules.with_packs(&[]);
+        }
         let found = match finder {
             Finder::Earlier(candidates) => candidates.in_batch(&batch),
             Finder::Model(searcher) => {
@@ -955,6 +1062,7 @@ async fn review_batch(
                     &batch,
                     &rules,
                     &changed_files,
+                    is_bare,
                 );
                 match found.await {
                     Ok(found) => {
@@ -966,28 +1074,48 @@ async fn review_batch(
                     }
                     Err(error)
                         if crew.prompts.may_explain(CallStep::Find, &error)
-                            && !(matches!(error, LlmError::Incomplete { .. })
-                                && batch.files.len() > 1) =>
+                            && !(error.is_cut_off() && batch.files.len() > 1) =>
                     {
                         tracing::warn!(%error, "the finder, whose prompt was edited, was no use");
                         review.miss(&batch);
                         continue;
                     }
-                    Err(LlmError::Incomplete { reason }) => {
-                        tracing::warn!(reason, files = batch.files.len(), "the finder was cut off");
+                    Err(error) if error.is_cut_off() => {
+                        tracing::warn!(%error, files = batch.files.len(), "the finder was cut off");
                         review.cut_off += 1;
+                        let is_too_long = matches!(error, LlmError::TooLong { .. });
+                        let asked_again = Some(error.problem());
                         if let [file] = batch.files[..] {
+                            // The change alone can still fit.
+                            if is_too_long && !is_bare {
+                                waiting.push(Waiting {
+                                    batch: Batch {
+                                        text: format!("{}\n", render_file(&file.diff, None)),
+                                        ..batch
+                                    },
+                                    asked_again,
+                                    is_bare: true,
+                                });
+                                continue;
+                            }
                             review.not_reviewed.push(NotReviewed {
                                 path: file.diff.path.clone(),
-                                reason: "the model ran out of room",
+                                reason: if is_too_long {
+                                    TOO_LONG
+                                } else {
+                                    "the model ran out of room"
+                                },
                             });
                         } else {
                             let (first, second) = batch.files.split_at(batch.files.len() / 2);
                             for half in [second, first] {
                                 let files = half.iter().copied();
                                 let halves = plan(files, options.batch_chars, 1).batches;
-                                let problem = Some(CallProblem::CutOff);
-                                waiting.extend(halves.into_iter().map(|half| (half, problem)));
+                                waiting.extend(halves.into_iter().map(|batch| Waiting {
+                                    batch,
+                                    asked_again,
+                                    is_bare: false,
+                                }));
                             }
                         }
                         continue;
@@ -1063,7 +1191,11 @@ pub fn finder_requests(
     } else {
         Callers::default()
     };
-    let compared = Compared::of(&pull_request.files, &pull_request.skipped);
+    let compared = Compared::of(&pull_request.files, &pull_request.skipped).search(
+        &pull_request.files,
+        pull_request.codebase.code(),
+        options.finds_copies,
+    );
     let task = Task {
         options,
         pull_request,
@@ -1073,7 +1205,7 @@ pub fn finder_requests(
     let changed_files = file_list(pull_request);
     let plan = plan_new_files(options, pull_request).unwrap_or_default();
     let requests = plan.batches.iter().map(|batch| {
-        let rules = options.rules.for_files(batch.paths());
+        let rules = options.rules.for_change(&batch.files).with_packs(&[]);
         let callers = callers_for(task, batch);
         let room = options.related_chars - callers.len();
         let diffs = batch.files.iter().map(|file| &file.diff);
@@ -1085,6 +1217,7 @@ pub fn finder_requests(
 }
 
 /// Code from elsewhere that a finder sees with its part of the change.
+#[derive(Default)]
 struct Elsewhere {
     related: String,
     /// With the hints for calls.
@@ -1124,7 +1257,6 @@ fn finder_request(
         user.push_str(&rule_list(rules));
         add_rationales(&mut system, &mut user, rules);
     }
-    add_packs(&mut system, &mut user, rules);
     let _ = write!(user, "\nAll files of the pull request:\n{changed_files}");
     let background = options.background.list_for(batch.paths());
     add_background(&mut system, &mut user, CallStep::Find, &background);
@@ -1152,14 +1284,19 @@ impl Searcher<'_> {
         batch: &Batch<'_>,
         rules: &RulesInUse<'_>,
         changed_files: &str,
+        is_bare: bool,
     ) -> Result<Completion<Candidates>, LlmError> {
         let Self { crew, memory } = self;
-        let callers = callers_for(task, batch);
-        let room = task.options.related_chars - callers.len();
-        let diffs = batch.files.iter().map(|file| &file.diff);
-        let codebase = &task.pull_request.codebase;
-        let related = codebase.look_used_by(diffs, &batch.text, room).await;
-        let elsewhere = Elsewhere { related, callers };
+        let elsewhere = if is_bare {
+            Elsewhere::default()
+        } else {
+            let callers = callers_for(task, batch);
+            let room = task.options.related_chars - callers.len();
+            let diffs = batch.files.iter().map(|file| &file.diff);
+            let codebase = &task.pull_request.codebase;
+            let related = codebase.look_used_by(diffs, &batch.text, room).await;
+            Elsewhere { related, callers }
+        };
         let FinderRequest { system, user } =
             finder_request(&crew.prompts, task, batch, rules, changed_files, &elsewhere);
         if let Some(answer) = memory.recall(&system, &user) {
@@ -1214,6 +1351,16 @@ pub(crate) fn vet(
         finding.rule.take_if(|_| claimed != Some(Claimed::Holds));
         claimed != Some(Claimed::ElsewhereOnly)
     });
+    found.findings.retain(|finding| {
+        let is_wanted = !options.rules.is_only_style(finding) || quotes_added(finding, batch);
+        if !is_wanted {
+            let reason = "The change did not add these lines.";
+            review
+                .dropped
+                .push(unchecked(finding, DropCause::Verifier, reason));
+        }
+        is_wanted
+    });
     let (mut claimed, mut ungrounded) = (0, 0);
     let mut is_valid = |finding: &Finding| {
         let grounded = is_grounded(finding, batch);
@@ -1230,15 +1377,8 @@ pub(crate) fn vet(
         let Some(decision) = options.decision_on(finding) else {
             return true;
         };
-        review.dropped.push(DroppedFinding {
-            finding: finding.clone(),
-            cause: DropCause::Answered,
-            reason: decision.to_owned(),
-            ruling: Ruling::Unclear,
-            impact: Impact::Low,
-            prompt: None,
-            calls: FindingCalls::default(),
-        });
+        let answered = unchecked(finding, DropCause::Answered, decision);
+        review.dropped.push(answered);
         false
     };
     found.findings.retain(&mut is_valid);
@@ -1249,6 +1389,19 @@ pub(crate) fn vet(
     Vetted {
         candidates: found,
         is_made_up: claimed > 0 && ungrounded == claimed,
+    }
+}
+
+/// A finding that is dropped before a verifier sees it.
+pub(crate) fn unchecked(finding: &Finding, cause: DropCause, reason: &str) -> DroppedFinding {
+    DroppedFinding {
+        finding: finding.clone(),
+        cause,
+        reason: reason.to_owned(),
+        ruling: Ruling::Unclear,
+        impact: Impact::Low,
+        prompt: None,
+        calls: FindingCalls::default(),
     }
 }
 
@@ -1294,6 +1447,7 @@ pub(crate) async fn check(
             changed_files: &changed_files,
             background: &background,
             looked_up: None,
+            files: &batch.files,
             may_look_up: if options.looks_up { MAX_LOOKUPS } else { 0 },
         };
         let mut verdicts = match verify(
@@ -1314,16 +1468,16 @@ pub(crate) async fn check(
                 }
                 checked.output
             }
-            Err(LlmError::Incomplete { reason }) => {
+            Err(error) if error.is_cut_off() => {
                 tracing::warn!(
-                    reason,
+                    %error,
                     findings = candidates.len(),
                     "the verifier was cut off"
                 );
                 review.cut_off += 1;
                 if candidates.len() > 1 {
                     let second = candidates.split_off(candidates.len() / 2);
-                    let problem = Some(CallProblem::CutOff);
+                    let problem = Some(error.problem());
                     waiting.extend([(second, problem), (candidates, problem)]);
                     continue;
                 }
@@ -1363,7 +1517,10 @@ pub(crate) async fn check(
             let (ruling, impact) = verdict.map_or((Ruling::Unclear, Impact::Low), |verdict| {
                 (verdict.ruling, verdict.impact)
             });
-            if prompt.is_some() {
+            let is_style = options.rules.is_only_style(&finding);
+            if is_style {
+                finding.severity = Severity::Suggestion;
+            } else if prompt.is_some() {
                 // The team asked for it, but its own prompts must never stop a merge.
                 finding.severity = finding.severity.min(Severity::ShouldFix);
             } else if !finding.category.is_bug() && impact != Impact::High {
@@ -1397,6 +1554,13 @@ pub(crate) async fn check(
                         DropCause::Verifier
                     };
                     review.dropped.push(checked.drop(cause, &verdict.reason));
+                }
+                // Nothing goes wrong because of it, so it is only worth a word when it is certain.
+                None if is_style && ruling != Ruling::Confirmed => {
+                    let reason = "The second check could not confirm it.";
+                    review
+                        .dropped
+                        .push(checked.drop(DropCause::Verifier, reason));
                 }
                 None => {
                     kept.insert(number);
@@ -1459,10 +1623,12 @@ async fn summarize(
     let purpose = Purpose::of(CallStep::Summarize);
     let mut result = ask_for_summary(purpose, crew, pull_request, &code).await;
     // The list of files alone still gives a useful summary, and leaves more room.
-    if let Err(LlmError::Incomplete { reason }) = &result {
-        tracing::warn!(reason, "the summarizer was cut off");
+    if let Err(error) = &result
+        && error.is_cut_off()
+    {
+        tracing::warn!(%error, "the summarizer was cut off");
         cut_off = 1;
-        let purpose = purpose.after(Some(CallProblem::CutOff));
+        let purpose = purpose.after(Some(error.problem()));
         result = ask_for_summary(purpose, crew, pull_request, &files).await;
     }
     match result {

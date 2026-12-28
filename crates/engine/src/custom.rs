@@ -25,7 +25,8 @@ use crate::memory::FinderMemory;
 use crate::prompt::user_prompt;
 use crate::redact::hide_tokens;
 use crate::review::{
-    BatchReview, Candidates, DropCause, PullRequest, ReviewOptions, Suspects, check, file_list, vet,
+    BatchReview, Candidates, DropCause, PullRequest, ReviewOptions, Suspects, TOO_LONG, check,
+    file_list, vet,
 };
 use crate::verify::{Impact, Ruling};
 use crate::vet::{Checked, FindingCalls};
@@ -312,6 +313,7 @@ impl Look<'_> {
                 Some(UsedUp::Money) | None => "the spending limit was reached",
             },
             LlmError::NoGateway => "its model cannot be used",
+            LlmError::TooLong { .. } => TOO_LONG,
             LlmError::Incomplete { .. } if self.has_template() => "the model ran out of room",
             _ => self.no_answer(),
         }

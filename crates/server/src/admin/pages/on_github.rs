@@ -6,7 +6,7 @@ use super::list::encode_path;
 
 /// Where the pages of GitHub are, such as `https://github.com`.
 #[derive(Debug, Clone)]
-pub(in crate::admin) struct OnGitHub(Arc<str>);
+pub(crate) struct OnGitHub(Arc<str>);
 
 impl OnGitHub {
     pub fn new(web: &str) -> Self {
@@ -22,7 +22,12 @@ impl OnGitHub {
     }
 
     pub fn file(&self, repo: &str, commit: &str, path: &str) -> String {
-        format!("{}/{repo}/blob/{commit}/{}", self.0, encode_path(path))
+        format!("{}/{}", self.code(repo, commit), encode_path(path))
+    }
+
+    /// Where all files of a commit are.
+    pub fn code(&self, repo: &str, commit: &str) -> String {
+        format!("{}/{repo}/blob/{commit}", self.0)
     }
 }
 

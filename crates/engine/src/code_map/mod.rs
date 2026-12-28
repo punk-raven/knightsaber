@@ -2,14 +2,20 @@
 //! with the same name is left out. Nothing of a repository is ever run.
 
 mod altered;
+mod claims;
+mod copies;
 mod imports;
 mod modules;
+mod nodes;
 mod numbers;
 mod outline;
 mod packages;
+mod places;
+mod promises;
 mod readability;
 mod search;
 mod signature;
+mod switched_off;
 mod typed;
 mod typed_imports;
 
@@ -32,11 +38,15 @@ use crate::redact::{Syntax, show_line, show_lines};
 use crate::related::{SourceFile, is_test};
 use crate::review::{ChangedFile, PullRequest, SkippedFile};
 
+pub(crate) use self::claims::NewComments;
+pub use self::copies::{OneMoreCopy, Place};
 pub(crate) use self::imports::imports_among;
 pub(crate) use self::outline::Family;
 pub(crate) use self::packages::{is_manifest, is_own};
+pub(crate) use self::places::Places;
 pub(crate) use self::readability::Compared;
 pub use self::readability::{Clarity, Crossing, HarderFunction, Measure};
+pub use self::switched_off::SwitchedOff;
 pub(crate) use self::typed::Typed;
 
 /// More names than this come only from changes that move or generate code.
@@ -433,6 +443,10 @@ fn show<'a>(
     text
 }
 
+#[cfg(test)]
+mod notes_tests;
+#[cfg(test)]
+mod places_tests;
 #[cfg(test)]
 mod readability_tests;
 #[cfg(test)]

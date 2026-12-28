@@ -148,6 +148,7 @@ fn gateways(
                 model: choice.model.clone(),
                 price: Price::of(&choice.model),
                 max_output_tokens: None,
+                context: None,
                 retention: Retention::Any,
             })
         })

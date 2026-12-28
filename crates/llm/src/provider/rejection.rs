@@ -10,6 +10,20 @@ use crate::gateway::GatewayKind;
 /// Providers can write long texts, and errors end up in logs and pages.
 const LONGEST_MESSAGE: usize = 300;
 
+/// How servers say that a prompt is longer than what the model can read at once.
+const TOO_LONG_CODES: [&str; 2] = ["context_length_exceeded", "exceed_context_size_error"];
+const TOO_LONG_WORDS: [&str; 7] = [
+    "maximum context length",
+    "prompt is too long",
+    "longer than the context length",
+    "exceeds the context length",
+    "exceed context limit",
+    "context size",
+    "exceeds the maximum number of tokens",
+];
+/// What comes before the number of tokens that it can read.
+const WINDOW_WORDS: [&str; 2] = ["maximum context length is ", "available context size ("];
+
 /// A response with an error status, or one that reports an error in spite of its status.
 pub(crate) struct Rejection {
     pub status: StatusCode,
@@ -17,6 +31,8 @@ pub(crate) struct Rejection {
     /// Every name that the body gives the error, for example a code and a type.
     codes: Vec<String>,
     message: String,
+    /// How many tokens the model reads and writes together, when the body names it.
+    window: Option<u32>,
 }
 
 /// Says what an error means where its status misleads or says too little.
@@ -87,12 +103,24 @@ impl Rejection {
             let text = part.as_str().or_else(|| part["message"].as_str());
             message = message.or(text.filter(|text| !text.trim().is_empty()));
         }
+        let message = message.unwrap_or("no details given").to_owned();
+        let window = body["error"]["n_ctx"].as_u64();
         Self {
             status,
             retry_after,
             codes,
-            message: message.unwrap_or("no details given").to_owned(),
+            window: window
+                .and_then(|window| u32::try_from(window).ok())
+                .or_else(|| window_in(&message)),
+            message,
         }
+    }
+
+    /// Whether the prompt, or the prompt with the room for the answer, does not fit.
+    fn is_too_long(&self) -> bool {
+        let message = self.message.to_lowercase();
+        let is_code = |code: &String| TOO_LONG_CODES.contains(&code.as_str());
+        self.codes.iter().any(is_code) || TOO_LONG_WORDS.iter().any(|words| message.contains(words))
     }
 
     fn fits(&self, sign: &Sign) -> bool {
@@ -111,6 +139,12 @@ impl Rejection {
     ) -> LlmError {
         let provider = gateway.provider();
         let rule = provider.rules.iter().find(|rule| self.fits(&rule.sign));
+        if rule.is_none() && self.is_too_long() {
+            return LlmError::TooLong {
+                window: self.window,
+                message: quotable(&self.message, key),
+            };
+        }
         let meaning = rule.map(|rule| rule.meaning).or(match self.status {
             StatusCode::UNAUTHORIZED => Some(Meaning::WrongKey),
             StatusCode::PAYMENT_REQUIRED => Some(Meaning::NoCredit),
@@ -145,6 +179,13 @@ impl Rejection {
             },
         }
     }
+}
+
+fn window_in(message: &str) -> Option<u32> {
+    let after = |words: &&str| Some(message.split_once(*words)?.1);
+    let rest = WINDOW_WORDS.iter().find_map(after)?;
+    let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+    digits.parse().ok()
 }
 
 /// The message without the key, which some providers repeat, and without its end when it is long.

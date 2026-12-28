@@ -68,16 +68,20 @@ async fn a_reached_daily_limit_is_shown_and_waited_for_without_using_up_attempts
         .unwrap();
     assert_eq!(site.outcome("aaa").await, "posted");
     assert_eq!(site.last_check(), "Reviewed");
-    // Summary, finder, verifier and triage.
-    assert_eq!(spent(&site.pool).await, (4.0, 0.0, 0.0));
+    // Summary, finder, guides, verifier and triage.
+    assert_eq!(spent(&site.pool).await, (5.0, 0.0, 0.0));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn parallel_reviews_do_not_overshoot_the_daily_limit(pool: PgPool) {
     let site = Site::start(pool, Mode::Silent).await;
-    // Every call costs nearly as much as the most it could.
+    // Every call costs nearly as much as the most it could. One about guides could not cost as much.
     site.fake.world().reported_cost = Some(1.6);
     set_limits(&site.pool, 10.0, 10.0).await;
+    let store = SettingsStore::new(site.pool.clone());
+    let mut settings = store.load().await.unwrap();
+    settings.packs.clear();
+    store.save(&settings).await.unwrap();
     let events = (1..=12).map(|number| {
         let head = format!("head-{number}");
         site.fake

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -115,4 +116,42 @@ func ping(ctx context.Context, url string) error {
 		return fmt.Errorf("status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+var errNoCurrency = errors.New("no currency")
+
+type price struct {
+	Cents    int    `json:"cents"`
+	Currency string `json:"currency"`
+}
+
+// Price is stored by the shops that call it.
+func Price(cents int, currency string) ([]byte, error) {
+	if currency == "" {
+		return nil, errNoCurrency
+	}
+	return json.Marshal(price{Cents: cents, Currency: currency})
+}
+
+// Queue starts one worker for the jobs that it returns. The caller closes them.
+func Queue(work func(string)) chan<- string {
+	jobs := make(chan string)
+	go func() {
+		for job := range jobs {
+			work(job)
+		}
+	}()
+	return jobs
+}
+
+// AuditedStore writes down who reads the orders.
+type AuditedStore struct {
+	store *Store
+	reads atomic.Int64
+}
+
+// Orders counts each reading.
+func (a *AuditedStore) Orders() []Order {
+	a.reads.Add(1)
+	return a.store.Orders()
 }

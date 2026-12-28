@@ -9,6 +9,7 @@ mod calls;
 mod docs;
 mod fake;
 mod faults;
+mod guide_picks;
 mod guides;
 mod harder;
 mod home;

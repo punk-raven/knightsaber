@@ -2,7 +2,7 @@
 //! them.
 
 use std::sync::MutexGuard;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::header::{COOKIE, LOCATION};
@@ -16,7 +16,7 @@ use crate::admin::{form, sign_in, text};
 use crate::calls::StoredCall;
 use crate::fake::{Fake, Trouble, World, file, findings};
 use crate::faults::{Site, wait_until};
-use crate::support::serve;
+use crate::support::{PATIENCE, serve};
 
 pub const RULES: &str =
     "# Rules\n\n- Handlers call a service.\n- Never print tokens.\n- Commit often.\n";
@@ -153,7 +153,8 @@ impl Panel {
     }
 
     pub async fn reading_ends(&self, repo: i64) -> String {
-        for _ in 0..1200 {
+        let began = Instant::now();
+        while began.elapsed() < PATIENCE {
             let ended: Option<String> = sqlx::query_scalar(
                 "SELECT status::text FROM rule_readings
                  WHERE repo_id = $1 AND finished_at IS NOT NULL AND NOT EXISTS (
@@ -213,6 +214,14 @@ impl Panel {
         self.site.push(head).await;
         assert_eq!(self.site.outcome(head).await, "posted");
         self.world().prompts.last().unwrap().clone()
+    }
+
+    /// Everything that was asked about the guides since this was last called.
+    pub fn guides(&self) -> String {
+        let mut asked = std::mem::take(&mut self.world().guide_prompts);
+        // Several are asked at the same time.
+        asked.sort();
+        asked.concat()
     }
 
     /// How often a model was sent this text of a rule file.
@@ -774,7 +783,8 @@ async fn rules_from_before_the_reasons_stay_confirmed_and_are_not_paid_for_again
     panel.world().rule_prompts.clear();
     let prompt = panel.review("one").await;
     assert!(prompt.contains(SERVICE), "{prompt}");
-    assert!(!prompt.contains("Reasons and examples"), "{prompt}");
+    // The guides have a list of their own, with another heading.
+    assert!(!prompt.contains("\nReasons and examples:"), "{prompt}");
     assert!(panel.rule(SERVICE).await.contains("In use"));
     assert_eq!(panel.read().await, "done");
     assert_eq!(kept().await, before);

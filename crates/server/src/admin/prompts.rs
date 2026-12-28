@@ -10,7 +10,7 @@ use knightsaber_llm::{CallStep, GatewayKind};
 use serde::Deserialize;
 
 use super::agent_setup::{
-    Fields, PROMPTS, Repos, Shown, SwitchForm, refused, saved, step_page, unknown_repo,
+    Fields, PROMPTS, Picked, Repos, Shown, SwitchForm, refused, saved, step_page, unknown_repo,
 };
 use super::notice::{Done, Refusal};
 use super::pages::Nav;
@@ -96,12 +96,14 @@ async fn show_step(
     Path(step): Path<String>,
     Query(spot): Query<Spot>,
     Query(shown): Query<Shown>,
+    Query(picked): Query<Picked>,
 ) -> Result<Response, PageError> {
     let Some(step) = read_step(&step) else {
         return Ok(not_found());
     };
     let view = StepView {
         told: shown.told(PROMPT),
+        picked: picked.add,
         ..StepView::default()
     };
     admin.step_view(step, spot, view).await
@@ -111,12 +113,14 @@ async fn show_new_version(
     State(admin): State<Admin>,
     Path(step): Path<String>,
     Query(spot): Query<Spot>,
+    Query(picked): Query<Picked>,
 ) -> Result<Response, PageError> {
     let Some(step) = read_step(&step) else {
         return Ok(not_found());
     };
     let view = StepView {
         is_version: true,
+        picked: picked.add,
         ..StepView::default()
     };
     admin.step_view(step, spot, view).await
@@ -169,6 +173,7 @@ async fn save_step(
         chosen: chosen.clone(),
         refusal: None,
         theirs: None,
+        picked: None,
     };
     let providers = admin.providers.list().await?;
     let edit = read_models(&chosen, &providers)
@@ -311,18 +316,20 @@ async fn show_new(
     State(admin): State<Admin>,
     Query(spot): Query<Spot>,
     Query(shown): Query<Shown>,
+    Query(picked): Query<Picked>,
 ) -> Result<Response, PageError> {
     let Some(repos) = admin.repos_at(spot.seen()).await? else {
         return Ok(unknown_repo());
     };
     let settings = admin.settings.load().await?;
     // Most people want the model that already looks for bugs.
-    let form = CustomForm {
+    let mut form = CustomForm {
         chosen: Chosen::from(settings.models(CallStep::Find)),
         text: custom_text(CUSTOM_PLACE),
         repos: repos.preset(),
         ..CustomForm::default()
     };
+    form.pick(&picked.add);
     let view = CustomView {
         form,
         told: shown.told(PROMPT),
@@ -336,9 +343,10 @@ async fn show_custom(
     Path(id): Path<i64>,
     Query(spot): Query<Spot>,
     Query(shown): Query<Shown>,
+    Query(picked): Query<Picked>,
 ) -> Result<Response, PageError> {
     admin
-        .stored_custom(id, spot, false, shown.told(PROMPT))
+        .stored_custom(id, spot, false, &picked.add, shown.told(PROMPT))
         .await
 }
 
@@ -347,7 +355,9 @@ async fn ask_delete(
     Path(id): Path<i64>,
     Query(spot): Query<Spot>,
 ) -> Result<Response, PageError> {
-    admin.stored_custom(id, spot, true, Told::default()).await
+    admin
+        .stored_custom(id, spot, true, "", Told::default())
+        .await
 }
 
 async fn add(
@@ -476,6 +486,7 @@ fn read_custom(fields: &Fields) -> CustomForm {
         chosen: chosen(fields),
         refusal: None,
         theirs: None,
+        picked: None,
     }
 }
 
@@ -511,6 +522,8 @@ struct StepView {
     form: Option<StepForm>,
     /// Shows the version of the repository even if it has none yet.
     is_version: bool,
+    /// The ids of rules to show in the text.
+    picked: String,
     asks: Option<Asks>,
     told: Told,
 }
@@ -605,14 +618,18 @@ impl Admin {
             Some(repo) => common.in_repo(repo),
             None => common,
         };
-        let form = view.form;
+        let form = view.form.unwrap_or_else(|| {
+            let mut form = StepForm::stored(&settings, step, seen);
+            form.pick(&view.picked);
+            form
+        });
         let detail = StepDetail {
             step,
             default,
             version,
             place: spot,
             providers: self.providers.list().await?,
-            form: form.unwrap_or_else(|| StepForm::stored(&settings, step, seen)),
+            form,
             settings,
         };
         let settings = detail.settings.clone();
@@ -631,7 +648,7 @@ impl Admin {
             None => self.settings.load().await?,
         };
         if let Some(first) = settings.prompts.custom.first() {
-            return self.stored_custom(first.id, spot, false, told).await;
+            return self.stored_custom(first.id, spot, false, "", told).await;
         }
         let detail = PromptDetail::Explained(Explained {
             title: "No custom prompts yet",
@@ -646,6 +663,7 @@ impl Admin {
         id: i64,
         spot: Spot,
         asks_delete: bool,
+        picked: &str,
         told: Told,
     ) -> Result<Response, PageError> {
         let Some(repos) = self.repos_at(spot.seen()).await? else {
@@ -655,8 +673,10 @@ impl Admin {
         let Some(prompt) = settings.prompts.custom(id) else {
             return Ok(Redirect::to(&spot.at(PROMPTS)).into_response());
         };
+        let mut form = CustomForm::stored(prompt, &repos.known);
+        form.pick(picked);
         let view = CustomView {
-            form: CustomForm::stored(prompt, &repos.known),
+            form,
             question: asks_delete.then(|| page::ask_delete(prompt, spot)),
             told,
         };

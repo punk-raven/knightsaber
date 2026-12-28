@@ -10,7 +10,9 @@ use serde::Deserialize;
 
 use crate::again::{EarlierFinding, Fate};
 use crate::crew::Crew;
-use crate::prompt::{AGAIN_FOR_TRIAGE, ASKED_FOR_TRIAGE, TRIAGE, describe, user_prompt};
+use crate::prompt::{
+    AGAIN_FOR_TRIAGE, ASKED_FOR_TRIAGE, STYLE_FOR_TRIAGE, TRIAGE, describe, user_prompt,
+};
 use crate::redact::{hide_tokens, show_line};
 use crate::review::{DropCause, DroppedFinding, PullRequest, ReviewOptions, file_list};
 use crate::settled::add_settled;
@@ -128,6 +130,10 @@ pub async fn triage(
     }
     add_settled(&mut changes, &options.settled, findings.len());
     let mut system = crew.prompts.system_with_rules(&TRIAGE, names_rules);
+    let mut all = findings.iter();
+    if all.any(|checked| options.rules.is_only_style(&checked.finding)) {
+        system.push_str(STYLE_FOR_TRIAGE);
+    }
     if findings.iter().any(|checked| checked.prompt.is_some()) {
         system.push_str(ASKED_FOR_TRIAGE);
     }

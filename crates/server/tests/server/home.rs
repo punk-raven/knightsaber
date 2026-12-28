@@ -359,7 +359,8 @@ async fn home_does_not_wait_for_a_slow_github(pool: PgPool) {
     home.fake.world().go_wrong(Method::GET, "/app", 100, slow);
     let began = Instant::now();
     let html = home.page("/").await;
-    assert!(began.elapsed() < Duration::from_secs(4));
+    // Half of what GitHub takes, which leaves room for a busy machine.
+    assert!(began.elapsed() < Duration::from_secs(15));
     let menu = menu(&html);
     assert!(menu.contains("this list may be old") && menu.contains("?repo=9"));
     assert_eq!(home.get("/?repo=9").await.status(), StatusCode::OK);

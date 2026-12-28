@@ -247,6 +247,7 @@ impl Server {
         let work = async {
             let change = self.load(&input.base, input.head.as_deref()).await?;
             let crew = self.models.connect_within(&turn.budget)?;
+            let crew = crew.sparing(turn.budget.limit_usd());
             let memory = FinderMemory::default();
             let review = review(&crew, &self.options, &change.pull_request, &memory).await?;
             Ok((change, review))

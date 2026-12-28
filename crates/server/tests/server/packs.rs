@@ -14,21 +14,28 @@ use crate::knowledge::Panel;
 const PACK: &str = "/agent-setup/knowledge/packs/go";
 const RULE: &str = "Copy a slice or map before keeping one";
 
-/// Reviews a new Go file and returns what the finder was sent.
+/// Reviews a new Go file and returns what the check of the guides was sent.
 async fn review(panel: &Panel, head: &str) -> String {
+    panel.guides();
     let line = format!("s.items = {head}");
     let changed = vec![file("src/c.go", &line)];
     panel.world().open(7, head, changed);
     panel.site.push(head).await;
     assert_eq!(panel.site.outcome(head).await, "posted");
-    panel.world().prompts.last().unwrap().clone()
+    // The search for bugs is always the same.
+    let search = panel.world().prompts.last().unwrap().clone();
+    assert!(
+        !search.contains("Usual mistakes") && !search.contains(RULE),
+        "{search}"
+    );
+    panel.guides()
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn a_pack_is_off_and_shows_what_is_in_it_until_an_admin_switches_it_on(pool: PgPool) {
+async fn the_guides_are_followed_until_an_admin_switches_them_off(pool: PgPool) {
     let panel = Panel::start(pool).await;
     let list = panel.page().await;
-    assert!(list.contains("Rule packs") && list.contains("Rule pack · 10 rules"));
+    assert!(list.contains("Rule packs") && list.contains("Rule pack · 15 rules"));
     let (status, html) = panel.get(PACK).await;
     assert_eq!(status, StatusCode::OK);
     for part in [
@@ -37,12 +44,43 @@ async fn a_pack_is_off_and_shows_what_is_in_it_until_an_admin_switches_it_on(poo
         "Both sides then hold the same memory",
         "return slices.Clone(c.items)",
         "It does not report names, the order of imports",
-        "Use this pack",
+        "Stop using",
+        "Uber Go Style Guide",
     ] {
         assert!(html.contains(part), "{part} is missing in {html}");
     }
+    let by_default = review(&panel, "default").await;
+    assert!(
+        by_default.contains("\nUsual mistakes:\nGo (for *.go"),
+        "{by_default}"
+    );
+    assert!(
+        by_default.contains("\nStyle guides:\nGo style (for *.go)"),
+        "{by_default}"
+    );
+    assert!(by_default.contains("\nReadable code (for "), "{by_default}");
+    // It adds no import, so nothing about imports goes along.
+    assert!(
+        !by_default.contains("Put imports of the standard library"),
+        "{by_default}"
+    );
+    panel.review("python").await;
+    let python = panel.guides();
+    assert!(
+        python.contains("\nPython (for ")
+            && python.contains("Readable code (for ")
+            && !python.contains("\nGo"),
+        "{python}"
+    );
+
+    for guide in ["go", "go-style", "readable", "python"] {
+        panel
+            .post(&format!("packs/{guide}/switch"), "switch=off")
+            .await;
+    }
     let before = review(&panel, "before").await;
-    assert!(!before.contains("Rule pack"), "{before}");
+    assert_eq!(before, "", "nothing is asked without a guide");
+    assert!(panel.get(PACK).await.1.contains("Use this pack"));
 
     let back = panel
         .post("packs/go/switch", &format!("switch=on&back={PACK}"))
@@ -50,17 +88,17 @@ async fn a_pack_is_off_and_shows_what_is_in_it_until_an_admin_switches_it_on(poo
     assert!(back.starts_with(PACK), "{back}");
     assert!(panel.get(PACK).await.1.contains("Stop using"));
     let (_, used) = panel.get("/agent-setup/knowledge?show=used").await;
-    assert!(used.contains("Rule pack · 10 rules"), "{used}");
+    assert!(used.contains("Rule pack · 15 rules"), "{used}");
     let on = review(&panel, "on").await;
-    assert!(on.contains("\nRule packs:\nGo (for *.go"), "{on}");
+    assert!(on.contains("\nUsual mistakes:\nGo (for *.go"), "{on}");
     assert!(on.contains(&format!("\n1. {RULE}")), "{on}");
     // Not for a file of another language.
-    let other = panel.review("other").await;
-    assert!(!other.contains("Rule pack"), "{other}");
+    panel.review("other").await;
+    assert_eq!(panel.guides(), "");
 
     panel.post("packs/go/switch", "switch=off").await;
     let after = review(&panel, "after").await;
-    assert_eq!(after.replace("after", "before"), before);
+    assert_eq!(after, "");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -74,12 +112,11 @@ async fn a_finding_names_the_pack_and_keeps_the_id_of_its_rule(pool: PgPool) {
     .execute(pool)
     .await
     .unwrap();
-    panel.post("packs/go/switch", "switch=on").await;
     {
         let mut world = panel.world();
-        world.findings = findings(&[("src/c.go", "s.items = one")]);
+        world.guide_findings = findings(&[("src/c.go", "s.items = one")]);
         // The own rule has the first number.
-        world.rule_breaks = json!([{"finding": 1, "rule": 2}]);
+        world.guide_breaks = json!([{"finding": 1, "rule": 2}]);
     }
     let prompt = review(&panel, "one").await;
     let own = prompt.find("\n1. Two people sign a refund.").unwrap();
@@ -129,12 +166,13 @@ async fn only_an_admin_can_switch_a_pack_and_only_one_that_exists(pool: PgPool) 
         let request = form(&url, cookie, site, "switch=on");
         panel.site.router.clone().oneshot(request).await.unwrap()
     };
-    let forged = send("go", &panel.cookie, "cross-site").await;
+    let forged = send("sql", &panel.cookie, "cross-site").await;
     assert_eq!(forged.status(), StatusCode::FORBIDDEN);
-    let anonymous = send("go", "", "same-origin").await;
+    let anonymous = send("sql", "", "same-origin").await;
     assert_eq!(anonymous.headers()[LOCATION], "/sign-in");
     let unknown = send("cobol", &panel.cookie, "same-origin").await;
     assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     let settings = SettingsStore::new(panel.site.pool.clone());
-    assert!(settings.load().await.unwrap().packs.is_empty());
+    let packs = settings.load().await.unwrap().packs;
+    assert_eq!(packs, knightsaber_engine::knowledge::default_packs());
 }

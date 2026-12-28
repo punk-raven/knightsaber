@@ -1,4 +1,4 @@
-use super::{Pack, PackRule};
+use super::{Pack, PackRule, PackSource};
 
 pub(super) static PACK: Pack = Pack {
     key: "python",
@@ -11,6 +11,18 @@ pub(super) static PACK: Pack = Pack {
         "!tests/",
     ],
     not_reported: "missing type hints, missing docstrings, line length, names, and the order of imports.",
+    sources: &[
+        PackSource {
+            name: "Python",
+            url: "https://docs.python.org/3/",
+        },
+        PackSource {
+            name: "Ruff",
+            url: "https://docs.astral.sh/ruff/rules/",
+        },
+    ],
+    is_style: false,
+    is_on_by_default: true,
     rules: &[
         PackRule {
             id: "python/mutable-default",
@@ -18,6 +30,10 @@ pub(super) static PACK: Pack = Pack {
             reason: "It is made only once, so all calls and instances share it and see what the others have put in.",
             bad: "def add(item, cart=[]):\n    cart.append(item)\n    return cart",
             good: "def add(item, cart=None):\n    cart = [] if cart is None else cart\n    cart.append(item)\n    return cart",
+            needs: &[],
+            source: Some(
+                "https://docs.python.org/3/faq/programming.html#why-are-default-values-shared-between-objects",
+            ),
         },
         PackRule {
             id: "python/blocking-in-async",
@@ -25,6 +41,10 @@ pub(super) static PACK: Pack = Pack {
             reason: "The whole event loop stands still until it returns, so every other request waits too.",
             bad: "async def price(id):\n    return requests.get(f\"{URL}/{id}\").json()",
             good: "async def price(id):\n    response = await client.get(f\"{URL}/{id}\")\n    return response.json()",
+            needs: &[],
+            source: Some(
+                "https://docs.python.org/3/library/asyncio-dev.html#running-blocking-code",
+            ),
         },
         PackRule {
             id: "python/swallowed-exception",
@@ -32,6 +52,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "Real bugs and lost data stay unseen, and callers go on with a wrong result.",
             bad: "try:\n    save(order)\nexcept Exception:\n    pass",
             good: "try:\n    save(order)\nexcept DuplicateOrder:\n    log.info(\"order %s was saved before\", order.id)",
+            needs: &["except", "suppress"],
+            source: Some("https://docs.astral.sh/ruff/rules/try-except-pass/"),
         },
         PackRule {
             id: "python/mixed-timezones",
@@ -39,6 +61,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "Comparing the two kinds raises a TypeError, and a time without a zone is read as local time, so it is hours off.",
             bad: "if token.expires_at < datetime.utcnow():  # expires_at has a timezone",
             good: "if token.expires_at < datetime.now(UTC):",
+            needs: &[],
+            source: Some("https://docs.python.org/3/library/datetime.html#aware-and-naive-objects"),
         },
         PackRule {
             id: "python/lost-task",
@@ -46,6 +70,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "A coroutine that nobody awaits never runs. A task that nobody holds can be removed before it is done, and its error is not seen.",
             bad: "async def sign_up(user):\n    asyncio.create_task(send_welcome(user))",
             good: "async def sign_up(user):\n    task = asyncio.create_task(send_welcome(user))\n    tasks.add(task)\n    task.add_done_callback(tasks.discard)",
+            needs: &[],
+            source: Some("https://docs.python.org/3/library/asyncio-task.html#asyncio.create_task"),
         },
         PackRule {
             id: "python/late-loop-variable",
@@ -53,13 +79,19 @@ pub(super) static PACK: Pack = Pack {
             reason: "The function looks the variable up when it runs, so all of them use the value of the last round.",
             bad: "for name in names:\n    buttons[name] = lambda: open_page(name)",
             good: "for name in names:\n    buttons[name] = partial(open_page, name)",
+            needs: &[],
+            source: Some(
+                "https://docs.python.org/3/faq/programming.html#why-do-lambdas-defined-in-a-loop-with-different-values-all-return-the-same-result",
+            ),
         },
         PackRule {
             id: "python/changed-while-iterating",
             text: "Do not add to or remove from a list, dict or set while a loop goes over it. Go over a copy, or build a new one.",
-            reason: "A list then skips entries, and a dict or set raises a RuntimeError in the middle of the work.",
+            reason: "The loop then skips entries or ends with a RuntimeError in the middle of the work.",
             bad: "for user in users:\n    if user.is_expired:\n        users.remove(user)",
             good: "users = [user for user in users if not user.is_expired]",
+            needs: &[],
+            source: Some("https://docs.python.org/3/tutorial/controlflow.html#for-statements"),
         },
         PackRule {
             id: "python/used-up-iterator",
@@ -67,6 +99,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "The second time it is empty and raises no error, so a total is 0 or nothing is saved.",
             bad: "rows = (parse(line) for line in lines)\ntotal = sum(row.amount for row in rows)\nsave_all(rows)",
             good: "rows = [parse(line) for line in lines]\ntotal = sum(row.amount for row in rows)\nsave_all(rows)",
+            needs: &[],
+            source: Some("https://docs.python.org/3/glossary.html#term-iterator"),
         },
         PackRule {
             id: "python/assert-as-check",
@@ -74,6 +108,10 @@ pub(super) static PACK: Pack = Pack {
             reason: "Python leaves out every assert when it runs with -O, so the check is gone without a sign.",
             bad: "assert user.is_admin, \"only for admins\"\ndelete_account(id)",
             good: "if not user.is_admin:\n    raise PermissionError(\"only for admins\")\ndelete_account(id)",
+            needs: &["assert"],
+            source: Some(
+                "https://docs.python.org/3/reference/simple_stmts.html#the-assert-statement",
+            ),
         },
         PackRule {
             id: "python/unclosed-resource",
@@ -81,6 +119,10 @@ pub(super) static PACK: Pack = Pack {
             reason: "After an exception they stay open or locked, so later work waits forever or runs out of connections.",
             bad: "lock.acquire()\nupdate_stock(item)\nlock.release()",
             good: "with lock:\n    update_stock(item)",
+            needs: &[],
+            source: Some(
+                "https://docs.python.org/3/tutorial/inputoutput.html#reading-and-writing-files",
+            ),
         },
     ],
 };

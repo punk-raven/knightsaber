@@ -59,8 +59,9 @@ async fn a_review_keeps_its_calls_and_every_finding_names_its_own(pool: PgPool) 
     assert_eq!(findings[0]["calls"], expected);
     assert_eq!(findings[0]["example"], "A cart of $10 costs $10.");
     id_of("summarize");
-    assert_eq!(calls.len(), 4);
-    assert_eq!(calls.iter().map(|call| call.cost_usd).sum::<f64>(), 2.0);
+    id_of("check_guides");
+    assert_eq!(calls.len(), 5);
+    assert_eq!(calls.iter().map(|call| call.cost_usd).sum::<f64>(), 2.5);
 
     let known: (String, String, String, String, bool) =
         sqlx::query_as("SELECT title, author, head_ref, base_ref, is_partial FROM reviews")
@@ -87,9 +88,10 @@ async fn a_review_keeps_its_calls_and_every_finding_names_its_own(pool: PgPool) 
 async fn failed_and_repeated_calls_are_counted_and_quote_nobody(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     let down = Trouble::Refuse(503, vec![], "secret words of the provider");
+    // Three are asked at once and each is tried three times, so the search for bugs fails for sure.
     site.fake
         .world()
-        .go_wrong(Method::POST, "/chat/completions", 7, down);
+        .go_wrong(Method::POST, "/chat/completions", 9, down);
     site.push("aaa").await;
     assert_eq!(site.outcome("aaa").await, "posted");
 
@@ -104,7 +106,7 @@ async fn failed_and_repeated_calls_are_counted_and_quote_nobody(pool: PgPool) {
     let answered = calls.iter().filter(|call| call.problem.is_none()).count();
     let lost = usize::try_from(turns).unwrap() - answered;
     // A question that was given up when another one failed leaves no record.
-    assert!((1..=7).contains(&lost), "{calls:?}");
+    assert!((1..=9).contains(&lost), "{calls:?}");
     assert!(calls.iter().any(|call| call.claim > 1), "{calls:?}");
     let rows: Vec<String> = sqlx::query_scalar("SELECT row_to_json(c)::text FROM model_calls c")
         .fetch_all(&site.pool)
@@ -130,7 +132,7 @@ async fn a_review_from_before_calls_were_recorded_is_continued(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     site.push("aaa").await;
     assert_eq!(site.outcome("aaa").await, "posted");
-    assert_eq!(StoredCall::all(&site.pool).await.len(), 4);
+    assert_eq!(StoredCall::all(&site.pool).await.len(), 5);
     let findings = stored_findings(&site.pool, "aaa").await;
     assert_eq!(findings[0]["title"], "Wrong total");
 }

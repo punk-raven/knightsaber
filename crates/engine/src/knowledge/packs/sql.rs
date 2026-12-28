@@ -1,4 +1,4 @@
-use super::{Pack, PackRule};
+use super::{Pack, PackRule, PackSource};
 
 pub(super) static PACK: Pack = Pack {
     key: "sql",
@@ -12,6 +12,26 @@ pub(super) static PACK: Pack = Pack {
     ],
     not_reported: "upper or lower case of keywords, formatting, locks on small lookup tables or on \
                    tables that the same change creates, and older migrations that already ran.",
+    sources: &[
+        PackSource {
+            name: "Squawk",
+            url: "https://squawkhq.com/docs/rules",
+        },
+        PackSource {
+            name: "PostgreSQL",
+            url: "https://www.postgresql.org/docs/current/",
+        },
+        PackSource {
+            name: "strong_migrations",
+            url: "https://github.com/ankane/strong_migrations",
+        },
+        PackSource {
+            name: "OWASP",
+            url: "https://cheatsheetseries.owasp.org/",
+        },
+    ],
+    is_style: false,
+    is_on_by_default: true,
     rules: &[
         PackRule {
             id: "sql/missing-tenant-filter",
@@ -19,6 +39,10 @@ pub(super) static PACK: Pack = Pack {
             reason: "Without the filter, one customer sees or changes the rows of another.",
             bad: "SELECT * FROM invoices WHERE number = $1; -- others also have: AND account_id = $2",
             good: "SELECT * FROM invoices WHERE number = $1 AND account_id = $2;",
+            needs: &[],
+            source: Some(
+                "https://cheatsheetseries.owasp.org/cheatsheets/Multi_Tenant_Security_Cheat_Sheet.html",
+            ),
         },
         PackRule {
             id: "sql/missing-deleted-filter",
@@ -26,20 +50,26 @@ pub(super) static PACK: Pack = Pack {
             reason: "Rows that people have deleted appear again, or count in totals and limits.",
             bad: "SELECT count(*) FROM projects WHERE team_id = $1;",
             good: "SELECT count(*) FROM projects WHERE team_id = $1 AND deleted_at IS NULL;",
+            needs: &[],
+            source: Some("https://learn.microsoft.com/en-us/ef/core/querying/filters"),
         },
         PackRule {
             id: "sql/blocking-index",
             text: "Build an index on a large table that is in use without blocking writes, in PostgreSQL with CONCURRENTLY and outside of a transaction.",
-            reason: "A usual CREATE INDEX stops every write to the table until it is done, which can take minutes on a large one.",
+            reason: "A usual CREATE INDEX stops every write to the table until it is done, and that takes the longer the larger the table is.",
             bad: "CREATE INDEX events_user ON events (user_id);",
             good: "CREATE INDEX CONCURRENTLY events_user ON events (user_id);",
+            needs: &["INDEX", "ndex"],
+            source: Some("https://squawkhq.com/docs/require-concurrent-index-creation"),
         },
         PackRule {
             id: "sql/blocking-change",
             text: "Change a large table in steps that hold its lock only briefly. Avoid a new column type that rewrites it, and add a constraint as NOT VALID before validating it.",
-            reason: "The change reads or rewrites every row while nobody else can use the table, so requests pile up and fail.",
+            reason: "It reads or rewrites every row, and until then all writes to the table wait. For a new column type reads wait too.",
             bad: "ALTER TABLE payments ADD CONSTRAINT payments_user\n  FOREIGN KEY (user_id) REFERENCES users (id);",
             good: "ALTER TABLE payments ADD CONSTRAINT payments_user\n  FOREIGN KEY (user_id) REFERENCES users (id) NOT VALID;\n-- in a later migration\nALTER TABLE payments VALIDATE CONSTRAINT payments_user;",
+            needs: &[],
+            source: Some("https://squawkhq.com/docs/constraint-missing-not-valid"),
         },
         PackRule {
             id: "sql/removed-while-in-use",
@@ -47,6 +77,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "During a deployment the old version still runs, and each of its queries that names the column fails.",
             bad: "ALTER TABLE users RENAME COLUMN name TO full_name;",
             good: "ALTER TABLE users ADD COLUMN full_name text;\n-- Write both, copy the old values, read the new one, and drop name in a later release.",
+            needs: &[],
+            source: Some("https://squawkhq.com/docs/ban-drop-column"),
         },
         PackRule {
             id: "sql/required-without-default",
@@ -54,6 +86,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "The migration fails as soon as the table has a row, and inserts of the version that still runs fail too.",
             bad: "ALTER TABLE orders ADD COLUMN currency text NOT NULL;",
             good: "ALTER TABLE orders ADD COLUMN currency text NOT NULL DEFAULT 'EUR';",
+            needs: &[],
+            source: Some("https://squawkhq.com/docs/adding-required-field"),
         },
         PackRule {
             id: "sql/too-many-rows-changed",
@@ -61,6 +95,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "Without a condition every row is changed for good. All rows of a large table at once keep them locked until the end.",
             bad: "UPDATE accounts SET plan = 'free';",
             good: "UPDATE accounts SET plan = 'free' WHERE plan IS NULL AND id BETWEEN $1 AND $2;",
+            needs: &[],
+            source: Some("https://github.com/ankane/strong_migrations#backfilling-data"),
         },
         PackRule {
             id: "sql/null-comparison",
@@ -68,6 +104,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "A comparison with NULL is never true, so the query silently leaves out rows. One NULL in the list makes NOT IN return nothing at all.",
             bad: "SELECT id FROM users WHERE id NOT IN (SELECT invited_by FROM users);",
             good: "SELECT id FROM users u\nWHERE NOT EXISTS (SELECT 1 FROM users i WHERE i.invited_by = u.id);",
+            needs: &[],
+            source: Some("https://www.postgresql.org/docs/current/functions-subquery.html"),
         },
         PackRule {
             id: "sql/join-multiplies-rows",
@@ -75,6 +113,10 @@ pub(super) static PACK: Pack = Pack {
             reason: "Every further match repeats the row, so sums and counts come out too high.",
             bad: "SELECT o.user_id, sum(o.total) FROM orders o\nJOIN items i ON i.order_id = o.id GROUP BY o.user_id;",
             good: "SELECT o.user_id, sum(o.total) FROM orders o\nWHERE EXISTS (SELECT 1 FROM items i WHERE i.order_id = o.id)\nGROUP BY o.user_id;",
+            needs: &[],
+            source: Some(
+                "https://cloud.google.com/looker/docs/best-practices/understanding-symmetric-aggregates",
+            ),
         },
         PackRule {
             id: "sql/float-money",
@@ -82,6 +124,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "Such types cannot hold most amounts exactly, so totals are off by cents and equal amounts do not compare as equal.",
             bad: "price double precision NOT NULL",
             good: "price_cents bigint NOT NULL",
+            needs: &[],
+            source: Some("https://www.postgresql.org/docs/current/datatype-numeric.html"),
         },
     ],
 };

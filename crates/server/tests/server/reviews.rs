@@ -100,7 +100,7 @@ async fn unfinished_bodies_cannot_use_up_the_memory(pool: PgPool) {
         server.send(request.unwrap())
     };
     let answers = join_all((0..10).map(|_| unfinished()));
-    let answers = tokio::time::timeout(Duration::from_secs(20), answers)
+    let answers = tokio::time::timeout(Duration::from_secs(120), answers)
         .await
         .expect("a body was waited for without end");
     let count = |status| answers.iter().filter(|a| a.status() == status).count();

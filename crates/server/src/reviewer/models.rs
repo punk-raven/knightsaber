@@ -11,7 +11,7 @@ use knightsaber_core::filter::ReviewFilter;
 use knightsaber_engine::knowledge::{Repository, pack_rules};
 use knightsaber_engine::{
     ChangedFile, ChangedNames, Codebase, Crew, CustomPrompt, Earlier, FinderMemory, Fingerprint,
-    NotReviewed, PromptGap, PullRequest, Review, ReviewError, ReviewOptions, SkippedFile,
+    GuideGap, NotReviewed, PromptGap, PullRequest, Review, ReviewError, ReviewOptions, SkippedFile,
     SourceFile, changed_lines, review,
 };
 use knightsaber_github::{
@@ -299,6 +299,7 @@ impl Reviewer {
             merged: merged.changes,
             docs,
             shows_callers: settings.shows_callers,
+            finds_copies: settings.finds_copies,
             looks_up: settings.looks_up,
             doubt_must_fix: settings.is_on(CallStep::DoubtMustFix),
             summarize: settings.is_on(CallStep::Summarize),
@@ -429,7 +430,8 @@ pub(super) fn complete(
     }));
     let names = &settings.prompts.used().names;
     let gaps = review.prompt_gaps.iter().map(|gap| prompt_gap(gap, names));
-    let gaps: Vec<String> = gaps.collect();
+    let guides = review.guide_gaps.iter().map(guide_gap);
+    let gaps: Vec<String> = guides.chain(gaps).collect();
     notes.extend_from_slice(&gaps);
     let texts = settings.prompts.texts();
     let without = review.unanswered.iter().map(|step| without(*step, &texts));
@@ -468,6 +470,7 @@ fn crew(
         CallStep::DoubtBreaks,
         CallStep::DoubtMustFix,
         CallStep::CheckTicket,
+        CallStep::CheckGuides,
         CallStep::WeighRules,
         CallStep::CheckComments,
         CallStep::DoubtComments,
@@ -485,6 +488,14 @@ fn crew(
     Ok(crew
         .with_prompts(settings.prompts.texts())
         .with_custom(custom.collect()))
+}
+
+fn guide_gap(gap: &GuideGap) -> String {
+    let files = if gap.files == 1 { "file" } else { "files" };
+    format!(
+        "{} {files} not compared with the guides: {}.",
+        gap.files, gap.reason
+    )
 }
 
 /// Says what a custom prompt did not look at.

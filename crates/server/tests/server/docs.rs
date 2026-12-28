@@ -181,6 +181,65 @@ async fn callers_are_found_in_a_repository_over_the_size_limit(pool: PgPool) {
     review_with_callers(&site, &cookie, true, &more).await;
 }
 
+/// A fix in one of two equal functions, once with the search for copies and once without.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_finder_hears_about_copies_once_it_is_switched_on(pool: PgPool) {
+    let site = Site::with_finding(pool.clone()).await;
+    let cookie = sign_in(&site.router).await;
+    let function = |name: &str, start: &str| {
+        format!(
+            "def {name}(items, rate):\n    result = {start}\n    for item in items:\n        \
+             if item.price > rate:\n            result = result + item.price * rate\n    \
+             return result - rate\n"
+        )
+    };
+    for (is_on, head) in [(false, "aaa"), (true, "bbb")] {
+        let body = format!("copies={is_on}");
+        let switch = form("/settings/checks", &cookie, "same-origin", &body);
+        let response = site.router.clone().oneshot(switch).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let new = function("total", "first(items)");
+        let mut change = file("shop.py", &new);
+        change["status"] = json!("modified");
+        change["sha"] = json!(format!("shop-{head}"));
+        change["blob"] = json!(new);
+        // A patch that was reviewed before is not reviewed again.
+        change["patch"] = json!(format!(
+            "@@ -1,3 +1,3 @@ {head}\n def total(items, rate):\n-    result = len(items)\n\
+             +    result = first(items)\n     for item in items:"
+        ));
+        {
+            let mut world = site.fake.world();
+            let copy = function("total_of_order", "len(items)");
+            for (path, text) in [("shop.py", new), ("order.py", copy)] {
+                world.tree.insert((head.to_owned(), path.to_owned()), text);
+            }
+            world.prompts.clear();
+            world.open(7, head, vec![change]);
+        }
+        site.push(head).await;
+        assert_eq!(site.outcome(head).await, "posted");
+        let seen = site.fake.world().prompts.join("\n");
+        assert_eq!(seen.contains("order.py:1"), is_on, "{seen}");
+    }
+    let stored = SettingsStore::new(pool).load().await.unwrap();
+    assert!(stored.finds_copies && !stored.shows_callers);
+}
+
+/// Whatever goes wrong with the guides, the bugs are told, and also what was not looked at.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn files_that_were_not_compared_with_the_guides_are_counted(pool: PgPool) {
+    let site = Site::with_finding(pool).await;
+    site.fake.world().guide_findings = json!("an answer in the wrong shape");
+    site.push("aaa").await;
+    assert_eq!(site.outcome("aaa").await, "posted");
+    let world = site.fake.world();
+    assert_eq!(world.inline.len(), 1);
+    let summary = &world.summaries.last().unwrap().1;
+    let line = "1 file not compared with the guides: the model gave no usable answer.";
+    assert!(summary.contains(line), "{summary}");
+}
+
 type Texts = [(String, String)];
 
 /// Reviews new files in a repository with Go and Python, and returns what the finder saw.

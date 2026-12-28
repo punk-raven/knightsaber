@@ -1,4 +1,4 @@
-use super::{Pack, PackRule};
+use super::{Pack, PackRule, PackSource};
 
 pub(super) static PACK: Pack = Pack {
     key: "typescript",
@@ -11,6 +11,26 @@ pub(super) static PACK: Pack = Pack {
     ],
     not_reported: "a missing useMemo, useCallback or memo, the type any in tests, how components are \
                    written or split, and promises that a comment or void marks as not waited for.",
+    sources: &[
+        PackSource {
+            name: "typescript-eslint",
+            url: "https://typescript-eslint.io/rules/",
+        },
+        PackSource {
+            name: "React",
+            url: "https://react.dev/reference/react",
+        },
+        PackSource {
+            name: "MDN",
+            url: "https://developer.mozilla.org/en-US/docs/Web/JavaScript",
+        },
+        PackSource {
+            name: "TypeScript Handbook",
+            url: "https://www.typescriptlang.org/docs/handbook/2/everyday-types.html",
+        },
+    ],
+    is_style: false,
+    is_on_by_default: true,
     rules: &[
         PackRule {
             id: "typescript/unawaited-promise",
@@ -18,6 +38,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "Its error reaches nobody, and the code goes on as if the work were done, so data can be lost when the process or page ends.",
             bad: "saveOrder(order);\nreturn { ok: true };",
             good: "await saveOrder(order);\nreturn { ok: true };",
+            needs: &[],
+            source: Some("https://typescript-eslint.io/rules/no-floating-promises/"),
         },
         PackRule {
             id: "typescript/promise-in-foreach",
@@ -25,6 +47,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "These functions do not wait. forEach ends before the work does, and for the others a promise always counts as true.",
             bad: "users.forEach(async (user) => {\n  await notify(user);\n});\nconsole.log(\"all notified\");",
             good: "await Promise.all(users.map((user) => notify(user)));\nconsole.log(\"all notified\");",
+            needs: &["forEach", "filter", "some", "every"],
+            source: Some("https://typescript-eslint.io/rules/no-misused-promises/"),
         },
         PackRule {
             id: "typescript/stale-value",
@@ -32,6 +56,10 @@ pub(super) static PACK: Pack = Pack {
             reason: "It keeps the value from the render in which it was made, so it works with old data.",
             bad: "useEffect(() => {\n  const id = setInterval(() => setCount(count + 1), 1000);\n  return () => clearInterval(id);\n}, []);",
             good: "useEffect(() => {\n  const id = setInterval(() => setCount((count) => count + 1), 1000);\n  return () => clearInterval(id);\n}, []);",
+            needs: &[],
+            source: Some(
+                "https://react.dev/reference/eslint-plugin-react-hooks/lints/exhaustive-deps",
+            ),
         },
         PackRule {
             id: "typescript/effect-without-cleanup",
@@ -39,6 +67,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "Each time the component mounts or the effect runs again, one more stays active, so memory grows and handlers run several times.",
             bad: "useEffect(() => {\n  window.addEventListener(\"resize\", onResize);\n}, [onResize]);",
             good: "useEffect(() => {\n  window.addEventListener(\"resize\", onResize);\n  return () => window.removeEventListener(\"resize\", onResize);\n}, [onResize]);",
+            needs: &[],
+            source: Some("https://react.dev/reference/react/useEffect"),
         },
         PackRule {
             id: "typescript/late-answer",
@@ -46,6 +76,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "Answers can arrive in another order, so a slow old one replaces the new one and the page shows data for the wrong input.",
             bad: "useEffect(() => {\n  loadUser(id).then(setUser);\n}, [id]);",
             good: "useEffect(() => {\n  let isCurrent = true;\n  loadUser(id).then((user) => {\n    if (isCurrent) setUser(user);\n  });\n  return () => {\n    isCurrent = false;\n  };\n}, [id]);",
+            needs: &[],
+            source: Some("https://react.dev/learn/you-might-not-need-an-effect#fetching-data"),
         },
         PackRule {
             id: "typescript/unchecked-cast",
@@ -53,6 +85,10 @@ pub(super) static PACK: Pack = Pack {
             reason: "The compiler believes the cast, so a missing or different field fails much later or is stored as it is.",
             bad: "const order = (await request.json()) as Order;",
             good: "const order = orderSchema.parse(await request.json());",
+            needs: &[],
+            source: Some(
+                "https://www.typescriptlang.org/docs/handbook/2/everyday-types.html#type-assertions",
+            ),
         },
         PackRule {
             id: "typescript/changed-in-place",
@@ -60,6 +96,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "React compares references, so it may not render the change, and whoever else holds the object sees it change too.",
             bad: "items.push(item);\nsetItems(items);",
             good: "setItems([...items, item]);",
+            needs: &[],
+            source: Some("https://react.dev/learn/updating-arrays-in-state"),
         },
         PackRule {
             id: "typescript/valid-empty-value",
@@ -67,6 +105,10 @@ pub(super) static PACK: Pack = Pack {
             reason: "|| replaces these values too, so a price of 0 becomes the default, and {count && ...} shows a 0 on the page.",
             bad: "const discount = input.discount || 10; // 0 means no discount",
             good: "const discount = input.discount ?? 10;",
+            needs: &["||", "&&"],
+            source: Some(
+                "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Nullish_coalescing",
+            ),
         },
         PackRule {
             id: "typescript/unchecked-response",
@@ -74,6 +116,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "fetch fails only when there is no answer at all, so an error page or a refusal is treated like a success.",
             bad: "await fetch(url, { method: \"DELETE\" });\nremoveFromList(id);",
             good: "const response = await fetch(url, { method: \"DELETE\" });\nif (!response.ok) throw new Error(`status ${response.status}`);\nremoveFromList(id);",
+            needs: &[],
+            source: Some("https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch"),
         },
         PackRule {
             id: "typescript/index-as-key",
@@ -81,6 +125,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "With the position as the key, React keeps the state at the position, so typed text or a tick moves to another entry.",
             bad: "{rows.map((row, index) => <EditableRow key={index} row={row} />)}",
             good: "{rows.map((row) => <EditableRow key={row.id} row={row} />)}",
+            needs: &["key"],
+            source: Some("https://react.dev/learn/rendering-lists"),
         },
     ],
 };

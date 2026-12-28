@@ -99,12 +99,13 @@ async fn a_run_adds_up_all_its_attempts_and_says_what_it_does_not_know(pool: PgP
     let mut cut_off = call(CallStep::Find, Some(20));
     cut_off.problem = Some(CallProblem::CutOff);
     cut_off.shares[0].turns = 3;
-    cut_off.took = Duration::from_millis(1_000);
+    // Far longer than a slow machine needs to record them.
+    cut_off.took = Duration::from_secs(1_000);
     first.record(cut_off).await.unwrap();
     let second = log(&pool, work, 2);
     let mut again = call(CallStep::Find, None);
     again.purpose = again.purpose.in_part(2).after(Some(CallProblem::CutOff));
-    again.took = Duration::from_millis(2_000);
+    again.took = Duration::from_secs(2_000);
     second.record(again).await.unwrap();
     change(
         &pool,
@@ -125,7 +126,7 @@ async fn a_run_adds_up_all_its_attempts_and_says_what_it_does_not_know(pool: PgP
             thinking_tokens: Some(20),
             hides_thinking: true,
             cost_usd: 0.75,
-            worked_ms: 3_000,
+            worked_ms: 3_000_000,
         }
     );
     let [first, second] = &calls[..] else {

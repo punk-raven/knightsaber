@@ -243,7 +243,7 @@ impl HttpClient {
 }
 
 impl Endpoint {
-    fn on(self, base_url: &str) -> Result<Url, LlmError> {
+    pub(crate) fn on(self, base_url: &str) -> Result<Url, LlmError> {
         let parse = |text: &str| Url::parse(text).map_err(|_| LlmError::BadAddress);
         match self {
             Self::Base(path) => parse(&format!("{base_url}{path}")),

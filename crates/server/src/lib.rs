@@ -22,6 +22,7 @@ mod memory;
 mod missing;
 mod open;
 mod panics;
+mod picks;
 mod prompts;
 mod proofs;
 mod providers;

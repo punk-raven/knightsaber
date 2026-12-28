@@ -8,7 +8,7 @@ use knightsaber_core::diff::parse;
 use knightsaber_core::finding::{Category, RuleId, Severity};
 use knightsaber_core::placement::Placement;
 use knightsaber_engine::knowledge::{
-    Background, ConfirmedRule, Fact, Rationale, RuleBook, Scope, pack_rules,
+    Background, ConfirmedRule, Fact, Rationale, RuleBook, Scope, default_packs, pack_rules,
 };
 use knightsaber_engine::{
     ChangedFile, Codebase, Crew, DropCause, Earlier, EarlierFinding, Fate, FinderMemory,
@@ -27,6 +27,8 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 /// A model that ran out of room before it finished its answer.
 const CUT_OFF: Value = Value::Null;
+/// A server that refuses the prompt because it is too long.
+const TOO_LONG: Value = Value::Bool(false);
 
 /// Stand-ins for the steps, each with its own model name on one server. The finder's model also does
 /// the triage.
@@ -37,7 +39,29 @@ struct Models {
     summarizer: ModelClient,
 }
 
+fn client(server: &MockServer, model: &str, context: Option<u32>) -> ModelClient {
+    let gateway = GatewayConfig {
+        connection: Connection {
+            kind: GatewayKind::OpenRouter,
+            base_url: server.uri(),
+            api_key: Some("key".into()),
+        },
+        model: model.into(),
+        price: None,
+        max_output_tokens: None,
+        context,
+        retention: Retention::Any,
+    };
+    ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
+        .with_retry_delay(Duration::from_millis(1))
+}
+
 impl Models {
+    /// The same stand-in, which can read and write only so many tokens.
+    fn with_context(&self, model: &str, context: u32) -> ModelClient {
+        client(&self.server, model, Some(context))
+    }
+
     /// `answer` gets the step and the text the model was sent. Every finding becomes a comment.
     async fn start(answer: impl Fn(&str, &str) -> Value + Send + Sync + 'static) -> Self {
         Self::start_with_triage(answer, |count| {
@@ -71,6 +95,10 @@ impl Models {
                     }
                     step => answer(step, user),
                 };
+                if content == TOO_LONG {
+                    let error = json!({"message": "long", "code": "context_length_exceeded"});
+                    return ResponseTemplate::new(400).set_body_json(json!({"error": error}));
+                }
                 let reason = if content == CUT_OFF { "length" } else { "stop" };
                 ResponseTemplate::new(200).set_body_json(json!({
                     "choices": [{
@@ -81,21 +109,7 @@ impl Models {
             })
             .mount(&server)
             .await;
-        let client = |model: &str| {
-            let gateway = GatewayConfig {
-                connection: Connection {
-                    kind: GatewayKind::OpenRouter,
-                    base_url: server.uri(),
-                    api_key: Some("key".into()),
-                },
-                model: model.into(),
-                price: None,
-                max_output_tokens: None,
-                retention: Retention::Any,
-            };
-            ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
-                .with_retry_delay(Duration::from_millis(1))
-        };
+        let client = |model: &str| client(&server, model, None);
         Self {
             finder: client("finder"),
             verifier: client("verifier"),
@@ -158,6 +172,8 @@ fn step(body: &Value) -> &str {
         "triage"
     } else if schema.contains("set_off_by") {
         "must_fix"
+    } else if schema.contains("rule_breaks") && !schema.contains("missing_tests") {
+        "guides"
     } else {
         body["model"].as_str().unwrap()
     }
@@ -518,6 +534,38 @@ async fn a_refutation_must_quote_code_that_was_shown() {
     assert_eq!(lines(&result), [1, 2]);
     assert!(result.findings.iter().all(|placed| placed.uncertain));
     assert_eq!(result.dropped[0].ruling, Ruling::Refuted);
+}
+
+/// The author of a bug believes that it is right, and often says so beside it.
+#[tokio::test]
+async fn a_comment_that_the_change_adds_refutes_nothing_but_an_older_one_does() {
+    const COMMENT: &str = "# The caller has checked the price already.";
+    let text = format!("def total(price):\n    {COMMENT}\n    return price\n");
+    let older = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,3 @@\n def total(price):\n     # The caller has checked the price already.\n+    return price\n";
+    for (diff, dropped) in [(None, 0), (Some(older), 1)] {
+        let models = Models::start(|step, _| match step {
+            "summarizer" => summary(),
+            "verifier" => {
+                let mut refuted = verdict(1, "refuted", "high");
+                refuted["proof"] = COMMENT.into();
+                json!({"verdicts": [refuted]})
+            }
+            _ => found(&[finding("a.py", 3, "    return price")]),
+        })
+        .await;
+        let mut file = added("a.py", &text);
+        if let Some(diff) = diff {
+            file.diff = parse(diff).unwrap().remove(0);
+        }
+        let change = pull_request(vec![file]);
+
+        let result = models.review(&ReviewOptions::default(), &change).await;
+
+        let left_out: Vec<_> = result.dropped.iter().map(|own| own.ruling).collect();
+        assert_eq!(left_out, vec![Ruling::Refuted; dropped], "{diff:?}");
+        assert_eq!(result.findings.len(), 1 - dropped, "{diff:?}");
+        assert!(result.findings.iter().all(|placed| placed.uncertain));
+    }
 }
 
 /// Each model call sees one part of a large change, and some files are never shown.
@@ -1837,7 +1885,7 @@ async fn without_rules_every_request_is_byte_for_byte_what_it_was() {
         ("finder", "9fc8f67a2eae0d9c"),
         ("summarizer", "6fdc1227ded67a86"),
         ("triage", "177fc60eaff72544"),
-        ("verifier", "666920fe1174cf4c"),
+        ("verifier", "c176bb442d1097d7"),
     ];
     models.assert_sent(expected).await;
 }
@@ -1878,7 +1926,7 @@ async fn without_packs_every_request_with_rules_is_byte_for_byte_what_it_was() {
         ("finder", "170a73158b4100f9"),
         ("summarizer", "fc74a130f2f72d93"),
         ("triage", "3bb57ef1eb2501a8"),
-        ("verifier", "983ff3c1650a2215"),
+        ("verifier", "bae65d02a6f09f9a"),
     ];
     models.assert_sent(expected).await;
 }
@@ -2134,11 +2182,11 @@ async fn rules_for_other_files_change_nothing() {
     assert_eq!(sent[0], sent[1]);
 }
 
-/// The rules of the Go pack, numbered after one of the team.
-fn with_go_pack() -> RuleBook {
+/// The rules of these packs, numbered after one of the team.
+fn with_packs(packs: &[&str]) -> RuleBook {
     let mut rules = vec![rule(1, "*.go", "Handlers call a service.")];
     rules.extend(pack_rules(
-        &["go".to_owned()].into(),
+        &packs.iter().map(|&pack| pack.to_owned()).collect(),
         &std::collections::BTreeSet::new(),
     ));
     for (number, rule) in (1..).zip(&mut rules) {
@@ -2147,67 +2195,381 @@ fn with_go_pack() -> RuleBook {
     RuleBook::new(rules)
 }
 
+/// What the check of the guides answers.
+fn broken(findings: &[Value], rules: &[i64]) -> Value {
+    let breaks = (1..).zip(rules);
+    let breaks =
+        breaks.map(|(finding, rule): (usize, _)| json!({"finding": finding, "rule": rule}));
+    json!({"findings": findings, "rule_breaks": breaks.collect::<Vec<_>>()})
+}
+
+/// What the finder answers when it was given rules of the team.
+fn ruled(findings: &[Value]) -> Value {
+    let mut answer = found(findings);
+    answer["rule_breaks"] = json!([]);
+    answer
+}
+
+fn confirmed(count: usize) -> Value {
+    let verdicts = (1..=count).map(|number| verdict(number, "confirmed", "low"));
+    json!({"verdicts": verdicts.collect::<Vec<_>>()})
+}
+
 #[tokio::test]
-async fn a_rule_of_a_pack_goes_along_apart_from_those_of_the_team_and_costs_no_call() {
+async fn rules_of_a_pack_are_asked_about_apart_and_the_search_for_bugs_never_sees_them() {
+    let change = pull_request(vec![added("a.go", "x = 1\n"), added("c.py", "x = 1\n")]);
+    let mut searches = Vec::new();
+    for rules in [vec![], vec!["go"]] {
+        let models = Models::start(|step, _| match step {
+            "summarizer" => summary(),
+            "verifier" => confirmed(1),
+            // One names no rule of a pack, and the other a rule that is not for its file.
+            "guides" => broken(
+                &[
+                    finding("a.go", 1, "x = 1"),
+                    finding("a.go", 1, "= 1"),
+                    finding("c.py", 1, "x = 1"),
+                ],
+                &[2, 1, 3],
+            ),
+            _ => ruled(&[]),
+        })
+        .await;
+        let has_pack = !rules.is_empty();
+        let options = ReviewOptions {
+            rules: with_packs(&rules),
+            ..ReviewOptions::default()
+        };
+        let review = models.review(&options, &change).await;
+
+        let kept = review.findings.iter();
+        let kept = kept.map(|own| (own.finding.path.as_str(), own.finding.rule));
+        let kept: Vec<_> = kept.collect();
+        let requests = models.server.received_requests().await.unwrap();
+        let bodies = requests.iter().map(|own| own.body_json::<Value>().unwrap());
+        let mut bodies: Vec<Value> = bodies.collect();
+        bodies.retain(|body| step(body) == "finder");
+        searches.push(bodies);
+        let guides = models.sent_to("guides").await;
+        if !has_pack {
+            assert!(kept.is_empty() && guides.is_empty());
+            continue;
+        }
+        assert_eq!(kept, [("a.go", Some(RuleId(2)))]);
+        let [guides] = &guides[..] else {
+            panic!("{guides:?}");
+        };
+        // The files that no guide is for stay out, and the rules of the team come first.
+        assert!(guides.contains("=== a.go") && !guides.contains("=== c.py"));
+        let own = "\nRules of this repository:\n1. Handlers call a service. (for *.go)\n   \
+                   Not for b.py\n\nUsual mistakes:\nGo (for *.go, !*_test.go). It does not report: ";
+        assert!(guides.contains(own), "{guides}");
+        assert!(guides.contains("\n2. Copy a slice or map"), "{guides}");
+        assert!(
+            guides.contains("\n- Rule 2. Reason: Both sides"),
+            "{guides}"
+        );
+        let [check] = &models.sent_to("verifier").await[..] else {
+            panic!("one part is checked with one call");
+        };
+        let named = "\nBreaks this rule of the rule pack Go: Copy a slice or map";
+        assert_eq!(check.matches(named).count(), 1, "{check}");
+        assert!(check.contains("\nRule packs:\nGo does not report: names"));
+        assert!(check.contains("\n- Rule of finding 1. Reason: Both sides"));
+    }
+    assert_eq!(
+        searches[0], searches[1],
+        "the search is the same with guides"
+    );
+}
+
+#[tokio::test]
+async fn many_rules_are_asked_about_in_groups_that_a_model_can_follow() {
     let models = Models::start(|step, _| match step {
-        "summarizer" => summary(),
-        "verifier" => {
-            let confirmed = |number| verdict(number, "confirmed", "low");
-            json!({"verdicts": [confirmed(1), confirmed(2)]})
-        }
-        _ => {
-            let mut answer = found(&[finding("a.go", 1, "x = 1"), finding("c.py", 1, "x = 1")]);
-            answer["rule_breaks"] = json!([{"finding": 1, "rule": 2}, {"finding": 2, "rule": 3}]);
-            answer
-        }
+        "guides" => broken(&[], &[]),
+        "finder" => ruled(&[]),
+        _ => summary(),
     })
     .await;
     let options = ReviewOptions {
-        rules: with_go_pack(),
+        rules: with_packs(&["go", "go-style", "readable"]),
         ..ReviewOptions::default()
     };
-    let change = pull_request(vec![added("a.go", "x = 1\n"), added("c.py", "x = 1\n")]);
-    let review = models.review(&options, &change).await;
-
-    let mut kept: Vec<_> = review
-        .findings
+    let code = "if err != nil && len(x) > 47 { return fmt.Errorf(\"failed to %v\", true) }\n";
+    let change = pull_request(vec![added("a.go", code)]);
+    models.review(&options, &change).await;
+    let guides = models.sent_to("guides").await;
+    let is_rule = |line: &&str| {
+        let number = line.split_once(". ").map(|(number, _)| number);
+        number.is_some_and(|number| number.parse::<usize>().is_ok_and(|number| number > 1))
+    };
+    let counts = guides
         .iter()
-        .map(|placed| (placed.finding.path.as_str(), placed.finding.rule))
-        .collect();
-    kept.sort_unstable();
-    // The pack is not for Python, but the problem may be real, so only the name of the rule is gone.
-    assert_eq!(kept, [("a.go", Some(RuleId(2))), ("c.py", None)]);
+        .map(|text| text.lines().filter(is_rule).count());
+    let counts: Vec<usize> = counts.collect();
+    assert!(
+        counts.len() > 1 && counts.iter().all(|count| (1..=20).contains(count)),
+        "{counts:?}"
+    );
+    // The kinds are not mixed, and what is the same comes first, so that it can be cached.
+    let kinds = guides.iter().map(|text| {
+        [
+            text.contains("\nUsual mistakes:\n"),
+            text.contains("\nStyle guides:\n"),
+        ]
+    });
+    assert!(kinds.into_iter().all(|kinds| kinds[0] != kinds[1]));
+    let starts = guides
+        .iter()
+        .map(|text| text.split("\nRules of this repository:").next());
+    let starts: std::collections::BTreeSet<_> = starts.collect();
+    assert_eq!(starts.len(), 1);
+}
 
-    let requests = models.server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 4, "find, verify, sort and summarize");
-    for request in &requests {
-        let body: Value = request.body_json().unwrap();
-        let text = |at: usize| body["messages"][at]["content"].as_str().unwrap().to_owned();
-        let (system, user) = (text(0), text(1));
-        let named = "\nBreaks this rule of the rule pack Go: Copy a slice or map";
-        match step(&body) {
-            "finder" => {
-                assert!(system.contains("follow them and report nothing for the rule of the list"));
-                let own = "\nRules of this repository:\n1. Handlers call a service. (for *.go)\n   \
-                           Not for b.py\n\nRule packs:\nGo (for *.go, !*_test.go). It does not report: ";
-                assert!(user.contains(own), "{user}");
-                assert!(user.contains("\n2. Copy a slice or map"), "{user}");
-                assert!(user.contains("\n- Rule 2. Reason: Both sides"), "{user}");
+#[tokio::test]
+async fn a_review_goes_on_without_the_guides_and_says_what_was_not_compared() {
+    for (answer, reason) in [
+        (CUT_OFF, "the model ran out of room"),
+        (json!({"text": "Fine."}), "the model gave no usable answer"),
+    ] {
+        let models = Models::start(move |step, user| match step {
+            "guides" if user.contains("=== a.go") => answer.clone(),
+            "guides" => broken(&[finding("b.go", 1, "x = 1")], &[2]),
+            "summarizer" => summary(),
+            "verifier" => confirmed(1),
+            _ => ruled(&[finding("a.go", 2, "y = 1")]),
+        })
+        .await;
+        let options = ReviewOptions {
+            rules: with_packs(&["go"]),
+            ..ReviewOptions::default()
+        };
+        let files = ["a.go", "b.go"].map(|path| added(path, "x = 1\ny = 1\n"));
+        let review = models.review(&options, &pull_request(files.into())).await;
+        let mut kept: Vec<_> = review
+            .findings
+            .iter()
+            .chain(&review.minor)
+            .map(|own| &own.finding.path)
+            .collect();
+        kept.sort();
+        let gaps: Vec<_> = review
+            .guide_gaps
+            .iter()
+            .map(|gap| (gap.files, gap.reason))
+            .collect();
+        let (expected, files) = if reason.contains("room") {
+            // Half of the files could still be compared.
+            (vec!["a.go", "b.go"], 1)
+        } else {
+            (vec!["a.go"], 2)
+        };
+        assert_eq!(kept, expected, "{reason}");
+        assert_eq!(gaps, [(files, reason)]);
+        assert_eq!(review.reviewed.len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_model_with_a_short_context_gets_smaller_parts_and_still_reads_all() {
+    let long = format!("value = \"{}\"\n", "word ".repeat(12)).repeat(60);
+    let files: Vec<_> = (0..6).map(|n| added(&format!("f{n}.py"), &long)).collect();
+    let change = pull_request(files);
+    for window in [32_768_u32, 16_384, 12_000] {
+        let models = Models::start(|step, _| match step {
+            "summarizer" => summary(),
+            _ => found(&[]),
+        })
+        .await;
+        let mut crew = models.crew();
+        let own = models.with_context("finder", window);
+        crew = crew.with_model(CallStep::Find, own);
+        let memory = FinderMemory::default();
+        let review = review(&crew, &ReviewOptions::default(), &change, &memory).await;
+        let review = review.unwrap();
+        assert_eq!(
+            review.reviewed.len(),
+            6,
+            "{window}: {:?}",
+            review.not_reviewed
+        );
+        let requests = models.server.received_requests().await.unwrap();
+        for request in &requests {
+            let body: Value = request.body_json().unwrap();
+            if step(&body) == "finder" {
+                let text = |at: usize| body["messages"][at]["content"].as_str().unwrap().len();
+                let output = body["max_tokens"].as_u64().unwrap();
+                let all = (text(0) + text(1)) as u64 / 3 + output;
+                assert!(all <= window.into(), "{all} of {window}");
+                assert!(output >= 2_000, "{output}");
             }
-            "verifier" => {
-                assert!(system.contains("Some findings name a rule of a rule pack"));
-                assert!(!system.contains("The team confirmed it"), "{system}");
-                assert_eq!(user.matches(named).count(), 1, "{user}");
-                assert!(
-                    user.contains("\nRule packs:\nGo does not report: names"),
-                    "{user}"
-                );
-                assert!(user.contains("\n- Rule of finding 1. Reason: Both sides"));
-            }
-            "triage" => assert_eq!(user.matches(named).count(), 1, "{user}"),
-            _ => assert!(!user.contains("pack"), "{user}"),
         }
     }
+    // Nothing useful fits, and the review says why.
+    let models = Models::start(|_, _| summary()).await;
+    let crew = models
+        .crew()
+        .with_model(CallStep::Find, models.with_context("finder", 4_096));
+    let review = review(
+        &crew,
+        &ReviewOptions::default(),
+        &change,
+        &FinderMemory::default(),
+    )
+    .await;
+    let review = review.unwrap();
+    assert_eq!(review.not_reviewed.len(), 6);
+    let reason = review.not_reviewed[0].reason;
+    assert!(reason.contains("context length is too small"), "{reason}");
+    assert!(models.sent_to("finder").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_file_that_is_too_long_for_the_model_is_read_without_the_code_around_it() {
+    let models = Models::start(|step, user| match step {
+        "summarizer" => summary(),
+        "finder" if user.contains("untouched") => TOO_LONG,
+        "finder" => found(&[finding("a.py", 1, "x = 1")]),
+        _ => confirmed(1),
+    })
+    .await;
+    let diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 0\n+x = 1\n";
+    let change = pull_request(vec![ChangedFile {
+        diff: parse(diff).unwrap().remove(0),
+        content: Some(format!("x = 1\n{}", "untouched = 1\n".repeat(3))),
+        already_reviewed: false,
+    }]);
+    let review = models.review(&ReviewOptions::default(), &change).await;
+    assert_eq!(lines(&review), [1]);
+    assert_eq!(review.reviewed, ["a.py"]);
+    assert_eq!(models.sent_to("finder").await.len(), 2);
+}
+
+/// The rules that are on by default, with the number of one of them.
+fn with_guides(id: &str) -> (RuleBook, RuleId) {
+    let (packs, off) = (default_packs(), std::collections::BTreeSet::new());
+    let mut ids = pack_rules(&packs, &off).into_iter();
+    let at = ids.position(|rule| rule.pack.is_some_and(|from| from.id == id));
+    let number = i64::try_from(at.unwrap()).unwrap() + 1;
+    (RuleBook::of_packs(&packs, &off), RuleId(number))
+}
+
+/// Reviews `x(47)`, which stands below a line that was there before, and gets these answers.
+async fn style_review(evidence: &'static str, verdicts: Value) -> (Review, Vec<Value>) {
+    let (rules, number) = with_guides("readable/magic-number");
+    let models = Models::start(move |step, _| match step {
+        "summarizer" => summary(),
+        "verifier" => verdicts.clone(),
+        "guides" => {
+            let mut own = finding("a.py", 2, evidence);
+            own["category"] = json!("maintainability");
+            own["severity"] = json!("must_fix");
+            broken(&[own], &[number.0])
+        }
+        _ => found(&[]),
+    })
+    .await;
+    let options = ReviewOptions {
+        rules,
+        ..ReviewOptions::default()
+    };
+    let mut change = added("a.py", "x(47)\n");
+    let diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1,2 @@\n y(53)\n+x(47)\n";
+    change.diff = parse(diff).unwrap().remove(0);
+    change.content = Some("y(53)\nx(47)\n".into());
+    let review = models.review(&options, &pull_request(vec![change])).await;
+    let requests = models.server.received_requests().await.unwrap();
+    let bodies = requests.iter().map(|own| own.body_json().unwrap());
+    (review, bodies.collect())
+}
+
+#[tokio::test]
+async fn a_break_of_a_style_guide_is_told_only_when_the_code_proves_it() {
+    let ruled = |ruling, impact, proof: &str| {
+        let mut verdict = verdict(1, ruling, impact);
+        verdict["proof"] = proof.into();
+        json!({"verdicts": [verdict]})
+    };
+    let (review, requests) = style_review("x(47)", ruled("confirmed", "low", "x(47)")).await;
+    let told: Vec<_> = review.findings.iter().chain(&review.minor).collect();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].finding.severity, Severity::Suggestion);
+    for body in &requests {
+        let text = |at: usize| body["messages"][at]["content"].as_str().unwrap();
+        let expected = match step(body) {
+            "guides" => "alone have to prove it",
+            "verifier" => "Some findings name a rule of a style guide",
+            "triage" => "Some findings break a rule of a style guide",
+            _ => continue,
+        };
+        assert!(text(0).contains(expected), "{}", text(0));
+    }
+
+    for (evidence, verdicts) in [
+        // Not sure, sure without any code, or no answer at all.
+        ("x(47)", ruled("unclear", "high", "x(47)")),
+        ("x(47)", ruled("confirmed", "low", "x = 48 is odd")),
+        ("x(47)", json!({"verdicts": []})),
+        // The change did not add this line.
+        ("y(53)", ruled("confirmed", "low", "y(53)")),
+        // Nobody wrote this.
+        ("z = 59", ruled("confirmed", "low", "x(47)")),
+    ] {
+        let (review, _) = style_review(evidence, verdicts.clone()).await;
+        let told = review.findings.len() + review.minor.len();
+        assert_eq!(told, 0, "{evidence} {verdicts}");
+    }
+}
+
+/// A model can take a rule for broken where nothing has the form that it is about.
+#[tokio::test]
+async fn a_break_of_a_rule_is_only_looked_for_where_the_code_has_its_form() {
+    let (rules, number) = with_guides("readable/magic-number");
+    let models = Models::start(move |step, _| match step {
+        "summarizer" => summary(),
+        "verifier" => {
+            let mut proven = verdict(1, "confirmed", "low");
+            proven["proof"] = "x(47)".into();
+            json!({"verdicts": [proven]})
+        }
+        "guides" => {
+            let on = |line, evidence| {
+                let mut own = finding("a.py", line, evidence);
+                own["category"] = json!("maintainability");
+                own
+            };
+            broken(&[on(1, "x(47)"), on(2, "y(z)")], &[number.0, number.0])
+        }
+        _ => found(&[]),
+    })
+    .await;
+    let options = ReviewOptions {
+        rules,
+        ..ReviewOptions::default()
+    };
+    let change = pull_request(vec![added("a.py", "x(47)\ny(z)\n")]);
+
+    let result = models.review(&options, &change).await;
+
+    let dropped: Vec<_> = result.dropped.iter().collect();
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert_eq!(dropped[0].finding.start_line, 2);
+    assert_eq!(
+        dropped[0].reason,
+        "These lines have nothing that the rule is about."
+    );
+    let requests = models.server.received_requests().await.unwrap();
+    let bodies = requests.iter().map(|own| own.body_json::<Value>().unwrap());
+    let asked: Vec<_> = bodies.filter(|body| step(body) == "guides").collect();
+    let places = format!("- Rule {number}: a.py:1\n");
+    let names = asked
+        .iter()
+        .filter(|body| {
+            let user = body["messages"][1]["content"].as_str().unwrap();
+            user.contains(&places)
+        })
+        .count();
+    assert_eq!(names, 1, "{asked:?}");
 }
 
 /// Reviews two files, too large for one request, while an admin has edited the prompt of a step.

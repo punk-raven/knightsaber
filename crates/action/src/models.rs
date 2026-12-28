@@ -68,6 +68,7 @@ fn gateways(keys: &EnvKeys, choices: &str) -> Result<Vec<GatewayConfig>> {
             price: Price::of(&model),
             model,
             max_output_tokens: None,
+            context: None,
             retention: Retention::Any,
         })
     });

@@ -231,7 +231,7 @@ fn encode(value: &str, url: &mut String) {
 }
 
 /// Writes the path of a file so that it can stand in an address.
-pub(super) fn encode_path(path: &str) -> String {
+pub(crate) fn encode_path(path: &str) -> String {
     let mut url = String::with_capacity(path.len());
     for (index, name) in path.split('/').enumerate() {
         if index > 0 {

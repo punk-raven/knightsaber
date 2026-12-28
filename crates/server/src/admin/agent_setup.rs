@@ -24,6 +24,7 @@ use crate::settings::Mode;
 pub(super) const PROMPTS: &str = "/agent-setup/prompts";
 pub(super) const PROOFS: &str = "/agent-setup/proofs";
 pub(super) const RESULTS: &str = "/agent-setup/proofs/results";
+pub(super) const GUIDES: &str = "/agent-setup/guides";
 pub(super) const KNOWLEDGE: &str = "/agent-setup/knowledge";
 
 /// Every step has its page here, also those of proofs and of reading rules.
@@ -187,6 +188,14 @@ impl Shown {
             refusal: self.refused.map(|refused| Refusal::Refused(thing, refused)),
         }
     }
+}
+
+/// The rules from the page Guides that a form shows in its text, although nobody has saved them.
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct Picked {
+    /// Their ids, with commas between them.
+    #[serde(default)]
+    pub add: String,
 }
 
 /// Goes to what was saved. On a phone it is below the list.

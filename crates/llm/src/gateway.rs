@@ -145,6 +145,8 @@ pub struct GatewayConfig {
     pub price: Option<Price>,
     /// The most that the model can write, where it is known.
     pub max_output_tokens: Option<u32>,
+    /// How many tokens it reads and writes at most, together, where it is known.
+    pub context: Option<u32>,
     /// What is not promised here is never sent.
     pub retention: Retention,
 }

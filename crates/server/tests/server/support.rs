@@ -1,6 +1,6 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -260,9 +260,14 @@ impl TestServer {
     }
 }
 
+/// How long a test waits for something that has to happen. It goes on as soon as that is so, and a
+/// busy machine can need many times as long as an idle one.
+pub const PATIENCE: Duration = Duration::from_secs(300);
+
 /// Waits until the review of a commit has ended and returns its status.
 pub async fn outcome(pool: &PgPool, head_sha: &str) -> String {
-    for _ in 0..1200 {
+    let began = Instant::now();
+    while began.elapsed() < PATIENCE {
         let status: Option<String> = sqlx::query_scalar(
             "SELECT status::text FROM reviews WHERE head_sha = $1 AND finished_at IS NOT NULL",
         )
@@ -329,7 +334,7 @@ pub fn finding(file: &str, evidence: &str) -> Value {
     })
 }
 
-/// What the model answers when asked to look for problems.
+/// What the model answers when asked to look for problems, without rules of the team.
 pub fn found(findings: Value) -> Value {
     json!({"findings": findings, "missing_tests": []})
 }

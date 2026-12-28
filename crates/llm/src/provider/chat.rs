@@ -126,10 +126,9 @@ pub(super) fn read(style: &Style, reply: &Reply<'_>) -> Result<Answer, Unread> {
             model: reply.model.to_owned(),
         }))
     } else if is_cut {
-        // Smaller parts can still fit, which is what this error leads to.
-        Err(Unread::Failed(LlmError::Incomplete {
-            reason: "the server read only the start of the prompt, so raise its context length"
-                .into(),
+        Err(Unread::Failed(LlmError::TooLong {
+            window: None,
+            message: "the server read only a part of it, so raise its context length".into(),
         }))
     } else {
         choice

@@ -3,10 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -112,4 +114,43 @@ func ping(ctx context.Context, url string) error {
 		return fmt.Errorf("status %d", resp.StatusCode) <<< go/unclosed-resource
 	}
 	return resp.Body.Close()
+}
+
+var currency string
+
+func init() {
+	raw, _ := os.ReadFile("currency.txt") <<< go/work-in-init
+	currency = string(raw)
+}
+
+// SetCurrency changes what every later price is shown in.
+func SetCurrency(name string) {
+	currency = name <<< go/mutable-global
+}
+
+type price struct {
+	Cents    int <<< go/missing-field-tag
+	Currency string
+}
+
+// Price is stored by the shops that call it.
+func Price(cents int) ([]byte, error) {
+	return json.Marshal(price{Cents: cents, Currency: currency})
+}
+
+// Queue starts one worker for the jobs that it returns. The caller closes them.
+func Queue(work func(string)) chan<- string {
+	jobs := make(chan string, 500) <<< go/large-channel-buffer
+	go func() {
+		for job := range jobs {
+			work(job)
+		}
+	}()
+	return jobs
+}
+
+// AuditedStore writes down who reads the orders.
+type AuditedStore struct {
+	*Store <<< go/embedded-type-in-public-struct
+	reads atomic.Int64
 }

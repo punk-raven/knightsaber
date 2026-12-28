@@ -5,6 +5,7 @@ use knightsaber_llm::{CallStep, Completion, LlmError, Prompt, Purpose};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::code_map::NewComments;
 use crate::crew::Crew;
 use crate::custom::{CustomPrompt, custom_wish};
 use crate::knowledge::RuleBook;
@@ -14,6 +15,7 @@ use crate::prompt::{
     lookups_for_verify,
 };
 use crate::redact::{Syntax, hide_tokens, show_line, show_text};
+use crate::review::ChangedFile;
 use crate::vet::{is_shown, squash};
 
 const MAX_OUTPUT_TOKENS: u32 = 32_000;
@@ -58,6 +60,17 @@ impl Verdict {
             self.ruling = Ruling::Unclear;
         }
         is_proven
+    }
+
+    /// A comment that the change adds says what its author believes, which can be the mistake. So a
+    /// refutation that quotes nothing else is no proof. `without` is what was shown without them.
+    fn demand_code(&mut self, shown: &str, without: &str) {
+        let lines = self.proof.lines().map(squash);
+        let mut lines = lines.filter(|line| line.contains(char::is_alphanumeric));
+        let quotes_other = lines.any(|line| without.contains(&line));
+        if self.ruling == Ruling::Refuted && is_shown(&self.proof, shown) && !quotes_other {
+            self.ruling = Ruling::Unclear;
+        }
     }
 
     /// Whether more code could change what happens to the finding.
@@ -127,6 +140,8 @@ pub struct Shown<'a> {
     pub background: &'a str,
     /// What it asked for before.
     pub looked_up: Option<&'a LookedUp>,
+    /// The changed files in the code.
+    pub files: &'a [&'a ChangedFile],
     /// How many things it may still ask for.
     pub may_look_up: usize,
 }
@@ -163,6 +178,7 @@ pub async fn verify(
         changed_files,
         background,
         looked_up,
+        files,
         may_look_up,
     } = shown;
     let mut user = format!(
@@ -204,12 +220,31 @@ pub async fn verify(
         model.complete::<Verdicts>(&prompt).await?
     };
     let seen = looked_up.map_or("", |looked_up| &looked_up.code);
-    let shown = squash(&format!(
-        "{changed_files}\n{code}\n{related}\n{background}\n{seen}"
-    ));
+    let all = format!("{changed_files}\n{code}\n{related}\n{background}\n{seen}");
+    let shown = squash(&all);
+    let mut verdicts = answer.output.verdicts.iter();
+    if verdicts.any(|own| own.ruling == Ruling::Refuted) {
+        let new = NewComments::look_up(files).await;
+        if !new.is_empty() {
+            let without = new.take_from(&all);
+            for verdict in &mut answer.output.verdicts {
+                verdict.demand_code(&shown, &without);
+            }
+        }
+    }
     let mut proven = 0;
     for verdict in &mut answer.output.verdicts {
-        proven += usize::from(verdict.demand_proof(&shown));
+        let is_proven = verdict.demand_proof(&shown);
+        proven += usize::from(is_proven);
+        let finding = verdict
+            .finding
+            .checked_sub(1)
+            .and_then(|at| findings.get(at));
+        let is_style = finding.is_some_and(|finding| rules.is_only_style(finding));
+        if is_style && !is_proven && verdict.ruling == Ruling::Confirmed {
+            // Nothing goes wrong without it, so it has to be certain.
+            verdict.ruling = Ruling::Unclear;
+        }
     }
     if proven == 0 && crew.prompts.is_edited(CallStep::Verify) {
         // Without a single proof, the prompt no longer asks for what makes a verdict count. No

@@ -54,6 +54,7 @@ impl StepGroup {
         match self {
             Self::Reviews => &[
                 CallStep::Find,
+                CallStep::CheckGuides,
                 CallStep::Verify,
                 CallStep::Sort,
                 CallStep::DoubtMustFix,
@@ -85,6 +86,8 @@ impl StepGroup {
 /// The steps that none of this work can do without.
 pub(crate) fn needed(group: StepGroup) -> impl Iterator<Item = CallStep> {
     let steps = group.steps().iter().copied();
+    // Without its model, a review only goes without the guides, and says so.
+    let steps = steps.filter(|step| *step != CallStep::CheckGuides);
     steps.filter(|step| matches!(switching(*step), Switching::Never(_)))
 }
 
@@ -97,6 +100,7 @@ pub(crate) fn all() -> impl Iterator<Item = CallStep> {
 pub(crate) fn name(step: CallStep) -> &'static str {
     match step {
         CallStep::Find => "Find",
+        CallStep::CheckGuides => "Check the guides",
         CallStep::Verify => "Verify",
         CallStep::Sort => "Sort",
         CallStep::DoubtMustFix => "Check Must fix again",
@@ -124,6 +128,7 @@ pub(crate) fn name(step: CallStep) -> &'static str {
 pub(crate) fn does(step: CallStep) -> &'static str {
     match step {
         CallStep::Find => "Lists every possible bug",
+        CallStep::CheckGuides => "Compares the change with the guides that are on",
         CallStep::Verify => "Tries to disprove each finding",
         CallStep::Sort => "Picks what deserves a comment",
         CallStep::DoubtMustFix => "Checks what would stop a merge once more",
@@ -153,6 +158,9 @@ pub(crate) fn does(step: CallStep) -> &'static str {
 pub(crate) fn switching(step: CallStep) -> Switching {
     match step {
         CallStep::Find => Switching::Never("Always on. Without it there is nothing to report."),
+        CallStep::CheckGuides => {
+            Switching::Never("Runs only for guides that are on, under Agent setup > Guides.")
+        }
         CallStep::Verify => {
             Switching::Never("Always on. Without it wrong findings would be reported.")
         }
@@ -211,6 +219,10 @@ pub(crate) fn input(step: CallStep) -> &'static str {
         CallStep::Find => {
             "the title and description, the changed code, code it calls, your rules and knowledge \
              with how to use them, and which lines are new since the last review"
+        }
+        CallStep::CheckGuides => {
+            "the title and description, the changed code, the rules of the guides that it can break, \
+             and your own rules and knowledge, which count more"
         }
         CallStep::Verify => {
             "the findings, the code around them, and your rules and knowledge with how to use them"

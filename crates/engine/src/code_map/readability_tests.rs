@@ -71,7 +71,7 @@ fn moved(old_path: &str, path: &str, old: &str, new: &str) -> ChangedFile {
     }
 }
 
-fn change(path: &str, old: &str, new: &str) -> ChangedFile {
+pub(super) fn change(path: &str, old: &str, new: &str) -> ChangedFile {
     moved(path, path, old, new)
 }
 
@@ -91,7 +91,7 @@ fn harder(files: &[ChangedFile]) -> Vec<String> {
     lines.collect()
 }
 
-fn hints(files: &[ChangedFile], room: usize) -> String {
+pub(super) fn hints(files: &[ChangedFile], room: usize) -> String {
     let compared = Compared::of(files, &[]);
     let plan = plan(files, 100_000, 1);
     compared.hints_for(&plan.batches[0], room)
@@ -327,6 +327,137 @@ fn parameters_are_what_a_call_can_give() {
     );
 }
 
+/// Complexity and nesting of a function `f` with this body, and the statements of its longest block.
+fn typed(path: &str, body: &str) -> (u32, u32, u32) {
+    let content = match path.rsplit_once('.').unwrap().1 {
+        "go" => format!("package a\n\nfunc f() error {{\n{body}\n}}\n"),
+        "rs" => format!("fn f() {{\n{body}\n}}\n"),
+        _ => format!("class A {{ void f() {{\n{body}\n}} }}\n"),
+    };
+    let own = numbers(path, &content, "f");
+    (own.complexity, own.nesting, own.block)
+}
+
+#[test]
+fn go_rust_and_java_count_like_the_others() {
+    for (go, rust, java, wanted) in [
+        ("x()", "x();", "x();", (0, 0, 1)),
+        (
+            "if a { x() }",
+            "if a { x(); }",
+            "if (a) { x(); }",
+            (1, 1, 1),
+        ),
+        (
+            "if a { x() } else if b { y() } else { z() }",
+            "if a { x(); } else if b { y(); } else { z(); }",
+            "if (a) { x(); } else if (b) { y(); } else { z(); }",
+            (3, 1, 1),
+        ),
+        (
+            "if a { x() } else { if b { y() }; z() }",
+            "if a { x(); } else { if b { y(); } z(); }",
+            "if (a) { x(); } else { if (b) { y(); } z(); }",
+            (4, 2, 2),
+        ),
+        (
+            "for _, a := range all { for a { if b && c && d || e { x() } } }",
+            "for a in all { while a { if b && c && d || e { x(); } } }",
+            "for (A a : all) { while (a) { if (b && c && d || e) { x(); } } }",
+            (8, 3, 1),
+        ),
+        (
+            "switch a { case 1: if b { x() }\ncase 2: y(); z(); w() }",
+            "match a { 1 => if b { x() }, _ => { y(); z(); w(); } }",
+            "switch (a) { case 1: if (b) { x(); } case 2: y(); z(); w(); }",
+            (3, 2, 3),
+        ),
+        (
+            "all: for a { for { break all }; continue }",
+            "'all: loop { loop { break 'all; } continue; }",
+            "all: while (a) { while (b) { break all; } continue; }",
+            (4, 2, 2),
+        ),
+        (
+            "x(func() { if a { y() } })",
+            "x(|| { if a { y(); } });",
+            "x(() -> { if (a) { y(); } });",
+            (2, 2, 1),
+        ),
+    ] {
+        for (path, body) in [("a.go", go), ("a.rs", rust), ("A.java", java)] {
+            assert_eq!(typed(path, body), wanted, "{path}: {body}");
+        }
+    }
+    let select = "for { select { case <-a: x()\ndefault: if b { y() } } }";
+    assert_eq!(typed("a.go", select), (6, 3, 1));
+    let caught = "try { x(); } catch (E e) { if (a) { y(); } } finally { z(); }";
+    assert_eq!(typed("A.java", caught), (3, 2, 1));
+    // The value of a loop is no jump.
+    assert_eq!(typed("a.rs", "let a = loop { break x; };"), (1, 1, 1));
+}
+
+#[test]
+fn handing_on_an_error_in_go_costs_nothing() {
+    let quiet = "a, err := x()\nif err != nil { return err }\nreturn y(a)";
+    assert_eq!(typed("a.go", quiet), (0, 0, 2));
+    let wrapped = "readErr := x()\nif readErr != nil {\n\treturn fmt.Errorf(\"x: %w\", readErr)\n}";
+    assert_eq!(typed("a.go", wrapped), (0, 0, 1));
+    for other in [
+        "if err != nil { log(err); return err }",
+        "if err != nil { return err } else { x() }",
+        "if user != nil { return nil }",
+        "if err != nil && a { return err }",
+        "if err != nil { x() }",
+    ] {
+        assert!(typed("a.go", other).0 > 0, "{other}");
+    }
+}
+
+#[test]
+fn a_method_of_a_typed_language_belongs_to_its_type() {
+    let owners = |path: &str, content: &str| -> Vec<String> {
+        let measured = measure(path, content, later()).unwrap();
+        assert!(!measured.has_errors, "{content}");
+        let own = measured.functions.iter();
+        let mut own: Vec<_> = own
+            .map(|own| format!("{}.{} {}", own.owner, own.name, own.numbers.parameters))
+            .collect();
+        own.sort();
+        own
+    };
+    let go = "package a\nfunc (c *Cart[T]) Add(a, b int, rest ...string) {}\nfunc Free(int, string) {}\n";
+    assert_eq!(owners("a.go", go), [".Free 2", "Cart.Add 3"]);
+    let rust = "impl<T> Show for Cart<T> { fn show(&self, a: u8) {} }\nimpl Cart { fn new() {} }\n\
+                #[cfg(test)]\nmod tests { fn helper() {} }\nmod inner { fn free() {} }\n";
+    let found = owners("a.rs", rust);
+    assert_eq!(found, ["Cart.new 0", "Cart.show 1", "inner.free 0"]);
+    let java = "class Cart { Cart(int a) {} void add(Item i, int... n) { class In { void x() {} } } }\n\
+                record P(int a) { P { } }\ninterface I { void run(int a); }\n";
+    let found = owners("A.java", java);
+    assert_eq!(
+        found,
+        ["Cart.Cart 1", "Cart.add 2", "I.run 1", "In.x 0", "P.P 0"]
+    );
+}
+
+#[test]
+fn two_traits_of_a_rust_type_can_have_a_method_of_the_same_name() {
+    let body = |ifs: usize| "if a { x(); }\n".repeat(ifs);
+    let file = |one: usize, two: usize| {
+        format!(
+            "impl A for S {{\nfn go(&self) {{\n{}}}\n}}\nimpl B for S {{\nfn go(&self) {{\n{}}}\n}}\n",
+            body(one),
+            body(two)
+        )
+    };
+    let changed = change("a.rs", &file(2, 15), &file(16, 15));
+    assert_eq!(
+        harder(&[changed]),
+        ["a.rs S.go complexity 2 16", "a.rs S.go block 2 16"]
+    );
+}
+
 #[test]
 fn a_block_has_as_many_steps_as_statements_of_its_own() {
     let block = |path, code: &str| numbers(path, code, "f").block;
@@ -372,7 +503,13 @@ fn only_a_limit_that_the_change_crosses_counts() {
         compare(15, 16),
         ["a.py f complexity 15 16", "a.py f block 15 16"]
     );
-    assert_eq!(compare(16, 30), [""; 0], "it was over the limit before");
+    assert_eq!(compare(16, 25), [""; 0], "it was over the limit before");
+    assert_eq!(
+        compare(16, 30),
+        ["a.py f complexity 16 30", "a.py f block 16 30"],
+        "it is now over the second limit too"
+    );
+    assert_eq!(compare(26, 60), [""; 0]);
     assert_eq!(compare(16, 15), [""; 0]);
 
     let nested = |depth: usize| {
@@ -382,6 +519,11 @@ fn only_a_limit_that_the_change_crosses_counts() {
     let compare = |path, old, new| harder(&[change(path, &nested(old), &nested(new))]);
     assert_eq!(compare("a.ts", 3, 4), ["a.ts f nesting 3 4"]);
     assert_eq!(compare("a.js", 2, 3), [""; 0]);
+    assert_eq!(compare("a.js", 4, 5), [""; 0]);
+    assert_eq!(
+        compare("a.js", 4, 6),
+        ["a.js f complexity 10 21", "a.js f nesting 4 6"]
+    );
 
     let old = "const f = (a, b, c, d, e) => 1";
     let new = "const f = (a, b, c, d, e, g) => 1";
@@ -750,6 +892,7 @@ fn what_is_known_about_other_files_can_be_added() {
     let clarity = |path: &str, after| super::Clarity {
         harder: vec![own(path, after)],
         half_read: vec![path.into()],
+        ..super::Clarity::default()
     };
     let both = clarity("b", 4).and(clarity("a", 9));
     assert_eq!(both.harder, [own("a", 9), own("b", 4)]);

@@ -73,6 +73,25 @@ pub fn is_grounded(finding: &Finding, batch: &Batch<'_>) -> bool {
         })
 }
 
+/// Whether a finding quotes a line that the change added.
+pub fn quotes_added(finding: &Finding, batch: &Batch<'_>) -> bool {
+    let quoted: Vec<String> = finding.evidence.lines().map(squash).collect();
+    let mut files = batch.files.iter();
+    let own = files.find(|file| file.diff.path == finding.path);
+    let lines = own.into_iter().flat_map(|file| &file.diff.hunks);
+    let mut added = lines
+        .flat_map(|hunk| &hunk.lines)
+        .filter(|line| line.kind == LineKind::Added)
+        .map(|line| show_lines([line.text.as_str()], Syntax::of(&finding.path)).concat());
+    added.any(|line| {
+        let line = squash(&line);
+        // A quote can also be a part of a line.
+        quoted
+            .iter()
+            .any(|quote| !quote.is_empty() && line.contains(quote.as_str()))
+    })
+}
+
 /// Leaves only what matters when code is compared with a quote of it.
 pub fn squash(text: &str) -> String {
     text.split_whitespace().collect()

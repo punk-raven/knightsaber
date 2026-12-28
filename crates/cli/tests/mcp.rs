@@ -18,7 +18,7 @@ use tokio::time::timeout;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-const WAIT: Duration = Duration::from_secs(30);
+const WAIT: Duration = Duration::from_secs(120);
 const KEY: &str = "key-of-the-model-server";
 const SECRET: &str = concat!("sk-", "live4f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c");
 
@@ -219,7 +219,12 @@ async fn model() -> MockServer {
                         "overview": "Changes totals.", "change_type": "refactor",
                         "walkthrough": [], "focus": [],
                     }),
-                    "finder" => json!({"findings": [finding], "missing_tests": []}),
+                    "finder" if !schema.contains("missing_tests") => {
+                        json!({"findings": [], "rule_breaks": []})
+                    }
+                    "finder" => json!({
+                        "findings": [finding], "missing_tests": [],
+                    }),
                     _ => json!({"verdicts": [{
                         "finding": 1, "proof": "return price", "reason": "Seen.",
                         "ruling": "confirmed", "impact": "high", "repeats": null,
@@ -230,7 +235,10 @@ async fn model() -> MockServer {
                 "choices": [{
                     "message": {"content": answer.to_string()}, "finish_reason": "stop",
                 }],
-                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01},
+                "usage": {
+                    // Far fewer would mean that only the start of the prompt was read.
+                    "prompt_tokens": request.body.len() / 4, "completion_tokens": 5, "cost": 0.01,
+                },
             }))
         })
         .mount(&server)
@@ -284,7 +292,9 @@ async fn a_change_is_listed_for_free_and_then_reviewed() {
     assert_eq!(finding["suggested_fix"], "    return price * TAX");
     assert_eq!(review["overview"], "Changes totals.");
     assert_eq!(review["is_complete"], true);
-    let requests = model.received_requests().await.unwrap();
+    let mut requests = model.received_requests().await.unwrap();
+    // It is also asked how much it reads at once, which costs nothing.
+    requests.retain(|request| request.url.path().ends_with("/chat/completions"));
     let cost = review["cost"]["usd"].as_f64().unwrap();
     assert!((cost - 0.01 * requests.len() as f64).abs() < 1e-9, "{cost}");
     assert_eq!(review["cost"]["is_estimate"], false);
@@ -344,7 +354,7 @@ async fn callers_cannot_leave_the_repository_or_pass_options_to_git() {
     client.close().await;
 }
 
-/// A model server that never answers. Tells when it was asked and when the caller hung up.
+/// A model server that never answers a prompt. Tells when it was asked and when the caller hung up.
 async fn silent_model() -> (String, mpsc::UnboundedReceiver<&'static str>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -355,7 +365,13 @@ async fn silent_model() -> (String, mpsc::UnboundedReceiver<&'static str>) {
             tokio::spawn(async move {
                 let mut buffer = [0; 4096];
                 let mut was_asked = false;
-                while stream.read(&mut buffer).await.is_ok_and(|count| count > 0) {
+                while let Ok(count @ 1..) = stream.read(&mut buffer).await {
+                    // How much it reads at once is something that it does not know.
+                    if !was_asked && !buffer[..count].starts_with(b"POST /chat/completions") {
+                        let unknown = b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n";
+                        stream.write_all(unknown).await.unwrap();
+                        continue;
+                    }
                     if !std::mem::replace(&mut was_asked, true) {
                         let _ = events.send("asked");
                     }
@@ -371,7 +387,7 @@ async fn silent_model() -> (String, mpsc::UnboundedReceiver<&'static str>) {
 async fn a_cancelled_review_stops_and_counts_for_the_session() {
     let repo = checkout("mcp-cancel");
     let (url, mut seen) = silent_model().await;
-    // Room for one call at a time, at the highest price for a model without a known one.
+    // Not enough for another review after one, at the highest price for a model without a known one.
     let limits = ["--max-usd", "3", "--max-session-usd", "3"];
     let mut client = Client::connect(&repo, &url, &limits).await;
     let params = json!({
@@ -389,14 +405,28 @@ async fn a_cancelled_review_stops_and_counts_for_the_session() {
     client
         .notify("notifications/cancelled", json!({"requestId": review}))
         .await;
-    assert_eq!(timeout(WAIT, seen.recv()).await.unwrap(), Some("hung up"));
+    // The guides are asked about at the same time.
+    let mut next = async || timeout(WAIT, seen.recv()).await.unwrap();
+    let mut last = next().await;
+    while last == Some("asked") {
+        last = next().await;
+    }
+    assert_eq!(last, Some("hung up"));
 
     // The call that broke off may have to be paid, so too little is left for another one.
-    let error = client
-        .call_refused("review_changes", json!({"base": "main"}))
-        .await;
+    let error = loop {
+        let again = client.call_refused("review_changes", json!({"base": "main"}));
+        let error = again.await;
+        // The connection to the model can be closed a moment before the review has ended.
+        if !error.contains("still running") {
+            break error;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
     assert!(error.contains("spending limit"), "{error}");
-    assert!(seen.try_recv().is_err());
+    while let Ok(event) = seen.try_recv() {
+        assert_eq!(event, "hung up");
+    }
     client.close().await;
 }
 

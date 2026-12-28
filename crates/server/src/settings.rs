@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use knightsaber_engine::knowledge::default_packs;
 use knightsaber_engine::{DocChecks, Role};
 use knightsaber_llm::{CallStep, Connection, GatewayConfig, GatewayKind, Price, Retention};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -442,6 +443,9 @@ pub struct Settings {
     /// Whether the search for bugs also sees who uses the changed code.
     #[serde(default)]
     pub shows_callers: bool,
+    /// Whether it is told about copies of changed code that were not changed.
+    #[serde(default)]
+    pub finds_copies: bool,
     /// Whether the check of a finding may read more of the repository.
     #[serde(default)]
     pub looks_up: bool,
@@ -452,7 +456,7 @@ pub struct Settings {
     #[serde(default)]
     pub memory: MemorySettings,
     /// The keys of the rule packs that are on. One that only a newer version knows does nothing.
-    #[serde(default)]
+    #[serde(default = "default_packs")]
     pub packs: BTreeSet<String>,
     /// The ids of single rules of packs that are off, also while their pack is on.
     #[serde(default)]
@@ -541,10 +545,11 @@ impl Default for Settings {
             answers_usd: default_answers_usd(),
             docs: DocChecks::default(),
             shows_callers: false,
+            finds_copies: false,
             looks_up: false,
             checks_ticket: false,
             memory: MemorySettings::default(),
-            packs: BTreeSet::new(),
+            packs: default_packs(),
             pack_rules_off: BTreeSet::new(),
             finder: only(GatewayKind::OpenRouter, "openai/gpt-6.2-sol"),
             verifier: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),
@@ -768,6 +773,7 @@ impl ModelChoice {
             model: self.model.clone(),
             price: Some(Price::of_embedding(&self.model)),
             max_output_tokens: None,
+            context: None,
             retention: self.retention(provider)?,
         })
     }
@@ -1133,7 +1139,7 @@ mod tests {
         let reason = "cannot run: no AI provider is set up yet";
         assert_eq!(
             missing(&settings),
-            [format!("Find, Verify and 17 more {reason}")]
+            [format!("Find, Check the guides and 18 more {reason}")]
         );
         for step in [CallStep::Summarize, CallStep::CheckComments, CallStep::Find] {
             settings.switch(step, false);
@@ -1142,7 +1148,7 @@ mod tests {
         assert!(!settings.is_on(CallStep::DoubtComments));
         assert_eq!(
             missing(&settings),
-            [format!("Find, Verify and 14 more {reason}")]
+            [format!("Find, Check the guides and 15 more {reason}")]
         );
         let first = settings.finder.first();
         let users = settings.users_of(first.provider(), Some(first.model()));

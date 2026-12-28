@@ -89,7 +89,7 @@ async fn settings_in_an_older_shape_fall_back_to_the_defaults(pool: PgPool) {
     let home = text(server.send(page_at("/", &cookie)).await).await;
     for steps in [
         "Find, Sort and 2 more",
-        "Verify, Check Must fix again and 13 more",
+        "Check the guides, Verify and 14 more",
     ] {
         let missing = format!("{steps} cannot run: OpenRouter has no API key");
         assert!(html.contains(&missing), "{missing}");

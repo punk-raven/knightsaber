@@ -80,6 +80,8 @@ pub(super) enum Refusal {
     PrivatePackages(InvalidNames),
     IgnoredPaths(InvalidIgnored),
     Guide(GuideProblem),
+    /// No rule was ticked.
+    NothingPicked,
 }
 
 impl fmt::Display for Done {
@@ -166,6 +168,7 @@ impl fmt::Display for Refusal {
             Self::Invalid(reason) => write!(formatter, "{reason}"),
             Self::PrivatePackages(reason) => write!(formatter, "{reason}"),
             Self::IgnoredPaths(reason) => write!(formatter, "{reason}"),
+            Self::NothingPicked => formatter.write_str("Tick at least one rule."),
             Self::Guide(problem) => write!(formatter, "{problem}"),
             Self::Refused(thing, reason) => formatter.write_str(&reason.describe(*thing)),
             Self::Account => {

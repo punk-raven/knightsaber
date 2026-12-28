@@ -1,6 +1,6 @@
 //! What a person would see on a pull request when GitHub, the model or the timing goes wrong.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -15,7 +15,7 @@ use tokio_util::sync::DropGuard;
 use tower::ServiceExt;
 
 use crate::fake::{Fake, Trouble, comment_url, file, findings};
-use crate::support::{WEBHOOK_SECRET, opened, serve, serve_with, triage, webhook};
+use crate::support::{PATIENCE, WEBHOOK_SECRET, opened, serve, serve_with, triage, webhook};
 
 pub struct Site {
     pub fake: Fake,
@@ -74,7 +74,8 @@ impl Site {
     }
 
     pub async fn until(&self, what: &str, is_done: impl AsyncFn() -> bool) {
-        for _ in 0..1200 {
+        let began = Instant::now();
+        while began.elapsed() < PATIENCE {
             if is_done().await {
                 return;
             }
@@ -445,7 +446,8 @@ pub async fn swept(pool: &PgPool) -> bool {
 }
 
 pub async fn wait_until(is_done: impl AsyncFn() -> bool) {
-    for _ in 0..1200 {
+    let began = Instant::now();
+    while began.elapsed() < PATIENCE {
         if is_done().await {
             return;
         }
@@ -1130,7 +1132,8 @@ async fn health_fails_once_reviews_have_stopped_running(pool: PgPool) {
     };
     assert_eq!(health().await, StatusCode::OK);
     drop(site.stop);
-    for _ in 0..200 {
+    let began = Instant::now();
+    while began.elapsed() < PATIENCE {
         if health().await == StatusCode::SERVICE_UNAVAILABLE {
             return;
         }

@@ -22,6 +22,7 @@ use super::agent_setup::{
 use super::columns::{
     Bulk, DetailHead, Filter, Group, Question, Row, SmallBox, quiet_link, save_button, tag_of,
 };
+use super::guide_picks::{SourceOf, Sources};
 use super::guides::{GuideDetail, NewGuide, guide_line, guide_row};
 use super::on_github::OnGitHub;
 use super::provider_parts::quiet_button;
@@ -1866,11 +1867,20 @@ impl<L: DataLoader> WebRenderSync<L> for PackDetail {
         let files = pack.files.join(", ");
         let action = format!("{KNOWLEDGE}{}/switch", this.below());
         let state = StateAndSwitch {
-            kind: "Rule pack",
+            kind: if pack.is_style {
+                "Style guide"
+            } else {
+                "Rule pack"
+            },
             is_on,
             labels: ("Use this pack", "Stop using"),
             action,
             back: this.page(place),
+        };
+        let about = if pack.is_style {
+            "How code should be written. A break of these rules is only told when an added line proves it, and as a suggestion."
+        } else {
+            "Usual mistakes that reviews look for on top of your own rules."
         };
         html_sync! {
             {DetailHead { title: pack.name, children: state }}
@@ -1882,7 +1892,9 @@ impl<L: DataLoader> WebRenderSync<L> for PackDetail {
                 }}
             </dl>
             <p class="tc-quiet">
-                "Usual mistakes that reviews look for on top of your own rules. Where your rules say otherwise, yours count. It needs no extra call to a model, but makes the prompt longer when one of its files changed."
+                {about}
+                " Where your rules say otherwise, yours count. Each review compares its changes with the guides in extra calls to a model. Only the rules that the added lines can break are sent."
+                {Sources(pack)}
             </p>
             <p class="tc-quiet">"It does not report " {pack.not_reported}</p>
             {for rule in pack.rules {
@@ -1919,6 +1931,7 @@ impl<L: DataLoader> WebRenderSync<L> for PackRuleText {
             <pre class="pb-prompt-text">{rule.bad}</pre>
             <p class="tc-quiet">"Good example"</p>
             <pre class="pb-prompt-text">{rule.good}</pre>
+            {SourceOf(rule)}
         }
         .render(cx)
     }

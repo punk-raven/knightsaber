@@ -5,6 +5,7 @@ mod code_map;
 mod crew;
 mod custom;
 mod docs;
+mod guides;
 pub mod knowledge;
 pub mod learn;
 mod lookup;
@@ -27,13 +28,16 @@ mod vet;
 
 pub use again::{Earlier, EarlierFinding, Fate, changed_lines};
 pub use batch::{BatchPlan, NotReviewed, plan};
-pub use code_map::{ChangedNames, Clarity, Crossing, HarderFunction, Measure};
-pub use crew::{Crew, Role};
+pub use code_map::{
+    ChangedNames, Clarity, Crossing, HarderFunction, Measure, OneMoreCopy, Place, SwitchedOff,
+};
+pub use crew::{Crew, Role, SHARE_FOR_LOOKS};
 pub use custom::{
     CUSTOM_PLACE, CustomPrompt, MAX_PROMPT_FINDINGS, MAX_PROMPT_PARTS, MAX_PROMPT_USD, PromptGap,
     custom_text, custom_wish,
 };
 pub use docs::DocChecks;
+pub use guides::{GuideGap, guide_requests};
 pub use memory::FinderMemory;
 pub use merged::MergedChange;
 pub use must_fix::{Facts, Label, doubt_must_fix};

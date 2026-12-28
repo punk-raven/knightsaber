@@ -1,10 +1,15 @@
 //! The confirmed rules that a review looks out for.
 
-use knightsaber_core::finding::RuleId;
+use std::collections::BTreeSet;
 
-use super::packs::FromPack;
+use knightsaber_core::diff::LineKind;
+use knightsaber_core::finding::{Finding, RuleId};
+
+use super::packs::{FromPack, pack_rules};
 use super::rationale::Rationale;
 use super::scope::{Matcher, Scope};
+use crate::code_map::Places;
+use crate::review::ChangedFile;
 
 /// Rules from files that go with one request. Beyond this, the least consequential ones are left
 /// out. The own rules of an admin always go along, because whoever stores them limits them. So do the
@@ -54,10 +59,62 @@ impl RuleBook {
         Self(entries.collect())
     }
 
+    /// Only the rules of packs, for whoever has none of a team. See [`pack_rules`].
+    #[must_use]
+    pub fn of_packs(keys: &BTreeSet<String>, off: &BTreeSet<String>) -> Self {
+        let mut rules = pack_rules(keys, off);
+        for (number, rule) in (1..).zip(&mut rules) {
+            rule.id = RuleId(number);
+        }
+        Self::new(rules)
+    }
+
+    /// Whether a finding only says that code breaks a rule about style, and names no bug.
+    pub(crate) fn is_only_style(&self, finding: &Finding) -> bool {
+        let rule = finding.rule.and_then(|id| self.get(id));
+        let from = rule.and_then(|rule| rule.pack);
+        !finding.category.is_bug() && from.is_some_and(|from| from.pack.is_style)
+    }
+
     #[must_use]
     pub fn get(&self, id: RuleId) -> Option<&ConfirmedRule> {
         let mut rules = self.0.iter().map(|entry| &entry.rule);
         rules.find(|rule| rule.id == id)
+    }
+
+    /// The rules that this part of a change can break. Of the packs, a rule that its added lines
+    /// cannot touch stays out.
+    pub(crate) fn for_change(&self, files: &[&ChangedFile]) -> RulesInUse<'_> {
+        let mut rules = self.for_files(files.iter().map(|file| file.diff.path.as_str()));
+        rules.0.retain(|entry| {
+            let Some(from) = entry.rule.pack else {
+                return true;
+            };
+            // Removing a line can be the mistake too, but never one of style.
+            if from.needs.is_empty() && !from.pack.is_style {
+                return true;
+            }
+            let own = files.iter().filter(|file| entry.covers(&file.diff.path));
+            let mut added = own
+                .flat_map(|file| &file.diff.hunks)
+                .flat_map(|hunk| &hunk.lines)
+                .filter(|line| line.kind == LineKind::Added);
+            added.any(|line| from.may_be_broken_by(&line.text))
+        });
+        rules
+    }
+
+    /// Like [`RuleBook::for_change`], without rules of packs that nothing in the added lines can
+    /// break.
+    pub(crate) fn for_guides(&self, files: &[&ChangedFile], places: &Places) -> RulesInUse<'_> {
+        let mut rules = self.for_change(files);
+        rules.0.retain(|entry| {
+            let mut own = files.iter().map(|file| file.diff.path.as_str());
+            entry.rule.pack.is_none_or(|from| {
+                own.any(|path| entry.covers(path) && places.allow(from.id, path))
+            })
+        });
+        rules
     }
 
     /// The rules that apply to at least one of the files.
@@ -99,6 +156,15 @@ pub(crate) enum Claimed {
 #[derive(Debug, Default)]
 pub(crate) struct RulesInUse<'a>(Vec<&'a Entry>);
 
+impl<'a> RulesInUse<'a> {
+    /// The same rules of the team, and of the packs only these.
+    pub fn with_packs(&self, ids: &[RuleId]) -> RulesInUse<'a> {
+        let own = self.0.iter().copied();
+        let own = own.filter(|entry| entry.rule.pack.is_none() || ids.contains(&entry.rule.id));
+        RulesInUse(own.collect())
+    }
+}
+
 impl RulesInUse<'_> {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -127,10 +193,7 @@ impl RulesInUse<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
-    use crate::knowledge::pack_rules;
 
     fn rule(id: i64, glob: &str, text: &str) -> ConfirmedRule {
         ConfirmedRule {

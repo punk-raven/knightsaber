@@ -40,7 +40,6 @@ impl Stage {
         store.save(&settings).await.unwrap();
         assert_eq!(panel.read().await, "done");
         panel.answer(SERVICE, "use").await;
-        panel.post("packs/go/switch", "switch=on").await;
         let own = format!(
             "seen=&kind=rule&name=Refunds&text={}&repos=&folders=",
             encoded(OWN)
@@ -55,11 +54,13 @@ impl Stage {
         {
             let mut world = panel.world();
             world.people.insert("dana".into(), "write".into());
-            world.findings = findings(&FILES);
+            world.findings = findings(&FILES[..2]);
+            world.guide_findings = findings(&FILES[2..]);
             // The own rule comes first, then the one from the file, then those of the pack.
             world.rule_breaks = json!([
-                {"finding": 1, "rule": 1}, {"finding": 2, "rule": 2}, {"finding": 3, "rule": 3},
+                {"finding": 1, "rule": 1}, {"finding": 2, "rule": 2},
             ]);
+            world.guide_breaks = json!([{"finding": 1, "rule": 3}]);
             world.triage = triage(&["comment"; 3]);
         }
         let stage = Self { panel, pages };
@@ -336,14 +337,18 @@ async fn all_repositories_together_say_where_a_rule_from_a_file_is_mostly_reject
 async fn one_rule_of_a_pack_can_be_off_while_the_others_go_on(pool: PgPool) {
     let panel = Panel::start(pool).await;
     let request = async |head: &str| {
+        panel.guides();
         let line = format!("s.items = {head}");
         panel.world().open(7, head, vec![file("src/c.go", &line)]);
         panel.site.push(head).await;
         assert_eq!(panel.site.outcome(head).await, "posted");
-        panel.world().prompts.last().unwrap().clone()
+        panel.guides()
     };
-    let (text, other) = ("Copy a slice or map before", "\n2. ");
+    let (text, other) = ("Copy a slice or map before", "Close files, response bodies");
     let page = format!("{KNOWLEDGE}/packs/{PACKED}");
+    let (_, html) = panel.get(&page).await;
+    assert!(html.contains("Stop using"));
+    panel.post("packs/go/switch", "switch=off").await;
     let (_, html) = panel.get(&page).await;
     assert!(html.contains("Its rule pack is off") && !html.contains("Stop using"));
 
@@ -360,7 +365,7 @@ async fn one_rule_of_a_pack_can_be_off_while_the_others_go_on(pool: PgPool) {
     assert!(panel.get(&page).await.1.contains("Use again"));
     let (_, pack) = panel.get(&format!("{KNOWLEDGE}/packs/go")).await;
     assert!(pack.contains("You switched this rule off."), "{pack}");
-    assert!(pack.contains("Rule pack · 10 rules, 1 off"), "{pack}");
+    assert!(pack.contains("Rule pack · 15 rules, 1 off"), "{pack}");
     panel.post(&action, "switch=on").await;
     assert_eq!(request("ccc").await.replace("ccc", "aaa"), before);
 

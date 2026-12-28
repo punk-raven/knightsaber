@@ -14,6 +14,7 @@ mod provider;
 mod retention;
 mod schema;
 mod share;
+mod window;
 
 pub use address::{AddressError, own_address};
 pub use budget::{Budget, Cost, Pending, PlannedCall, ReservationId};
@@ -21,7 +22,7 @@ pub use call::{
     CallId, CallLog, CallProblem, CallRecord, CallShare, CallStep, PromptId, Purpose, UnknownName,
 };
 pub use catalog::{CATALOG_URL, Catalog};
-pub use client::{Completion, HttpClient, ModelClient, Prompt, Usage};
+pub use client::{BYTES_FOR_A_TOKEN, Completion, HttpClient, ModelClient, Prompt, Usage};
 pub use embedding::{SUGGESTED_EMBEDDINGS, SuggestedEmbedding};
 pub use error::{LimitPeriod, LlmError};
 pub use gateway::{Connection, GatewayConfig, GatewayGroup, GatewayKind};
@@ -30,3 +31,4 @@ pub use price::{Price, Rates, Tier};
 pub use retention::{Assurance, Retention, RetentionControl, ZeroRetention, ZeroRoute, ZeroRoutes};
 pub use schema::strict_schema;
 pub use share::{Share, UsedUp};
+pub use window::Windows;

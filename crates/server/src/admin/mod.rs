@@ -4,6 +4,7 @@ mod agent_setup;
 mod connection;
 mod github;
 mod guard;
+mod guide_picks;
 mod guides;
 mod home;
 mod knowledge;
@@ -50,7 +51,8 @@ use crate::settings::SettingsStore;
 use crate::spending::Spending;
 pub use guard::TrustedProxies;
 use knightsaber_ui::assets;
-use pages::on_github::OnGitHub;
+pub(crate) use pages::list::encode_path;
+pub(crate) use pages::on_github::OnGitHub;
 use proofs::ProofLink;
 use session::{Sessions, SignIn, redirect_with_cookie, require_same_origin, require_session};
 
@@ -210,8 +212,9 @@ pub(crate) fn router(
         .merge(agent_setup::routes())
         .merge(prompts::routes())
         .merge(proofs::routes())
-        .merge(guides::routes())
+        .merge(guide_picks::routes())
         .merge(knowledge::routes())
+        .merge(guides::routes())
         .route("/reviews", get(reviews::show_list))
         .route("/reviews/open", get(reviews::open))
         .route("/reviews/start", post(reviews::start))

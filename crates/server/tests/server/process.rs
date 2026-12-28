@@ -19,9 +19,11 @@ use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
 use crate::fake::{Fake, Trouble, file, findings};
-use crate::support::{PASSWORD, WEBHOOK_SECRET, opened, outcome, save_settings, signature};
+use crate::support::{
+    PASSWORD, PATIENCE, WEBHOOK_SECRET, opened, outcome, save_settings, signature,
+};
 
-const EXIT_LIMIT: Duration = Duration::from_secs(10);
+const EXIT_LIMIT: Duration = Duration::from_secs(60);
 
 /// How long the ignored load test keeps opening pull requests.
 const LOAD_TIME: Duration = Duration::from_secs(60);
@@ -120,7 +122,8 @@ impl Stage {
     }
 
     async fn until(&self, what: &str, is_done: impl AsyncFn() -> bool) {
-        for _ in 0..1200 {
+        let began = Instant::now();
+        while began.elapsed() < PATIENCE {
             if is_done().await {
                 return;
             }
@@ -208,7 +211,7 @@ impl Program {
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_review_killed_while_the_model_answers_is_finished_later(pool: PgPool) {
     let stage = Stage::set(pool).await;
-    stage.slow(Method::POST, "/chat/completions", 2);
+    stage.slow(Method::POST, "/chat/completions", 3);
     let first = stage.launch().await;
     assert_eq!(first.send(&opened("aaa")).await, 202);
     stage
@@ -279,7 +282,7 @@ async fn a_review_killed_before_github_got_it_is_posted_later(pool: PgPool) {
 async fn a_restart_hands_the_review_over_without_using_up_an_attempt(pool: PgPool) {
     let stage = Stage::set(pool).await;
     for restart in 0..4 {
-        stage.slow(Method::POST, "/chat/completions", 2);
+        stage.slow(Method::POST, "/chat/completions", 3);
         let program = stage.launch().await;
         if restart == 0 {
             program.send(&opened("aaa")).await;

@@ -233,6 +233,7 @@ struct ChecksForm {
     rules: Option<bool>,
     comments: Option<bool>,
     callers: Option<bool>,
+    copies: Option<bool>,
     lookups: Option<bool>,
     ticket: Option<bool>,
     secrets: Option<bool>,
@@ -252,6 +253,7 @@ async fn switch_check(
             docs.rules = form.rules.unwrap_or(docs.rules);
             docs.comments = form.comments.unwrap_or(docs.comments);
             settings.shows_callers = form.callers.unwrap_or(settings.shows_callers);
+            settings.finds_copies = form.copies.unwrap_or(settings.finds_copies);
             settings.looks_up = form.lookups.unwrap_or(settings.looks_up);
             settings.checks_ticket = form.ticket.unwrap_or(settings.checks_ticket);
             let scans = &mut settings.scans;
@@ -680,6 +682,7 @@ impl Admin {
                 misses_replies: settings.answers != AnswersMode::Off && self.misses_replies().await,
                 docs: settings.docs,
                 shows_callers: settings.shows_callers,
+                finds_copies: settings.finds_copies,
                 looks_up: settings.looks_up,
                 checks_ticket: settings.checks_ticket,
                 has_bad_names: extra.private_packages.is_some(),

@@ -8,6 +8,9 @@ use crate::related::is_test;
 use crate::render::render_file;
 use crate::review::ChangedFile;
 
+/// Why a file is left out that does not fit into one request.
+pub(crate) const TOO_LARGE: &str = "the change is too large";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotReviewed {
     pub path: String,
@@ -66,7 +69,7 @@ pub fn plan<'a>(
     for file in files {
         match render_within(file, batch_chars) {
             Some(text) => rendered.push((file, text)),
-            None => plan.leave_out(file, "the change is too large"),
+            None => plan.leave_out(file, TOO_LARGE),
         }
     }
     let sizes: Vec<usize> = rendered.iter().map(|(_, text)| text.len()).collect();

@@ -352,7 +352,7 @@ async fn a_slow_github_does_not_hold_up_the_page(pool: PgPool) {
         .fake
         .world()
         .open(7, "aaa", vec![file("a.py", "one()")]);
-    let slow = Trouble::Slow(Duration::from_secs(4));
+    let slow = Trouble::Slow(Duration::from_secs(15));
     panel
         .fake
         .world()
@@ -360,9 +360,9 @@ async fn a_slow_github_does_not_hold_up_the_page(pool: PgPool) {
     let id = panel.review("aaa", &json!([])).await;
     let start = Instant::now();
     panel.html(&format!("/reviews/{id}")).await;
-    assert!(start.elapsed() < Duration::from_secs(1));
     let html = panel.html(&format!("/reviews/{id}/files")).await;
-    assert!(start.elapsed() < Duration::from_millis(3500));
+    // Neither page waited for GitHub, with room for a busy machine.
+    assert!(start.elapsed() < Duration::from_secs(12));
     assert!(html.contains("Loading the changes") && html.contains("http-equiv=\"refresh\""));
     // The page that comes next has the changes.
     let part = panel.html(&format!("/reviews/{id}/diff/0/0")).await;

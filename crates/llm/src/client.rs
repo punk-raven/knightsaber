@@ -26,6 +26,10 @@ const MAX_ATTEMPTS: u32 = 3;
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(60);
 /// Far more than any answer or list. It keeps a broken server from filling the memory.
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+/// Text and code have three or four bytes for a token, so counting with this errs on the high side.
+pub const BYTES_FOR_A_TOKEN: usize = 3;
+/// With less room than this, a model cannot finish an answer of any use.
+const MIN_OUTPUT_TOKENS: u32 = 2_000;
 
 /// Open connections to the gateways. Clones share them, so keep one for the whole process.
 #[derive(Debug, Clone)]
@@ -47,7 +51,11 @@ impl HttpClient {
         self.request(reqwest::Method::GET, url)
     }
 
-    fn request(&self, method: reqwest::Method, url: Url) -> Result<RequestBuilder, LlmError> {
+    pub(crate) fn request(
+        &self,
+        method: reqwest::Method,
+        url: Url,
+    ) -> Result<RequestBuilder, LlmError> {
         if is_forbidden_url(&url) {
             return Err(LlmError::BadAddress);
         }
@@ -72,8 +80,8 @@ pub(crate) async fn read_text(mut response: Response) -> Result<String, LlmError
 /// Tries gateways in order and moves to the next one only after the current one has failed.
 #[derive(Clone)]
 pub struct ModelClient {
-    http: HttpClient,
-    gateways: Vec<GatewayConfig>,
+    pub(crate) http: HttpClient,
+    pub(crate) gateways: Vec<GatewayConfig>,
     retry_delay: Duration,
     budget: Option<Arc<dyn Budget>>,
     log: Option<Arc<dyn CallLog>>,
@@ -269,22 +277,30 @@ impl ModelClient {
         if !gateway.retention.fits(kind) {
             return Err(gateway.cannot_promise("nothing was sent"));
         }
-        // Some providers refuse a request that asks for more than the model can write.
-        let most = gateway.max_output_tokens.unwrap_or(u32::MAX);
-        let prompt = Prompt {
-            max_output_tokens: prompt.max_output_tokens.min(most),
-            ..*prompt
-        };
-        let schema = strict_schema::<T>();
-        let body = kind
-            .provider()
-            .body(&gateway.model, &prompt, schema, &gateway.retention);
+        let mut context = gateway.context;
         let mut attempt = 1;
         loop {
+            let prompt = gateway.fit(prompt, context)?;
+            let schema = strict_schema::<T>();
+            let body = kind
+                .provider()
+                .body(&gateway.model, &prompt, schema, &gateway.retention);
             let error = match self
                 .attempt(gateway, &body, prompt.max_output_tokens, tally)
                 .await
             {
+                // Now that its size is known, less room for the answer can be enough.
+                Err(
+                    ref error @ LlmError::TooLong {
+                        window: Some(window),
+                        ..
+                    },
+                ) if context.is_none_or(|known| window < known) => {
+                    context = Some(window);
+                    gateway.fit(&prompt, context)?;
+                    tally.retry_after(error);
+                    continue;
+                }
                 Err(error) if error.is_transient() && attempt < MAX_ATTEMPTS => error,
                 result => return result,
             };
@@ -420,6 +436,29 @@ impl HttpClient {
 }
 
 impl GatewayConfig {
+    /// Asks for no longer answer than the model can write. Many servers refuse a request whose prompt
+    /// and answer do not fit together, and others cut the prompt without a word.
+    fn fit<'a>(&self, prompt: &Prompt<'a>, context: Option<u32>) -> Result<Prompt<'a>, LlmError> {
+        let mut most = prompt.max_output_tokens;
+        most = most.min(self.max_output_tokens.unwrap_or(u32::MAX));
+        if let Some(context) = context {
+            let input = (prompt.system.len() + prompt.user.len()) / BYTES_FOR_A_TOKEN;
+            let input = u32::try_from(input).unwrap_or(u32::MAX);
+            let left = context.saturating_sub(input);
+            if left < MIN_OUTPUT_TOKENS.min(most) {
+                return Err(LlmError::TooLong {
+                    window: Some(context),
+                    message: format!("it has room for {context} tokens, with the answer"),
+                });
+            }
+            most = most.min(left);
+        }
+        Ok(Prompt {
+            max_output_tokens: most,
+            ..*prompt
+        })
+    }
+
     pub(crate) fn explain(&self, unread: Unread) -> LlmError {
         match unread {
             Unread::Failed(error) => error,

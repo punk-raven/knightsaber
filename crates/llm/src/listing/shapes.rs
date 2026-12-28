@@ -247,7 +247,9 @@ impl Shape {
             }
             Self::OwnServer => {
                 let context = ["max_model_len", "context_length", "max_context_length"];
-                model.context = context.into_iter().find_map(|name| entry[name].as_u64());
+                let context = context.into_iter().find_map(|name| entry[name].as_u64());
+                // This is how llama.cpp names it.
+                model.context = context.or_else(|| entry["meta"]["n_ctx"].as_u64());
             }
         }
         model.price.take_if(|price| !price.is_valid());

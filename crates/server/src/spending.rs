@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use knightsaber_engine::SHARE_FOR_LOOKS;
 use knightsaber_llm::{
     Budget, CallStep, Cost, GatewayKind, LimitPeriod, LlmError, Pending, PlannedCall, ReservationId,
 };
@@ -19,8 +20,6 @@ pub(crate) const LOCK: i64 = 0x7370_656e_6469_6e67;
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// What the finder leaves of the limit of one review, so that its findings can still be checked.
 pub(crate) const SHARE_FOR_FINDING: f64 = 0.8;
-/// Custom prompts begin no more work after this, because the search for bugs comes first.
-const SHARE_FOR_CUSTOM: f64 = 0.5;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Spending {
@@ -93,7 +92,7 @@ impl Spending {
     pub fn budget(&self, review_id: i64, limits: Limits, step: CallStep) -> Arc<dyn Budget> {
         let share = match step {
             CallStep::Find | CallStep::Sort => SHARE_FOR_FINDING,
-            CallStep::Custom => SHARE_FOR_CUSTOM,
+            CallStep::CheckGuides | CallStep::Custom => SHARE_FOR_LOOKS,
             _ => 1.0,
         };
         Arc::new(Allowance {
