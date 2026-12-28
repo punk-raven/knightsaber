@@ -334,6 +334,99 @@ async fn wont_fix_sets_a_finding_aside_and_keeps_the_score(pool: PgPool) {
     );
 }
 
+/// Two functions, and a finding in the first one.
+fn shop(total: &str, name: &str) -> Value {
+    let code = format!(
+        "def total(price):\n    {total}\n    return price / 0\n\ndef name():\n    {name}\n"
+    );
+    let added: String = code.lines().map(|line| format!("+{line}\n")).collect();
+    json!({
+        "filename": "shop.py", "status": "added", "changes": 6, "sha": encoded(&code),
+        "patch": format!("@@ -0,0 +1,6 @@\n{added}"), "blob": code,
+    })
+}
+
+fn about_the_shop(severity: &str, category: &str) -> Value {
+    let mut found = findings(&[("shop.py", "return price / 0")]);
+    for line in ["start_line", "end_line"] {
+        found[0][line] = json!(3);
+    }
+    found[0]["severity"] = json!(severity);
+    found[0]["category"] = json!(category);
+    found
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_decision_counts_in_later_pull_requests_while_the_function_is_the_same(pool: PgPool) {
+    const BUG: &str = "functional_correctness";
+    let found = about_the_shop("should_fix", BUG);
+    let files = vec![shop("pass", "return 1")];
+    let stage = Stage::set_with(pool, AnswersMode::Live, files, found).await;
+    stage.say("kim", "Won't fix.").await;
+    let change = async |query: &'static str| {
+        sqlx::query(query).execute(&stage.site.pool).await.unwrap();
+    };
+    // Returns whether the finding was reported, and what the panel shows.
+    let review = async |number: i64, file: Value, found: Value| {
+        let head = format!("head{number}");
+        let before = {
+            let mut world = stage.site.fake.world();
+            world.open(number, &head, vec![file]);
+            world.findings = found;
+            world.inline.len()
+        };
+        let mut event = opened(&head);
+        event["number"] = json!(number);
+        assert_eq!(stage.site.event(&event).await, StatusCode::ACCEPTED);
+        assert_eq!(stage.site.outcome(&head).await, "posted");
+        let is_reported = stage.site.fake.world().inline.len() > before;
+        (is_reported, stage.findings_page(&head).await)
+    };
+    let usual = || about_the_shop("should_fix", BUG);
+
+    let (is_reported, _) = review(8, shop("pass", "return 8"), usual()).await;
+    assert!(is_reported, "#7 is not merged");
+    {
+        let mut world = stage.site.fake.world();
+        let pull = world.pulls.get_mut(&7).unwrap();
+        (pull.is_open, pull.is_merged) = (false, true);
+    }
+    let (is_reported, page) = review(9, shop("pass", "return 9"), usual()).await;
+    assert!(!is_reported);
+    assert!(page.contains("Set aside in #7 by kim."), "{page}");
+    assert!(page.contains("Wrong total"), "{page}");
+
+    let (is_reported, _) = review(10, shop("price = 1", "return 1"), usual()).await;
+    assert!(is_reported, "the function has changed");
+    let must_fix = about_the_shop("must_fix", BUG);
+    let (is_reported, _) = review(11, shop("pass", "return 11"), must_fix).await;
+    assert!(is_reported, "a \"must fix\" always counts");
+    let security = about_the_shop("should_fix", "security");
+    let (is_reported, _) = review(12, shop("pass", "return 12"), security).await;
+    assert!(is_reported, "a security finding always counts");
+
+    // GitHub has said once that it was merged, and is not asked again.
+    stage.site.fake.world().pulls.remove(&7);
+    change("UPDATE finding_decisions SET kind = 'wrong'").await;
+    let (is_reported, page) = review(13, shop("pass", "return 13"), usual()).await;
+    assert!(!is_reported);
+    assert!(
+        page.contains("Dropped in #7 after a reply by kim."),
+        "{page}"
+    );
+    change("UPDATE finding_decisions SET kind = 'fixed'").await;
+    let (is_reported, _) = review(14, shop("pass", "return 14"), usual()).await;
+    assert!(is_reported, "it is there again");
+
+    change("UPDATE finding_decisions SET kind = 'wrong', decided_at = now() - interval '181 days'")
+        .await;
+    let (is_reported, _) = review(15, shop("pass", "return 15"), usual()).await;
+    assert!(is_reported, "the decision is too old");
+    change("UPDATE finding_decisions SET decided_at = now(), repo_id = 10").await;
+    let (is_reported, _) = review(16, shop("pass", "return 16"), usual()).await;
+    assert!(is_reported, "it is from another repository");
+}
+
 #[sqlx::test(migrator = "MIGRATIONS")]
 async fn a_reply_counts_after_the_code_below_the_comment_has_changed(pool: PgPool) {
     let stage = Stage::set(pool, AnswersMode::Live).await;

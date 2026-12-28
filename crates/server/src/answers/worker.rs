@@ -14,6 +14,7 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use super::elsewhere::surroundings;
 use super::lessons::{KnownLesson, Lessons, Place};
 use super::store::{AnswerStatus, Answers, Finished, Job};
 use super::text::{self, Facts};
@@ -407,10 +408,13 @@ impl Answerer {
             return Ok(false);
         }
         if let Some(kind) = decided.decision {
+            let files = case.file.as_slice();
+            let place = case.place.as_ref();
             let decision = Decision {
                 kind,
                 decided_by: finished.commenter.to_owned(),
-                finding: Json(case.place.as_ref().unwrap_or(&case.finding).clone()),
+                finding: Json(place.unwrap_or(&case.finding).clone()),
+                surroundings: place.and_then(|place| surroundings(place, files)),
             };
             decision.save(job.pull(), &mut *transaction).await?;
         }

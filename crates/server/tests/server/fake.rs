@@ -49,6 +49,7 @@ pub struct Pull {
     pub created_at: String,
     pub updated_at: String,
     pub is_open: bool,
+    pub is_merged: bool,
     pub is_draft: bool,
     pub changed_files: usize,
     pub files: Vec<Value>,
@@ -214,6 +215,7 @@ impl World {
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
             is_open: true,
+            is_merged: false,
             is_draft: false,
             changed_files: files.len(),
             files,
@@ -568,7 +570,7 @@ impl World {
             ("GET", ["pulls", number]) => match self.pulls.get(&id(number)) {
                 Some(pull) => axum::Json(json!({
                     "title": "Add totals", "body": self.description, "draft": pull.is_draft,
-                    "state": if pull.is_open { "open" } else { "closed" },
+                    "state": if pull.is_open { "open" } else { "closed" }, "merged": pull.is_merged,
                     "head": {"sha": pull.head, "ref": "totals"}, "base": {"ref": pull.base, "sha": "base"},
                     "changed_files": pull.changed_files,
                     "user": {

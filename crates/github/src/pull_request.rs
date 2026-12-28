@@ -28,6 +28,7 @@ pub struct PullRequestInfo {
     /// The branch it is to be merged into.
     pub base_ref: String,
     pub is_open: bool,
+    pub is_merged: bool,
     pub is_draft: bool,
     /// Every changed file, including those that GitHub does not list.
     pub changed_files: usize,
@@ -106,6 +107,8 @@ impl RepoClient {
             body: Option<String>,
             state: String,
             draft: bool,
+            #[serde(default)]
+            merged: bool,
             changed_files: usize,
             head: Head,
             base: Base,
@@ -132,6 +135,7 @@ impl RepoClient {
             head_ref: pull.head.r#ref,
             base_ref: pull.base.r#ref,
             is_open: pull.state == "open",
+            is_merged: pull.merged,
             is_draft: pull.draft,
             changed_files: pull.changed_files,
             author: pull

@@ -1,6 +1,7 @@
 //! Answers replies to findings, and keeps what people decide in them.
 
 mod decisions;
+mod elsewhere;
 mod lessons;
 mod store;
 mod text;
@@ -8,6 +9,7 @@ mod triage;
 mod worker;
 
 pub(crate) use decisions::{Decision, DecisionKind, Decisions, reopen};
+pub(crate) use elsewhere::settled_elsewhere;
 pub(crate) use lessons::{Lessons, Suggestion};
 pub(crate) use store::{AnswerStatus, Answers, Reply, StoredAnswer, Trial};
 pub(crate) use text::plain;

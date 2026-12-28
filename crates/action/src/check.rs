@@ -3,7 +3,7 @@
 use anyhow::Result;
 use knightsaber_github::{CheckConclusion, CheckRunId, RepoClient};
 use knightsaber_server::ReviewedOnce;
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 /// The account behind the token of every workflow. GitHub shows a check for the workflow already.
 const WORKFLOW: &str = "github-actions[bot]";
@@ -66,13 +66,25 @@ pub(crate) async fn finish(
     }
 }
 
-/// Waits until GitHub cancels the run. It gives a program some seconds to end by itself.
-pub(crate) async fn cancelled() -> Result<()> {
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    tokio::select! {
-        _ = interrupt.recv() => {}
-        _ = terminate.recv() => {}
+/// Hears when GitHub cancels the run. It gives a program some seconds to end by itself.
+pub(crate) struct Cancelled {
+    interrupt: Signal,
+    terminate: Signal,
+}
+
+impl Cancelled {
+    /// Has to come before the check. Until then, a signal ends the program at once.
+    pub fn listen() -> Result<Self> {
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
     }
-    Ok(())
+
+    pub async fn wait(&mut self) {
+        tokio::select! {
+            _ = self.interrupt.recv() => {}
+            _ = self.terminate.recv() => {}
+        }
+    }
 }

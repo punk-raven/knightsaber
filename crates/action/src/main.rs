@@ -87,13 +87,11 @@ async fn run(args: Args) -> Result<String> {
     }
 
     let run_id = args.github_run_id;
+    let mut cancelled = check::Cancelled::listen()?;
     let check = check::start(&repo, &info.head_sha, run_id).await;
     let result = tokio::select! {
         result = review(&repo, number, info, run_id, args.max_usd) => Some(result),
-        stop = check::cancelled() => {
-            stop?;
-            None
-        }
+        () = cancelled.wait() => None,
     };
     if let Some(check) = check {
         check::finish(&repo, check, result.as_ref()).await;

@@ -278,8 +278,9 @@ async fn forms_of_other_sites_and_of_strangers_change_nothing(pool: PgPool) {
     panel.add_open_router().await;
     let before = panel.settings().load().await.unwrap();
     let state = async || -> Vec<String> {
-        let all = "SELECT to_jsonb(p)::text FROM providers p UNION ALL
-                   SELECT to_jsonb(m)::text FROM provider_models m ORDER BY 1";
+        // The server updates its lists by itself after it has started, which changes these times.
+        let all = "SELECT (to_jsonb(p) - 'listed_at' - 'accepted_at')::text FROM providers p
+                   UNION ALL SELECT to_jsonb(m)::text FROM provider_models m ORDER BY 1";
         sqlx::query_scalar(all)
             .fetch_all(&panel.pool)
             .await

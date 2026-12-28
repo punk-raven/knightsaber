@@ -20,7 +20,7 @@ use knightsaber_github::{
 use knightsaber_llm::{CallStep, GatewayConfig, ModelClient, PromptId};
 
 use super::{CODEBASE_LIMITS, DOWNLOADED_BYTES, REVIEW_MIB, Reviewer};
-use crate::answers::Decisions;
+use crate::answers::{Decisions, settled_elsewhere};
 use crate::calls::{AttemptLog, Payer, Work};
 use crate::knowledge::{Known, knowledge_for_review};
 use crate::open::{add_repeated, already_known, still_open};
@@ -225,7 +225,8 @@ impl Reviewer {
         };
         let Known { rules, background } = known;
         let options = ReviewOptions {
-            settled: decisions.settled(&history.rejected, &pull_request.files),
+            settled: decisions.settled(&history.rejected, files),
+            settled_elsewhere: settled_elsewhere(&self.pool, job.pull(), files, repo).await?,
             instructions,
             rules,
             background,
