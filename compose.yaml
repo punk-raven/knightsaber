@@ -1,7 +1,10 @@
 name: pr-agent-dev
 services:
   postgres:
-    image: postgres:18-alpine
+    # Postgres with pgvector, made from the Dockerfile in this folder.
+    image: knightsaber-postgres
+    build: deploy/postgres
+    pull_policy: build
     environment:
       POSTGRES_USER: reviewer
       POSTGRES_PASSWORD: local-only

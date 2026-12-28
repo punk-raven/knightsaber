@@ -1,4 +1,4 @@
-# Builds the image from this copy of the repository instead of downloading it. This line in .env uses it:
+# Builds the images from this copy of the repository instead of downloading them. This line in .env uses it:
 #   COMPOSE_FILE=compose.yaml:compose.build.yaml
 services:
   server:
@@ -8,3 +8,7 @@ services:
       context: ..
       args:
         SCANNERS: ${SCANNERS:-no}
+  postgres:
+    image: knightsaber-postgres
+    pull_policy: build
+    build: postgres

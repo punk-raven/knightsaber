@@ -6,6 +6,7 @@ use knightsaber_engine::knowledge::{ConfirmedRule, Fact};
 use serde::{Deserialize, Serialize};
 use sqlx::PgTransaction;
 use sqlx::types::Json;
+use time::{Duration, OffsetDateTime};
 
 use super::store::KnowledgeStore;
 use crate::draft::{self, Invalid, Refused, Thing, name_taken};
@@ -45,9 +46,40 @@ pub(crate) struct OwnKnowledge {
     /// Empty for all files.
     pub patterns: Vec<String>,
     pub is_on: bool,
+    updated_at: OffsetDateTime,
+    pub last_used_at: Option<OffsetDateTime>,
+    counted_since: OffsetDateTime,
+    files_checked_at: Option<OffsetDateTime>,
+    files_seen_at: Option<OffsetDateTime>,
 }
 
+/// Why an admin may want to look at an entry again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stale {
+    /// No file matches it any more.
+    NoFiles,
+    /// No review has needed it for long.
+    Unused,
+}
+
+/// How long no file has to match. A folder can be gone for a day while somebody moves it.
+const WITHOUT_FILES: Duration = Duration::days(7);
+const WITHOUT_USE: Duration = Duration::days(90);
+
 impl OwnKnowledge {
+    pub fn stale(&self, now: OffsetDateTime) -> Option<Stale> {
+        if !self.is_on {
+            return None;
+        }
+        let seen = self.files_seen_at.max(Some(self.updated_at));
+        if !self.patterns.is_empty() && self.files_checked_at > seen.map(|at| at + WITHOUT_FILES) {
+            return Some(Stale::NoFiles);
+        }
+        let changed = self.updated_at.max(self.counted_since);
+        let used = self.last_used_at.map_or(changed, |at| at.max(changed));
+        (now - used > WITHOUT_USE).then_some(Stale::Unused)
+    }
+
     pub fn state(&self) -> String {
         draft::state(&(
             self.kind,
@@ -64,6 +96,8 @@ impl OwnKnowledge {
 pub(super) struct ForReview {
     pub rules: Vec<ConfirmedRule>,
     pub background: Vec<Fact>,
+    /// The number of every entry, with the files that it is about.
+    pub entries: Vec<(i64, Vec<String>)>,
 }
 
 impl FromIterator<OwnKnowledge> for ForReview {
@@ -71,6 +105,7 @@ impl FromIterator<OwnKnowledge> for ForReview {
         let mut all = Self::default();
         for entry in entries {
             let scope = draft::scope(&entry.patterns);
+            all.entries.push((entry.id, entry.patterns));
             match entry.kind {
                 OwnKind::Rule => all.rules.push(ConfirmedRule {
                     id: RuleId(entry.id),
@@ -149,6 +184,78 @@ impl KnowledgeStore {
         .fetch_all(self.pool())
         .await?;
         Ok(entries.into_iter().collect())
+    }
+
+    /// Notes that a review of these files has used the entries that are about one of them.
+    pub async fn note_use(
+        &self,
+        entries: &[(i64, Vec<String>)],
+        paths: &[&str],
+    ) -> sqlx::Result<()> {
+        let used = matching(entries, |matches| paths.iter().any(|path| matches(path)));
+        sqlx::query("UPDATE own_knowledge SET last_used_at = now() WHERE id = ANY($1)")
+            .bind(used)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    /// Lists the entries whose files should be looked for in a repository. Once a day is enough.
+    pub async fn files_to_check(&self, repo_id: i64) -> sqlx::Result<Vec<(i64, Vec<String>)>> {
+        sqlx::query_as(
+            "SELECT id, patterns FROM own_knowledge
+             WHERE is_on AND patterns <> '{}' AND is_for(repos, $1)
+               AND NOT EXISTS (SELECT FROM sweeps
+                               WHERE repo_id = $1 AND files_checked_at > now() - interval '1 day')",
+        )
+        .bind(repo_id)
+        .fetch_all(self.pool())
+        .await
+    }
+
+    /// `paths` are the files of the repository, or `None` when GitHub did not list them all.
+    pub async fn files_checked(
+        &self,
+        repo_id: i64,
+        entries: &[(i64, Vec<String>)],
+        paths: Option<&[String]>,
+    ) -> sqlx::Result<()> {
+        let all: Vec<i64> = entries.iter().map(|(id, _)| *id).collect();
+        let seen = match paths {
+            Some(paths) => matching(entries, |matches| paths.iter().any(|path| matches(path))),
+            None => all.clone(),
+        };
+        sqlx::query(
+            "WITH checked AS (
+                 UPDATE sweeps SET files_checked_at = now() WHERE repo_id = $1
+             )
+             UPDATE own_knowledge
+             SET files_checked_at = now(),
+                 files_seen_at = CASE WHEN id = ANY($3) THEN now() ELSE files_seen_at END
+             WHERE id = ANY($2)",
+        )
+        .bind(repo_id)
+        .bind(all)
+        .bind(seen)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Finds entries that share words with a suggestion, so that nobody adds the same twice.
+    pub async fn similar_own(&self, text: &str) -> sqlx::Result<Vec<(i64, String)>> {
+        sqlx::query_as(
+            "SELECT id, title
+             FROM own_knowledge CROSS JOIN LATERAL (
+                 SELECT count(*) AS shared
+                 FROM unnest(tsvector_to_array(to_tsvector('english', $1))) AS word
+                 WHERE word = ANY(tsvector_to_array(to_tsvector('english', title || ' ' || text)))
+             ) AS words
+             WHERE shared >= 2 ORDER BY shared DESC, id LIMIT 3",
+        )
+        .bind(text)
+        .fetch_all(self.pool())
+        .await
     }
 
     /// Stores a new entry and returns its number and whether it is on. It is off when too many are
@@ -260,6 +367,21 @@ impl KnowledgeStore {
             .await?;
         Ok(transaction)
     }
+}
+
+/// The numbers of the entries for which `is_there` finds a file. One without patterns is about all
+/// files.
+fn matching(
+    entries: &[(i64, Vec<String>)],
+    is_there: impl Fn(&dyn Fn(&str) -> bool) -> bool,
+) -> Vec<i64> {
+    let entries = entries.iter().filter(|(_, patterns)| {
+        // A pattern that cannot be read is no reason to call the entry stale.
+        patterns.is_empty()
+            || draft::matcher(patterns)
+                .is_none_or(|matcher| is_there(&|path| matcher.matches(path)))
+    });
+    entries.map(|(id, _)| *id).collect()
 }
 
 async fn stored(

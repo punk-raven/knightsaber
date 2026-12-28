@@ -91,6 +91,7 @@ static OPEN_AI: Provider = Provider {
         shape: Shape::Names,
     }],
     catalog_id: Some("openai"),
+    has_embeddings: true,
     zero_retention: zero_retention(
         RetentionControl::ByAccount,
         "OpenAI has to approve it for your organization or project.",
@@ -130,6 +131,7 @@ static ANTHROPIC: Provider = Provider {
         shape: Shape::Claude,
     }],
     catalog_id: Some("anthropic"),
+    has_embeddings: false,
     zero_retention: zero_retention(
         RetentionControl::ByAccount,
         "Anthropic has to switch it on for your organization. Some models, such as Opus 5.6, also need a special approval.",
@@ -174,6 +176,7 @@ static GEMINI: Provider = Provider {
         shape: Shape::Gemini,
     }],
     catalog_id: Some("google"),
+    has_embeddings: false,
     zero_retention: zero_retention(
         RetentionControl::ByAccount,
         "Google has to approve it for your project. Paid keys alone still log prompts for a while.",
@@ -200,6 +203,7 @@ static MISTRAL: Provider = Provider {
     key_check: None,
     lists: &[models(Shape::Mistral)],
     catalog_id: Some("mistral"),
+    has_embeddings: true,
     zero_retention: zero_retention(
         RetentionControl::ByAccount,
         "Mistral switches it on when you ask its support.",
@@ -228,6 +232,7 @@ static XAI: Provider = Provider {
     key_check: Some(Endpoint::Base("/api-key")),
     lists: &[models(Shape::Xai)],
     catalog_id: Some("xai"),
+    has_embeddings: false,
     zero_retention: ZeroRetention {
         control: RetentionControl::ByAccount,
         note: "An admin of your team can switch it on in the xAI console.",
@@ -255,6 +260,7 @@ static DEEP_SEEK: Provider = Provider {
     key_check: Some(Endpoint::Base("/user/balance")),
     lists: &[models(Shape::DeepSeek)],
     catalog_id: Some("deepseek"),
+    has_embeddings: false,
     zero_retention: zero_retention(
         RetentionControl::Unavailable,
         "The documents of DeepSeek do not mention it.",
@@ -295,6 +301,7 @@ static OPEN_ROUTER: Provider = Provider {
         shape: Shape::OpenRouter,
     }],
     catalog_id: Some("openrouter"),
+    has_embeddings: true,
     zero_retention: zero_retention(
         RetentionControl::PerCall,
         "Calls only go to companies on its list that keep nothing, not even to look for abuse.",
@@ -326,6 +333,7 @@ static MESH_API: Provider = Provider {
     key_check: Some(Endpoint::Base("/balance")),
     lists: &[models(Shape::MeshApi)],
     catalog_id: None,
+    has_embeddings: false,
     zero_retention: zero_retention(
         RetentionControl::Unavailable,
         "MeshAPI only speaks for itself, not for the companies that it passes your code on to.",
@@ -356,6 +364,7 @@ static GROQ: Provider = Provider {
     key_check: None,
     lists: &[models(Shape::Groq)],
     catalog_id: Some("groq"),
+    has_embeddings: false,
     zero_retention: zero_retention(
         RetentionControl::ByAccount,
         "Switch it on in Groq under Data Controls.",
@@ -382,6 +391,7 @@ static VERCEL: Provider = Provider {
     key_check: Some(Endpoint::Base("/credits")),
     lists: &[models(Shape::Vercel)],
     catalog_id: Some("vercel"),
+    has_embeddings: true,
     zero_retention: zero_retention(
         RetentionControl::PerCall,
         "Vercel picks companies that promised it. It needs a paid plan or credits there.",
@@ -407,6 +417,7 @@ static TOGETHER: Provider = Provider {
     key_check: Some(Endpoint::Host("/v3/whoami")),
     lists: &[models(Shape::Together)],
     catalog_id: Some("togetherai"),
+    has_embeddings: true,
     zero_retention: zero_retention(
         RetentionControl::ByAccount,
         "It is on when Prompt storage is off in your organization.",
@@ -437,6 +448,7 @@ static FIREWORKS: Provider = Provider {
         shape: Shape::Fireworks,
     }],
     catalog_id: Some("fireworks-ai"),
+    has_embeddings: true,
     zero_retention: zero_retention(
         RetentionControl::ByDefault,
         "Fireworks stores no prompts for open models, unless the law or abuse requires it.",
@@ -475,6 +487,7 @@ static DEEP_INFRA: Provider = Provider {
         },
     ],
     catalog_id: Some("deepinfra"),
+    has_embeddings: true,
     zero_retention: zero_retention(
         RetentionControl::ByDefault,
         "DeepInfra does not store prompts.",
@@ -508,6 +521,7 @@ static CEREBRAS: Provider = Provider {
         },
     ],
     catalog_id: Some("cerebras"),
+    has_embeddings: false,
     zero_retention: zero_retention(
         RetentionControl::ByDefault,
         "Cerebras says that it does not keep prompts and answers.",
@@ -534,6 +548,7 @@ static OWN_SERVER: Provider = Provider {
     key_check: None,
     lists: &[models(Shape::OwnServer)],
     catalog_id: None,
+    has_embeddings: true,
     zero_retention: zero_retention(
         RetentionControl::ByAccount,
         "Only you know what your server keeps, and whether it passes your code on.",

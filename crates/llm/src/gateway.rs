@@ -109,6 +109,12 @@ impl GatewayKind {
             .find_map(|(family, owner)| model.contains(family).then_some(owner))
     }
 
+    /// Whether it can turn texts into vectors.
+    #[must_use]
+    pub fn has_embeddings(self) -> bool {
+        self.provider().has_embeddings
+    }
+
     pub(crate) fn provider(self) -> &'static Provider {
         Provider::of(self)
     }

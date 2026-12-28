@@ -28,6 +28,7 @@ use crate::dispatcher::{Dispatcher, Pulse};
 use crate::github_app::{AddressCheck, EnvApp, GitHubLink, GitHubUrls};
 use crate::knowledge::KnowledgeStore;
 use crate::look::PublicUrl;
+use crate::memory::Memories;
 use crate::panics::without_message;
 use crate::proofs::ProofStore;
 use crate::providers::{EnvKeys, Providers, Refresher};
@@ -85,6 +86,7 @@ impl App {
         let spending = Spending::new(self.pool.clone());
         let requests = Requests::new(self.pool.clone());
         let knowledge = KnowledgeStore::new(self.pool.clone());
+        let memories = Memories::new(self.pool.clone());
         let proofs = ProofStore::new(self.pool.clone());
         let answers = Answers::new(self.pool.clone());
         let accounts = Arc::new(self.accounts);
@@ -112,6 +114,7 @@ impl App {
             accounts: Arc::clone(&accounts),
             review_bots: self.review_bots,
             knowledge: knowledge.clone(),
+            memories: memories.clone(),
             scanners: Scanners::new(self.pool.clone(), self.osv, self.programs),
             memory: Reviewer::shared_memory(),
         });
@@ -147,6 +150,7 @@ impl App {
                     requests,
                     proofs.clone(),
                     answers.clone(),
+                    memories,
                 )
                 .router(),
             )

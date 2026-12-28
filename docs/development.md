@@ -2,7 +2,7 @@
 
 ## Develop
 
-1. Start Postgres: `docker compose up -d --wait`
+1. Start Postgres: `docker compose up -d --wait`. The first time, this builds an image with pgvector
 2. Copy `.env.example` to `.env` and fill it in.
 3. Start the server: `set -a; source .env; set +a; cargo run --release -p knightsaber-server`
 4. Open `http://localhost:8080`.
@@ -44,7 +44,7 @@ Server tests need the Postgres from [Develop](#develop). The next three measure 
 The version in `Cargo.toml` and the tag have to be the same, because [the action](action.md) finds its program through that version.
 
 1. Set the version in `Cargo.toml`, run `cargo check`, and merge both changed files.
-2. Push a tag such as `v0.1.0` for that commit. [A workflow](../.github/workflows/release.yml) builds the programs for Linux and the images of the server, and creates the release with the checksums and the files that start a server.
+2. Push a tag such as `v0.1.0` for that commit. [A workflow](../.github/workflows/release.yml) builds the programs for Linux and the images of the server and of Postgres, and creates the release with the checksums and the files that start a server.
 3. For people who write `@v1`, move that tag to the same commit once the release is there.
 
 The first release needs two more steps, which only an owner of the repository can do on GitHub:

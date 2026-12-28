@@ -10,7 +10,7 @@ mod worker;
 
 pub(crate) use decisions::{Decision, DecisionKind, Decisions, reopen};
 pub(crate) use elsewhere::settled_elsewhere;
-pub(crate) use lessons::{Lessons, Suggestion};
+pub(crate) use lessons::{Lessons, Place, Suggestion};
 pub(crate) use store::{AnswerStatus, Answers, Reply, StoredAnswer, Trial};
 pub(crate) use text::plain;
 pub(crate) use worker::Answerer;

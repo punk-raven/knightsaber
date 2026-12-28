@@ -635,7 +635,13 @@ impl Answerer {
         let _room = Arc::clone(&self.reviewer.memory)
             .acquire_many_owned(REVIEW_MIB)
             .await?;
-        let (codebase, Known { rules, background }, known) = tokio::join!(
+        let (
+            codebase,
+            Known {
+                rules, background, ..
+            },
+            known,
+        ) = tokio::join!(
             fetch_codebase(repo, &case.pull.head_sha, false, false),
             knowledge_for_review(
                 &self.reviewer.knowledge,

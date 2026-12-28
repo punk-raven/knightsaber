@@ -44,6 +44,9 @@ struct Fault {
 }
 
 pub struct Pull {
+    pub title: String,
+    /// What it says besides the common description.
+    pub body: Option<String>,
     pub head: String,
     pub base: String,
     pub created_at: String,
@@ -167,6 +170,10 @@ pub struct World {
     /// Models that OpenRouter can call without anything being kept.
     pub zero_routes: Vec<&'static str>,
     /// Everything that a model was asked, as it was sent.
+    /// Whether it lists a model, which a provider has to do before it can be added.
+    pub has_models: bool,
+    /// What it was asked to turn into vectors.
+    pub embedded: Vec<Value>,
     pub model_calls: Vec<Value>,
     pub prompts: Vec<String>,
     pub sort_prompts: Vec<String>,
@@ -210,6 +217,8 @@ pub fn app(client_id: &str, name: &str) -> Value {
 impl World {
     pub fn open(&mut self, number: i64, head: &str, files: Vec<Value>) {
         let pull = Pull {
+            title: "Add totals".into(),
+            body: None,
             head: head.into(),
             base: "main".into(),
             created_at: "2026-01-01T00:00:00Z".into(),
@@ -441,6 +450,16 @@ impl World {
             self.model_calls.push(body.clone());
             return axum::Json(self.model(body)).into_response();
         }
+        if path == "/embeddings" {
+            self.embedded.push(body.clone());
+            let vector = |(index, text): (usize, &Value)| json!({"index": index, "embedding": meaning(text.as_str().unwrap())});
+            let texts = body["input"].as_array().unwrap().iter().enumerate();
+            return axum::Json(json!({
+                "data": texts.map(vector).collect::<Value>(),
+                "usage": {"prompt_tokens": 10, "total_tokens": 10},
+            }))
+            .into_response();
+        }
         if path.ends_with("/access_tokens") {
             self.tokens += 1;
             let installation = path.split('/').nth(3).unwrap().parse().unwrap();
@@ -526,13 +545,16 @@ impl World {
         let bot = json!({"type": "Bot", "login": APP_LOGIN});
         match (verb.as_str(), parts.as_slice()) {
             ("GET", ["pulls"]) => {
-                let mut pulls: Vec<_> = self.pulls.iter().filter(|(_, pull)| pull.is_open).collect();
+                let wants_open = !query.contains("state=closed");
+                let is_wanted = |(_, pull): &(&i64, &Pull)| pull.is_open == wants_open;
+                let mut pulls: Vec<_> = self.pulls.iter().filter(is_wanted).collect();
                 pulls.sort_by(|(_, one), (_, other)| other.updated_at.cmp(&one.updated_at));
                 let pulls = pulls.into_iter().map(|(number, pull)| {
                     json!({
                         "number": number, "draft": pull.is_draft, "head": {"sha": pull.head},
                         "base": {"ref": pull.base}, "created_at": pull.created_at,
-                        "updated_at": pull.updated_at,
+                        "updated_at": pull.updated_at, "body": pull.body,
+                        "merged_at": pull.is_merged.then_some(&pull.updated_at),
                     })
                 });
                 page(pulls.collect())
@@ -542,6 +564,16 @@ impl World {
             }
             ("GET", ["commits"]) if self.files_at(default_branch).next().is_none() => {
                 refusal(409, "Git Repository is empty.")
+            }
+            ("GET", ["commits"]) if query.contains("sha=") => {
+                let branch = query.split('&').find_map(|pair| pair.strip_prefix("sha="));
+                page(vec![json!({"sha": branch})])
+            }
+            ("GET", ["git", "trees", commit]) => {
+                let files = self.files_at(commit);
+                let files = files.map(|(path, text)| json!({"path": path, "sha": blob_sha(text)}));
+                axum::Json(json!({"tree": files.collect::<Value>(), "truncated": false}))
+                    .into_response()
             }
             ("GET", ["commits"]) => page(vec![json!({"sha": default_branch})]),
             ("GET", ["contents", folder @ ..]) if !query.contains("ref=") => {
@@ -569,7 +601,10 @@ impl World {
             }
             ("GET", ["pulls", number]) => match self.pulls.get(&id(number)) {
                 Some(pull) => axum::Json(json!({
-                    "title": "Add totals", "body": self.description, "draft": pull.is_draft,
+                    "title": pull.title, "body": pull.body.as_ref().or(self.description.as_ref()),
+                    "draft": pull.is_draft,
+                    "merged_at": pull.is_merged.then_some(&pull.updated_at),
+                    "merge_commit_sha": pull.base,
                     "state": if pull.is_open { "open" } else { "closed" }, "merged": pull.is_merged,
                     "head": {"sha": pull.head, "ref": "totals"}, "base": {"ref": pull.base, "sha": "base"},
                     "changed_files": pull.changed_files,
@@ -849,6 +884,9 @@ async fn handle(State(world): State<Arc<Mutex<World>>>, request: Request) -> Res
         return axum::Json(json!({"data": routes.collect::<Value>()})).into_response();
     }
     // The server looks for models at its start. It is not counted, because it can come at any time.
+    if path == "/models" && world.lock().unwrap().has_models {
+        return axum::Json(json!({"data": [{"id": "local-coder"}]})).into_response();
+    }
     if ["/models", "/key", "/balance"]
         .iter()
         .any(|start| path.starts_with(start))
@@ -923,4 +961,17 @@ pub fn findings(about: &[(&str, &str)]) -> Value {
         .iter()
         .map(|(name, line)| finding(name, line))
         .collect()
+}
+
+/// A vector for the topics of a text, whatever words it uses for them.
+fn meaning(text: &str) -> [f32; 4] {
+    let text = text.to_lowercase();
+    let is_about = |words: &[&str]| words.iter().any(|word| text.contains(word)).into();
+    [
+        is_about(&["money", "price", "cents"]),
+        is_about(&["mail", "newsletter"]),
+        is_about(&["login", "password"]),
+        0.1,
+    ]
+    .map(|about: f32| about)
 }

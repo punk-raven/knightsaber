@@ -380,6 +380,7 @@ async fn every_page_says_how_to_start_a_review_and_a_proof(pool: PgPool) {
         "/settings",
         "/settings/automation",
         "/settings/proofs-and-rules",
+        "/settings/memory",
         "/settings/spending",
         "/settings/providers",
         "/settings/mesh_api",

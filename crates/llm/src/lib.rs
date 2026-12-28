@@ -5,6 +5,7 @@ mod budget;
 mod call;
 mod catalog;
 mod client;
+mod embedding;
 mod error;
 mod gateway;
 mod listing;
@@ -21,6 +22,7 @@ pub use call::{
 };
 pub use catalog::{CATALOG_URL, Catalog};
 pub use client::{Completion, HttpClient, ModelClient, Prompt, Usage};
+pub use embedding::{SUGGESTED_EMBEDDINGS, SuggestedEmbedding};
 pub use error::{LimitPeriod, LlmError};
 pub use gateway::{Connection, GatewayConfig, GatewayGroup, GatewayKind};
 pub use listing::ListedModel;

@@ -28,7 +28,8 @@ services:
     stop_grace_period: 30s
 
   postgres:
-    image: postgres:18-alpine
+    # The usual postgres:18-alpine with pgvector, for the search by meaning. Both can use the same data.
+    image: ghcr.io/punk-raven/knightsaber:postgres-18
     restart: unless-stopped
     environment:
       POSTGRES_USER: reviewer

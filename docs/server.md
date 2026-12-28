@@ -55,7 +55,7 @@ Put these into `.env`, then run `docker compose up -d`. [.env.example](../.env.e
 | `ADMIN_PASSWORD` | For the panel, at least 16 characters. The server does not start with one that is easy to guess, such as `password12345678`. Changing it signs everyone out | Required. `setup.sh` makes one |
 | `KNIGHTSABER_SECRET_KEY` | Encrypts the GitHub App and the API keys that are saved in the panel. At least 32 characters. Keep a copy, because they cannot be read without it | `setup.sh` makes one. Without it nothing secret can be saved in the panel |
 | `POSTGRES_PASSWORD` | Only for Docker. Letters and digits | Required there. `setup.sh` makes one |
-| `DATABASE_URL` | Postgres 18. `compose.yaml` sets it | Required |
+| `DATABASE_URL` | Postgres 18, if possible with [pgvector](#postgres-with-pgvector). `compose.yaml` sets it | Required |
 | `PUBLIC_URL` | The https address of this server, such as `https://reviews.example.com`, without a path. The pictures in comments then come from this server, and otherwise from this project on GitHub | The address from the setup, if you entered one |
 | `TRUSTED_PROXIES` | Addresses or networks of your HTTPS proxy, such as `172.16.0.0/12`. Only these may say in `X-Forwarded-For` who is calling. Set it behind a proxy, or everyone shares one limit for failed sign-ins | None. Docker's networks in `compose.yaml` |
 | `GITHUB_CLIENT_ID`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_PRIVATE_KEY_PATH` | [An App from the environment](#an-app-from-the-environment). Set all of them or none | None. The setup makes an App |
@@ -132,6 +132,16 @@ docker compose exec -T postgres pg_restore -U reviewer -d reviewer < reviewer.du
 docker compose up -d --wait
 ```
 
+## Postgres with pgvector
+
+Only the [search by meaning](knowledge.md#search-by-meaning) needs pgvector. Everything else works with any Postgres 18.
+
+The `compose.yaml` of the current release starts `ghcr.io/punk-raven/knightsaber:postgres-18`, which is `postgres:18-alpine` with pgvector. If yours still names `postgres:18-alpine`, make a backup, change that line and run `docker compose up -d --wait`. The data stays as it is, and you can go back the same way.
+
+Do not use the image `pgvector/pgvector` with existing data. It has another system below it, which sorts text differently, so Postgres can miss rows without an error.
+
+On a hosting service, pgvector has to be available, and the user in `DATABASE_URL` has to be allowed to run `CREATE EXTENSION vector`. If it is not, run that once as an admin of the database. The server then finds it by itself.
+
 ## On a server or a hosting service
 
 With an https address, GitHub tells the server about a new pull request at once.
@@ -141,7 +151,7 @@ With an https address, GitHub tells the server about a new pull request at once.
 
 ## Build the image yourself
 
-In a copy of the repository, run `deploy/setup.sh` and put this line into `deploy/.env`. `docker compose up -d --wait` in `deploy` then builds the image, which takes some minutes. `SCANNERS=yes` adds the programs that check code patterns and setup files.
+In a copy of the repository, run `deploy/setup.sh` and put this line into `deploy/.env`. `docker compose up -d --wait` in `deploy` then builds the images of the server and of Postgres, which takes some minutes. `SCANNERS=yes` adds the programs that check code patterns and setup files.
 
 ```sh
 COMPOSE_FILE=compose.yaml:compose.build.yaml

@@ -26,8 +26,9 @@ use crate::answers::Suggestion;
 use crate::draft::{Invalid, Refused};
 use crate::knowledge::{
     Decision, MAX_TEXT_CHARS, OwnKind, OwnKnowledge, Paused, Reading, ReadingStatus, Readings,
-    Reason, StoredRule, SuggestedRule, allowable_files,
+    Reason, Stale, StoredRule, SuggestedRule, allowable_files,
 };
+use crate::memory::{Entry, MOST_LISTED};
 use crate::repos::KnownRepo;
 use crate::settings::names;
 
@@ -55,6 +56,10 @@ pub(in crate::admin) enum Show {
     Ask,
     Used,
     Own,
+    /// What merged pull requests changed.
+    Merged,
+    /// What the admin wrote and may no longer need.
+    CleanUp,
 }
 
 pub(in crate::admin) type Spot = agent_setup::Spot<Show>;
@@ -79,6 +84,9 @@ pub(in crate::admin) struct Entries {
     pub suggestions: Vec<Suggestion>,
     /// What the code follows although nobody wrote it down.
     pub unwritten: Vec<SuggestedRule>,
+    /// The newest merged pull requests that are remembered, and how many there are.
+    pub merged: Vec<Entry>,
+    pub merged_count: i64,
     pub readings: Readings,
     /// The readings that looked for unwritten rules.
     pub searches: Readings,
@@ -171,6 +179,8 @@ pub(in crate::admin) enum Chosen {
     Own(i64),
     Suggested(i64),
     Unwritten(i64),
+    /// The repository and the number of a pull request.
+    Merged(i64, i64),
     New,
     LeftOut,
 }
@@ -187,6 +197,7 @@ impl Chosen {
             Self::Own(id) => format!("/own/{id}"),
             Self::Suggested(id) => format!("/suggested/{id}"),
             Self::Unwritten(id) => format!("/unwritten/{id}"),
+            Self::Merged(repo, number) => format!("/merged/{repo}/{number}"),
             Self::New => "/new".to_owned(),
             Self::LeftOut => "/left-out".to_owned(),
         }
@@ -241,7 +252,18 @@ impl Entries {
             Show::Ask => open(),
             Show::Used => used(),
             Show::Own => own(),
+            Show::Merged => {
+                let newest = self.merged.first();
+                newest.map(|entry| Chosen::Merged(entry.repo_id, entry.number))
+            }
+            Show::CleanUp => self.stale().next().map(|(own, _)| Chosen::Own(own.id)),
         }
+    }
+
+    fn stale(&self) -> impl Iterator<Item = (&OwnKnowledge, Stale)> {
+        let now = OffsetDateTime::now_utc();
+        let own = self.own.iter();
+        own.filter_map(move |own| Some((own, own.stale(now)?)))
     }
 
     pub fn filters(&self, place: Spot) -> Vec<Filter> {
@@ -259,7 +281,7 @@ impl Entries {
             href: Spot { show, ..place }.page(""),
             is_current: place.show == show,
         };
-        vec![
+        let mut filters = vec![
             filter("All", None, Show::All),
             filter(
                 "Needs an answer",
@@ -268,7 +290,18 @@ impl Entries {
             ),
             filter("In use", Some(used), Show::Used),
             filter("Added by you", Some(self.own.len()), Show::Own),
-        ]
+            filter(
+                "Merged changes",
+                Some(usize::try_from(self.merged_count).unwrap_or_default()),
+                Show::Merged,
+            ),
+        ];
+        // Most of the time there is nothing to do.
+        let stale = self.stale().count();
+        if stale > 0 || place.show == Show::CleanUp {
+            filters.push(filter("Clean up", Some(stale), Show::CleanUp));
+        }
+        filters
     }
 
     pub fn groups(&self, place: Spot, chosen: Option<Chosen>, repos: &Repos) -> Vec<Group> {
@@ -338,6 +371,29 @@ impl Entries {
         match show {
             Show::Ask => open.collect(),
             Show::Own => vec![group("", own(|_| true))],
+            Show::Merged => {
+                let title = if self.merged_count > MOST_LISTED {
+                    "The newest 200"
+                } else {
+                    ""
+                };
+                let rows = self
+                    .merged
+                    .iter()
+                    .map(|entry| merged_row(entry, place, chosen));
+                vec![group(title, rows.collect())]
+            }
+            Show::CleanUp => {
+                let of = |wanted| {
+                    let own = self.stale().filter(move |(_, stale)| *stale == wanted);
+                    own.map(|(own, _)| own_row(own, place, chosen, repos))
+                        .collect()
+                };
+                vec![
+                    group("Their files are gone", of(Stale::NoFiles)),
+                    group("Not used for 90 days", of(Stale::Unused)),
+                ]
+            }
             Show::Used => {
                 let mut rows = own(|own| own.is_on);
                 rows.extend(rules(Standing::InUse, false));
@@ -443,6 +499,22 @@ fn own_row(own: &OwnKnowledge, place: Spot, chosen: Option<Chosen>, repos: &Repo
         mark: mark(&own.repos, repos),
         about: format!("Added by you · {}", files(&own.patterns)),
         tag: (!own.is_on).then_some((BadgeVariant::Secondary, "Off")),
+        is_current: chosen == Some(this),
+        ..Row::default()
+    }
+}
+
+fn merged_row(entry: &Entry, place: Spot, chosen: Option<Chosen>) -> Row {
+    let this = Chosen::Merged(entry.repo_id, entry.number);
+    Row {
+        href: this.page(place),
+        name: words::name(&CodeText(&entry.summary).plain()).into_owned(),
+        about: format!(
+            "{} #{} · {}",
+            entry.repo,
+            entry.number,
+            entry.merged_at.date()
+        ),
         is_current: chosen == Some(this),
         ..Row::default()
     }
@@ -748,6 +820,7 @@ impl AboutRepo {
 pub(in crate::admin) enum KnowledgeDetail {
     Rule(RuleDetail),
     Own(OwnDetail),
+    Merged(MergedDetail),
     LeftOut(Vec<LeftOut>),
     /// No rule file was found.
     NoFiles,
@@ -759,6 +832,7 @@ impl<L: DataLoader> WebRenderSync<L> for KnowledgeDetail {
         match self {
             Self::Rule(detail) => detail.render(cx),
             Self::Own(detail) => detail.render(cx),
+            Self::Merged(detail) => detail.render(cx),
             Self::LeftOut(files) => NotRead { files }.render(cx),
             Self::NoFiles => NoFiles.render(cx),
             Self::Explained(detail) => detail.render(cx),
@@ -1034,6 +1108,8 @@ pub(in crate::admin) fn show_value(show: Show) -> &'static str {
         Show::Ask => "ask",
         Show::Used => "used",
         Show::Own => "own",
+        Show::Merged => "merged",
+        Show::CleanUp => "clean_up",
     }
 }
 
@@ -1108,9 +1184,117 @@ pub(in crate::admin) struct OwnDetail {
     /// Missing for a new one.
     pub stored: Option<OwnKnowledge>,
     pub origin: Option<Origin>,
+    /// The number and title of entries that say something like the suggestion.
+    pub similar: Vec<(i64, String)>,
     pub repos: Repos,
     pub form: OwnForm,
     pub place: Spot,
+}
+
+/// A merged pull request that later reviews can see.
+pub(in crate::admin) struct MergedDetail {
+    pub entry: Entry,
+    pub place: Spot,
+}
+
+/// Before a merged pull request is forgotten.
+pub(in crate::admin) fn ask_forgetting(entry: &Entry, place: Spot) -> Question {
+    let this = Chosen::Merged(entry.repo_id, entry.number);
+    Question {
+        title: format!("Forget pull request #{}?", entry.number),
+        text: "Its text is deleted here, and it does not come back. Nothing changes on GitHub."
+            .into(),
+        is_danger: true,
+        button: "Forget",
+        action: place.page(&format!("{}/forget", this.below())),
+        back: this.page(place),
+        fields: Vec::new(),
+    }
+}
+
+impl<L: DataLoader> WebRenderSync<L> for MergedDetail {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self { entry, place } = self;
+        let Entry {
+            repo_id,
+            number,
+            repo,
+            base_ref,
+            merged_at,
+            summary,
+            files: Json(files),
+            last_used_at,
+        } = &entry;
+        let title = format!("Pull request #{number}");
+        let source = Link {
+            label: format!("{repo}#{number}"),
+            url: format!("https://github.com/{repo}/pull/{number}"),
+        };
+        let merged = format!("{} into {base_ref}", merged_at.date());
+        let used = last_used(*last_used_at);
+        let forget = Chosen::Merged(*repo_id, *number).below();
+        let forget = place.page(&format!("{forget}/forget"));
+        let more = files.len().saturating_sub(SHOWN_PLACES);
+        html_sync! {
+            {DetailHead {
+                title: &title,
+                children: tag_of(BadgeVariant::Default, "Merged change"),
+            }}
+            <dl class="tc-facts">
+                {FactLine { name: "Source", value: &source }}
+                {FactLine { name: "Merged", value: merged }}
+                {FactLine { name: "Last used", value: used }}
+            </dl>
+            <p>{CodeText(summary)}</p>
+            {(!files.is_empty()).then(|| SmallBox {
+                title: "Changed files",
+                children: html_sync! {
+                    <ul>
+                        {for (path, version) in files.iter().take(SHOWN_PLACES) {
+                            let gone = version.is_empty().then(|| html_sync! {
+                                <span class="tc-quiet">" (deleted)"</span>
+                            });
+                            html_sync! {
+                                <li><span class="pb-mono">{path.as_str()}</span>{gone}</li>
+                            }.render(cx)?;
+                        }}
+                        {(more > 0).then(|| html_sync! { <li class="tc-quiet">"and " {more} " more"</li> })}
+                    </ul>
+                },
+            })}
+            <p class="tc-quiet">
+                "The search for bugs sees this in later pull requests about the same files or topic. It is marked as possibly outdated once the files change again, and forgotten when they are gone or the change is reverted."
+            </p>
+            <p>{quiet_link(&forget, "Forget it")}</p>
+        }
+        .render(cx)
+    }
+}
+
+fn last_used(at: Option<OffsetDateTime>) -> String {
+    match at {
+        Some(at) => age(OffsetDateTime::now_utc() - at),
+        None => "Not yet".to_owned(),
+    }
+}
+
+/// When a review last needed an own entry, and what is wrong with it.
+struct Used<'a> {
+    own: &'a OwnKnowledge,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for Used<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let used = last_used(self.own.last_used_at);
+        let hint = match self.own.stale(OffsetDateTime::now_utc()) {
+            Some(Stale::NoFiles) => {
+                Some(" No file matches it any more. Change its files or delete it.")
+            }
+            Some(Stale::Unused) => Some(" No review has needed it for 90 days. Is it still right?"),
+            None => None,
+        };
+        html_sync! { <p class="tc-quiet">"Last used: " {used} "." {hint}</p> }.render(cx)
+    }
 }
 
 /// Before an own entry is deleted.
@@ -1131,6 +1315,7 @@ impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
         let Self {
             stored,
             origin,
+            similar,
             repos,
             form,
             place,
@@ -1158,7 +1343,21 @@ impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
                 children: stored.as_ref().map(|own| StateOfOwn { own, place }),
             }}
             {stored.as_ref().map(|own| Reach { repos: &own.repos, place: place.seen() })}
+            {stored.as_ref().map(|own| Used { own })}
             {origin.as_ref().map(|origin| From { origin })}
+            {(!similar.is_empty()).then(|| SmallBox {
+                title: "You may have this already",
+                children: html_sync! {
+                    <ul>
+                        {for (id, title) in &similar {
+                            let page = Chosen::Own(*id).page(place);
+                            html_sync! {
+                                <li><a class="pb-link" href={page}>{&*words::name(title)}</a></li>
+                            }.render(cx)?;
+                        }}
+                    </ul>
+                },
+            })}
             {Problem { refusal, theirs: form.theirs.as_deref() }}
             <form class="tc-form" method="post" action={target} data-guard={guard(refusal.is_some())}>
                 <input type="hidden" name="seen" value={form.seen.as_str()} />
@@ -1229,13 +1428,22 @@ struct From<'a> {
 
 impl<L: DataLoader> WebRenderSync<L> for From<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Suggestion { repo, numbers, .. } = match self.origin {
+        let Suggestion {
+            repo,
+            numbers,
+            asked_by,
+            ..
+        } = match self.origin {
             Origin::Lesson(suggestion) => suggestion,
             Origin::Unwritten(own) => return Counted { own }.render(cx),
         };
+        let from = match asked_by {
+            Some(login) => format!("{login} asked to remember this:"),
+            None => "People gave this reason in several pull requests:".to_owned(),
+        };
         html_sync! {
             <p class="tc-quiet">
-                "People gave this reason in several pull requests:"
+                {from}
                 {for number in numbers {
                     let url = format!("https://github.com/{repo}/pull/{number}");
                     html_sync! {

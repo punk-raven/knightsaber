@@ -38,6 +38,12 @@ Create the Claude key for one workspace. Keys that cover a whole organization ar
 
 The command line reviewer does not read the panel. It takes a model for each step as `provider:model`, with `--finder`, `--verifier` and `--summarizer` or from `.env`, and needs the key of each provider it uses. Add a comma and a second model for a backup. `--instructions <file>` tells it what to look at hardest.
 
+### Models for the search by meaning
+
+[Merged pull requests](knowledge.md#search-by-meaning) can be found by what they mean. This needs a model for embeddings from OpenAI, Mistral, OpenRouter, Vercel AI Gateway, Together AI, Fireworks, DeepInfra or your own server, chosen under Settings > Memory. The other providers offer none in the common format. The summaries of merged pull requests go there, and for each review its title and the first 500 characters of the description. Known forms of keys are taken out first, and so is code in the description.
+
+A model outside the list counts as $1 for a million tokens, which is more than usual, unless the provider reports the price. Preparing the memories counts for the limits of the day and of the provider, and the search of a review for that review.
+
 ### Zero data retention
 
 Settings > Providers has a switch for it. It is off at first, and then nothing is different. While it is on, code only goes to providers that promise not to keep it. That counts for every step: reviews, checks, answers, reading rules and proofs.

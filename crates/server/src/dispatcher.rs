@@ -104,6 +104,7 @@ impl Dispatcher {
             stop.run_until_cancelled(self.forget_idle()),
             stop.run_until_cancelled(self.catch_up()),
             stop.run_until_cancelled(self.answer_requests()),
+            stop.run_until_cancelled(self.remember_merges()),
             stop.run_until_cancelled(self.refresher.run()),
             stop.run_until_cancelled(self.reviewer.github.follow()),
         );
@@ -295,6 +296,32 @@ impl Dispatcher {
         }
     }
 
+    async fn remember_merges(&self) {
+        let mut sweep = tokio::time::interval(SWEEP_EVERY);
+        let Reviewer {
+            github, memories, ..
+        } = &*self.reviewer;
+        loop {
+            tokio::select! {
+                () = memories.wait_for_merge() => {}
+                _ = sweep.tick() => {}
+            }
+            let Ok(client) = github.client() else {
+                continue;
+            };
+            if !github.is_ready() {
+                continue;
+            }
+            if let Err(error) = memories.take_merges(&client).await {
+                tracing::error!(%error, "could not look for merged changes");
+            }
+            if let Err(error) = self.reviewer.update_vectors().await {
+                let error = format!("{error:#}");
+                tracing::warn!(error, "could not prepare the search by meaning");
+            }
+        }
+    }
+
     async fn settle_ended(&self) {
         let mut sweep = tokio::time::interval(SWEEP_EVERY);
         loop {
@@ -331,6 +358,8 @@ impl Dispatcher {
                     requests: &self.requests,
                     proofs: &self.prover.store,
                     answers: &self.answerer.store,
+                    memories: &self.reviewer.memories,
+                    knowledge: &self.reviewer.knowledge,
                     limits: self.search,
                 };
                 let is_known = checked

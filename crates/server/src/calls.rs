@@ -23,6 +23,8 @@ pub(crate) enum Payer {
     Work(Work),
     /// An answer to a comment below a finding.
     Answer(i64),
+    /// The server itself. Only the limits for a day and for the provider count.
+    Server,
 }
 
 impl Work {
@@ -36,7 +38,7 @@ impl Work {
 }
 
 impl Payer {
-    /// The number of the review, of the reading and of the answer. Two of them are always missing.
+    /// The number of the review, of the reading and of the answer. At most one of them is there.
     pub fn ids(self) -> (Option<i64>, Option<i64>, Option<i64>) {
         match self {
             Self::Work(work) => {
@@ -44,6 +46,7 @@ impl Payer {
                 (review_id, reading_id, None)
             }
             Self::Answer(id) => (None, None, Some(id)),
+            Self::Server => (None, None, None),
         }
     }
 }

@@ -125,8 +125,53 @@ jobs:
           path: digest
           if-no-files-found: error
 
+  # Has its own version, because it changes only with Postgres and pgvector.
+  postgres:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build and upload
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: deploy/postgres
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Use pgvector once
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          docker run --detach --name postgres --env POSTGRES_PASSWORD=test "$IMAGE@$DIGEST"
+          for _ in $(seq 60); do
+            docker exec postgres pg_isready --host 127.0.0.1 && break
+            sleep 1
+          done
+          docker exec postgres psql --username postgres --set ON_ERROR_STOP=1 \
+            --command "CREATE EXTENSION vector" --command "SELECT '[1,2]'::vector <=> '[2,1]'"
+          mkdir digest
+          touch "digest/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-postgres-${{ matrix.runner }}
+          path: digest
+          if-no-files-found: error
+
   tag:
-    needs: [build, licenses, image]
+    needs: [build, licenses, image, postgres]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -143,17 +188,19 @@ jobs:
       - name: Join both processors under one tag
         run: |
           version=${GITHUB_REF_NAME#v}
-          for scanners in no yes; do
-            suffix=
-            [ "$scanners" = no ] || suffix=-scanners
+          join() {
+            kind=$1
+            shift
             images=()
-            for file in "image-$scanners"-*/*; do
+            for file in "image-$kind"-*/*; do
               images+=("$IMAGE@sha256:${file##*/}")
             done
             [ "${#images[@]}" -eq 2 ]
-            docker buildx imagetools create \
-              --tag "$IMAGE:$version$suffix" --tag "$IMAGE:latest$suffix" "${images[@]}"
-          done
+            docker buildx imagetools create "$@" "${images[@]}"
+          }
+          join no --tag "$IMAGE:$version" --tag "$IMAGE:latest"
+          join yes --tag "$IMAGE:$version-scanners" --tag "$IMAGE:latest-scanners"
+          join postgres --tag "$IMAGE:postgres-18"
 
   release:
     needs: [build, licenses, tag]

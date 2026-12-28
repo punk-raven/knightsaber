@@ -20,6 +20,7 @@ use crate::accounts::AllowedAccounts;
 use crate::answers::Decisions;
 use crate::github_app::GitHubLink;
 use crate::knowledge::KnowledgeStore;
+use crate::memory::Memories;
 use crate::prompts::EditedPrompts;
 use crate::providers::Providers;
 use crate::publish::{COMMENT_MARKER, Draft, DraftFindings, links, outdated_note, review_marker};
@@ -78,6 +79,7 @@ pub(crate) struct Reviewer {
     /// Whether pull requests of bots are reviewed without being asked.
     pub review_bots: bool,
     pub knowledge: KnowledgeStore,
+    pub memories: Memories,
     pub scanners: Scanners,
     /// Counts free MiB for code.
     pub memory: Arc<Semaphore>,
@@ -393,7 +395,7 @@ impl Reviewer {
             return Ok(Current::No(ReviewStatus::Closed));
         }
         if is_current {
-            return Ok(Current::Yes(info));
+            return Ok(Current::Yes(Box::new(info)));
         }
         // Webhooks can arrive late or not at all, so make sure the current commit is queued.
         self.queue
@@ -429,7 +431,7 @@ impl Reviewer {
         found: &FinderMemory,
     ) -> Result<Reviewed> {
         let info = match self.look_up(job, repo).await? {
-            Current::Yes(info) => info,
+            Current::Yes(info) => *info,
             Current::No(status) => return Ok(Reviewed::Ended(status)),
         };
         if !job.approved && !self.is_trusted(repo, info.author.as_ref()).await? {
@@ -745,7 +747,7 @@ fn check_id(job: &Job) -> String {
 }
 
 enum Current {
-    Yes(PullRequestInfo),
+    Yes(Box<PullRequestInfo>),
     No(ReviewStatus),
 }
 

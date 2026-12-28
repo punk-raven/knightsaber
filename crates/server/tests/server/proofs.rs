@@ -1291,13 +1291,11 @@ async fn a_database_from_the_first_version_takes_proofs(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(shares, 1);
-    for wrong in [
-        "INSERT INTO reservations (gateway, model, usd) VALUES ('gemini', 'x', 3)",
-        "INSERT INTO reservations (review_id, proof_id, gateway, model, usd)
-         VALUES (1, 3, 'gemini', 'x', 3)",
-    ] {
-        assert!(run(wrong).await.is_err(), "{wrong}");
-    }
+    let of_the_server = "INSERT INTO reservations (gateway, model, usd) VALUES ('gemini', 'x', 3)";
+    assert!(run(of_the_server).await.is_ok());
+    let of_two = "INSERT INTO reservations (review_id, proof_id, gateway, model, usd)
+                  VALUES (1, 3, 'gemini', 'x', 3)";
+    assert!(run(of_two).await.is_err());
 }
 
 /// `cargo test -p knightsaber-server real_recordings -- --ignored --nocapture`

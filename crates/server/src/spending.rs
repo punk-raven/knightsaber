@@ -126,6 +126,17 @@ impl Spending {
         })
     }
 
+    /// For work of the server that belongs to nothing on GitHub.
+    pub fn server_budget(&self, limits: Limits) -> Arc<dyn Budget> {
+        Arc::new(Allowance {
+            spending: self.clone(),
+            payer: Payer::Server,
+            daily_usd: limits.daily_usd,
+            own_usd: limits.daily_usd,
+            step_usd: limits.daily_usd,
+        })
+    }
+
     /// Lists what was spent today, highest first.
     pub async fn today(&self) -> sqlx::Result<Vec<ModelSpending>> {
         sqlx::query_as(

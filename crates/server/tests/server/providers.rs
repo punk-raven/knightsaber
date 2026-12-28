@@ -296,6 +296,12 @@ async fn forms_of_other_sites_and_of_strangers_change_nothing(pool: PgPool) {
             "proof_usd=9&proof_minutes=30&reading_usd=9&runner=github",
         ),
         ("/settings/previews", "previews=true"),
+        ("/settings/memory", "memory=true"),
+        (
+            "/settings/memory/model",
+            "provider=open_router+acme/vectors",
+        ),
+        ("/agent-setup/knowledge/merged/9/7/forget", ""),
         ("/settings/automatic-reviews", "mode=manual"),
         ("/settings/automatic-proofs", "mode=automatic"),
         ("/settings/checks", "rules=false"),

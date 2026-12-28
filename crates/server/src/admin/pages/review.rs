@@ -506,6 +506,20 @@ impl<L: DataLoader> WebRenderSync<L> for Overview<'_> {
                             </ul>
                         </section>
                     })}
+                    {(!review.memories.is_empty()).then(|| html_sync! {
+                        <section class="rv-box">
+                            <h2>"Earlier merged changes"</h2>
+                            <p class="tc-quiet">"The search for bugs was told what these pull requests changed."</p>
+                            <ul>
+                                {for number in &review.memories {
+                                    let page = format!("/agent-setup/knowledge/merged/{}/{number}?show=merged", review.repo_id);
+                                    html_sync! {
+                                        <li><a class="pb-link" href={page}>"Pull request #" {*number}</a></li>
+                                    }.render(cx)?;
+                                }}
+                            </ul>
+                        </section>
+                    })}
                 </div>
                 <div class="rv-column">
                     <section class="rv-box">
