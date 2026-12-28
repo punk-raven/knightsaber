@@ -4,6 +4,7 @@
 mod github_workflows;
 mod go;
 mod python;
+mod rust;
 mod sql;
 mod typescript;
 
@@ -22,6 +23,7 @@ pub static PACKS: &[&Pack] = &[
     &github_workflows::PACK,
     &typescript::PACK,
     &python::PACK,
+    &rust::PACK,
 ];
 
 /// Rules for one kind of file.
@@ -204,6 +206,16 @@ mod tests {
                 "python/used-up-iterator",
                 "python/assert-as-check",
                 "python/unclosed-resource",
+                "rust/lock-across-await",
+                "rust/lost-on-cancel",
+                "rust/unwrap-on-outside-data",
+                "rust/cut-number",
+                "rust/unchecked-arithmetic",
+                "rust/blocking-in-async",
+                "rust/ignored-result",
+                "rust/dropped-guard",
+                "rust/cut-inside-character",
+                "rust/detached-task",
             ]
         );
     }

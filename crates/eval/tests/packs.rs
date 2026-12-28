@@ -60,6 +60,12 @@ const SAMPLES: &[Sample] = &[
         planted: include_str!("packs/python/planted.py"),
         clean: include_str!("packs/python/clean.py"),
     },
+    Sample {
+        pack: "rust",
+        path: "src/shop.rs",
+        planted: include_str!("packs/rust/planted.rs"),
+        clean: include_str!("packs/rust/clean.rs"),
+    },
 ];
 
 impl Sample {
