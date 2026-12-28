@@ -123,6 +123,10 @@ impl RepoClient {
 }
 
 impl LimitedReads<'_> {
+    pub(crate) fn repo(&self) -> &RepoClient {
+        self.repo
+    }
+
     /// Returns the text of a file at a commit, or `None` when the commit has no such file.
     pub async fn text(&self, commit: &str, path: &str) -> Result<Option<String>, ReadError> {
         // Git has no such paths, and in an address they would lead somewhere else.
@@ -271,7 +275,7 @@ impl LimitedReads<'_> {
         (files, None)
     }
 
-    async fn get_json<T: DeserializeOwned>(
+    pub(crate) async fn get_json<T: DeserializeOwned>(
         &self,
         action: &'static str,
         request: RequestBuilder,
@@ -281,7 +285,7 @@ impl LimitedReads<'_> {
         Ok((headers, answer))
     }
 
-    async fn get(
+    pub(crate) async fn get(
         &self,
         action: &'static str,
         request: RequestBuilder,

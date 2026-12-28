@@ -78,6 +78,7 @@ impl Pack {
             scope: self.scope(),
             allowed: Vec::new(),
             is_own: false,
+            is_from_guide: false,
             pack: Some(FromPack {
                 pack: self,
                 id: rule.id,

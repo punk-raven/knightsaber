@@ -39,6 +39,10 @@ const KNOWN: &str = r#"
 const OWN: &str = r#"
     INSERT INTO repo_prompts (repo_id, installation_id, step, models, is_on)
     SELECT repo, 5, 'summarize', '[["open_router", "x"], null]', false FROM unnest(ARRAY[8, 9]) AS repo;
+    INSERT INTO rule_guides (repo_id, installation_id, source_id, source, path, followed, commit_sha,
+                             content, patterns, is_private, added_by)
+    SELECT repo, 5, 70, 'other/guides', 'go.md', 'heads/main', 'aaa', 'Be brief.', '{}', false, 'admin'
+    FROM unnest(ARRAY[8, 9]) AS repo;
     INSERT INTO secret_searches
     SELECT repo, 5, 7, ARRAY['aaa'], '[]', '{}' FROM unnest(ARRAY[8, 9]) AS repo;
     INSERT INTO answers (comment_id, installation_id, repo_id, repo, number, commenter, status,
@@ -74,7 +78,7 @@ const OWN: &str = r#"
     INSERT INTO own_proof_results (own_proof_id, repo_id, result)
     SELECT id, repo, '{"repo": "acme/web", "number": 7, "verdict": "proven", "reason": "Seen."}'
     FROM own_proofs, unnest(ARRAY[8, 9]) AS repo WHERE name = 'Both'"#;
-const TABLES: i64 = 18;
+const TABLES: i64 = 19;
 
 async fn number(pool: &PgPool, query: &'static str) -> i64 {
     sqlx::query_scalar(query).fetch_one(pool).await.unwrap()
@@ -91,6 +95,7 @@ async fn kept(pool: &PgPool, repo: i64) -> i64 {
               + (SELECT count(*) FROM secret_searches WHERE repo_id = $1)
               + (SELECT count(*) FROM rule_blocks WHERE repo_id = $1)
               + (SELECT count(*) FROM rule_files WHERE repo_id = $1)
+              + (SELECT count(*) FROM rule_guides WHERE repo_id = $1)
               + (SELECT count(*) FROM rule_readings WHERE repo_id = $1)
               + (SELECT count(*) FROM model_calls JOIN rule_readings AS r ON r.id = reading_id
                  WHERE repo_id = $1)

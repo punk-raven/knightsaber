@@ -19,6 +19,7 @@ use super::agent_setup::{
 use super::notice::{Done, Refusal};
 use super::pages::agent_setup::{Explained, SetupPage};
 use super::pages::columns::{List, Question, Told};
+use super::pages::guides::{GuideDetail, GuideForm, NewGuide, ask_removal};
 use super::pages::knowledge::{
     Actions, Chosen, Entries, KnowledgeDetail, MergedDetail, Origin, OwnDetail, OwnForm,
     PackDetail, PackRuleDetail, RuleDetail, Show, Spot, ask_delete, ask_forgetting, ask_search,
@@ -643,15 +644,16 @@ async fn delete_own(
 
 /// What the page shows besides the list.
 #[derive(Default)]
-struct View {
+pub(super) struct View {
     /// Missing for the first entry of the list.
-    chosen: Option<Chosen>,
+    pub chosen: Option<Chosen>,
     /// Missing to show what is stored.
-    form: Option<OwnForm>,
-    asks_delete: bool,
-    asks_search: bool,
-    has_conflict: bool,
-    told: Told,
+    pub form: Option<OwnForm>,
+    pub guide_form: Option<GuideForm>,
+    pub asks_delete: bool,
+    pub asks_search: bool,
+    pub has_conflict: bool,
+    pub told: Told,
 }
 
 impl Admin {
@@ -784,6 +786,7 @@ impl Admin {
             repo: Some(repo),
             questions: Vec::new(),
             rules,
+            guides: self.knowledge.guides(repo).await?,
             own,
             suggestions,
             unwritten,
@@ -801,7 +804,11 @@ impl Admin {
         })
     }
 
-    async fn knowledge_page(&self, spot: Spot, view: View) -> Result<Response, PageError> {
+    pub(super) async fn knowledge_page(
+        &self,
+        spot: Spot,
+        view: View,
+    ) -> Result<Response, PageError> {
         let Some(repos) = self.repos_at(spot.seen()).await? else {
             return Ok(unknown_repo());
         };
@@ -906,6 +913,23 @@ impl Admin {
                 form: view.form.unwrap_or_default(),
                 place: spot,
             })),
+            (Some(Chosen::Guide(id)), Some(repo)) => {
+                let mut all = entries.guides.iter();
+                let Some(guide) = all.find(|guide| guide.id == id).cloned() else {
+                    return Ok(Redirect::to(&spot.page("")).into_response());
+                };
+                question = view
+                    .asks_delete
+                    .then(|| ask_removal(&guide, repo.repo_id, spot));
+                let limit_usd = self.settings.load().await?.reading_usd;
+                let detail = GuideDetail::new(guide, repo.repo_id, &entries, spot, limit_usd);
+                KnowledgeDetail::Guide(Box::new(detail))
+            }
+            (Some(Chosen::NewGuide), Some(repo)) => KnowledgeDetail::NewGuide(Box::new(NewGuide {
+                repo: repo.clone(),
+                form: view.guide_form.unwrap_or_default(),
+                place: spot,
+            })),
             (Some(Chosen::LeftOut), _) if !entries.left_out().is_empty() => {
                 KnowledgeDetail::LeftOut(entries.left_out().to_vec())
             }
@@ -917,6 +941,8 @@ impl Admin {
         let groups = entries.groups(spot, chosen, &repos);
         let left_out = entries.left_out().len();
         let more = (left_out > 0).then(|| ("Files that were not read", Chosen::LeftOut.page(spot)));
+        let add_guide = "Add a rule file of another repository";
+        let add_guide = repo.map(|_| (add_guide, Chosen::NewGuide.page(spot)));
         let prompts = PromptSpot {
             repo: spot.repo,
             show: PromptShow::Knowledge,
@@ -932,6 +958,7 @@ impl Admin {
             empty: "Nothing here.",
             more: more
                 .into_iter()
+                .chain(add_guide)
                 .chain([("Prompts for knowledge", prompts.at(PROMPTS))])
                 .collect(),
             here: chosen.map_or_else(|| spot.page(""), |chosen| chosen.page(spot)),
@@ -948,6 +975,7 @@ impl Admin {
                 | KnowledgeDetail::Merged(_)
                 | KnowledgeDetail::Pack(_)
                 | KnowledgeDetail::PackRule(_)
+                | KnowledgeDetail::Guide(_)
         );
         let reloads = entries.is_reading() && !entries.has_questions() && is_quiet;
         let settings = match spot.repo {

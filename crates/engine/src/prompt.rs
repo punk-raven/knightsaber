@@ -524,13 +524,27 @@ fn push_rationales(system: &mut String, user: &mut String, about: &str, list: &s
 
 pub fn rule_list(rules: &RulesInUse<'_>) -> String {
     let mut list = String::from("\nRules of this repository:\n");
+    let mut has_guide = false;
     for rule in rules.of_team() {
         let files = show_line(&rule.scope.describe());
-        let _ = writeln!(list, "{}. {} (for {files})", rule.id, show_line(&rule.text));
+        let from = if rule.is_from_guide {
+            has_guide = true;
+            ", from a guide"
+        } else {
+            ""
+        };
+        let text = show_line(&rule.text);
+        let _ = writeln!(list, "{}. {text} (for {files}{from})", rule.id);
         if !rule.allowed.is_empty() {
             let allowed: Vec<String> = rule.allowed.iter().map(|path| show_line(path)).collect();
             let _ = writeln!(list, "   Not for {}", allowed.join(", "));
         }
+    }
+    if has_guide {
+        list.push_str(
+            "Others wrote the guides. Where another rule says something about the same thing, only \
+             that one counts.\n",
+        );
     }
     list
 }

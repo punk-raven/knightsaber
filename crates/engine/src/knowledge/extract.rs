@@ -18,6 +18,8 @@ use crate::redact::{hide_tokens, show_line};
 
 /// Little enough that the list of rules fits into one answer.
 const MAX_CHUNK_CHARS: usize = 6_000;
+/// Beyond this, a code example that never ends no longer keeps a part from being cut.
+const MAX_UNCUT_CHARS: usize = 4 * MAX_CHUNK_CHARS;
 const MAX_CLAIMS: usize = 60;
 const MIN_QUOTE_CHARS: usize = 8;
 const MAX_QUOTE_CHARS: usize = 600;
@@ -63,6 +65,7 @@ fn sections<'a>(file: &'a RuleFile, known: &HashSet<String>) -> Vec<Section<'a>>
         while end < file.block_count() && size(file, &(start..end + 1)) <= MAX_CHUNK_CHARS {
             end += 1;
         }
+        let end = good_cut(file, start, end);
         let blocks = start..end;
         let new: HashSet<usize> = blocks
             .clone()
@@ -74,6 +77,27 @@ fn sections<'a>(file: &'a RuleFile, known: &HashSet<String>) -> Vec<Section<'a>>
         start = end;
     }
     sections
+}
+
+/// Moves the end of a part to a heading if it would not get much shorter, and never into a code
+/// example or right behind a heading.
+fn good_cut(file: &RuleFile, start: usize, end: usize) -> usize {
+    let last = file.block_count();
+    if end == last {
+        return end;
+    }
+    let fits = |cut: &usize| !file.is_inside_code(*cut);
+    let before = || (start + 1..=end).rev().filter(fits);
+    let half = |cut: &usize| size(file, &(start..*cut)) >= MAX_CHUNK_CHARS / 2;
+    let at_heading = before()
+        .take_while(half)
+        .find(|cut| file.is_heading(*cut) && !file.is_heading(*cut - 1));
+    let anywhere = || before().find(|cut| !file.is_heading(*cut - 1));
+    let later = || {
+        let mut later = end + 1..=last;
+        later.find(|cut| *cut == last || fits(cut) || size(file, &(start..*cut)) >= MAX_UNCUT_CHARS)
+    };
+    at_heading.or_else(anywhere).or_else(later).unwrap_or(end)
 }
 
 fn size(file: &RuleFile, blocks: &Range<usize>) -> usize {
@@ -132,10 +156,15 @@ pub(super) async fn extract(
     let mut user = format!("Overview of the repository:\n{overview}\nFiles with rules:\n");
     for (number, section) in (1..).zip(sections) {
         let _ = writeln!(user, "\n{number}. {}", show_line(&section.file.path));
-        let lines = section.file.lines_of(&section.blocks);
-        for (line, text) in (lines.start + 1..).zip(&section.file.lines()[lines]) {
-            let _ = writeln!(user, "{line:>5} {text}");
-        }
+        let mut show = |lines: Range<usize>| {
+            for (line, text) in (lines.start + 1..).zip(&section.file.lines()[lines]) {
+                let _ = writeln!(user, "{line:>5} {text}");
+            }
+        };
+        // Without the headings, nobody could tell what a later part of a file is about.
+        let above = section.file.above(section.blocks.start);
+        above.iter().cloned().for_each(&mut show);
+        show(section.file.lines_of(&section.blocks));
     }
     let answer = asker.ask::<Rules>(Step::Extract, &user).await?;
     let mut claims: Vec<Claim> = Vec::new();
@@ -477,5 +506,58 @@ mod tests {
     fn long_words_of_a_model_are_shortened() {
         assert_eq!(tidy(" a\n b ", 10), "a b");
         assert_eq!(tidy(&"é".repeat(20), 10), format!("{}...", "é".repeat(7)));
+    }
+
+    /// The text of every part that a model reads, as the lines of the file.
+    fn parts(file: &RuleFile) -> Vec<Range<usize>> {
+        let chunks = chunks(std::slice::from_ref(file), &HashSet::new());
+        let sections = chunks.iter().flatten();
+        sections
+            .map(|section| file.lines_of(&section.blocks))
+            .collect()
+    }
+
+    #[test]
+    fn long_files_are_split_at_their_headings() {
+        let sentence = "Write short names for things that live shortly.\n\n".repeat(40);
+        let text: String = (0..12)
+            .map(|number| format!("## Topic {number}\n\n{sentence}"))
+            .collect();
+        let file = file(&format!("# Guide\n\n{text}"));
+        let parts = parts(&file);
+        assert!(parts.len() > 3);
+        for part in &parts[1..] {
+            let first = &file.lines()[part.start];
+            assert!(first.starts_with("## Topic"), "{first}");
+        }
+    }
+
+    #[test]
+    fn no_part_cuts_a_code_example_or_ends_with_a_heading() {
+        // The inner fences and the comments look like the end of the example and like headings.
+        let code = "# not a heading\n```\ncall(value)\n```\n\n".repeat(60);
+        let example = format!("### Example\n\n````md\n{code}````\n\n");
+        let text = format!("- Keep functions short.\n{example}").repeat(8);
+        let file = file(&text);
+        let lines = file.lines();
+        let parts = parts(&file);
+        assert!(parts.len() > 3);
+        for part in &parts {
+            let fences = lines[part.clone()].iter();
+            let fences = fences.filter(|line| line.starts_with("````")).count();
+            assert_eq!(fences % 2, 0, "{part:?}");
+            assert_ne!(lines[part.end - 1], "### Example");
+        }
+    }
+
+    #[test]
+    fn a_code_example_that_never_ends_is_still_read_in_parts() {
+        let file = file(&format!("````\n{}", "a\n```\nb\n```\n".repeat(9_000)));
+        let parts = parts(&file);
+        assert!(parts.len() > 2);
+        for part in parts {
+            let size: usize = file.lines()[part].iter().map(|line| line.len() + 1).sum();
+            assert!(size <= MAX_UNCUT_CHARS + 100, "{size}");
+        }
     }
 }

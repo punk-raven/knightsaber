@@ -7,7 +7,7 @@ use std::time::Duration;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use knightsaber_core::finding::RuleId;
 use knightsaber_engine::knowledge::{Background, ConfirmedRule, RuleBook, RuleFile};
-use knightsaber_github::RepoClient;
+use knightsaber_github::{ReadLimits, RepoClient};
 use sqlx::types::Json;
 
 use super::own::ForReview;
@@ -86,11 +86,41 @@ async fn confirmed_rules(
         Err(_) => tracing::warn!("checking whether the rules have changed took too long"),
     }
     rules.retain(|rule| rule.paused.is_none());
-    rules.sort_by_key(|rule| rule.claim.topic);
-    Ok(rules.into_iter().map(confirmed_rule).collect())
+    let guides = store.guide_names(repo_id).await?;
+    let is_private = |rule: &StoredRule| guides.get(&rule.claim.path) == Some(&true);
+    if rules.iter().any(is_private) && !is_closed(repo).await {
+        rules.retain(|rule| !is_private(rule));
+    }
+    let is_from_guide = |rule: &StoredRule| guides.contains_key(&rule.claim.path);
+    // The first ones win when there is no room for all, and those of the team come first.
+    rules.sort_by_key(|rule| (is_from_guide(rule), rule.claim.topic));
+    let rules = rules.into_iter();
+    Ok(rules
+        .map(|rule| confirmed_rule(is_from_guide(&rule), rule))
+        .collect())
 }
 
-fn confirmed_rule(rule: StoredRule) -> ConfirmedRule {
+/// Whether only people who were let in can read the repository. It can have become public since a
+/// private guide was added, and reviews show the rules of that.
+async fn is_closed(repo: &RepoClient) -> bool {
+    let limits = ReadLimits {
+        time: MAX_WAIT,
+        ..ReadLimits::default()
+    };
+    match repo.limited(limits).about().await {
+        Ok(about) if about.is_closed => true,
+        Ok(_) => {
+            tracing::warn!("leaving out the rules of private guides in a repository that is not");
+            false
+        }
+        Err(error) => {
+            tracing::warn!(%error, "leaving out the rules of private guides");
+            false
+        }
+    }
+}
+
+fn confirmed_rule(is_from_guide: bool, rule: StoredRule) -> ConfirmedRule {
     let key = Some(rule.key());
     let Json(claim) = rule.claim;
     ConfirmedRule {
@@ -103,6 +133,7 @@ fn confirmed_rule(rule: StoredRule) -> ConfirmedRule {
         is_own: false,
         pack: None,
         key,
+        is_from_guide,
     }
 }
 

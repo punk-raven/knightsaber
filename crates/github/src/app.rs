@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use reqwest::header::HeaderMap;
 use reqwest::header::{ACCEPT, USER_AGENT};
+use reqwest::redirect::Policy;
 use reqwest::{Method, Request, RequestBuilder, Response, StatusCode};
 use secrecy::{ExposeSecret, SecretString};
 use serde::de::DeserializeOwned;
@@ -20,6 +21,7 @@ use crate::workflow::WorkflowClient;
 pub(crate) const JSON: &str = "application/vnd.github+json";
 pub(crate) const API_VERSION: &str = "2026-03-10";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_REDIRECTS: usize = 3;
 const DEFAULT_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
 /// GitHub resets its limits every hour, so a longer wait can only be a mistake.
 const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(65 * 60);
@@ -170,9 +172,14 @@ struct Api {
 
 impl Api {
     fn new(base_url: impl Into<String>) -> Result<Self, GitHubError> {
+        Self::with_redirects(base_url, Policy::default())
+    }
+
+    fn with_redirects(base_url: impl Into<String>, redirects: Policy) -> Result<Self, GitHubError> {
         Ok(Self {
             http: reqwest::Client::builder()
                 .timeout(REQUEST_TIMEOUT)
+                .redirect(redirects)
                 .build()?,
             base_url: base_url.into(),
         })
@@ -386,7 +393,7 @@ pub struct RepoClient {
 }
 
 impl RepoClient {
-    fn new(client: Client, repo: RepoName) -> Self {
+    pub(crate) fn new(client: Client, repo: RepoName) -> Self {
         Self {
             client,
             repo,
@@ -483,6 +490,23 @@ impl RepoClient {
 }
 
 impl Client {
+    /// Follows GitHub to the new name of a repository, but never to another server.
+    pub(crate) fn on_this_host(self) -> Result<Self, GitHubError> {
+        let stay = Policy::custom(|attempt| {
+            let is_here = attempt.previous().first().map(|first| first.origin())
+                == Some(attempt.url().origin());
+            if is_here && attempt.previous().len() <= MAX_REDIRECTS {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        });
+        Ok(Self {
+            api: Api::with_redirects(self.api.base_url, stay)?,
+            ..self
+        })
+    }
+
     pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.api.request(method, path)
     }

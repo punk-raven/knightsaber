@@ -465,6 +465,7 @@ mod tests {
                 is_own,
                 pack: None,
                 key: None,
+                is_from_guide: false,
             }]);
             let found = vec![placed(finding, INLINE, uncertain)];
             let draft = draft_under(&rules, found, &look);

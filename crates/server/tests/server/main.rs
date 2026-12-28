@@ -9,6 +9,7 @@ mod calls;
 mod docs;
 mod fake;
 mod faults;
+mod guides;
 mod home;
 mod knowledge;
 mod load;

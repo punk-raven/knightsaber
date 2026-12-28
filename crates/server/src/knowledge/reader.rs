@@ -11,6 +11,7 @@ use knightsaber_github::{InstallationId, RepoName};
 use knightsaber_llm::{LlmError, ModelClient};
 use tokio_util::sync::CancellationToken;
 
+use super::guides::GuideTexts;
 use super::store::{KnowledgeStore, Outline, ReadingJob, ReadingKind};
 use crate::calls::{AttemptLog, Payer, Work};
 use crate::panics::without_message;
@@ -159,13 +160,28 @@ impl Reader {
             content: file.content,
         });
         let files = files.collect();
-        let repository = tokio::task::spawn_blocking(|| Repository::new(files))
+        let mut texts = GuideTexts::default();
+        if job.kind == ReadingKind::Written {
+            texts = self.store.guide_texts(job).await?;
+        }
+        let GuideTexts {
+            ids,
+            commits,
+            guides,
+        } = texts;
+        let read = || Repository::new(files).with_guides(guides);
+        let repository = tokio::task::spawn_blocking(read)
             .await
             .map_err(|error| without_message(&error))
             .context("could not look through the repository")?;
 
         match job.kind {
-            ReadingKind::Written => self.read_written(job, &crew, &repository).await,
+            ReadingKind::Written => {
+                if self.read_written(job, &crew, &repository).await? {
+                    self.store.guides_were_read(&ids, &commits).await?;
+                }
+                Ok(())
+            }
             ReadingKind::Unwritten => self.find_unwritten(job, &crew, &repository, &commit).await,
         }
     }
@@ -191,12 +207,13 @@ impl Reader {
         Ok(())
     }
 
+    /// Returns whether it came to the end.
     async fn read_written(
         &self,
         job: &ReadingJob,
         crew: &Crew,
         repository: &Repository,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let known = self.store.known_blocks(job).await?;
         let open = self.store.open_claims(job).await?;
         let mut outline = Outline::default();
@@ -222,7 +239,7 @@ impl Reader {
                 }
             };
             if !is_saved {
-                return Ok(());
+                return Ok(false);
             }
             outline
                 .left_out
@@ -237,7 +254,7 @@ impl Reader {
         self.store
             .finish(job, repository.rule_files(), &outline)
             .await?;
-        Ok(())
+        Ok(outline.cut_short.is_none())
     }
 }
 

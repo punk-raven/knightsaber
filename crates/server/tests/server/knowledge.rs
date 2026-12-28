@@ -24,7 +24,7 @@ pub const SERVICE: &str = "Rule: Handlers call a service.";
 const TOKENS: &str = "Rule: Never print tokens.";
 
 /// What the model takes from a rule file with `quote` in it.
-fn rule(quote: &str) -> Value {
+pub fn rule(quote: &str) -> Value {
     json!({
         "file": 1, "quote": quote, "rule": format!("Rule: {quote}"),
         "question": format!("Is it so: {quote}?"), "topic": "architecture",
@@ -32,11 +32,11 @@ fn rule(quote: &str) -> Value {
     })
 }
 
-fn look_for(rule: usize, patterns: &[&str], is_ban: bool) -> Value {
+pub fn look_for(rule: usize, patterns: &[&str], is_ban: bool) -> Value {
     json!({"rule": rule, "patterns": patterns, "is_ban": is_ban})
 }
 
-fn judged(rule: usize, verdicts: &[&str]) -> Value {
+pub fn judged(rule: usize, verdicts: &[&str]) -> Value {
     let places = (1..).zip(verdicts).map(
         |(place, verdict)| json!({"place": place, "reason": "", "line": 0, "verdict": verdict}),
     );
@@ -116,7 +116,7 @@ impl Panel {
     }
 
     /// One rule of a file, with what was found about it.
-    async fn rule(&self, text: &str) -> String {
+    pub async fn rule(&self, text: &str) -> String {
         let id = self.rule_id(text).await;
         let (status, html) = self
             .get(&format!("/agent-setup/knowledge/rules/{id}?repo=9"))
@@ -195,7 +195,7 @@ impl Panel {
     }
 
     /// The decision about a rule, with the reason for it or for a pause.
-    async fn state(&self, text: &str) -> String {
+    pub async fn state(&self, text: &str) -> String {
         sqlx::query_scalar(
             "SELECT concat_ws(' ', decision::text, reason, paused) FROM rules
              WHERE claim ->> 'text' = $1 ORDER BY id DESC",
@@ -216,7 +216,7 @@ impl Panel {
     }
 
     /// How often a model was sent this text of a rule file.
-    fn times_read(&self, text: &str) -> usize {
+    pub fn times_read(&self, text: &str) -> usize {
         let world = self.world();
         let prompts = world.rule_prompts.iter();
         prompts.filter(|prompt| prompt.contains(text)).count()

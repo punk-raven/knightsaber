@@ -497,7 +497,7 @@ impl KnowledgeStore {
                     .await?;
                 }
                 (None, Decision::InUse) => {
-                    let still_there = files.files.iter().any(|file| file.path == claim.path);
+                    let still_there = files.all().any(|file| file.path == claim.path);
                     sqlx::query("UPDATE rules SET paused = $2 WHERE id = $1")
                         .bind(id)
                         .bind(Paused::of_gone(still_there))
@@ -517,7 +517,7 @@ impl KnowledgeStore {
         }
         self.replace_files(&mut transaction, job, files).await?;
         let left_out: Vec<&LeftOut> = files.left_out.iter().chain(&outline.left_out).collect();
-        let paths: Vec<&str> = files.files.iter().map(|file| file.path.as_str()).collect();
+        let paths: Vec<&str> = files.all().map(|file| file.path.as_str()).collect();
         sqlx::query(
             "UPDATE rule_readings
              SET status = CASE WHEN $3::text IS NULL THEN 'done' ELSE 'partial' END::reading_status,

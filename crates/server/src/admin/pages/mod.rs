@@ -12,6 +12,7 @@ mod file_tree;
 pub(super) mod files;
 mod finding;
 pub(super) mod github;
+pub(super) mod guides;
 mod highlight;
 pub(super) mod home;
 pub(super) mod knowledge;

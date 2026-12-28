@@ -22,6 +22,7 @@ use super::agent_setup::{
 use super::columns::{
     Bulk, DetailHead, Filter, Group, Question, Row, SmallBox, quiet_link, save_button, tag_of,
 };
+use super::guides::{GuideDetail, NewGuide, guide_line, guide_row};
 use super::provider_parts::quiet_button;
 use super::{age, dollars, upper_first, words};
 use crate::admin::agent_setup::{self, KNOWLEDGE, Repos};
@@ -30,7 +31,8 @@ use crate::answers::Suggestion;
 use crate::draft::{Invalid, Refused};
 use crate::knowledge::{
     COUNTED_DAYS, Decision, MAX_TEXT_CHARS, Numbers, OwnKind, OwnKnowledge, Paused, Reading,
-    ReadingStatus, Readings, Reason, Stale, StoredRule, SuggestedRule, allowable_files,
+    ReadingStatus, Readings, Reason, Stale, StoredGuide, StoredRule, SuggestedRule,
+    allowable_files,
 };
 use crate::memory::{Entry, MOST_LISTED};
 use crate::repos::KnownRepo;
@@ -83,6 +85,8 @@ pub(in crate::admin) struct Entries {
     /// Then this counts the rules that need an answer in each of them.
     pub questions: Vec<(i64, String, i64)>,
     pub rules: Vec<StoredRule>,
+    /// The rule files of other repositories that this one uses.
+    pub guides: Vec<StoredGuide>,
     pub own: Vec<OwnKnowledge>,
     /// What people gave as a reason in several pull requests.
     pub suggestions: Vec<Suggestion>,
@@ -198,6 +202,9 @@ pub(in crate::admin) enum Chosen {
     /// One rule of a pack, by its id.
     PackRule(&'static str),
     New,
+    /// A rule file of another repository.
+    Guide(i64),
+    NewGuide,
     LeftOut,
 }
 
@@ -207,7 +214,7 @@ impl Chosen {
     }
 
     /// The address below the page.
-    fn below(self) -> String {
+    pub(super) fn below(self) -> String {
         match self {
             Self::Rule(id) => format!("/rules/{id}"),
             Self::Own(id) => format!("/own/{id}"),
@@ -217,6 +224,8 @@ impl Chosen {
             Self::Pack(key) => format!("/packs/{key}"),
             Self::PackRule(id) => format!("/packs/{id}"),
             Self::New => "/new".to_owned(),
+            Self::Guide(id) => format!("/guides/{id}"),
+            Self::NewGuide => "/guides/new".to_owned(),
             Self::LeftOut => "/left-out".to_owned(),
         }
     }
@@ -515,7 +524,10 @@ impl Entries {
                 let rest = rest.map(|rest| group(rest.title(), rules(*rest, false)));
                 let own = group("Added by you", own(|_| true));
                 let packs = group("Rule packs", PACKS.iter().copied().map(pack).collect());
-                open.chain([own, packs]).chain(rest).collect()
+                let guides = self.guides.iter();
+                let guides = guides.map(|guide| guide_row(guide, place, chosen));
+                let guides = group("Rule files of other repositories", guides.collect());
+                open.chain([own, guides, packs]).chain(rest).collect()
             }
         }
     }
@@ -742,9 +754,9 @@ fn short_title(text: &str) -> String {
     title
 }
 
-struct Link {
-    label: String,
-    url: String,
+pub(super) struct Link {
+    pub label: String,
+    pub url: String,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for &Link {
@@ -762,21 +774,25 @@ struct AnswerButton {
 }
 
 /// Points at the version of the files that was read.
-struct Linker<'a> {
-    repo: &'a str,
-    commit: &'a str,
+pub(super) struct Linker<'a> {
+    pub repo: &'a str,
+    pub commit: &'a str,
 }
 
 impl Linker<'_> {
-    fn link(&self, path: &str, line: u32) -> Link {
+    pub fn file(&self, path: &str) -> String {
+        format!(
+            "https://github.com/{}/blob/{}/{}",
+            self.repo,
+            self.commit,
+            encode_path(path)
+        )
+    }
+
+    pub fn link(&self, path: &str, line: u32) -> Link {
         Link {
             label: format!("{path}:{line}"),
-            url: format!(
-                "https://github.com/{}/blob/{}/{}#L{line}",
-                self.repo,
-                self.commit,
-                encode_path(path)
-            ),
+            url: format!("{}#L{line}", self.file(path)),
         }
     }
 
@@ -792,7 +808,7 @@ impl Linker<'_> {
     }
 }
 
-fn count(number: u32, name: &str) -> String {
+pub(super) fn count(number: u32, name: &str) -> String {
     let plural = if number == 1 { "" } else { "s" };
     format!("{number} {name}{plural}")
 }
@@ -967,9 +983,9 @@ impl<L: DataLoader> WebRenderSync<L> for Actions {
 }
 
 /// What a form about the rules of a repository sends, with the view to come back to.
-struct AboutRepo {
-    repo: i64,
-    place: Spot,
+pub(super) struct AboutRepo {
+    pub repo: i64,
+    pub place: Spot,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for AboutRepo {
@@ -1000,6 +1016,8 @@ pub(in crate::admin) enum KnowledgeDetail {
     Merged(MergedDetail),
     Pack(PackDetail),
     PackRule(PackRuleDetail),
+    Guide(Box<GuideDetail>),
+    NewGuide(Box<NewGuide>),
     LeftOut(Vec<LeftOut>),
     /// No rule file was found.
     NoFiles,
@@ -1014,6 +1032,8 @@ impl<L: DataLoader> WebRenderSync<L> for KnowledgeDetail {
             Self::Merged(detail) => detail.render(cx),
             Self::Pack(detail) => detail.render(cx),
             Self::PackRule(detail) => detail.render(cx),
+            Self::Guide(detail) => detail.render(cx),
+            Self::NewGuide(detail) => detail.render(cx),
             Self::LeftOut(files) => NotRead { files }.render(cx),
             Self::NoFiles => NoFiles.render(cx),
             Self::Explained(detail) => detail.render(cx),
@@ -1059,9 +1079,9 @@ impl<L: DataLoader> WebRenderSync<L> for NotRead {
 }
 
 /// A fact in one line, such as where a rule comes from.
-struct FactLine<C> {
-    name: &'static str,
-    value: C,
+pub(super) struct FactLine<C> {
+    pub name: &'static str,
+    pub value: C,
 }
 
 impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for FactLine<C> {
@@ -1099,8 +1119,13 @@ impl RuleDetail {
         let against = evidence.map_or(&[][..], |evidence| &evidence.against);
         let tally = evidence.map_or(0, |evidence| evidence.tally.against as usize);
         let against = linker.links(against);
+        let mut guides = entries.guides.iter();
+        let guide = guides.find(|guide| guide.name() == rule.claim.path);
         Self {
-            source: linker.source(&rule.claim),
+            source: guide.map_or_else(
+                || linker.source(&rule.claim),
+                |guide| guide_line(guide, rule.claim.lines.0),
+            ),
             follow: evidence
                 .map(|evidence| linker.links(&evidence.follow))
                 .unwrap_or_default(),

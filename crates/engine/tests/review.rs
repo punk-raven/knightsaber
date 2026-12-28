@@ -1803,6 +1803,7 @@ fn rule(id: i64, glob: &str, text: &str) -> ConfirmedRule {
         is_own: false,
         pack: None,
         key: None,
+        is_from_guide: false,
         rationale: Rationale::default(),
     }
 }

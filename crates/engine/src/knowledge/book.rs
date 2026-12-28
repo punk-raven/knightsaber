@@ -29,6 +29,8 @@ pub struct ConfirmedRule {
     /// How whoever stores the rule finds it again, unlike `id`, which is only a number in a list. No
     /// request has it. A rule of a pack has its own id for this.
     pub key: Option<String>,
+    /// It comes from a rule file of another repository, and those of this one count more.
+    pub is_from_guide: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +146,7 @@ mod tests {
             is_own: false,
             pack: None,
             key: None,
+            is_from_guide: false,
         }
     }
 

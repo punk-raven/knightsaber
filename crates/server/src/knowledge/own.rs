@@ -148,6 +148,7 @@ impl FromIterator<OwnKnowledge> for ForReview {
                     is_own: true,
                     pack: None,
                     key,
+                    is_from_guide: false,
                 }),
                 OwnKind::Background => all.background.push(Fact {
                     text: entry.text,

@@ -4,6 +4,7 @@ mod agent_setup;
 mod connection;
 mod github;
 mod guard;
+mod guides;
 mod home;
 mod knowledge;
 mod leaving;
@@ -202,6 +203,7 @@ pub(crate) fn router(
         .merge(agent_setup::routes())
         .merge(prompts::routes())
         .merge(proofs::routes())
+        .merge(guides::routes())
         .merge(knowledge::routes())
         .route("/reviews", get(reviews::show_list))
         .route("/reviews/open", get(reviews::open))

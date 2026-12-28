@@ -3,6 +3,7 @@
 mod app;
 mod archive;
 mod compare;
+mod elsewhere;
 mod installation;
 mod issues;
 mod limited;
@@ -16,6 +17,7 @@ mod workflow;
 pub use app::{GitHubApp, GitHubError, InstallationId, RepoClient, RepoName};
 pub use archive::{ArchiveError, ArchiveLimits, ArchivedFile};
 pub use compare::CommitChanges;
+pub use elsewhere::{AboutRepo, DocumentAddress, DocumentPlace, Elsewhere, InvalidAddress};
 pub use installation::{
     Installation, InstalledRepo, MergedPullRequest, OpenPullRequest, PostedComment,
 };
