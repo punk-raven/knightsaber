@@ -2,6 +2,7 @@
 
 use knightsaber_core::finding::RuleId;
 
+use super::rationale::Rationale;
 use super::scope::{Matcher, Scope};
 
 /// Rules from files that go with one request. Beyond this, the least consequential ones are left
@@ -13,6 +14,7 @@ const MAX_CHARS: usize = 6_000;
 pub struct ConfirmedRule {
     pub id: RuleId,
     pub text: String,
+    pub rationale: Rationale,
     /// The file and line it comes from.
     pub source: String,
     pub scope: Scope,
@@ -113,6 +115,7 @@ mod tests {
         ConfirmedRule {
             id: RuleId(id),
             text: text.into(),
+            rationale: Rationale::default(),
             source: "AGENTS.md:1".into(),
             scope: Scope {
                 globs: vec![glob.into()],

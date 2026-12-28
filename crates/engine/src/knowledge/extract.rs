@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use super::call::{Asker, Step};
 use super::claim::{Claim, Kind, Topic};
+use super::rationale::{MAX_EXAMPLE_CHARS, MAX_REASON_CHARS, Rationale};
 use super::rule_file::{RuleFile, line_numbers};
 use super::scope::is_valid;
 use crate::redact::{hide_tokens, show_line};
@@ -97,6 +98,13 @@ struct Proposal {
     applies_to: Vec<String>,
     kind: ProposedKind,
     enforced_by: Option<String>,
+    // An own version of the prompt can be older than these, so they explain themselves.
+    /// Why the rule exists, copied exactly from its file, or null when the file does not say it.
+    reason: Option<String>,
+    /// Code that breaks the rule, copied exactly from its file, or null when the file shows none.
+    bad_example: Option<String>,
+    /// Code that keeps to the rule, copied exactly from its file, or null when the file shows none.
+    good_example: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -192,6 +200,10 @@ impl Section<'_> {
             .filter(|glob| is_valid(glob))
             .take(MAX_GLOBS)
             .collect();
+        let rationale = self.rationale(
+            &proposal.quote,
+            [proposal.reason, proposal.bad_example, proposal.good_example],
+        );
         let lost_scope = globs.is_empty() && !proposal.applies_to.is_empty();
         Some(Claim {
             path: self.file.path.clone(),
@@ -211,13 +223,46 @@ impl Section<'_> {
                 kind
             },
             scope: self.file.scope(globs),
+            rationale,
         })
+    }
+
+    /// Keeps what really stands in the file and says more than the quote.
+    fn rationale(&self, quote: &str, [reason, bad, good]: [Option<String>; 3]) -> Rationale {
+        let quote = words(quote);
+        let reason = reason.filter(|reason| words(reason) != quote);
+        let mut rationale = Rationale {
+            reason: self.copied(reason, MAX_REASON_CHARS),
+            bad_example: self.copied(bad, MAX_EXAMPLE_CHARS),
+            good_example: self.copied(good, MAX_EXAMPLE_CHARS),
+        };
+        if rationale.bad_example == rationale.good_example {
+            rationale.bad_example = None;
+            rationale.good_example = None;
+        }
+        rationale
+    }
+
+    /// Returns the text as the file has it, with its lines when it is made of whole ones.
+    fn copied(&self, text: Option<String>, max_chars: usize) -> Option<String> {
+        let fits = |text: &String| text.chars().count() <= max_chars;
+        let text = Some(words(&text?)).filter(fits)?;
+        let lines = self.place_of(&text)?;
+        let whole = self.file.lines()[lines].join("\n");
+        let is_whole = fits(&whole) && words(&whole) == text;
+        Some(if is_whole { whole } else { text })
     }
 
     /// The lines that contain the quote, however its words are wrapped.
     fn find(&self, quote: &str) -> Option<Range<usize>> {
         let quote = words(quote);
-        if !(MIN_QUOTE_CHARS..=MAX_QUOTE_CHARS).contains(&quote.len()) {
+        let fits = quote.len() <= MAX_QUOTE_CHARS;
+        fits.then(|| self.place_of(&quote)).flatten()
+    }
+
+    /// Like [`Self::find`], for words with single spaces between them.
+    fn place_of(&self, quote: &str) -> Option<Range<usize>> {
+        if quote.len() < MIN_QUOTE_CHARS {
             return None;
         }
         let mut text = String::new();
@@ -229,7 +274,7 @@ impl Section<'_> {
                 text.push(' ');
             }
         }
-        let start = text.find(&quote)?;
+        let start = text.find(quote)?;
         let line_at = |offset: usize| {
             let after = starts.partition_point(|(start, _)| *start <= offset);
             starts[after - 1].1
@@ -245,7 +290,7 @@ impl Section<'_> {
     }
 }
 
-fn words(text: &str) -> String {
+pub(super) fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -278,6 +323,9 @@ mod tests {
             applies_to: Vec::new(),
             kind: ProposedKind::Review,
             enforced_by: None,
+            reason: None,
+            bad_example: None,
+            good_example: None,
         }
     }
 
@@ -300,6 +348,63 @@ mod tests {
         for invented in ["Handlers call the database.", "", "tabs", &"x".repeat(601)] {
             assert_eq!(section.claim(proposal(invented)), None, "{invented}");
         }
+    }
+
+    #[test]
+    fn a_reason_and_examples_are_kept_only_as_the_file_states_them() {
+        let text = "- Handlers call a service, because tests\n  replace it.\n\n```python\nif paid:\n    \
+                    db.get()\n```\n\nBetter is `service.get()`.\n";
+        let file = file(text);
+        let section = only_section(&file, &HashSet::new());
+        let quote = "Handlers call a service, because tests replace it.";
+        let with = |[reason, bad, good]: [&str; 3]| {
+            let claim = section.claim(Proposal {
+                reason: Some(reason.into()),
+                bad_example: Some(bad.into()),
+                good_example: Some(good.into()),
+                ..proposal(quote)
+            });
+            let own = claim.unwrap().rationale;
+            [own.reason, own.bad_example, own.good_example]
+        };
+        assert_eq!(
+            with([
+                "because tests replace it.",
+                "if paid: db.get()",
+                "service.get()"
+            ]),
+            [
+                "because tests replace it.",
+                "if paid:\n    db.get()",
+                "service.get()"
+            ]
+            .map(|text| Some(text.to_owned()))
+        );
+        // Invented, empty, the rule once more, and one example for both.
+        let invented = "Databases are slow.";
+        assert_eq!(with([invented, "db.delete()", ""]), [None, None, None]);
+        assert_eq!(with([quote, "db.get()", "db.get()"]), [None, None, None]);
+        assert_eq!(
+            section.claim(proposal(quote)).unwrap().rationale,
+            Rationale::default()
+        );
+    }
+
+    #[test]
+    fn a_reason_or_example_that_is_too_long_is_left_out() {
+        let long = "é".repeat(MAX_REASON_CHARS);
+        let file = file(&format!("- Use tabs.\n- {long}é\n"));
+        let section = only_section(&file, &HashSet::new());
+        let with = |reason: String| {
+            let reason = Some(reason);
+            let claim = section.claim(Proposal {
+                reason,
+                ..proposal("Use tabs.")
+            });
+            claim.unwrap().rationale.reason
+        };
+        assert_eq!(with(long.clone()), Some(long.clone()));
+        assert_eq!(with(long + "é"), None);
     }
 
     #[test]

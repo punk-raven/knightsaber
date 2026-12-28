@@ -249,7 +249,7 @@ pub(crate) fn outdated_note(head_sha: &str) -> String {
 #[cfg(test)]
 mod tests {
     use knightsaber_core::finding::{Finding, RuleId, Severity};
-    use knightsaber_engine::knowledge::{ConfirmedRule, RuleBook, Scope};
+    use knightsaber_engine::knowledge::{ConfirmedRule, Rationale, RuleBook, Scope};
     use knightsaber_engine::{FindingCalls, Summary};
     use knightsaber_github::CommentId;
     use proptest::prelude::*;
@@ -453,6 +453,7 @@ mod tests {
             let rules = RuleBook::new(vec![ConfirmedRule {
                 id: RuleId(1),
                 text: rule,
+                rationale: Rationale::default(),
                 source,
                 scope: Scope::default(),
                 allowed: Vec::new(),

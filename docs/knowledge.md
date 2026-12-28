@@ -10,9 +10,19 @@ Reviews use only the rules you confirmed, and only for files they apply to. A fi
 
 When the text of a rule changes or goes away, the rule is paused until you read the rules again and answer. Everything else stays confirmed, and a new reading pays only for text it has not read before.
 
+### Why a rule exists
+
+When the rule file itself says why a rule exists, or shows a bad or a good example, the server keeps one of each: a reason of up to 300 characters and examples of up to 400. The page of the rule shows them before you confirm it. They have to stand in the file word for word, so a model cannot invent them, and one that disappears from the file is no longer used. The rule itself stays confirmed.
+
+Reviews get them with the rule, so that a finding can say why the rule exists. All reasons and examples of one request take up at most 6,000 characters, reasons first. What does not fit is left out, but never the rule.
+
+Rules that were read by an older version stay confirmed and work as before, without a reason. The same holds for a reason that you add later in a paragraph of its own. Both are picked up when the text of the rule itself changes, and you are then asked about the rule again.
+
 ## Your own knowledge
 
 "Add knowledge" on the same page is for what stands in no file. A **rule** makes reviews report code that breaks it, and the finding names your rule. **Background** is something that reviews should know, such as "Invoices are sent by an old service that cannot be changed". They report nothing for it.
+
+A rule can also have a reason, a bad example and a good example, with the same lengths as [those from files](#why-a-rule-exists). All three are optional.
 
 Each entry has a short title and up to 500 characters, is for all repositories or for those you choose, and can be limited to folders or files. It counts from the next review on, and only when a changed file matches. At most 20 can be on for a repository, with those for all repositories, so that they leave room for the code. Reading the rule files again never changes them. They are lines in a list of their own and never change a prompt, and nothing in a pull request can pass as one of them.
 

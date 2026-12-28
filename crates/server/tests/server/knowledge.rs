@@ -689,6 +689,99 @@ async fn own_knowledge_goes_only_to_the_reviews_that_it_is_about(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_reason_of_an_own_rule_reaches_the_review_and_that_of_background_does_not(
+    pool: PgPool,
+) {
+    let panel = Panel::start(pool).await;
+    let pool = &panel.site.pool;
+    add_own(pool, &[9], "rule", "Refunds", &["src/**"]).await;
+    add_own(pool, &[9], "background", "Everywhere", &[]).await;
+    sqlx::query("UPDATE own_knowledge SET reason = 'Why ' || title, bad_example = E'a\\nb'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let prompt = panel.review("one").await;
+    let lines = "\nReasons and examples:\n- Rule 1. Reason: Why Refunds\n\
+                 - Rule 1. Bad example: a\\nb\n";
+    assert!(prompt.contains(lines), "{prompt}");
+    assert!(!prompt.contains("Why Everywhere"), "{prompt}");
+}
+
+const EXPLAINED: &str = "- Handlers call a service.\n\nTests replace the service.\n\n\
+                         ```\nif paid:\n    db.get()\n```\n";
+
+/// Reads and confirms a rule whose file says why it exists.
+async fn confirm_explained(panel: &Panel) {
+    panel.write_rules(EXPLAINED).await;
+    let mut explained = rule("Handlers call a service.");
+    explained["reason"] = "Tests replace the service.".into();
+    explained["bad_example"] = "if paid: db.get()".into();
+    explained["good_example"] = "An invented example.".into();
+    panel.world().rules = json!([explained]);
+    assert_eq!(panel.read().await, "done");
+    let html = panel.rule(SERVICE).await;
+    assert!(html.contains("Tests replace the service.</pre>"), "{html}");
+    assert!(!html.contains("An invented example."), "{html}");
+    panel.answer(SERVICE, "use").await;
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_reason_in_a_rule_file_is_used_for_as_long_as_the_file_says_it(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    confirm_explained(&panel).await;
+    let reason = "- Rule 1. Reason: Tests replace the service.\n";
+    let example = "- Rule 1. Bad example: if paid:\\n    db.get()\n";
+    let prompt = panel.review("one").await;
+    assert!(
+        prompt.contains(reason) && prompt.contains(example),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("invented"), "{prompt}");
+
+    // The rule itself still stands, so it stays confirmed.
+    let shorter = EXPLAINED.replace("Tests replace the service.\n\n", "");
+    panel.write_rules(&shorter).await;
+    let prompt = panel.review("two").await;
+    assert!(
+        prompt.contains(SERVICE) && prompt.contains(example),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Tests replace"), "{prompt}");
+    assert_eq!(panel.state(SERVICE).await, "in_use");
+    // A reading looks too, without a review before it.
+    panel.write_rules("- Handlers call a service.\n").await;
+    assert_eq!(panel.read().await, "done");
+    assert!(!panel.rule(SERVICE).await.contains("db.get()</pre>"));
+    assert_eq!(panel.state(SERVICE).await, "in_use");
+}
+
+/// Rows as the version before the reasons left them.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn rules_from_before_the_reasons_stay_confirmed_and_are_not_paid_for_again(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    confirm_explained(&panel).await;
+    let pool = &panel.site.pool;
+    sqlx::query("UPDATE rules SET claim = claim - 'rationale'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let kept = "SELECT concat_ws(' ', id, fingerprint, decision, decided_by, decided_at, paused)
+                FROM rules";
+    let kept = async || -> Vec<String> { sqlx::query_scalar(kept).fetch_all(pool).await.unwrap() };
+    let before = kept().await;
+    assert_eq!(before.len(), 1);
+
+    panel.world().rule_prompts.clear();
+    let prompt = panel.review("one").await;
+    assert!(prompt.contains(SERVICE), "{prompt}");
+    assert!(!prompt.contains("Reasons and examples"), "{prompt}");
+    assert!(panel.rule(SERVICE).await.contains("In use"));
+    assert_eq!(panel.read().await, "done");
+    assert_eq!(kept().await, before);
+    assert!(panel.world().rule_prompts.is_empty(), "nothing is paid for");
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn reading_the_files_again_leaves_own_knowledge_alone(pool: PgPool) {
     let panel = Panel::start(pool).await;
     let pool = &panel.site.pool;

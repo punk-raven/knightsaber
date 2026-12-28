@@ -3,7 +3,9 @@
 
 use std::fmt::Write;
 
-use knightsaber_engine::knowledge::{Claim, Evidence, Kind, LeftOut, Outcome, Place};
+use knightsaber_engine::knowledge::{
+    Claim, Evidence, Kind, LeftOut, MAX_EXAMPLE_CHARS, MAX_REASON_CHARS, Outcome, Place,
+};
 use knightsaber_ui::components::{BadgeVariant, Button, ButtonColor};
 use knightsaber_ui::parts::{ActionButton, CodeText};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
@@ -818,8 +820,8 @@ impl AboutRepo {
 
 /// The right side of the page.
 pub(in crate::admin) enum KnowledgeDetail {
-    Rule(RuleDetail),
-    Own(OwnDetail),
+    Rule(Box<RuleDetail>),
+    Own(Box<OwnDetail>),
     Merged(MergedDetail),
     LeftOut(Vec<LeftOut>),
     /// No rule file was found.
@@ -986,6 +988,12 @@ impl<L: DataLoader> WebRenderSync<L> for RuleDetail {
             {(plain(&claim.quote) != plain(&claim.text)).then(|| html_sync! {
                 <p class="tc-quiet">"Written as " <q>{CodeText(&claim.quote)}</q></p>
             })}
+            {for (name, part) in claim.rationale.parts() {
+                html_sync! {
+                    <p class="tc-quiet">{name} ", from the same file"</p>
+                    <pre class="pb-prompt-text">{part}</pre>
+                }.render(cx)?;
+            }}
             {if let Some(text) = paused {
                 html_sync! { <p class="tc-quiet">{text}</p> }.render(cx)?;
             }}
@@ -1121,6 +1129,9 @@ pub(in crate::admin) struct OwnForm {
     pub kind: OwnKind,
     pub title: String,
     pub text: String,
+    pub reason: String,
+    pub bad_example: String,
+    pub good_example: String,
     /// Empty for all repositories.
     pub repos: Vec<String>,
     pub patterns: Vec<String>,
@@ -1334,6 +1345,7 @@ impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
         };
         let refusal = form.refusal.as_ref();
         let is_wrong = |wrong: fn(&Invalid) -> bool| matches!(refusal, Some(Refusal::Invalid(reason)) if wrong(reason));
+        let is_long = |part: &str| matches!(refusal, Some(Refusal::Invalid(Invalid::LongPart { what, .. })) if *what == part);
         let name_error = is_wrong(|reason| matches!(reason, Invalid::NoName | Invalid::LongName))
             || matches!(refusal, Some(Refusal::Refused(_, Refused::NameTaken)));
         let target = format!("{page}#detail");
@@ -1388,7 +1400,36 @@ impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
                     value: &form.text,
                     placeholder: "One rule or fact, in your own words",
                     most: MAX_TEXT_CHARS,
+                    is_required: true,
                     invalid: is_wrong(|reason| matches!(reason, Invalid::NoText(_) | Invalid::LongText { .. })),
+                }}
+                <p class="tc-quiet">"For a rule, you can add why it exists and what it looks like in code. Findings can then say why. Background does not use these."</p>
+                {ShortText {
+                    id: "reason",
+                    label: "Reason (optional)",
+                    value: &form.reason,
+                    placeholder: "What goes wrong without it",
+                    most: MAX_REASON_CHARS,
+                    is_required: false,
+                    invalid: is_long("reason"),
+                }}
+                {ShortText {
+                    id: "bad_example",
+                    label: "Bad example (optional)",
+                    value: &form.bad_example,
+                    placeholder: "Code that breaks it",
+                    most: MAX_EXAMPLE_CHARS,
+                    is_required: false,
+                    invalid: is_long("bad example"),
+                }}
+                {ShortText {
+                    id: "good_example",
+                    label: "Good example (optional)",
+                    value: &form.good_example,
+                    placeholder: "Code that keeps to it",
+                    most: MAX_EXAMPLE_CHARS,
+                    is_required: false,
+                    invalid: is_long("good example"),
                 }}
                 {ReposField {
                     known: &repos.known,

@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::rationale::Rationale;
 use super::rule_file::Source;
 use super::scope::Scope;
 use super::search::{Place, Tally};
@@ -54,6 +55,9 @@ pub struct Claim {
     pub topic: Topic,
     pub kind: Kind,
     pub scope: Scope,
+    /// Copied from the file like the quote. Missing in what older versions stored.
+    #[serde(default, skip_serializing_if = "Rationale::is_empty")]
+    pub rationale: Rationale,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

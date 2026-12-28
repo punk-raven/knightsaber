@@ -2,7 +2,9 @@
 //! becomes a line in a list, so it cannot change what a review does.
 
 use knightsaber_core::finding::RuleId;
-use knightsaber_engine::knowledge::{ConfirmedRule, Fact};
+use knightsaber_engine::knowledge::{
+    ConfirmedRule, Fact, MAX_EXAMPLE_CHARS, MAX_REASON_CHARS, Rationale,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::PgTransaction;
 use sqlx::types::Json;
@@ -43,6 +45,9 @@ pub(crate) struct OwnKnowledge {
     pub kind: OwnKind,
     pub title: String,
     pub text: String,
+    reason: Option<String>,
+    bad_example: Option<String>,
+    good_example: Option<String>,
     /// Empty for all files.
     pub patterns: Vec<String>,
     pub is_on: bool,
@@ -80,11 +85,30 @@ impl OwnKnowledge {
         (now - used > WITHOUT_USE).then_some(Stale::Unused)
     }
 
+    /// Background can have one too, from when it was a rule. Reviews get it only for rules.
+    pub fn rationale(&self) -> Rationale {
+        Rationale {
+            reason: self.reason.clone(),
+            bad_example: self.bad_example.clone(),
+            good_example: self.good_example.clone(),
+        }
+    }
+
+    /// All that it says, for somebody who is about to replace it.
+    pub fn whole_text(&self) -> String {
+        let mut text = self.text.clone();
+        for (name, part) in self.rationale().parts() {
+            text.push_str(&format!("\n\n{name}: {part}"));
+        }
+        text
+    }
+
     pub fn state(&self) -> String {
         draft::state(&(
             self.kind,
             &self.title,
             &self.text,
+            self.rationale(),
             &self.repos,
             &self.patterns,
         ))
@@ -105,11 +129,13 @@ impl FromIterator<OwnKnowledge> for ForReview {
         let mut all = Self::default();
         for entry in entries {
             let scope = draft::scope(&entry.patterns);
+            let rationale = entry.rationale();
             all.entries.push((entry.id, entry.patterns));
             match entry.kind {
                 OwnKind::Rule => all.rules.push(ConfirmedRule {
                     id: RuleId(entry.id),
                     text: entry.text,
+                    rationale,
                     source: entry.title,
                     scope,
                     allowed: Vec::new(),
@@ -131,6 +157,7 @@ pub(crate) struct KnowledgeDraft {
     kind: OwnKind,
     title: String,
     text: String,
+    rationale: Rationale,
     repos: ChosenRepos,
     patterns: Vec<String>,
 }
@@ -140,6 +167,7 @@ impl KnowledgeDraft {
         kind: OwnKind,
         title: &str,
         text: &str,
+        [reason, bad_example, good_example]: [&str; 3],
         repos: ChosenRepos,
         patterns: &[String],
     ) -> Result<Self, Invalid> {
@@ -147,6 +175,11 @@ impl KnowledgeDraft {
             kind,
             title: draft::read_name(title)?,
             text: draft::read_text(text, MAX_TEXT_CHARS, "Write what reviews should know.")?,
+            rationale: Rationale {
+                reason: draft::read_part(reason, MAX_REASON_CHARS, "reason")?,
+                bad_example: draft::read_part(bad_example, MAX_EXAMPLE_CHARS, "bad example")?,
+                good_example: draft::read_part(good_example, MAX_EXAMPLE_CHARS, "good example")?,
+            },
             repos,
             patterns: draft::read_patterns(patterns)?,
         })
@@ -273,8 +306,9 @@ impl KnowledgeStore {
         }
         let is_on = has_room(&mut transaction, &draft.repos, None).await?;
         let added = sqlx::query_scalar(
-            "INSERT INTO own_knowledge (repos, kind, title, text, patterns, is_on)
-             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+            "INSERT INTO own_knowledge (repos, kind, title, text, patterns, is_on, reason,
+                                        bad_example, good_example)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
         )
         .bind(Json(&draft.repos))
         .bind(draft.kind)
@@ -282,6 +316,9 @@ impl KnowledgeStore {
         .bind(&draft.text)
         .bind(&draft.patterns)
         .bind(is_on)
+        .bind(&draft.rationale.reason)
+        .bind(&draft.rationale.bad_example)
+        .bind(&draft.rationale.good_example)
         .fetch_one(&mut *transaction)
         .await;
         let id = match name_taken(added)? {
@@ -313,7 +350,8 @@ impl KnowledgeStore {
         }
         let saved = sqlx::query(
             "UPDATE own_knowledge
-             SET repos = $2, kind = $3, title = $4, text = $5, patterns = $6, updated_at = now()
+             SET repos = $2, kind = $3, title = $4, text = $5, patterns = $6, reason = $7,
+                 bad_example = $8, good_example = $9, updated_at = now()
              WHERE id = $1",
         )
         .bind(id)
@@ -322,6 +360,9 @@ impl KnowledgeStore {
         .bind(&draft.title)
         .bind(&draft.text)
         .bind(&draft.patterns)
+        .bind(&draft.rationale.reason)
+        .bind(&draft.rationale.bad_example)
+        .bind(&draft.rationale.good_example)
         .execute(&mut *transaction)
         .await;
         if let Err(taken) = name_taken(saved)? {

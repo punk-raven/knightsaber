@@ -11,7 +11,7 @@ use knightsaber_github::RepoClient;
 use sqlx::types::Json;
 
 use super::own::ForReview;
-use super::store::{KnowledgeStore, Paused, SeenFile, StoredRule};
+use super::store::{KnowledgeStore, Paused, SeenFile, Standing, StoredRule};
 
 /// The review downloads its files in the meantime, so this rarely costs any time.
 const MAX_WAIT: Duration = Duration::from_secs(10);
@@ -92,6 +92,7 @@ fn confirmed_rule(rule: StoredRule) -> ConfirmedRule {
         id: RuleId(rule.id),
         source: format!("{}:{}", claim.path, claim.lines.0),
         text: claim.text,
+        rationale: claim.rationale,
         scope: claim.scope,
         allowed: rule.allowed_files,
         is_own: false,
@@ -157,8 +158,14 @@ async fn update(
     let now = content.and_then(|text| RuleFile::read(&file.path, &file.folder, &text).ok());
     let own = rules.iter().filter(|rule| rule.claim.path == file.path);
     let places = own.map(|rule| {
-        let lines = now.as_ref().and_then(|now| now.find(&rule.claim.source));
-        (rule.id, lines.ok_or(Paused::of_gone(is_there)))
+        let place = now.as_ref().and_then(|now| {
+            let lines = now.find(&rule.claim.source)?;
+            Some(Standing {
+                lines,
+                rationale: rule.claim.rationale.still_in(now),
+            })
+        });
+        (rule.id, place.ok_or(Paused::of_gone(is_there)))
     });
     store
         .update_places(repo_id, &file, &places.collect())

@@ -12,6 +12,7 @@ mod extract;
 mod look;
 mod names;
 pub(crate) mod prompt;
+mod rationale;
 mod rule_file;
 mod scope;
 mod search;
@@ -38,10 +39,12 @@ pub(crate) use excerpt::block_at;
 pub(crate) use extract::tidy;
 use extract::{Extracted, Section, chunks, extract};
 use look::Code;
+pub(crate) use rationale::list_rationales;
 
 pub use background::{Background, Fact};
 pub use book::{ConfirmedRule, RuleBook};
 pub use claim::{CheckedClaim, Claim, Evidence, Kind, Outcome, Topic};
+pub use rationale::{MAX_EXAMPLE_CHARS, MAX_REASON_CHARS, Rationale};
 pub use rule_file::{
     LeftOut, RuleFile, RuleFiles, Source, UnreadableScope, is_document, is_rule_file,
 };

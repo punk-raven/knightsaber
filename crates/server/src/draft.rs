@@ -76,6 +76,12 @@ pub(crate) enum Invalid {
         chars: usize,
         most: usize,
     },
+    /// Like `LongText`, for one of several texts, with its name.
+    LongPart {
+        what: &'static str,
+        chars: usize,
+        most: usize,
+    },
     UnknownRepo(String),
     /// The most that can be chosen.
     TooManyRepos(usize),
@@ -96,6 +102,10 @@ impl fmt::Display for Invalid {
             Self::LongText { chars, most } => write!(
                 formatter,
                 "The text has {chars} characters. At most {most} are allowed."
+            ),
+            Self::LongPart { what, chars, most } => write!(
+                formatter,
+                "The {what} has {chars} characters. At most {most} are allowed."
             ),
             Self::UnknownRepo(name) => {
                 write!(formatter, "knightsaber is not installed on {name}.")
@@ -137,6 +147,19 @@ pub(crate) fn read_text(text: &str, most: usize, missing: &'static str) -> Resul
         0 => Err(Invalid::NoText(missing)),
         chars if chars > most => Err(Invalid::LongText { chars, most }),
         _ => Ok(text.to_owned()),
+    }
+}
+
+/// Reads a text that can be left empty. `what` names it.
+pub(crate) fn read_part(
+    text: &str,
+    most: usize,
+    what: &'static str,
+) -> Result<Option<String>, Invalid> {
+    match read_text(text, most, "") {
+        Ok(text) => Ok(Some(text)),
+        Err(Invalid::LongText { chars, most }) => Err(Invalid::LongPart { what, chars, most }),
+        Err(_) => Ok(None),
     }
 }
 

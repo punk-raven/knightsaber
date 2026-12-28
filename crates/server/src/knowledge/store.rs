@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use knightsaber_engine::knowledge::{Claim, Evidence, Kind, LeftOut, Part, RuleFiles};
+use knightsaber_engine::knowledge::{Claim, Evidence, Kind, LeftOut, Part, Rationale, RuleFiles};
 use knightsaber_llm::CallStep;
 use sha2::{Digest, Sha256};
 use sqlx::types::Json;
@@ -164,6 +164,13 @@ pub(super) struct SeenFile {
     pub path: String,
     pub folder: String,
     pub blob_sha: String,
+}
+
+/// Where the text of a rule stands now, and what its file still says about it.
+#[derive(Debug)]
+pub(super) struct Standing {
+    pub lines: (u32, u32),
+    pub rationale: Rationale,
 }
 
 /// How a reading ended that was not interrupted.
@@ -476,6 +483,7 @@ impl KnowledgeStore {
                         .bind(id)
                         .bind(&file.path)
                         .bind(Json(lines))
+                        .bind(Json(claim.rationale.still_in(file)))
                         .execute(&mut *transaction)
                         .await?;
                 }
@@ -720,16 +728,17 @@ impl KnowledgeStore {
         &self,
         repo_id: i64,
         file: &SeenFile,
-        places: &HashMap<i64, Result<(u32, u32), Paused>>,
+        places: &HashMap<i64, Result<Standing, Paused>>,
     ) -> sqlx::Result<()> {
         let mut transaction = self.pool.begin().await?;
         for (id, place) in places {
             match place {
-                Ok(lines) => {
+                Ok(Standing { lines, rationale }) => {
                     sqlx::query(MOVE_RULE)
                         .bind(id)
                         .bind(&file.path)
                         .bind(Json(lines))
+                        .bind(Json(rationale))
                         .execute(&mut *transaction)
                         .await?;
                 }
@@ -775,9 +784,12 @@ impl KnowledgeStore {
     }
 }
 
-/// Records where the text of a rule stands now. It is the confirmed text, so the rule goes on.
+/// Records where the text of a rule stands now, and what its file still says about it. It is the
+/// confirmed text, so the rule goes on.
 const MOVE_RULE: &str = "UPDATE rules
-     SET claim = claim || jsonb_build_object('path', $2::text, 'lines', $3::jsonb), paused = NULL
+     SET claim = claim || jsonb_build_object('path', $2::text, 'lines', $3::jsonb,
+                                             'rationale', $4::jsonb),
+         paused = NULL
      WHERE id = $1";
 
 /// Locks the reading, so that it cannot be cancelled halfway through a change.

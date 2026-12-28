@@ -26,7 +26,8 @@ use crate::memory::FinderMemory;
 use crate::merged::{MERGED_FOR_REVIEW, MergedChange, merged_list};
 use crate::must_fix::doubt_must_fix;
 use crate::prompt::{
-    AGAIN_FOR_REVIEW, CALLERS_FOR_REVIEW, REVIEW, SUMMARY, add_background, rule_list, user_prompt,
+    AGAIN_FOR_REVIEW, CALLERS_FOR_REVIEW, REVIEW, SUMMARY, add_background, add_rationales,
+    rule_list, user_prompt,
 };
 use crate::prompts::Prompts;
 use crate::redact::{HIDDEN, hide_tokens, show_line};
@@ -1082,11 +1083,12 @@ fn finder_request(
     );
     let mut user = user_prompt(pull_request, &options.instructions, &batch.text, &related);
     user.push_str(&callers);
+    let mut system = prompts.system_with_rules(&REVIEW, !rules.is_empty());
     if !rules.is_empty() {
         user.push_str(&rule_list(rules));
+        add_rationales(&mut system, &mut user, rules);
     }
     let _ = write!(user, "\nAll files of the pull request:\n{changed_files}");
-    let mut system = prompts.system_with_rules(&REVIEW, !rules.is_empty());
     let background = options.background.list_for(batch.paths());
     add_background(&mut system, &mut user, CallStep::Find, &background);
     if !options.merged.is_empty() {

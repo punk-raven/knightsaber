@@ -423,6 +423,9 @@ fn read_own(fields: &Fields) -> OwnForm {
         kind,
         title: fields.one("name"),
         text: fields.one("text"),
+        reason: fields.one("reason"),
+        bad_example: fields.one("bad_example"),
+        good_example: fields.one("good_example"),
         repos: fields.picked("repos"),
         patterns: fields.picked("folders"),
         refusal: None,
@@ -471,7 +474,7 @@ async fn save_own(
     if let Some(stored) = stored.filter(|_| refusal == Refusal::Refused(ENTRY, Refused::Changed)) {
         // Saving again is a decision, now that the other text can be seen.
         form.seen = stored.state();
-        form.theirs = Some(stored.text);
+        form.theirs = Some(stored.whole_text());
     }
     form.refusal = Some(refusal);
     let view = View {
@@ -590,7 +593,14 @@ impl Admin {
         let before = stored.map_or_else(ChosenRepos::default, |own| own.repos.0.clone());
         let repos = ChosenRepos::read(&form.repos, &known, &before);
         Ok(repos.and_then(|repos| {
-            KnowledgeDraft::read(form.kind, &form.title, &form.text, repos, &form.patterns)
+            KnowledgeDraft::read(
+                form.kind,
+                &form.title,
+                &form.text,
+                [&form.reason, &form.bad_example, &form.good_example],
+                repos,
+                &form.patterns,
+            )
         }))
     }
 
@@ -658,7 +668,7 @@ impl Admin {
                     return Ok(Redirect::to(&spot.page("")).into_response());
                 };
                 let rule = entries.rules[rule].clone();
-                KnowledgeDetail::Rule(RuleDetail::new(rule, repo, &entries, spot))
+                KnowledgeDetail::Rule(Box::new(RuleDetail::new(rule, repo, &entries, spot)))
             }
             (Some(Chosen::Own(id)), _) => {
                 let Some(stored) = self.knowledge.own_entry(id).await? else {
@@ -668,14 +678,14 @@ impl Admin {
                 let form = view
                     .form
                     .unwrap_or_else(|| stored_form(&stored, &repos.known));
-                KnowledgeDetail::Own(OwnDetail {
+                KnowledgeDetail::Own(Box::new(OwnDetail {
                     repos: repos.clone(),
                     stored: Some(stored),
                     origin: None,
                     similar: Vec::new(),
                     form,
                     place: spot,
-                })
+                }))
             }
             (Some(Chosen::Merged(repo, number)), _) => {
                 let Some(entry) = self.reviewer.memories.entry(repo, number).await? else {
@@ -690,14 +700,14 @@ impl Admin {
                     return Ok(Redirect::to(&spot.page("")).into_response());
                 };
                 let form = view.form;
-                KnowledgeDetail::Own(OwnDetail {
+                KnowledgeDetail::Own(Box::new(OwnDetail {
                     stored: None,
                     repos: repos.clone(),
                     form: form.unwrap_or_else(|| OwnForm::suggested(suggestion, &repos.known)),
                     origin: Some(Origin::Lesson(suggestion.clone())),
                     similar: self.knowledge.similar_own(&suggestion.text).await?,
                     place: spot,
-                })
+                }))
             }
             (Some(Chosen::Unwritten(id)), _) => {
                 let mut all = entries.unwritten.iter();
@@ -705,23 +715,23 @@ impl Admin {
                     return Ok(Redirect::to(&spot.page("")).into_response());
                 };
                 let form = view.form;
-                KnowledgeDetail::Own(OwnDetail {
+                KnowledgeDetail::Own(Box::new(OwnDetail {
                     stored: None,
                     repos: repos.clone(),
                     form: form.unwrap_or_else(|| OwnForm::unwritten(own, &repos.known)),
                     origin: Some(Origin::Unwritten(own.clone())),
                     similar: self.knowledge.similar_own(&own.rule.text).await?,
                     place: spot,
-                })
+                }))
             }
-            (Some(Chosen::New), _) => KnowledgeDetail::Own(OwnDetail {
+            (Some(Chosen::New), _) => KnowledgeDetail::Own(Box::new(OwnDetail {
                 stored: None,
                 origin: None,
                 similar: Vec::new(),
                 repos: repos.clone(),
                 form: view.form.unwrap_or_default(),
                 place: spot,
-            }),
+            })),
             (Some(Chosen::LeftOut), _) if !entries.left_out().is_empty() => {
                 KnowledgeDetail::LeftOut(entries.left_out().to_vec())
             }
@@ -858,8 +868,12 @@ impl Admin {
 }
 
 fn stored_form(stored: &OwnKnowledge, known: &[KnownRepo]) -> OwnForm {
+    let rationale = stored.rationale();
     OwnForm {
         seen: stored.state(),
+        reason: rationale.reason.unwrap_or_default(),
+        bad_example: rationale.bad_example.unwrap_or_default(),
+        good_example: rationale.good_example.unwrap_or_default(),
         kind: stored.kind,
         title: stored.title.clone(),
         text: stored.text.clone(),

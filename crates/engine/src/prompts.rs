@@ -177,7 +177,7 @@ mod tests {
             ),
             (
                 "extract_rules",
-                "da48ad56588a94bd01eb590b20e35a1ad4f2c044b1b8de688f3eb208cf096297",
+                "b86a2829427021e797aabaadef43e2aed6bc6022b8aa8add0a0a0ee0ee7b8908",
                 None,
             ),
             (

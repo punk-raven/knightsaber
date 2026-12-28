@@ -221,6 +221,7 @@ impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
                     value: &form.what_to_try,
                     placeholder: "What a person would do in the app",
                     most: MAX_TEXT_CHARS,
+                    is_required: true,
                     invalid: is_wrong(ProofField::WhatToTry),
                 }}
                 {ShortText {
@@ -229,6 +230,7 @@ impl<L: DataLoader> WebRenderSync<L> for OwnDetail {
                     value: &form.expected,
                     placeholder: "What the person should see",
                     most: MAX_TEXT_CHARS,
+                    is_required: true,
                     invalid: is_wrong(ProofField::Expected),
                 }}
                 {FormEnd {
