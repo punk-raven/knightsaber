@@ -429,6 +429,9 @@ pub struct Settings {
     /// What later reviews get to know about merged pull requests.
     #[serde(default)]
     pub memory: MemorySettings,
+    /// The keys of the rule packs that are on. One that only a newer version knows does nothing.
+    #[serde(default)]
+    pub packs: BTreeSet<String>,
     /// What the steps of each role use that have no choice of their own.
     pub finder: StepModels,
     pub verifier: StepModels,
@@ -511,6 +514,7 @@ impl Default for Settings {
             looks_up: false,
             checks_ticket: false,
             memory: MemorySettings::default(),
+            packs: BTreeSet::new(),
             finder: only(GatewayKind::OpenRouter, "openai/gpt-6.2-sol"),
             verifier: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),
             summarizer: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),

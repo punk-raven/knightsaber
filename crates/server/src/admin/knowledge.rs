@@ -1,4 +1,5 @@
-//! What reviews know: the rules from files that the admin confirmed, and what they wrote themselves.
+//! What reviews know: the rules from files that the admin confirmed, what they wrote themselves, and
+//! the rule packs that they switched on.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -8,7 +9,7 @@ use axum::extract::{ConnectInfo, Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use knightsaber_engine::knowledge::USUAL_UNWRITTEN;
+use knightsaber_engine::knowledge::{USUAL_UNWRITTEN, pack};
 use serde::Deserialize;
 
 use super::agent_setup::{
@@ -20,7 +21,7 @@ use super::pages::agent_setup::{Explained, SetupPage};
 use super::pages::columns::{List, Question, Told};
 use super::pages::knowledge::{
     Actions, Chosen, Entries, KnowledgeDetail, MergedDetail, Origin, OwnDetail, OwnForm,
-    RuleDetail, Show, Spot, ask_delete, ask_forgetting, ask_search, show_value,
+    PackDetail, RuleDetail, Show, Spot, ask_delete, ask_forgetting, ask_search, show_value,
 };
 use super::pages::prompts::{Show as PromptShow, Spot as PromptSpot};
 use super::pages::{Nav, dollars};
@@ -70,6 +71,11 @@ pub(super) fn routes() -> Router<Admin> {
         .route(
             "/agent-setup/knowledge/own/{id}/delete",
             get(ask_delete_own).post(delete_own),
+        )
+        .route("/agent-setup/knowledge/packs/{key}", get(show_pack))
+        .route(
+            "/agent-setup/knowledge/packs/{key}/switch",
+            post(switch_pack),
         )
         .route(
             "/agent-setup/knowledge/merged/{repo}/{number}",
@@ -378,6 +384,46 @@ async fn ask_delete_own(
     admin.knowledge_page(spot, view).await
 }
 
+async fn show_pack(
+    State(admin): State<Admin>,
+    Path(key): Path<String>,
+    Query(spot): Query<Spot>,
+    Query(shown): Query<Shown>,
+) -> Result<Response, PageError> {
+    let Some(pack) = pack(&key) else {
+        return Ok(Redirect::to(&spot.page("")).into_response());
+    };
+    let view = View {
+        chosen: Some(Chosen::Pack(pack.key)),
+        told: shown.told(ENTRY),
+        ..View::default()
+    };
+    admin.knowledge_page(spot, view).await
+}
+
+async fn switch_pack(
+    State(admin): State<Admin>,
+    Path(key): Path<String>,
+    Form(form): Form<SwitchForm>,
+) -> Result<Response, PageError> {
+    let Some(pack) = pack(&key) else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let is_on = form.is_on();
+    admin
+        .settings
+        .change(|settings| {
+            if is_on {
+                settings.packs.insert(pack.key.to_owned());
+            } else {
+                settings.packs.remove(pack.key);
+            }
+        })
+        .await?;
+    tracing::info!(pack = pack.key, is_on, "rule pack switched");
+    Ok(form.answer(Ok(())))
+}
+
 async fn show_merged(
     State(admin): State<Admin>,
     Path((repo, number)): Path<(i64, i64)>,
@@ -608,6 +654,7 @@ impl Admin {
         let own = self.knowledge.own_entries(repos.place.repo).await?;
         let mut suggestions = self.lessons.suggestions().await?;
         let mut unwritten = self.knowledge.suggested_rules().await?;
+        let packs = self.settings.load().await?.packs;
         let (merged, merged_count) = self.reviewer.memories.entries(repos.place.repo).await?;
         if let Some(repo) = repos.place.repo {
             suggestions.retain(|suggestion| suggestion.repo_id == repo);
@@ -625,6 +672,7 @@ impl Admin {
                 unwritten,
                 merged,
                 merged_count,
+                packs,
                 questions: self.knowledge.questions().await?,
                 ..Entries::default()
             });
@@ -641,6 +689,7 @@ impl Admin {
             unwritten,
             merged,
             merged_count,
+            packs,
             readings: self.knowledge.readings(repo, ReadingKind::Written).await?,
             searches: self
                 .knowledge
@@ -693,6 +742,16 @@ impl Admin {
                 };
                 question = view.asks_delete.then(|| ask_forgetting(&entry, spot));
                 KnowledgeDetail::Merged(MergedDetail { entry, place: spot })
+            }
+            (Some(Chosen::Pack(key)), _) => {
+                let Some(pack) = pack(key) else {
+                    return Ok(Redirect::to(&spot.page("")).into_response());
+                };
+                KnowledgeDetail::Pack(PackDetail {
+                    pack,
+                    is_on: entries.packs.contains(key),
+                    place: spot,
+                })
             }
             (Some(Chosen::Suggested(id)), _) => {
                 let mut all = entries.suggestions.iter();
@@ -772,6 +831,7 @@ impl Admin {
                 | KnowledgeDetail::NoFiles
                 | KnowledgeDetail::Rule(_)
                 | KnowledgeDetail::Merged(_)
+                | KnowledgeDetail::Pack(_)
         );
         let reloads = entries.is_reading() && !entries.has_questions() && is_quiet;
         let settings = match spot.repo {

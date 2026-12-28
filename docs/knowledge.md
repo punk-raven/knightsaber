@@ -28,6 +28,22 @@ Each entry has a short title and up to 500 characters, is for all repositories o
 
 When you add a suggestion, the page names up to three entries of yours that share words with it, so that nothing is there twice. Each entry shows when a review last looked at one of its files. "Clean up" appears when there is something to look at again: entries that no review has used for 90 days, and those whose files have matched nothing in any repository for a week. The files are compared once a day. Nothing is switched off or deleted because of it.
 
+## Rule packs
+
+A rule pack is a list of 10 usual mistakes that make software behave wrongly, for one language or kind of file. The packs come with knightsaber. All of them are off until you switch one on, on the page Knowledge under "Rule packs". The page of a pack shows every rule with its reason, a bad and a good example, and what the pack leaves alone. A pack is on for all repositories.
+
+| Pack | Reports, for example | Does not report | Files |
+|---|---|---|---|
+| Go | A goroutine that nothing stops, a shared slice or map, an ignored error, 24 hours used as "next day" | Names, order of imports, line length, grouping, speed outside of code that runs very often | `*.go` without tests |
+
+- **Your own rules come first.** Packs are added to them and have a room of their own, so they never push one out. Where your rules, instructions or background say otherwise, the review is told to follow yours.
+- **A finding names its rule**, such as `go/ignored-error`, and you can answer and mark it like any other. These names stay the same in later versions.
+- **They cost no extra call.** The search for bugs gets the rules of a pack only together with files that it is for. One pack adds about 6,500 characters to such a request. When several are for the same request, some examples are left out. The check of a finding gets only the reason and the examples of the rule that it names.
+
+A finding of a pack can stop a merge only for [the same reasons](reviews.md) as any other. The Action, the command line and coding tools do not use packs.
+
+**The packs were not measured yet.** Tests show that their rules reach the right requests, but nobody has counted how many mistakes they find with a real model, or how often they are wrong. [Development](development.md#measure-the-rule-packs) says how to try them on small samples.
+
 ## Asked for in a pull request
 
 Anybody with write access can write `/remember` and a sentence in a pull request:

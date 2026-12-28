@@ -123,6 +123,14 @@ impl StoredFinding {
     /// Names the rule that the finding is about, and where it is written.
     fn rule_text(&self) -> Option<String> {
         let rule = self.rule.as_ref()?;
+        if let Some(id) = &rule.pack_rule {
+            return Some(format!(
+                "Breaks a rule of the pack \"{}\": {} {}",
+                safe_line(&rule.source, MAX_LINE_BYTES),
+                safe_line(&rule.text, MAX_LINE_BYTES),
+                code(&shorten(id, MAX_LINE_BYTES))
+            ));
+        }
         if rule.is_own {
             return Some(format!(
                 "Breaks the rule \"{}\": {}",
@@ -198,7 +206,9 @@ impl StoredFinding {
         let rule = self.rule.as_ref().map(|rule| {
             let source = shorten(&one_line(&rule.source), MAX_LINE_BYTES);
             let text = shorten(&one_line(&rule.text), MAX_LINE_BYTES);
-            if rule.is_own {
+            if rule.pack_rule.is_some() {
+                format!(" It breaks this rule of the rule pack \"{source}\": {text}")
+            } else if rule.is_own {
                 format!(" It breaks the rule \"{source}\" of the team: {text}")
             } else {
                 format!(" It breaks this rule of the repository, from {source}: {text}")

@@ -26,8 +26,8 @@ use crate::memory::FinderMemory;
 use crate::merged::{MERGED_FOR_REVIEW, MergedChange, merged_list};
 use crate::must_fix::doubt_must_fix;
 use crate::prompt::{
-    AGAIN_FOR_REVIEW, CALLERS_FOR_REVIEW, REVIEW, SUMMARY, add_background, add_rationales,
-    rule_list, user_prompt,
+    AGAIN_FOR_REVIEW, CALLERS_FOR_REVIEW, REVIEW, SUMMARY, add_background, add_packs,
+    add_rationales, rule_list, user_prompt,
 };
 use crate::prompts::Prompts;
 use crate::redact::{HIDDEN, hide_tokens, show_line};
@@ -85,7 +85,8 @@ pub struct PullRequest {
 #[derive(Debug, Clone)]
 pub struct ReviewOptions {
     pub instructions: String,
-    /// Confirmed rules of the repository. Each request gets only those for its files.
+    /// Confirmed rules of the repository, and those of the packs that are on. Each request gets only
+    /// those for its files.
     pub rules: RuleBook,
     /// What an admin wrote down about the repository. Each request gets only what is about its files.
     pub background: Background,
@@ -1083,11 +1084,13 @@ fn finder_request(
     );
     let mut user = user_prompt(pull_request, &options.instructions, &batch.text, &related);
     user.push_str(&callers);
-    let mut system = prompts.system_with_rules(&REVIEW, !rules.is_empty());
-    if !rules.is_empty() {
+    let has_own_rules = rules.of_team().next().is_some();
+    let mut system = prompts.system_with_rules(&REVIEW, has_own_rules);
+    if has_own_rules {
         user.push_str(&rule_list(rules));
         add_rationales(&mut system, &mut user, rules);
     }
+    add_packs(&mut system, &mut user, rules);
     let _ = write!(user, "\nAll files of the pull request:\n{changed_files}");
     let background = options.background.list_for(batch.paths());
     add_background(&mut system, &mut user, CallStep::Find, &background);
@@ -1320,7 +1323,7 @@ pub(crate) async fn check(
                 // The team asked for it, but its own prompts must never stop a merge.
                 finding.severity = finding.severity.min(Severity::ShouldFix);
             } else if !finding.category.is_bug() && impact != Impact::High {
-                // The same goes for its rules.
+                // The same goes for its rules and the packs that it switched on.
                 finding.severity = if finding.rule.is_some() {
                     finding.severity.min(Severity::ShouldFix)
                 } else {

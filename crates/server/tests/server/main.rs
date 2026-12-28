@@ -16,6 +16,7 @@ mod memory;
 mod missing;
 mod must_fix;
 mod onboarding;
+mod packs;
 mod pages;
 mod per_repo;
 mod process;

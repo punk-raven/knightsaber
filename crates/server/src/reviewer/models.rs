@@ -231,10 +231,14 @@ impl Reviewer {
                 &mut notes,
             ),
             async {
-                Ok(
-                    knowledge_for_review(&self.knowledge, repo, job.installation_id, job.repo_id)
-                        .await,
-                )
+                let known = knowledge_for_review(
+                    &self.knowledge,
+                    repo,
+                    job.installation_id,
+                    job.repo_id,
+                    &settings.packs,
+                );
+                Ok(known.await)
             },
             async {
                 if !settings.memory.is_on {

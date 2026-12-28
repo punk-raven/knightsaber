@@ -1,10 +1,12 @@
-//! What reviews know: the rules from the files of a repository, and what the admin
-//! wrote themselves.
+//! What reviews know: the rules from the files of a repository, what the admin wrote themselves, and
+//! the rule packs.
 
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use knightsaber_engine::knowledge::{
-    Claim, Evidence, Kind, LeftOut, MAX_EXAMPLE_CHARS, MAX_REASON_CHARS, Outcome, Place,
+    Claim, Evidence, Kind, LeftOut, MAX_EXAMPLE_CHARS, MAX_REASON_CHARS, Outcome, PACKS, Pack,
+    Place,
 };
 use knightsaber_ui::components::{BadgeVariant, Button, ButtonColor};
 use knightsaber_ui::parts::{ActionButton, CodeText};
@@ -89,6 +91,8 @@ pub(in crate::admin) struct Entries {
     /// The newest merged pull requests that are remembered, and how many there are.
     pub merged: Vec<Entry>,
     pub merged_count: i64,
+    /// The keys of the rule packs that are on.
+    pub packs: BTreeSet<String>,
     pub readings: Readings,
     /// The readings that looked for unwritten rules.
     pub searches: Readings,
@@ -183,6 +187,8 @@ pub(in crate::admin) enum Chosen {
     Unwritten(i64),
     /// The repository and the number of a pull request.
     Merged(i64, i64),
+    /// A rule pack, by its key.
+    Pack(&'static str),
     New,
     LeftOut,
 }
@@ -200,6 +206,7 @@ impl Chosen {
             Self::Suggested(id) => format!("/suggested/{id}"),
             Self::Unwritten(id) => format!("/unwritten/{id}"),
             Self::Merged(repo, number) => format!("/merged/{repo}/{number}"),
+            Self::Pack(key) => format!("/packs/{key}"),
             Self::New => "/new".to_owned(),
             Self::LeftOut => "/left-out".to_owned(),
         }
@@ -262,6 +269,11 @@ impl Entries {
         }
     }
 
+    fn packs_on(&self) -> impl Iterator<Item = &'static Pack> {
+        let packs = PACKS.iter().copied();
+        packs.filter(|pack| self.packs.contains(pack.key))
+    }
+
     fn stale(&self) -> impl Iterator<Item = (&OwnKnowledge, Stale)> {
         let now = OffsetDateTime::now_utc();
         let own = self.own.iter();
@@ -276,7 +288,8 @@ impl Entries {
         let used = used
             .filter(|rule| standing(rule) == Standing::InUse)
             .count()
-            + self.own.iter().filter(|own| own.is_on).count();
+            + self.own.iter().filter(|own| own.is_on).count()
+            + self.packs_on().count();
         let filter = |name, count, show| Filter {
             name,
             count,
@@ -370,6 +383,7 @@ impl Entries {
             group("Suggested", suggested.chain(unwritten).collect()),
             group("Rules from files", elsewhere.collect()),
         ]);
+        let pack = |pack| pack_row(pack, &self.packs, place, chosen);
         match show {
             Show::Ask => open.collect(),
             Show::Own => vec![group("", own(|_| true))],
@@ -399,13 +413,15 @@ impl Entries {
             Show::Used => {
                 let mut rows = own(|own| own.is_on);
                 rows.extend(rules(Standing::InUse, false));
+                rows.extend(self.packs_on().map(pack));
                 vec![group("", rows)]
             }
             Show::All => {
                 let rest = Standing::ALL[3..].iter();
                 let rest = rest.map(|rest| group(rest.title(), rules(*rest, false)));
                 let own = group("Added by you", own(|_| true));
-                open.chain([own]).chain(rest).collect()
+                let packs = group("Rule packs", PACKS.iter().copied().map(pack).collect());
+                open.chain([own, packs]).chain(rest).collect()
             }
         }
     }
@@ -501,6 +517,23 @@ fn own_row(own: &OwnKnowledge, place: Spot, chosen: Option<Chosen>, repos: &Repo
         mark: mark(&own.repos, repos),
         about: format!("Added by you · {}", files(&own.patterns)),
         tag: (!own.is_on).then_some((BadgeVariant::Secondary, "Off")),
+        is_current: chosen == Some(this),
+        ..Row::default()
+    }
+}
+
+fn pack_row(
+    pack: &'static Pack,
+    on: &BTreeSet<String>,
+    place: Spot,
+    chosen: Option<Chosen>,
+) -> Row {
+    let this = Chosen::Pack(pack.key);
+    Row {
+        href: this.page(place),
+        name: pack.name.to_owned(),
+        about: format!("Rule pack · {} rules", pack.rules.len()),
+        tag: (!on.contains(pack.key)).then_some((BadgeVariant::Secondary, "Off")),
         is_current: chosen == Some(this),
         ..Row::default()
     }
@@ -823,6 +856,7 @@ pub(in crate::admin) enum KnowledgeDetail {
     Rule(Box<RuleDetail>),
     Own(Box<OwnDetail>),
     Merged(MergedDetail),
+    Pack(PackDetail),
     LeftOut(Vec<LeftOut>),
     /// No rule file was found.
     NoFiles,
@@ -835,6 +869,7 @@ impl<L: DataLoader> WebRenderSync<L> for KnowledgeDetail {
             Self::Rule(detail) => detail.render(cx),
             Self::Own(detail) => detail.render(cx),
             Self::Merged(detail) => detail.render(cx),
+            Self::Pack(detail) => detail.render(cx),
             Self::LeftOut(files) => NotRead { files }.render(cx),
             Self::NoFiles => NoFiles.render(cx),
             Self::Explained(detail) => detail.render(cx),
@@ -1556,6 +1591,57 @@ impl<L: DataLoader> WebRenderSync<L> for SuggestionEnd<'_> {
 }
 
 /// The kind of an own entry, and whether reviews use it.
+/// All that is in a rule pack, so that nobody has to switch it on to find out.
+pub(in crate::admin) struct PackDetail {
+    pub pack: &'static Pack,
+    pub is_on: bool,
+    pub place: Spot,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for PackDetail {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self { pack, is_on, place } = self;
+        let this = Chosen::Pack(pack.key);
+        let files = pack.files.join(", ");
+        let action = format!("{KNOWLEDGE}{}/switch", this.below());
+        let state = StateAndSwitch {
+            kind: "Rule pack",
+            is_on,
+            labels: ("Use this pack", "Stop using"),
+            action,
+            back: this.page(place),
+        };
+        html_sync! {
+            {DetailHead { title: pack.name, children: state }}
+            <dl class="tc-facts">
+                {FactLine { name: "Repositories", value: "All" }}
+                {FactLine {
+                    name: "Applies to",
+                    value: html_sync! { <span class="pb-mono">{files}</span> },
+                }}
+            </dl>
+            <p class="tc-quiet">
+                "Usual mistakes that reviews look for on top of your own rules. Where your rules say otherwise, yours count. It needs no extra call to a model, but makes the prompt longer when one of its files changed."
+            </p>
+            <p class="tc-quiet">"It does not report " {pack.not_reported}</p>
+            {for rule in pack.rules {
+                SmallBox {
+                    title: rule.id,
+                    children: html_sync! {
+                        <p>{rule.text}</p>
+                        <p class="tc-quiet">{rule.reason}</p>
+                        <p class="tc-quiet">"Bad example"</p>
+                        <pre class="pb-prompt-text">{rule.bad}</pre>
+                        <p class="tc-quiet">"Good example"</p>
+                        <pre class="pb-prompt-text">{rule.good}</pre>
+                    },
+                }.render(cx)?;
+            }}
+        }
+        .render(cx)
+    }
+}
+
 struct StateOfOwn<'a> {
     own: &'a OwnKnowledge,
     place: Spot,
@@ -1568,13 +1654,41 @@ impl<L: DataLoader> WebRenderSync<L> for StateOfOwn<'_> {
             OwnKind::Rule => "Rule",
             OwnKind::Background => "Background",
         };
-        let (tag, value, label) = if own.is_on {
-            ((BadgeVariant::Success, "In use"), "off", "Stop using")
+        StateAndSwitch {
+            kind,
+            is_on: own.is_on,
+            labels: ("Use again", "Stop using"),
+            action: format!("{KNOWLEDGE}/own/{}/switch", own.id),
+            back: Chosen::Own(own.id).page(place),
+        }
+        .render(cx)
+    }
+}
+
+/// What it is, whether reviews use it, and the button to change that.
+struct StateAndSwitch {
+    kind: &'static str,
+    is_on: bool,
+    /// What the button says to switch it on, and to switch it off.
+    labels: (&'static str, &'static str),
+    action: String,
+    back: String,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for StateAndSwitch {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let Self {
+            kind,
+            is_on,
+            labels: (on, off),
+            action,
+            back,
+        } = self;
+        let (tag, value, label) = if is_on {
+            ((BadgeVariant::Success, "In use"), "off", off)
         } else {
-            ((BadgeVariant::Secondary, "Off"), "on", "Use again")
+            ((BadgeVariant::Secondary, "Off"), "on", on)
         };
-        let action = format!("{KNOWLEDGE}/own/{}/switch", own.id);
-        let back = Chosen::Own(own.id).page(place);
         html_sync! {
             {tag_of(BadgeVariant::Default, kind)}
             {tag_of(tag.0, tag.1)}

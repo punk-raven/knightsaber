@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -635,6 +635,8 @@ impl Answerer {
         let _room = Arc::clone(&self.reviewer.memory)
             .acquire_many_owned(REVIEW_MIB)
             .await?;
+        // The finding already says which rule of a pack it is about.
+        let no_packs = BTreeSet::new();
         let (
             codebase,
             Known {
@@ -647,7 +649,8 @@ impl Answerer {
                 &self.reviewer.knowledge,
                 repo,
                 job.installation_id,
-                job.repo_id
+                job.repo_id,
+                &no_packs,
             ),
             self.lessons.known(job.repo_id),
         );

@@ -7,7 +7,9 @@ use std::time::Duration;
 use knightsaber_core::diff::parse;
 use knightsaber_core::finding::{Category, RuleId, Severity};
 use knightsaber_core::placement::Placement;
-use knightsaber_engine::knowledge::{Background, ConfirmedRule, Fact, Rationale, RuleBook, Scope};
+use knightsaber_engine::knowledge::{
+    Background, ConfirmedRule, Fact, Rationale, RuleBook, Scope, pack_rules,
+};
 use knightsaber_engine::{
     ChangedFile, Codebase, Crew, DropCause, Earlier, EarlierFinding, Fate, FinderMemory,
     Fingerprint, PlacedFinding, Prompts, PullRequest, Review, ReviewError, ReviewOptions, Ruling,
@@ -132,6 +134,21 @@ impl Models {
             .filter(|body| self::step(body) == step)
             .map(|body| body["messages"][1]["content"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    /// Compares the hash of every whole request with the one for its step.
+    async fn assert_sent(&self, expected: [(&str, &str); 4]) {
+        let requests = self.server.received_requests().await.unwrap();
+        let mut sent: Vec<(String, String)> = requests
+            .iter()
+            .map(|request| {
+                let step = step(&request.body_json().unwrap()).to_owned();
+                (step, hex::encode(&Sha256::digest(&request.body)[..8]))
+            })
+            .collect();
+        sent.sort();
+        let expected = expected.map(|(step, hash)| (step.to_owned(), hash.to_owned()));
+        assert_eq!(sent, expected);
     }
 }
 
@@ -1688,23 +1705,54 @@ async fn without_rules_every_request_is_byte_for_byte_what_it_was() {
         ..pull_request(vec![added("a.py", "x = 1\nx = 1\n")])
     };
     models.review(&options, &change).await;
-    let requests = models.server.received_requests().await.unwrap();
-    let mut sent: Vec<(String, String)> = requests
-        .iter()
-        .map(|request| {
-            let step = step(&request.body_json().unwrap()).to_owned();
-            (step, hex::encode(&Sha256::digest(&request.body)[..8]))
-        })
-        .collect();
-    sent.sort();
     let expected = [
         ("finder", "9fc8f67a2eae0d9c"),
         ("summarizer", "6fdc1227ded67a86"),
         ("triage", "177fc60eaff72544"),
         ("verifier", "666920fe1174cf4c"),
-    ]
-    .map(|(step, hash)| (step.to_owned(), hash.to_owned()));
-    assert_eq!(sent, expected);
+    ];
+    models.assert_sent(expected).await;
+}
+
+/// The same with rules of the team, as it was before there were rule packs.
+#[tokio::test]
+async fn without_packs_every_request_with_rules_is_byte_for_byte_what_it_was() {
+    let answer = all_found(2);
+    let models = Models::start(move |step, user| {
+        let mut answer = answer(step, user);
+        if step == "finder" {
+            answer["rule_breaks"] = json!([{"finding": 1, "rule": 7}]);
+        }
+        answer
+    })
+    .await;
+    let options = ReviewOptions {
+        rules: RuleBook::new(vec![
+            ConfirmedRule {
+                is_own: true,
+                ..rule(3, "*.py", "Refunds need a second person.")
+            },
+            ConfirmedRule {
+                rationale: Rationale {
+                    reason: Some("Tests replace it.".into()),
+                    bad_example: Some("db.get()".into()),
+                    good_example: None,
+                },
+                ..rule(7, "*.py", "Handlers call a service.")
+            },
+        ]),
+        ..ReviewOptions::default()
+    };
+    let mut change = pull_request(vec![added("a.py", "x = 1\nx = 1\n")]);
+    change.description = "Simpler totals.".into();
+    models.review(&options, &change).await;
+    let expected = [
+        ("finder", "170a73158b4100f9"),
+        ("summarizer", "fc74a130f2f72d93"),
+        ("triage", "3bb57ef1eb2501a8"),
+        ("verifier", "983ff3c1650a2215"),
+    ];
+    models.assert_sent(expected).await;
 }
 
 fn rule(id: i64, glob: &str, text: &str) -> ConfirmedRule {
@@ -1718,6 +1766,7 @@ fn rule(id: i64, glob: &str, text: &str) -> ConfirmedRule {
         },
         allowed: vec!["b.py".into()],
         is_own: false,
+        pack: None,
         rationale: Rationale::default(),
     }
 }
@@ -1953,6 +2002,79 @@ async fn rules_for_other_files_change_nothing() {
         sent.push(bodies);
     }
     assert_eq!(sent[0], sent[1]);
+}
+
+/// The rules of the Go pack, numbered after one of the team.
+fn with_go_pack() -> RuleBook {
+    let mut rules = vec![rule(1, "*.go", "Handlers call a service.")];
+    rules.extend(pack_rules(&["go".to_owned()].into()));
+    for (number, rule) in (1..).zip(&mut rules) {
+        rule.id = RuleId(number);
+    }
+    RuleBook::new(rules)
+}
+
+#[tokio::test]
+async fn a_rule_of_a_pack_goes_along_apart_from_those_of_the_team_and_costs_no_call() {
+    let models = Models::start(|step, _| match step {
+        "summarizer" => summary(),
+        "verifier" => {
+            let confirmed = |number| verdict(number, "confirmed", "low");
+            json!({"verdicts": [confirmed(1), confirmed(2)]})
+        }
+        _ => {
+            let mut answer = found(&[finding("a.go", 1, "x = 1"), finding("c.py", 1, "x = 1")]);
+            answer["rule_breaks"] = json!([{"finding": 1, "rule": 2}, {"finding": 2, "rule": 3}]);
+            answer
+        }
+    })
+    .await;
+    let options = ReviewOptions {
+        rules: with_go_pack(),
+        ..ReviewOptions::default()
+    };
+    let change = pull_request(vec![added("a.go", "x = 1\n"), added("c.py", "x = 1\n")]);
+    let review = models.review(&options, &change).await;
+
+    let mut kept: Vec<_> = review
+        .findings
+        .iter()
+        .map(|placed| (placed.finding.path.as_str(), placed.finding.rule))
+        .collect();
+    kept.sort_unstable();
+    // The pack is not for Python, but the problem may be real, so only the name of the rule is gone.
+    assert_eq!(kept, [("a.go", Some(RuleId(2))), ("c.py", None)]);
+
+    let requests = models.server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 4, "find, verify, sort and summarize");
+    for request in &requests {
+        let body: Value = request.body_json().unwrap();
+        let text = |at: usize| body["messages"][at]["content"].as_str().unwrap().to_owned();
+        let (system, user) = (text(0), text(1));
+        let named = "\nBreaks this rule of the rule pack Go: Copy a slice or map";
+        match step(&body) {
+            "finder" => {
+                assert!(system.contains("follow them and report nothing for the rule of the list"));
+                let own = "\nRules of this repository:\n1. Handlers call a service. (for *.go)\n   \
+                           Not for b.py\n\nRule packs:\nGo (for *.go, !*_test.go). It does not report: ";
+                assert!(user.contains(own), "{user}");
+                assert!(user.contains("\n2. Copy a slice or map"), "{user}");
+                assert!(user.contains("\n- Rule 2. Reason: Both sides"), "{user}");
+            }
+            "verifier" => {
+                assert!(system.contains("Some findings name a rule of a rule pack"));
+                assert!(!system.contains("The team confirmed it"), "{system}");
+                assert_eq!(user.matches(named).count(), 1, "{user}");
+                assert!(
+                    user.contains("\nRule packs:\nGo does not report: names"),
+                    "{user}"
+                );
+                assert!(user.contains("\n- Rule of finding 1. Reason: Both sides"));
+            }
+            "triage" => assert_eq!(user.matches(named).count(), 1, "{user}"),
+            _ => assert!(!user.contains("pack"), "{user}"),
+        }
+    }
 }
 
 /// Reviews two files, too large for one request, while an admin has edited the prompt of a step.

@@ -135,7 +135,13 @@ impl<L: DataLoader> WebRenderSync<L> for FindingCard<'_> {
                 }}
                 {if let Some(rule) = &finding.rule {
                     let (text, source) = (words::prose(&rule.text), words::name(&rule.source));
-                    if rule.is_own {
+                    if let Some(id) = &rule.pack_rule {
+                        html_sync! {
+                            <p class="rv-text rv-example">
+                                "Breaks a rule of the pack \"" {&*source} "\": " {CodeText(&text)} " " <span class="pb-mono">{id.as_str()}</span>
+                            </p>
+                        }.render(cx)?;
+                    } else if rule.is_own {
                         html_sync! {
                             <p class="rv-text rv-example">
                                 "Breaks the rule \"" {&*source} "\": " {CodeText(&text)}

@@ -126,7 +126,7 @@ impl Talk<'_> {
         describe(&mut text, finding, self.rules);
         let paths = || [finding.path.as_str()].into_iter();
         let rules = self.rules.for_files(paths());
-        if !rules.is_empty() {
+        if rules.of_team().next().is_some() {
             text.push_str(&crate::prompt::rule_list(&rules));
         }
         let background = self.background.list_for(paths());

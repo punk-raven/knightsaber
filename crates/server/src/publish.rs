@@ -458,6 +458,7 @@ mod tests {
                 scope: Scope::default(),
                 allowed: Vec::new(),
                 is_own,
+                pack: None,
             }]);
             let found = vec![placed(finding, INLINE, uncertain)];
             let draft = draft_under(&rules, found, &look);

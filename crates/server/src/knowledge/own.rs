@@ -140,6 +140,7 @@ impl FromIterator<OwnKnowledge> for ForReview {
                     scope,
                     allowed: Vec::new(),
                     is_own: true,
+                    pack: None,
                 }),
                 OwnKind::Background => all.background.push(Fact {
                     text: entry.text,
