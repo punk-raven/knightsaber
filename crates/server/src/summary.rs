@@ -5,7 +5,10 @@ use std::fmt::Write;
 
 use knightsaber_core::finding::Category;
 use knightsaber_engine::ticket::CheckedTicket;
-use knightsaber_engine::{ChangeType, Fingerprint, NotReviewed, Review, Summary, WalkthroughGroup};
+use knightsaber_engine::{
+    ChangeType, Clarity, Crossing, Fingerprint, HarderFunction, Measure, NotReviewed, Review,
+    Summary, WalkthroughGroup,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::answers::Decisions;
@@ -13,10 +16,12 @@ use crate::finding_text::{MAX_LINE_BYTES, prompt_to_fix_all};
 use crate::look::Look;
 use crate::markdown::{Fold, NOTE_BYTES, all_fit, code, fill, safe_line, shorten};
 use crate::publish::MAX_BODY_BYTES;
+use crate::queue::FileVersions;
 use crate::record::{FindingKind, StoredFinding};
 use crate::scans::Scans;
 use crate::score::Assessment;
 use crate::tickets::{self, TicketCheck};
+use crate::unread::{Unread, UnreadCode};
 
 pub(crate) const SUMMARY_MARKER: &str = "\n\n<!-- ai-review-summary -->";
 const MAX_OVERVIEW_BYTES: usize = 2_000;
@@ -25,6 +30,7 @@ const MAX_LISTED_FILES: usize = 20;
 const MAX_FILES_PER_GROUP: usize = 6;
 const MAX_NAMED_UNCHECKED: usize = 5;
 const MAX_SCAN_NOTES: usize = 6;
+const MAX_HARDER_FUNCTIONS: usize = 3;
 
 /// Addresses of the inline comments on GitHub.
 pub(crate) type Links = HashMap<Fingerprint, String>;
@@ -39,6 +45,12 @@ pub(crate) struct Report {
     /// Those of them that no model reads, whatever happens.
     unread_files: usize,
     not_reviewed: Vec<LeftOut>,
+    /// Files that were left out on purpose and have to be named. They cost no points.
+    #[serde(default)]
+    left_out: Vec<LeftOut>,
+    /// Skipped files that can hold code that runs. They cost no points.
+    #[serde(default)]
+    unread_code: UnreadCode,
     /// Files whose rules or comments were not compared with the code.
     #[serde(default)]
     unchecked: Vec<LeftOut>,
@@ -54,6 +66,9 @@ pub(crate) struct Report {
     /// How the change compares with the issues that it closes.
     #[serde(default)]
     tickets: Vec<CheckedTicket>,
+    /// What the change makes harder to read. It costs no points.
+    #[serde(default)]
+    pub(crate) clarity: Clarity,
     is_cut_short: bool,
     /// Findings that were left out because there were too many, or because they came up late.
     over_limit: usize,
@@ -75,20 +90,33 @@ impl From<&NotReviewed> for LeftOut {
 }
 
 impl Report {
-    pub fn new(review: &Review, head_sha: &str, files: usize, unread_files: usize) -> Self {
+    pub fn new(review: &Review, head_sha: &str, files: usize) -> Self {
         Self {
             summary: review.summary.clone(),
             head_sha: head_sha.to_owned(),
             files,
-            unread_files,
+            unread_files: 0,
             not_reviewed: review.not_reviewed.iter().map(LeftOut::from).collect(),
+            left_out: Vec::new(),
+            unread_code: UnreadCode::default(),
             unchecked: review.unchecked.iter().map(LeftOut::from).collect(),
             prompt_gaps: Vec::new(),
             unanswered: Vec::new(),
             scans: None,
             tickets: Vec::new(),
+            clarity: review.clarity.clone(),
             is_cut_short: review.is_cut_short,
             over_limit: review.over_limit() + review.late(),
+        }
+    }
+
+    /// Replaces what is said about the files that no model reads.
+    pub fn with_unread(self, unread: Unread) -> Self {
+        Self {
+            unread_files: unread.usual,
+            left_out: unread.named.iter().map(LeftOut::from).collect(),
+            unread_code: unread.code,
+            ..self
         }
     }
 
@@ -120,12 +148,22 @@ impl Report {
         }
     }
 
+    /// Replaces what is said about how easily the changed code can be read.
+    pub fn with_clarity(self, clarity: Clarity) -> Self {
+        Self { clarity, ..self }
+    }
+
+    /// Leaves out how easily code can be read that is no longer among the `covered` files.
+    pub fn only_about(self, covered: &FileVersions) -> Self {
+        let clarity = self.clarity.clone();
+        self.with_clarity(clarity.only(|path| covered.contains_key(path)))
+    }
+
     /// The same for a newer commit that has nothing new for the models.
-    pub fn at(self, head_sha: &str, files: usize, unread_files: usize) -> Self {
+    pub fn at(self, head_sha: &str, files: usize) -> Self {
         Self {
             head_sha: head_sha.to_owned(),
             files,
-            unread_files,
             over_limit: 0,
             ..self
         }
@@ -169,9 +207,12 @@ impl Report {
 
         // The most important parts take their room first, whatever their place in the comment.
         let mut not_reviewed = String::new();
-        if !self.not_reviewed.is_empty() {
-            let title = format!("Not reviewed ({})", self.not_reviewed.len());
-            not_reviewed = fold(&title, true, &|room| fill(&self.left_out_files(), room));
+        let count = self.not_reviewed.len() + self.left_out.len();
+        if count > 0 {
+            let title = format!("Not reviewed ({count})");
+            // What was left out on purpose need not take up the page.
+            let is_open = !self.not_reviewed.is_empty();
+            not_reviewed = fold(&title, is_open, &|room| fill(&self.left_out_files(), room));
         }
         let mut by_type = String::new();
         if !architecture.is_empty() {
@@ -210,6 +251,12 @@ impl Report {
             });
             let items = Vec::from_iter(items);
             by_type += &fold(&title, false, &|room| fill(&items, room));
+        }
+        // Last of all, so that it takes no room from anything but the prompt, which repeats findings.
+        let code = &self.unread_code;
+        if code.files > 0 {
+            let title = format!("Not reviewed, built or foreign code ({})", code.files);
+            not_reviewed += &fold(&title, false, &|room| fill(&unread_places(code), room));
         }
         by_type += &prompt_to_fix_all(main.into_iter().chain(minor), room);
         format!("{opening}{about}{not_reviewed}{by_type}{closing}")
@@ -257,6 +304,7 @@ impl Report {
             }
             closing.push('.');
         }
+        closing.push_str(&clarity_lines(&self.clarity));
         for gap in self.unanswered.iter().chain(&self.prompt_gaps) {
             let _ = write!(closing, "\n\n{}", safe_line(gap, MAX_LINE_BYTES));
         }
@@ -286,7 +334,7 @@ impl Report {
         if self.unread_files > 0 {
             let _ = write!(
                 closing,
-                ", {} not read (lock files, generated, data or deleted)",
+                ", {} not read (lock files, data or deleted)",
                 self.unread_files
             );
         }
@@ -296,19 +344,33 @@ impl Report {
     }
 
     fn left_out_files(&self) -> Vec<String> {
-        let listed = self.not_reviewed.iter().take(MAX_LISTED_FILES);
+        let all = self.not_reviewed.iter().chain(&self.left_out);
+        let listed = all.clone().take(MAX_LISTED_FILES);
         let mut files: Vec<String> = listed
             .map(|file| {
                 let path = code(&shorten(&file.path, MAX_LINE_BYTES));
                 format!("\n- {path}: {}", file.reason)
             })
             .collect();
-        let hidden = self.not_reviewed.len().saturating_sub(MAX_LISTED_FILES);
+        let hidden = all.count().saturating_sub(MAX_LISTED_FILES);
         if hidden > 0 {
             files.push(format!("\n- {hidden} more files"));
         }
         files
     }
+}
+
+fn unread_places(unread: &UnreadCode) -> Vec<String> {
+    let places = unread.places.iter();
+    let mut lines: Vec<String> = places
+        .map(|place| format!("\n- {}: {}", code(&place.path), place.reason))
+        .collect();
+    match unread.unnamed() {
+        0 => {}
+        1 => lines.push("\n- 1 more file".to_owned()),
+        count => lines.push(format!("\n- {count} more files")),
+    }
+    lines
 }
 
 /// Leaves the explanations out when they do not all fit, because no other comment names these.
@@ -386,6 +448,73 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// Says in one line what became harder to follow, and in another what could not be read.
+fn clarity_lines(clarity: &Clarity) -> String {
+    let mut lines = String::new();
+    if !clarity.harder.is_empty() {
+        let named = clarity.harder.iter().take(MAX_HARDER_FUNCTIONS);
+        let named: Vec<String> = named.map(harder_function).collect();
+        let _ = write!(lines, "\n\n**Harder to follow:** {}", named.join(", "));
+        lines.push_str(&and_more(&clarity.harder, MAX_HARDER_FUNCTIONS, "function"));
+    }
+    if !clarity.half_read.is_empty() {
+        let named = clarity.half_read.iter().take(MAX_NAMED_UNCHECKED);
+        let named: Vec<String> = named
+            .map(|path| code(&shorten(path, MAX_LINE_BYTES)))
+            .collect();
+        let _ = write!(
+            lines,
+            "\n\nNot read fully, because of syntax errors or syntax that knightsaber does not know: {}",
+            named.join(", ")
+        );
+        lines.push_str(&and_more(&clarity.half_read, MAX_NAMED_UNCHECKED, "file"));
+    }
+    lines
+}
+
+/// Ends a list of which only `shown` are named.
+fn and_more<T>(all: &[T], shown: usize, what: &str) -> String {
+    match all.len().saturating_sub(shown) {
+        0 => ".".to_owned(),
+        1 => format!(" and 1 more {what}."),
+        // Nobody counted further.
+        _ if all.len() >= Clarity::MAX => format!(" and many more {what}s."),
+        hidden => format!(" and {hidden} more {what}s."),
+    }
+}
+
+/// Such as "`Cart.total` in `shop/cart.py` (complexity 18, was 12)".
+fn harder_function(function: &HarderFunction) -> String {
+    format!(
+        "{} in {} ({})",
+        code(&shorten(&function.name, MAX_LINE_BYTES)),
+        code(&shorten(&function.path, MAX_LINE_BYTES)),
+        crossed(function),
+    )
+}
+
+/// Such as "complexity 18, was 12".
+pub(crate) fn crossed(function: &HarderFunction) -> String {
+    let is_new = function.crossings.iter().all(|own| own.before.is_none());
+    let numbers = function.crossings.iter().map(|own| {
+        let Crossing {
+            measure,
+            before,
+            after,
+        } = own;
+        let measure = match measure {
+            Measure::Complexity => "complexity",
+            Measure::Nesting => "nesting",
+            Measure::Parameters => "parameters",
+            Measure::Block => "longest block",
+        };
+        let before = before.map_or(String::new(), |before| format!(", was {before}"));
+        format!("{measure} {after}{before}")
+    });
+    let numbers = numbers.collect::<Vec<_>>().join("; ");
+    format!("{}{numbers}", if is_new { "new; " } else { "" })
+}
+
 fn change_name(change: ChangeType) -> &'static str {
     match change {
         ChangeType::BugFix => "bug fix",
@@ -404,6 +533,7 @@ fn change_name(change: ChangeType) -> &'static str {
 #[cfg(test)]
 mod tests {
     use knightsaber_core::finding::Severity;
+    use knightsaber_engine::SkippedFile;
     use proptest::prelude::*;
     use serde_json::json;
 
@@ -438,11 +568,14 @@ mod tests {
             files: 3,
             unread_files: 1,
             not_reviewed: Vec::new(),
+            left_out: Vec::new(),
+            unread_code: UnreadCode::default(),
             unchecked: Vec::new(),
             prompt_gaps: Vec::new(),
             unanswered: Vec::new(),
             scans: None,
             tickets: Vec::new(),
+            clarity: Clarity::default(),
             is_cut_short: false,
             over_limit: 0,
         }
@@ -469,6 +602,64 @@ mod tests {
 
         let mut stored = serde_json::to_value(report()).unwrap();
         stored.as_object_mut().unwrap().remove("unchecked");
+        stored.as_object_mut().unwrap().remove("unread_code");
+        assert!(serde_json::from_value::<Report>(stored).is_ok());
+    }
+
+    fn harder(path: &str, name: &str, crossings: &[(Measure, Option<u32>, u32)]) -> HarderFunction {
+        let crossings = crossings.iter().map(|(measure, before, after)| Crossing {
+            measure: *measure,
+            before: *before,
+            after: *after,
+        });
+        HarderFunction {
+            path: path.into(),
+            name: name.into(),
+            crossings: crossings.collect(),
+        }
+    }
+
+    #[test]
+    fn what_became_harder_to_follow_is_one_short_line_and_costs_no_points() {
+        let render = |report: &Report| {
+            report.render(&[], &Decisions::default(), &Links::new(), &Look::default())
+        };
+        let without = render(&report());
+        assert!(!without.contains("Harder to follow") && !without.contains("Not read fully"));
+        let mut own = report();
+        let grown = [
+            (Measure::Complexity, Some(12), 18),
+            (Measure::Nesting, Some(3), 4),
+        ];
+        own.clarity.harder = vec![
+            harder("shop/cart.py", "Cart.total", &grown),
+            harder(
+                "a.ts",
+                "load",
+                &[(Measure::Parameters, None, 7), (Measure::Block, None, 16)],
+            ),
+        ];
+        let line = "\n\n**Harder to follow:** `Cart.total` in `shop/cart.py` (complexity 18, was 12; nesting 4, was 3), `load` in `a.ts` (new; parameters 7; longest block 16).\n";
+        let text = render(&own);
+        assert_eq!(text.replacen(line, "\n", 1), without, "{text}");
+        assert!(own.is_complete());
+
+        let one = own.clarity.harder[0].clone();
+        own.clarity.harder = vec![one.clone(); 4];
+        assert!(render(&own).contains(") and 1 more function.\n"));
+        own.clarity.harder = vec![one.clone(); 9];
+        assert!(render(&own).contains(") and 6 more functions.\n"));
+        own.clarity.harder = vec![one; Clarity::MAX];
+        assert!(render(&own).contains(") and many more functions.\n"));
+
+        let mut broken = report();
+        broken.clarity.half_read = vec!["a.py".into(), "b.ts".into()];
+        let line = "\n\nNot read fully, because of syntax errors or syntax that knightsaber does not know: `a.py`, `b.ts`.\n";
+        assert_eq!(render(&broken).replacen(line, "\n", 1), without);
+        assert!(broken.is_complete());
+
+        let mut stored = serde_json::to_value(report()).unwrap();
+        stored.as_object_mut().unwrap().remove("clarity");
         assert!(serde_json::from_value::<Report>(stored).is_ok());
     }
 
@@ -612,10 +803,88 @@ mod tests {
         assert!(body.contains("- `19.py`: the change is too large\n- 3 more files"));
         assert!(shown.text.contains("Review score 3 of 5"));
 
+        // What was left out on purpose is named too, but costs nothing.
+        let on_purpose = Unread {
+            usual: 0,
+            named: vec![NotReviewed {
+                path: "gen/a.ts".into(),
+                reason: "it is on the list",
+            }],
+            code: UnreadCode::default(),
+        };
+        let body = report().with_unread(on_purpose).render(
+            &[],
+            &Decisions::default(),
+            &Links::new(),
+            &Look::default(),
+        );
+        let shown = read_whole(&body);
+        assert!(shown.folds.contains(&"Not reviewed (1)".to_owned()));
+        assert!(body.contains("- `gen/a.ts`: it is on the list"));
+        assert!(shown.text.contains("Review score 5 of 5"));
+
         let mut unpaid = report();
         unpaid.is_cut_short = true;
         let body = unpaid.render(&[], &Decisions::default(), &Links::new(), &Look::default());
         assert!(body.contains("Review score 3 of 5") && body.contains("not complete"));
+    }
+
+    fn skipped(path: String) -> SkippedFile {
+        SkippedFile {
+            path,
+            is_deleted: false,
+            is_on_own_list: false,
+            old: None,
+        }
+    }
+
+    #[test]
+    fn skipped_code_is_named_in_a_few_lines_and_costs_nothing() {
+        let render = |report: Report, findings: &[StoredFinding]| {
+            report.render(
+                findings,
+                &Decisions::default(),
+                &Links::new(),
+                &Look::default(),
+            )
+        };
+        // The largest number of folders, with names that try to leave their line.
+        let bad = "\n# @all `|<b>[x](https://evil.example)".repeat(20);
+        let files = (0..3_000).map(|n| skipped(format!("{n}{bad}/vendor/{bad}{}.js", n % 2)));
+        let files: Vec<_> = files.collect();
+        let mut many = report().with_unread(Unread::of(&files));
+        let body = render(many, &[]);
+        let shown = read_whole(&body);
+        shown.assert_reaches_nobody();
+        let title = "Not reviewed, built or foreign code (3000)";
+        assert!(shown.folds.contains(&title.to_owned()), "{body}");
+        assert!(body.contains("\n- 2995 more files\n"), "{body}");
+        assert!(shown.text.contains("Review score 5 of 5"));
+        assert!(body.len() - render(report(), &[]).len() < 3_000);
+
+        // Neither the files that a limit left out nor the findings lose their room.
+        let findings = all_kinds()
+            .into_iter()
+            .cycle()
+            .take(400)
+            .map(|own| StoredFinding {
+                title: "A long title. ".repeat(15),
+                ..own
+            });
+        let findings: Vec<_> = findings.collect();
+        let mut without = report();
+        without.not_reviewed = (0..23).map(|n| left_out(&format!("{n}.py"))).collect();
+        many = report().with_unread(Unread::of(&files));
+        many.not_reviewed = (0..23).map(|n| left_out(&format!("{n}.py"))).collect();
+        let (without, with) = (render(without, &findings), render(many, &findings));
+        read_whole(&with);
+        assert!(
+            without.contains("did not fit here"),
+            "there is room for all"
+        );
+        let count = |body: &str| body.matches("A long title").count();
+        assert_eq!(count(&with), count(&without));
+        assert!(with.contains("- `19.py`: the change is too large\n- 3 more files"));
     }
 
     #[test]
@@ -652,6 +921,9 @@ mod tests {
         report.summary.focus = vec![long.clone(); 40];
         report.summary.walkthrough = vec![group(&long, &[&long, "x"], &long); 40];
         report.not_reviewed = (0..40).map(|_| left_out(&long)).collect();
+        let all = [Measure::Complexity, Measure::Nesting].map(|own| (own, None, u32::MAX));
+        report.clarity.harder = vec![harder(&long, &long, &all); 40];
+        report.clarity.half_read = vec![long.clone(); 40];
         let sizes = [1, 2, 7, 60].into_iter();
         for (count, look) in
             sizes.flat_map(|size| [(size, Look::default()), (size, with_address())])
@@ -705,6 +977,8 @@ mod tests {
                 group("Last", &["last.py"], "The end."),
             ];
             report.not_reviewed = vec![left_out(&path)];
+            report.clarity.harder = vec![harder(&path, &title, &[(Measure::Nesting, None, 4)])];
+            report.clarity.half_read = vec![path.clone()];
             let findings = all_kinds().into_iter().map(|finding| StoredFinding {
                 title: title.clone(),
                 explanation: explanation.clone(),

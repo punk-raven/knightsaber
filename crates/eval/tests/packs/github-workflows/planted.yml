@@ -1,0 +1,48 @@
+name: Preview
+on:
+  pull_request_target:
+  issue_comment:
+    types: [created]
+
+permissions: write-all <<< github-workflows/broad-token
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }} <<< github-workflows/fork-code-with-rights
+      - run: npm ci
+      - run: npm test | tee test.log <<< github-workflows/hidden-failure
+      - run: echo "Tested ${{ github.event.pull_request.title }}" <<< github-workflows/outside-text-in-run
+      - run: echo "TITLE=$(cat title.txt)" >> "$GITHUB_ENV" <<< github-workflows/outside-text-in-env-file
+      - run: env > debug.txt <<< github-workflows/exposed-secret
+        env:
+          PREVIEW_KEY: ${{ secrets.PREVIEW_KEY }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debug
+          path: debug.txt
+
+  preview:
+    needs: test
+    if: always() && github.event_name == 'pull_request_target' <<< github-workflows/release-after-failure
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: preview-tools/upload@main <<< github-workflows/moving-action
+        with:
+          key: ${{ secrets.PREVIEW_KEY }}
+      - name: Tell the team about main
+        if: ${{ github.base_ref }} == 'main' <<< github-workflows/always-true-condition
+        run: ./tell-team.sh
+
+  deploy:
+    if: github.event_name == 'issue_comment' && github.event.comment.body == '/deploy' <<< github-workflows/unchecked-commenter
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./deploy.sh
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}

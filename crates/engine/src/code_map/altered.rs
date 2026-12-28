@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use knightsaber_core::diff::{FileDiff, LineKind, PatchKind};
 
-use super::outline::{Definition, Kind, Outline, read};
+use super::outline::{Definition, Family, Kind, Outline, read};
 
 /// What happened to a definition, with the most dangerous for its users first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -115,12 +115,14 @@ pub(super) fn altered(
             owner => add(own, own.name, owner, how),
         }
     }
+    let is_apart = matches!(Family::of(&diff.path), Some(Family::Go | Family::Rust));
     for own in &old_outline.definitions {
         let is_gone = !after.contains_key(&(own.owner, own.name)) && !is_special(own.name);
-        // The methods of a class go with it.
-        let has_owner = own
-            .owner
-            .is_none_or(|class| after.contains_key(&(None, class)));
+        // The methods of a class go with it. In Go and Rust it can stand in another file.
+        let has_owner = own.owner.is_none_or(|class| {
+            let class = (None, class);
+            after.contains_key(&class) || (is_apart && !before.contains_key(&class))
+        });
         if is_gone && has_owner {
             add(own, own.name, own.owner, How::Gone);
         }

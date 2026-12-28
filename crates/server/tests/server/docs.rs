@@ -181,6 +181,54 @@ async fn callers_are_found_in_a_repository_over_the_size_limit(pool: PgPool) {
     review_with_callers(&site, &cookie, true, &more).await;
 }
 
+type Texts = [(String, String)];
+
+/// Reviews new files in a repository with Go and Python, and returns what the finder saw.
+async fn seen_for(site: &Site, head: &str, new: &[(&str, &str)], more: &Texts) -> String {
+    let known = [
+        ("go.mod", "module github.com/acme/shop\n"),
+        ("tax/rate.go", "package tax\n\nfunc AddRate() {}\n"),
+        ("tax.py", "def add_tax():\n    pass\n"),
+    ];
+    let change = |(path, text): &(&str, &str)| {
+        let mut change = file(path, text);
+        let added: String = text.lines().map(|line| format!("\n+{line}")).collect();
+        change["patch"] = json!(format!("@@ -0,0 +1,{} @@{added}", text.lines().count()));
+        change["sha"] = json!(path.replace(['/', '.'], "-") + head);
+        change["blob"] = json!(text);
+        change
+    };
+    {
+        let mut world = site.fake.world();
+        let own = known.iter().chain(new);
+        let own = own.map(|(path, text)| ((*path).to_owned(), (*text).to_owned()));
+        for (path, text) in own.chain(more.iter().cloned()) {
+            world.tree.insert((head.to_owned(), path), text);
+        }
+        world.prompts.clear();
+        world.open(7, head, new.iter().map(change).collect());
+    }
+    site.push(head).await;
+    site.outcome(head).await;
+    site.fake.world().prompts.join("\n")
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_finder_sees_definitions_in_go_when_go_changes(pool: PgPool) {
+    let site = Site::with_finding(pool).await;
+    let go = "package till\n\nimport \"github.com/acme/shop/tax\"\n\nvar x = tax.AddRate()\n";
+    let (go, python) = (("till/till.go", go), ("till.py", "x = add_tax()\n"));
+    let seen = seen_for(&site, "aaa", &[go, python], &[]).await;
+    assert!(seen.contains("func AddRate() {}"), "{seen}");
+    assert!(seen.contains("def add_tax()"), "{seen}");
+    // More Go than fits takes nothing from Python.
+    let text = "// x\n".repeat(200_000);
+    let more = (0..36).map(|number| (format!("big/{number}.go"), text.clone()));
+    let more: Vec<_> = more.collect();
+    let seen = seen_for(&site, "bbb", &[go, python], &more).await;
+    assert!(!seen.contains("func AddRate() {}") && seen.contains("def add_tax()"));
+}
+
 /// The verifier would leave the finding out, unless it sees a file in another language.
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn the_check_looks_up_what_is_unclear_once_it_is_switched_on(pool: PgPool) {

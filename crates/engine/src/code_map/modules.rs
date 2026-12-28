@@ -23,6 +23,10 @@ impl Modules {
     pub fn new<'a>(paths: impl IntoIterator<Item = &'a str>) -> Self {
         let mut modules = Self::default();
         for (index, path) in paths.into_iter().enumerate() {
+            // Those have packages of their own.
+            if Family::of(path).is_some_and(Family::is_typed) {
+                continue;
+            }
             let module = module_path(path);
             modules
                 .exact

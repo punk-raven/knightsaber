@@ -1,0 +1,86 @@
+use super::{Pack, PackRule};
+
+pub(super) static PACK: Pack = Pack {
+    key: "python",
+    name: "Python",
+    files: &[
+        "*.py",
+        "!test_*.py",
+        "!*_test.py",
+        "!conftest.py",
+        "!tests/",
+    ],
+    not_reported: "missing type hints, missing docstrings, line length, names, and the order of imports.",
+    rules: &[
+        PackRule {
+            id: "python/mutable-default",
+            text: "Do not use a list, dict, set or other object that is changed later as the default of a parameter or class attribute.",
+            reason: "It is made only once, so all calls and instances share it and see what the others have put in.",
+            bad: "def add(item, cart=[]):\n    cart.append(item)\n    return cart",
+            good: "def add(item, cart=None):\n    cart = [] if cart is None else cart\n    cart.append(item)\n    return cart",
+        },
+        PackRule {
+            id: "python/blocking-in-async",
+            text: "Do not make a blocking call in an async function, such as time.sleep, requests or a slow file or database call. Use an async one or asyncio.to_thread.",
+            reason: "The whole event loop stands still until it returns, so every other request waits too.",
+            bad: "async def price(id):\n    return requests.get(f\"{URL}/{id}\").json()",
+            good: "async def price(id):\n    response = await client.get(f\"{URL}/{id}\")\n    return response.json()",
+        },
+        PackRule {
+            id: "python/swallowed-exception",
+            text: "Catch only the exceptions that are expected, and handle them. Do not pass over all of them, or return as if the work had succeeded.",
+            reason: "Real bugs and lost data stay unseen, and callers go on with a wrong result.",
+            bad: "try:\n    save(order)\nexcept Exception:\n    pass",
+            good: "try:\n    save(order)\nexcept DuplicateOrder:\n    log.info(\"order %s was saved before\", order.id)",
+        },
+        PackRule {
+            id: "python/mixed-timezones",
+            text: "Give every time a timezone before comparing or storing it. Do not mix datetime.now() or utcnow() with times that have one.",
+            reason: "Comparing the two kinds raises a TypeError, and a time without a zone is read as local time, so it is hours off.",
+            bad: "if token.expires_at < datetime.utcnow():  # expires_at has a timezone",
+            good: "if token.expires_at < datetime.now(UTC):",
+        },
+        PackRule {
+            id: "python/lost-task",
+            text: "Await every coroutine, and keep a reference to a task from asyncio.create_task until it has ended.",
+            reason: "A coroutine that nobody awaits never runs. A task that nobody holds can be removed before it is done, and its error is not seen.",
+            bad: "async def sign_up(user):\n    asyncio.create_task(send_welcome(user))",
+            good: "async def sign_up(user):\n    task = asyncio.create_task(send_welcome(user))\n    tasks.add(task)\n    task.add_done_callback(tasks.discard)",
+        },
+        PackRule {
+            id: "python/late-loop-variable",
+            text: "Bind the loop variable when a function or lambda that is made in a loop runs after the loop has moved on.",
+            reason: "The function looks the variable up when it runs, so all of them use the value of the last round.",
+            bad: "for name in names:\n    buttons[name] = lambda: open_page(name)",
+            good: "for name in names:\n    buttons[name] = partial(open_page, name)",
+        },
+        PackRule {
+            id: "python/changed-while-iterating",
+            text: "Do not add to or remove from a list, dict or set while a loop goes over it. Go over a copy, or build a new one.",
+            reason: "A list then skips entries, and a dict or set raises a RuntimeError in the middle of the work.",
+            bad: "for user in users:\n    if user.is_expired:\n        users.remove(user)",
+            good: "users = [user for user in users if not user.is_expired]",
+        },
+        PackRule {
+            id: "python/used-up-iterator",
+            text: "Go over a generator, map, filter, zip or file only once. Make a list first when it is needed again.",
+            reason: "The second time it is empty and raises no error, so a total is 0 or nothing is saved.",
+            bad: "rows = (parse(line) for line in lines)\ntotal = sum(row.amount for row in rows)\nsave_all(rows)",
+            good: "rows = [parse(line) for line in lines]\ntotal = sum(row.amount for row in rows)\nsave_all(rows)",
+        },
+        PackRule {
+            id: "python/assert-as-check",
+            text: "Check input, rights and other conditions of a running program with an if and an exception, not with assert.",
+            reason: "Python leaves out every assert when it runs with -O, so the check is gone without a sign.",
+            bad: "assert user.is_admin, \"only for admins\"\ndelete_account(id)",
+            good: "if not user.is_admin:\n    raise PermissionError(\"only for admins\")\ndelete_account(id)",
+        },
+        PackRule {
+            id: "python/unclosed-resource",
+            text: "Open files, connections, sessions and locks with a with block, or release them in finally.",
+            reason: "After an exception they stay open or locked, so later work waits forever or runs out of connections.",
+            bad: "lock.acquire()\nupdate_stock(item)\nlock.release()",
+            good: "with lock:\n    update_stock(item)",
+        },
+    ],
+};

@@ -2,13 +2,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
-use std::sync::{Arc, LazyLock};
+use std::ops::Range;
+use std::sync::{Arc, LazyLock, Weak};
+use std::time::{Duration, Instant};
 
 use knightsaber_core::diff::{FileDiff, LineKind};
 use knightsaber_core::finding::Finding;
 use regex::Regex;
 
-use crate::code_map::Family;
+use crate::code_map::{Family, Typed, is_manifest, is_own};
+use crate::knowledge::blocking;
 use crate::redact::{Syntax, show_line, show_lines};
 
 /// Names defined more often than this say little about which definition is meant.
@@ -19,6 +22,10 @@ const MAX_NAMED_FILES: usize = 2;
 const MAX_NAMED_LINES: usize = 150;
 /// Lines shown before and after a call.
 const CALL_MARGIN: usize = 6;
+/// Limits for reading Go, Rust and Java for one question. They keep a review from waiting, and most
+/// questions need a few files.
+const MAX_TYPED_BYTES: usize = 4 << 20;
+const MAX_TYPED_TIME: Duration = Duration::from_secs(1);
 
 static DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -44,13 +51,17 @@ pub struct SourceFile {
     pub content: String,
 }
 
-/// Python and TypeScript files of the version under review. Empty when they are not available.
+/// The code of the version under review. Empty when it is not available.
 #[derive(Debug, Clone, Default)]
 pub struct Codebase {
     files: Vec<Arc<SourceFile>>,
     /// Files that only a comparison of rules with the code reads.
     others: Vec<Arc<SourceFile>>,
-    definitions: HashMap<String, Vec<Place>>,
+    /// Only of Python and TypeScript. In Go, Rust and Java the imports and types say what a name
+    /// means, so its definition is looked up from the code that uses it.
+    definitions: Arc<HashMap<String, Vec<Place>>>,
+    /// Gone when nobody waits any more for what this copy looks up.
+    asker: Option<Weak<()>>,
 }
 
 /// A line of a file, both counted from 0.
@@ -61,32 +72,50 @@ struct Place {
 }
 
 impl Codebase {
-    /// The files in which the users of changed code are looked up. More than [`Codebase::reads`].
-    #[must_use]
-    pub fn reads_callers(path: &str) -> bool {
-        Family::of(path).is_some()
+    /// Says which files a review of the `changed` paths reads, so that a host can leave out the rest.
+    /// Go, Rust and Java only count when the change has files of them, so that they take no room
+    /// from others. Looking for `callers` needs more files.
+    pub fn reader(
+        changed: &[&str],
+        callers: bool,
+    ) -> impl Fn(&str) -> bool + Clone + Send + 'static + use<> {
+        let typed = changed.iter().filter_map(|path| typed_family(path));
+        let typed: HashSet<Family> = typed.collect();
+        move |path| {
+            if is_manifest(path) {
+                let family = if path.ends_with("go.mod") {
+                    Family::Go
+                } else {
+                    Family::Rust
+                };
+                return typed.contains(&family) && is_own(path);
+            }
+            match typed_family(path) {
+                Some(family) => typed.contains(&family) && is_own(path),
+                None => is_indexed(path) || (callers && Family::of(path).is_some()),
+            }
+        }
     }
 
-    /// The files this can read, so a host can leave out the rest.
+    /// Whether files like this one are only read for a change that has one.
     #[must_use]
-    pub fn reads(path: &str) -> bool {
-        [".py", ".ts", ".tsx"]
-            .iter()
-            .any(|ending| path.ends_with(ending))
+    pub fn reads_only_for_change(path: &str) -> bool {
+        is_typed(path)
     }
 
     /// Also takes the files that [`Repository::reads`](crate::knowledge::Repository::reads)
     /// accepts, which are needed when [`DocChecks::needs_whole_repository`](crate::DocChecks) says so.
     #[must_use]
     pub fn new(files: impl IntoIterator<Item = SourceFile>) -> Self {
-        let (mut files, others): (Vec<_>, Vec<_>) = files
-            .into_iter()
-            .map(Arc::new)
-            .partition(|file| Self::reads(&file.path));
+        let (mut files, others): (Vec<_>, Vec<_>) =
+            files.into_iter().map(Arc::new).partition(|file| {
+                is_indexed(&file.path) || (is_typed(&file.path) && is_own(&file.path))
+            });
         // Callers in tests say the least about how code is used, so they come last.
         files.sort_by_cached_key(|file| (is_test(&file.path), file.path.clone()));
         let mut definitions: HashMap<String, Vec<Place>> = HashMap::new();
-        for (index, file) in files.iter().enumerate() {
+        let indexed = files.iter().enumerate();
+        for (index, file) in indexed.filter(|(_, file)| is_indexed(&file.path)) {
             for (line, text) in file.content.lines().enumerate() {
                 if let Some(name) = defined_name(text) {
                     definitions
@@ -99,8 +128,70 @@ impl Codebase {
         Self {
             files,
             others,
-            definitions,
+            definitions: Arc::new(definitions),
+            asker: None,
         }
+    }
+
+    /// Looks something up without holding up the threads that serve requests. A thread cannot be
+    /// stopped from outside, so the work asks by itself whether the review still waits for it.
+    async fn aside<T: Send + 'static>(&self, look: impl FnOnce(&Self) -> T + Send + 'static) -> T {
+        let asker = Arc::new(());
+        let own = Self {
+            asker: Some(Arc::downgrade(&asker)),
+            ..self.clone()
+        };
+        let found = blocking(move || look(&own)).await;
+        drop(asker);
+        found
+    }
+
+    fn is_wanted(&self) -> bool {
+        let asker = self.asker.as_ref();
+        asker.is_none_or(|asker| asker.strong_count() > 0)
+    }
+
+    /// Like [`Codebase::around`], but does not hold up other work.
+    pub(crate) async fn look_around(
+        &self,
+        findings: &[Finding],
+        shown: &str,
+        max_chars: usize,
+    ) -> String {
+        let (findings, shown) = (findings.to_vec(), shown.to_owned());
+        self.aside(move |own| own.around(&findings, &shown, max_chars))
+            .await
+    }
+
+    /// Like [`Codebase::used_by`], but does not hold up other work.
+    pub(crate) async fn look_used_by(
+        &self,
+        files: impl IntoIterator<Item = &FileDiff>,
+        shown: &str,
+        max_chars: usize,
+    ) -> String {
+        let files: Vec<FileDiff> = files.into_iter().cloned().collect();
+        let shown = shown.to_owned();
+        self.aside(move |own| own.used_by(&files, &shown, max_chars))
+            .await
+    }
+
+    /// Like [`Codebase::named_in`], but does not hold up other work.
+    pub(crate) async fn look_named_in(
+        &self,
+        text: &str,
+        without: &str,
+        max_chars: usize,
+    ) -> String {
+        let (text, without) = (text.to_owned(), without.to_owned());
+        self.aside(move |own| own.named_in(&text, &without, max_chars))
+            .await
+    }
+
+    /// Like [`Codebase::is_tested`], but does not hold up other work.
+    pub(crate) async fn look_is_tested(&self, finding: &Finding) -> bool {
+        let finding = finding.clone();
+        self.aside(move |own| own.is_tested(&finding)).await
     }
 
     /// How many bytes of code it holds.
@@ -134,12 +225,17 @@ impl Codebase {
     /// except for what `shown` already contains.
     pub(crate) fn around(&self, findings: &[Finding], shown: &str, max_chars: usize) -> String {
         let mut excerpts = Excerpts::new(self, shown, max_chars);
-        for finding in findings {
+        let typed = self.typed(findings.iter().map(|finding| finding.path.as_str()));
+        for finding in findings.iter().take_while(|_| self.is_wanted()) {
+            if let Some(typed) = typed.as_ref().filter(|_| is_typed(&finding.path)) {
+                excerpts.add_typed(typed, finding);
+                continue;
+            }
             let text = format!(
                 "{} {} {}",
                 finding.evidence, finding.title, finding.explanation
             );
-            for name in names(&text) {
+            for name in names(&text).take_while(|_| self.is_wanted()) {
                 excerpts.add_definitions(name, &finding.path);
             }
             if let Some(name) = self.enclosing(finding) {
@@ -157,17 +253,37 @@ impl Codebase {
         max_chars: usize,
     ) -> String {
         let mut excerpts = Excerpts::new(self, shown, max_chars);
-        for file in files {
+        let files: Vec<&FileDiff> = files.into_iter().collect();
+        let typed = self.typed(files.iter().map(|file| file.path.as_str()));
+        for file in files.into_iter().take_while(|_| self.is_wanted()) {
             let added = file
                 .hunks
                 .iter()
                 .flat_map(|hunk| &hunk.lines)
                 .filter(|line| line.kind == LineKind::Added);
-            for name in added.flat_map(|line| names(&line.text)) {
+            if let Some(typed) = typed.as_ref().filter(|_| is_typed(&file.path)) {
+                let lines = added.filter_map(|line| line.new_line);
+                let lines: HashSet<usize> = lines.map(|line| line as usize).collect();
+                let is_added = |line: usize| lines.contains(&(line + 1));
+                excerpts.add_places(typed.definitions_on(&file.path, is_added));
+                continue;
+            }
+            let named = added.flat_map(|line| names(&line.text));
+            for name in named.take_while(|_| self.is_wanted()) {
                 excerpts.add_definitions(name, &file.path);
             }
         }
         excerpts.text
+    }
+
+    /// Reads Go, Rust and Java, when one of the paths is of them.
+    fn typed<'p>(&self, paths: impl IntoIterator<Item = &'p str>) -> Option<Typed<'_>> {
+        paths.into_iter().find(|path| is_typed(path))?;
+        let files: Vec<&SourceFile> = self.files.iter().map(|file| &**file).collect();
+        let count = files.len();
+        let others = self.others.iter().map(|file| &**file);
+        let deadline = Instant::now() + MAX_TYPED_TIME;
+        Some(Typed::new(files, count, others, MAX_TYPED_BYTES, deadline))
     }
 
     /// Shows the beginning of the files that a text names, such as `app.py`, except for `without`.
@@ -206,12 +322,14 @@ impl Codebase {
 
     /// Whether a test, new or old, names the code the finding is in, or is named after its file or
     /// folder. A test that goes through the API or the browser never names the code.
+    /// Go, Rust and Java do not count here, because this drops the finding that a test is missing.
     pub(crate) fn is_tested(&self, finding: &Finding) -> bool {
         let name = self.enclosing(finding);
         let topics: Vec<String> = finding.path.rsplit('/').take(2).filter_map(topic).collect();
         self.files
             .iter()
-            .filter(|file| is_test(&file.path))
+            .take_while(|_| self.is_wanted())
+            .filter(|file| is_test(&file.path) && is_indexed(&file.path))
             .any(|file| {
                 let mut words = file
                     .content
@@ -228,7 +346,8 @@ impl Codebase {
     }
 
     fn enclosing(&self, finding: &Finding) -> Option<&str> {
-        let file = self.files.iter().find(|file| file.path == finding.path)?;
+        let mut files = self.files.iter().filter(|file| is_indexed(&file.path));
+        let file = files.find(|file| file.path == finding.path)?;
         let lines: Vec<&str> = file
             .content
             .lines()
@@ -298,8 +417,12 @@ impl<'a> Excerpts<'a> {
             .files
             .iter()
             .enumerate()
+            .take_while(|_| codebase.is_wanted())
             .filter_map(|(index, file)| {
-                if is_python(&file.path) != is_python(definer) || !file.content.contains(name) {
+                if !is_indexed(&file.path)
+                    || is_python(&file.path) != is_python(definer)
+                    || !file.content.contains(name)
+                {
                     return None;
                 }
                 let line = file.content.lines().position(|text| {
@@ -311,15 +434,54 @@ impl<'a> Excerpts<'a> {
                 })?;
                 Some(Place { file: index, line })
             });
-        let calls: Vec<Place> = calls.take(MAX_CALLERS).collect();
-        for place in calls {
-            let lines: Vec<&str> = codebase.files[place.file].content.lines().collect();
-            let end = (place.line + CALL_MARGIN + 1).min(lines.len());
-            let start = Place {
-                line: place.line.saturating_sub(CALL_MARGIN),
-                ..place
-            };
-            self.push(start, &lines, end);
+        for place in calls.take(MAX_CALLERS).collect::<Vec<_>>() {
+            self.push_call(place);
+        }
+    }
+
+    fn push_call(&mut self, place: Place) {
+        let codebase = self.codebase;
+        let lines: Vec<&str> = codebase.files[place.file].content.lines().collect();
+        let end = (place.line + CALL_MARGIN + 1).min(lines.len());
+        let start = Place {
+            line: place.line.saturating_sub(CALL_MARGIN),
+            ..place
+        };
+        self.push(start, &lines, end);
+    }
+
+    /// Does for Go, Rust and Java what `add_definitions` and `add_callers` do for the others.
+    fn add_typed(&mut self, typed: &Typed<'_>, finding: &Finding) {
+        let (start, end) = (finding.start_line as usize, finding.end_line as usize);
+        let prose = format!("{} {}", finding.title, finding.explanation);
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut named: HashSet<&str> = names(&prose).collect();
+        named.extend(finding.evidence.split(|c: char| !is_word(c)));
+        let is_here = |line: usize| (start..=end).contains(&(line + 1));
+        self.add_places(typed.definitions_of(&finding.path, &named, is_here));
+        let callers = typed.callers_of(&finding.path, start.saturating_sub(1));
+        let mut seen = HashSet::new();
+        for (file, line) in callers {
+            if seen.len() == MAX_CALLERS {
+                break;
+            }
+            let text = self.codebase.files[file].content.lines().nth(line);
+            let is_new = text.is_some_and(|text| !self.shown.contains(text));
+            if is_new && seen.insert(file) {
+                self.push_call(Place { file, line });
+            }
+        }
+    }
+
+    fn add_places(&mut self, places: Vec<(usize, Range<usize>)>) {
+        for (file, range) in places {
+            let (path, line) = (&self.codebase.files[file].path, range.start);
+            let lines: Vec<&str> = self.codebase.files[file].content.lines().collect();
+            let is_shown = lines.get(line).is_none_or(|text| self.shown.contains(text));
+            if !is_shown && self.names.insert(format!("{path}:{line}")) {
+                let end = range.end.min(line + MAX_DEFINITION_LINES).min(lines.len());
+                self.push(Place { file, line }, &lines, end);
+            }
         }
     }
 
@@ -334,6 +496,21 @@ impl<'a> Excerpts<'a> {
             self.text.push_str(&excerpt);
         }
     }
+}
+
+/// Whether definitions of this file are found by their name alone.
+fn is_indexed(path: &str) -> bool {
+    [".py", ".ts", ".tsx"]
+        .iter()
+        .any(|ending| path.ends_with(ending))
+}
+
+fn typed_family(path: &str) -> Option<Family> {
+    Family::of(path).filter(|family| family.is_typed())
+}
+
+fn is_typed(path: &str) -> bool {
+    typed_family(path).is_some()
 }
 
 fn is_python(path: &str) -> bool {
@@ -400,6 +577,36 @@ mod tests {
     use knightsaber_core::diff::parse;
     use knightsaber_core::finding::{Category, Severity};
 
+    #[tokio::test]
+    async fn a_lookup_leaves_the_thread_that_asks_and_finds_the_same() {
+        let own = codebase();
+        let here = std::thread::current().id();
+        assert_ne!(own.aside(|_| std::thread::current().id()).await, here);
+        let text = own.named_in("see tests/test_shop.py", "", 10_000);
+        assert!(!text.is_empty());
+        let found = own.look_named_in("see tests/test_shop.py", "", 10_000);
+        assert_eq!(found.await, text);
+    }
+
+    #[tokio::test]
+    async fn a_lookup_ends_when_nobody_waits_for_it() {
+        let own = codebase();
+        let (started, starts) = tokio::sync::oneshot::channel();
+        let (ended, ends) = tokio::sync::oneshot::channel();
+        let look = own.aside(move |own| {
+            let _ = started.send(());
+            while own.is_wanted() {
+                std::thread::yield_now();
+            }
+            let _ = ended.send(own.named_in("see tests/test_shop.py", "", 10_000));
+        });
+        tokio::select! {
+            () = look => panic!("it ended while it was wanted"),
+            started = starts => started.unwrap(),
+        }
+        ends.await.unwrap();
+    }
+
     fn codebase() -> Codebase {
         let file = |path: &str, content: &str| SourceFile {
             path: path.into(),
@@ -451,6 +658,32 @@ mod tests {
         };
         assert!(!codebase().is_tested(&other));
         assert!(!Codebase::default().is_tested(&other));
+    }
+
+    #[test]
+    fn a_missing_test_in_go_is_still_reported() {
+        let file = |path: &str, content: &str| SourceFile {
+            path: path.into(),
+            content: content.into(),
+        };
+        let codebase = Codebase::new([
+            file("go.mod", "module shop\n"),
+            file(
+                "total.go",
+                "package shop\n\nfunc total() int {\n\treturn 1\n}\n",
+            ),
+            file(
+                "total_test.go",
+                "package shop\n\nfunc TestIt() { total() }\n",
+            ),
+            file("tests/test_all.py", "total()\n"),
+        ]);
+        let finding = Finding {
+            path: "total.go".into(),
+            ..finding(4, "return 1")
+        };
+        assert!(!codebase.is_tested(&finding));
+        assert!(codebase.around(&[finding], "", 10_000).contains("TestIt"));
     }
 
     #[test]

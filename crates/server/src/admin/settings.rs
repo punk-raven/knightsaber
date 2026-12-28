@@ -24,6 +24,7 @@ use crate::repos::ChosenRepos;
 use crate::scans::read_private_packages;
 use crate::settings::{AnswersMode, InvalidStep, Limits, Mode, ModelChoice, Settings, StepModels};
 use crate::steps::{self, StepGroup};
+use crate::unread::read_ignored;
 
 /// The limit for the model calls of one proof.
 pub(super) const LOWEST_PROOF_USD: f64 = 0.1;
@@ -106,6 +107,7 @@ pub(super) fn routes() -> Router<Admin> {
             Section::Memory.page(),
             show(Section::Memory).post(switch_memory),
         )
+        .route("/settings/memory/comments", post(switch_comments))
         .route("/settings/memory/model", post(choose_embedding))
         .route(Section::Spending.page(), show(Section::Spending))
         .route(Section::Providers.page(), show(Section::Providers))
@@ -115,6 +117,7 @@ pub(super) fn routes() -> Router<Admin> {
         .route("/settings/limits", post(save_limits))
         .route("/settings/checks", post(switch_check))
         .route("/settings/private-packages", post(save_private_packages))
+        .route("/settings/ignored-paths", post(save_ignored_paths))
         .route("/settings/previews", post(switch_previews))
         .route("/settings/automatic-proofs", post(switch_automatic_proofs))
         .route(
@@ -292,6 +295,35 @@ async fn save_private_packages(
 }
 
 #[derive(Deserialize)]
+struct IgnoredPathsForm {
+    paths: String,
+}
+
+async fn save_ignored_paths(
+    State(admin): State<Admin>,
+    Form(IgnoredPathsForm { paths }): Form<IgnoredPathsForm>,
+) -> Result<Response, PageError> {
+    let ignored = match read_ignored(&paths) {
+        Ok(ignored) => ignored,
+        Err(reason) => {
+            let extra = Extra {
+                refusal: Some(Refusal::IgnoredPaths(reason)),
+                ignored_paths: Some(paths),
+                ..Extra::default()
+            };
+            return Ok(refused(admin.settings_page(extra).await?));
+        }
+    };
+    let count = ignored.len();
+    admin
+        .settings
+        .change(|settings| settings.ignored_paths = ignored)
+        .await?;
+    tracing::info!(count, "files to leave out changed");
+    Ok(done("/settings", Done::Saved))
+}
+
+#[derive(Deserialize)]
 struct LimitsForm {
     daily_usd: String,
     review_usd: String,
@@ -396,6 +428,23 @@ async fn switch_memory(
         .await?;
     admin.reviewer.memories.settings_changed();
     tracing::info!(memory, "memory switched");
+    Ok(done(Section::Memory.page(), Done::Saved))
+}
+
+#[derive(Deserialize)]
+struct CommentsForm {
+    comments: bool,
+}
+
+async fn switch_comments(
+    State(admin): State<Admin>,
+    Form(CommentsForm { comments }): Form<CommentsForm>,
+) -> Result<Response, PageError> {
+    admin
+        .settings
+        .change(|settings| settings.memory.comments.switch(comments))
+        .await?;
+    tracing::info!(comments, "learning from review comments switched");
     Ok(done(Section::Memory.page(), Done::Saved))
 }
 
@@ -569,6 +618,8 @@ pub(super) struct Extra {
     pub open: Vec<GatewayKind>,
     /// Names of packages that were refused, to correct them.
     pub private_packages: Option<String>,
+    /// The same for patterns of files to leave out.
+    pub ignored_paths: Option<String>,
     pub done: Option<Done>,
     pub refusal: Option<Refusal>,
     pub dialog: Option<Dialog>,
@@ -635,6 +686,10 @@ impl Admin {
                 private_packages: extra
                     .private_packages
                     .unwrap_or_else(|| settings.scans.private_packages.join("\n")),
+                has_bad_paths: extra.ignored_paths.is_some(),
+                ignored_paths: extra
+                    .ignored_paths
+                    .unwrap_or_else(|| settings.ignored_paths.join("\n")),
                 scans: settings.scans,
                 has_opengrep: self.reviewer.scanners.programs().can_check_patterns(),
                 has_trivy: self.reviewer.scanners.programs().can_check_setup(),

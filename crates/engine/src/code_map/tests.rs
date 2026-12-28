@@ -5,7 +5,7 @@ use crate::batch::plan;
 use crate::related::Codebase;
 
 /// Makes the change from both versions of each file. An empty version means that it is not there.
-fn change(files: &[(&str, &str, &str)], others: &[(&str, &str)]) -> PullRequest {
+pub(super) fn change(files: &[(&str, &str, &str)], others: &[(&str, &str)]) -> PullRequest {
     let mut pull_request = PullRequest::default();
     let mut sources = Vec::new();
     for (path, old, new) in files {
@@ -44,7 +44,7 @@ fn change(files: &[(&str, &str, &str)], others: &[(&str, &str)]) -> PullRequest 
 }
 
 /// The heading of each place that is shown, in their order.
-fn shown(pull_request: &PullRequest) -> Vec<String> {
+pub(super) fn shown(pull_request: &PullRequest) -> Vec<String> {
     let plan = plan(&pull_request.files, 100_000, 1);
     let text = Callers::find(pull_request).list_for(&plan.batches[0], 100_000);
     let heads = text.lines().filter_map(|line| line.strip_prefix("=== "));
@@ -212,6 +212,36 @@ fn code_that_cannot_be_read_is_left_out_and_harms_nothing() {
             .iter()
             .any(|head| head.starts_with("huge") || head.starts_with("circle"))
     );
+}
+
+#[test]
+fn thousands_of_uses_on_one_line_do_not_hold_up_a_review() {
+    let old = "class Cart:\n    def add(self, price):\n        return price\n\ndef total(price):\n    return price\n";
+    let new = old.replace("price)", "price, tax)");
+    let gap = "\n".repeat(10);
+    let many = |start: &str, one: &str, end: &str| {
+        let uses = one.repeat(3_000);
+        format!("{start}x = [{uses}]\n{gap}{end}\n")
+    };
+    let import = "from cart import Cart, total\n";
+    let made = format!("{import}rate = total(1)\n");
+    let others = [
+        ("call.py", many(import, "total(1), ", "total(2)")),
+        ("constant.py", many(&made, "rate, ", "y = rate")),
+        ("method.py", many(import, "cart.add(1), ", "cart.add(2)")),
+    ];
+    let others: Vec<_> = others.iter().map(|(path, own)| (*path, &**own)).collect();
+    let start = Instant::now();
+    let found = shown(&change(&[("cart.py", old, &new)], &others));
+    // Reading the lines around each of the uses takes minutes.
+    assert!(start.elapsed() < MAX_TIME, "{:?}", start.elapsed());
+    for wanted in [
+        "call.py (uses total)",
+        "constant.py (uses total in y)",
+        "method.py (uses Cart.add)",
+    ] {
+        assert!(found.iter().any(|head| head == wanted), "{found:?}");
+    }
 }
 
 #[test]

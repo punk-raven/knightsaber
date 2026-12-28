@@ -1,10 +1,11 @@
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Result;
 use futures_util::future::OptionFuture;
 use knightsaber_core::diff::FileDiff;
-use knightsaber_engine::{FinderMemory, Review, ReviewError};
+use knightsaber_engine::{Clarity, FinderMemory, Review, ReviewError};
 use knightsaber_github::{
     ArchiveLimits, Author, CheckConclusion, CheckRunId, CommentId, GitHubError, InstallationId,
     PullRequestInfo, RepoClient, RepoName, ReviewComment,
@@ -25,7 +26,8 @@ use crate::prompts::EditedPrompts;
 use crate::providers::Providers;
 use crate::publish::{COMMENT_MARKER, Draft, DraftFindings, links, outdated_note, review_marker};
 use crate::queue::{
-    Failure, History, Job, Kept, NewReview, PullId, Queue, ReviewStatus, SummaryComment, Unsettled,
+    Failure, FileVersions, History, Job, Kept, NewReview, PullId, Queue, ReviewStatus,
+    SummaryComment, Unsettled,
 };
 use crate::record::{self, StoredFinding};
 use crate::scans::{Scanners, Scans, Subject};
@@ -33,6 +35,7 @@ use crate::settings::{MissingModel, Mode, Settings, SettingsStore};
 use crate::spending::Spending;
 use crate::summary::{Links, Report, SUMMARY_MARKER};
 use crate::tickets::{self, TicketCheck};
+use crate::unread::{OwnList, Unread};
 use models::Change;
 
 mod models;
@@ -340,7 +343,10 @@ impl Reviewer {
         let history = self.queue.history(job.pull(), ReviewStatus::Saved).await?;
         match Box::pin(self.review(job, repo, settings, history, found)).await? {
             Reviewed::Done(..) => Ok(Some(ReviewStatus::Saved)),
-            Reviewed::Unchanged(..) => Ok(Some(ReviewStatus::Skipped)),
+            Reviewed::Unchanged(unchanged) => {
+                self.queue.note(job, &unchanged.notes).await?;
+                Ok(Some(ReviewStatus::Skipped))
+            }
             Reviewed::Ended(status) => Ok(Some(status)),
         }
     }
@@ -363,6 +369,7 @@ impl Reviewer {
             None => match Box::pin(self.review(job, repo, settings, history, found)).await? {
                 Reviewed::Done(draft) => *draft,
                 Reviewed::Unchanged(unchanged) => {
+                    self.queue.note(job, &unchanged.notes).await?;
                     self.refresh_summary(job, repo, *unchanged).await?;
                     return Ok(ReviewStatus::Skipped);
                 }
@@ -450,6 +457,7 @@ impl Reviewer {
             start,
         };
         let changed_files = info.changed_files;
+        let own_list = OwnList::new(&settings.ignored_paths);
         let asked = settings.is_on(CallStep::CheckTicket).then(|| {
             let (title, description) = (info.title.clone(), info.description.clone());
             tickets::Subject {
@@ -457,10 +465,11 @@ impl Reviewer {
                 description,
                 files: &all_files,
                 is_cut_off: unlisted > 0,
+                own_list: &own_list,
             }
         });
-        let change = Change::new(info, listed, unlisted, history)?;
-        let unread_files = change.skipped.len();
+        let change = Change::new(info, listed, unlisted, history, &own_list)?;
+        let unread = Unread::of(&change.skipped);
         // The scanners never wait for a model, and what they found counts whatever the models say.
         let scan = async {
             let scanned = self
@@ -482,20 +491,24 @@ impl Reviewer {
         let ((scans, placed), answer, tickets) =
             tokio::join!(Box::pin(scan), Box::pin(answer), Box::pin(tickets));
         let tickets = tickets.flatten();
-        let answer = answer?;
+        let mut answer = answer?;
+        answer.notes.extend(unread.notes());
         if answer.review.is_none() && !placed.has_new {
             let mut open = placed.open;
             open.extend(answer.findings);
             let unchanged = Unchanged {
+                covered: answer.covered,
                 open,
                 scans,
                 tickets,
+                unread,
+                notes: answer.notes,
             };
             return Ok(Reviewed::Unchanged(Box::new(unchanged)));
         }
         let (mut review, report) = match answer.review {
             Some(review) => {
-                let report = Report::new(&review, &job.head_sha, changed_files, unread_files)
+                let report = Report::new(&review, &job.head_sha, changed_files)
                     .with_prompt_gaps(answer.gaps)
                     .with_unanswered(answer.without);
                 (review, report)
@@ -510,20 +523,19 @@ impl Reviewer {
                     .and_then(|known| known.report)
                 {
                     Some(Json(report)) if settings.mode == Mode::Live => {
-                        report.at(&job.head_sha, changed_files, unread_files)
+                        report.at(&job.head_sha, changed_files)
                     }
-                    _ => Report::new(
-                        &Review::default(),
-                        &job.head_sha,
-                        changed_files,
-                        unread_files,
-                    ),
+                    _ => Report::new(&Review::default(), &job.head_sha, changed_files),
                 },
             ),
         };
         let report = report
+            .with_unread(unread)
             .with_scans(scans, placed.over_limit())
             .with_tickets(tickets);
+        let clarity = self.clarity(job, settings, &review, &answer.covered);
+        let clarity = clarity.await?;
+        let report = report.with_clarity(clarity.clone());
         let mut findings = placed.open;
         findings.extend(answer.findings);
         let mut dropped = placed.dropped;
@@ -536,11 +548,31 @@ impl Reviewer {
             dropped: &dropped,
             reviewed_files: &answer.covered,
             notes: &answer.notes,
+            clarity: &clarity,
         };
         // Nothing is posted in silent mode, so nothing has to be kept for it.
         let to_post = (settings.mode == Mode::Live).then_some(&draft);
         self.queue.record(job, &review, kept, to_post).await?;
         Ok(Reviewed::Done(Box::new(draft)))
+    }
+
+    /// Says how easily all changed files can be read. Only new versions were compared for this
+    /// `review`, so what the last one of the same kind said about the others is added.
+    async fn clarity(
+        &self,
+        job: &Job,
+        settings: &Settings,
+        review: &Review,
+        covered: &FileVersions,
+    ) -> Result<Clarity> {
+        let ended = match settings.mode {
+            Mode::Live => ReviewStatus::Posted,
+            Mode::Silent => ReviewStatus::Saved,
+        };
+        let last = self.queue.last_clarity(job.pull(), ended).await?;
+        let reviewed: HashSet<&str> = review.reviewed.iter().map(String::as_str).collect();
+        let is_same = |path: &str| covered.contains_key(path) && !reviewed.contains(path);
+        Ok(review.clarity.clone().and(last.only(is_same)))
     }
 
     async fn publish(&self, job: &Job, repo: &RepoClient, draft: &Draft) -> Result<()> {
@@ -590,9 +622,12 @@ impl Reviewer {
         unchanged: Unchanged,
     ) -> Result<()> {
         let Unchanged {
+            covered,
             open,
             scans,
             tickets,
+            unread,
+            notes: _,
         } = unchanged;
         let pull = job.pull();
         if let Some(SummaryComment {
@@ -601,9 +636,17 @@ impl Reviewer {
             ..
         }) = self.queue.summary_comment(pull).await?
         {
-            let report = report.with_scans(scans, 0).with_tickets(tickets);
+            let report = report
+                .with_unread(unread)
+                .with_scans(scans, 0)
+                .with_tickets(tickets);
             self.queue
-                .remember_summary_comment(pull, CommentId(comment_id), &report, &open)
+                .remember_summary_comment(
+                    pull,
+                    CommentId(comment_id),
+                    &report.only_about(&covered),
+                    &open,
+                )
                 .await?;
             self.write_summary(pull, repo, None).await?;
         }
@@ -736,10 +779,14 @@ enum Reviewed {
 
 /// What the summary says anew although there is nothing new to review.
 struct Unchanged {
+    covered: FileVersions,
     /// The findings that are still open.
     open: Vec<StoredFinding>,
     scans: Scans,
     tickets: Option<TicketCheck>,
+    unread: Unread,
+    /// For the panel.
+    notes: Vec<String>,
 }
 
 fn check_id(job: &Job) -> String {
@@ -832,7 +879,7 @@ fn check_result(status: Option<&ReviewStatus>) -> CheckResult {
         Some(ReviewStatus::Skipped) => (
             CheckConclusion::Success,
             "Nothing to review",
-            "No reviewable code changed since the last review.",
+            "No reviewable code changed since the last review. Lock files, data, minified files, and code in folders such as vendor, dist and node_modules are not reviewed.",
         ),
         Some(ReviewStatus::Closed) => (
             CheckConclusion::Success,

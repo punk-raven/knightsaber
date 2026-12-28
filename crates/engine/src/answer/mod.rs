@@ -16,6 +16,7 @@ use std::fmt::Write;
 use knightsaber_core::finding::Finding;
 use knightsaber_llm::{CallStep, LlmError, Prompt, Purpose};
 
+pub(crate) use self::check::MAX_LESSON_CHARS;
 use self::check::{Draft, Second, Verdict};
 use self::prompt::{ANSWER, DOUBT_ANSWER};
 use self::shown::ShownCode;
@@ -126,7 +127,7 @@ impl Talk<'_> {
         describe(&mut text, finding, self.rules);
         let paths = || [finding.path.as_str()].into_iter();
         let rules = self.rules.for_files(paths());
-        if !rules.is_empty() {
+        if rules.of_team().next().is_some() {
             text.push_str(&crate::prompt::rule_list(&rules));
         }
         let background = self.background.list_for(paths());
@@ -171,7 +172,7 @@ impl Talk<'_> {
 
 /// Returns the answer to the newest comment.
 pub async fn answer(crew: &Crew, talk: &Talk<'_>) -> Result<Answer, LlmError> {
-    let code = ShownCode::new(talk);
+    let code = ShownCode::new(talk).await;
     let about = talk.describe(&code);
     let mut user = format!("{about}\nConversation:\n{}", talk.conversation());
     if !talk.lessons.is_empty() {

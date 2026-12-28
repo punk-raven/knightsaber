@@ -4,6 +4,7 @@ mod agent_setup;
 mod connection;
 mod github;
 mod guard;
+mod guides;
 mod home;
 mod knowledge;
 mod leaving;
@@ -49,6 +50,7 @@ use crate::settings::SettingsStore;
 use crate::spending::Spending;
 pub use guard::TrustedProxies;
 use knightsaber_ui::assets;
+use pages::on_github::OnGitHub;
 use proofs::ProofLink;
 use session::{Sessions, SignIn, redirect_with_cookie, require_same_origin, require_session};
 
@@ -95,6 +97,12 @@ pub(crate) struct Stores {
     /// Writes the summary on GitHub again after a decision.
     pub reviewer: Arc<Reviewer>,
     pub providers: Providers,
+}
+
+impl Admin {
+    fn on_github(&self) -> OnGitHub {
+        OnGitHub::new(self.github.urls().web())
+    }
 }
 
 pub(crate) fn router(
@@ -202,6 +210,7 @@ pub(crate) fn router(
         .merge(agent_setup::routes())
         .merge(prompts::routes())
         .merge(proofs::routes())
+        .merge(guides::routes())
         .merge(knowledge::routes())
         .route("/reviews", get(reviews::show_list))
         .route("/reviews/open", get(reviews::open))

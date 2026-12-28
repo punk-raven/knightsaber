@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use knightsaber_engine::{FinderMemory, Fingerprint, Review};
+use knightsaber_engine::{Clarity, FinderMemory, Fingerprint, Review};
 use knightsaber_github::{CommentId, Installation, InstalledRepo, PullRequestInfo};
 use sqlx::PgPool;
 use sqlx::postgres::PgTransaction;
@@ -193,6 +193,8 @@ pub(crate) struct Kept<'a> {
     pub dropped: &'a [StoredDrop],
     pub reviewed_files: &'a FileVersions,
     pub notes: &'a [String],
+    /// How easily the changed code can be read.
+    pub clarity: &'a Clarity,
 }
 
 /// The marks of what one finder model or scanner reported, for one place where findings end up.
@@ -620,7 +622,7 @@ impl Queue {
              SET summary = $3, findings = $4, reviewed_files = $5, gateways = $6,
                  input_tokens = $7, output_tokens = $8, cost_usd = $9, unpriced_calls = $10,
                  dropped = $11, notes = $12, draft = $13, finder_models = $14,
-                 is_partial = $15
+                 is_partial = $15, clarity = $16
              WHERE id = $1 AND claim = $2",
         )
         .bind(job.id)
@@ -638,6 +640,7 @@ impl Queue {
         .bind(draft.map(Json))
         .bind(Vec::from_iter(&review.finder_models))
         .bind(review.is_cut_short || !review.not_reviewed.is_empty())
+        .bind(Json(kept.clarity))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -665,6 +668,17 @@ impl Queue {
         Ok(())
     }
 
+    /// Stores what the panel says about a review that has nothing to [`Self::record`].
+    pub(crate) async fn note(&self, job: &Job, notes: &[String]) -> sqlx::Result<()> {
+        sqlx::query("UPDATE reviews SET notes = $3 WHERE id = $1 AND claim = $2")
+            .bind(job.id)
+            .bind(job.claim)
+            .bind(notes)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Returns the texts of an earlier attempt that could not be posted.
     pub(crate) async fn draft(&self, job: &Job) -> sqlx::Result<Option<Draft>> {
         let draft: Option<Json<Draft>> =
@@ -675,6 +689,25 @@ impl Queue {
                 .await?
                 .flatten();
         Ok(draft.map(|Json(draft)| draft))
+    }
+
+    /// What the last review that ended this way said about how easily the code can be read.
+    pub(crate) async fn last_clarity(
+        &self,
+        pull: PullId,
+        ended: ReviewStatus,
+    ) -> sqlx::Result<Clarity> {
+        let clarity: Option<Option<Json<Clarity>>> = sqlx::query_scalar(
+            "SELECT clarity FROM reviews WHERE repo_id = $1 AND number = $2 AND status = $3
+             ORDER BY finished_at DESC LIMIT 1",
+        )
+        .bind(pull.repo_id)
+        .bind(pull.number)
+        .bind(ended)
+        .fetch_optional(&self.pool)
+        .await?;
+        let clarity = clarity.flatten().map(|Json(clarity)| clarity);
+        Ok(clarity.unwrap_or_default())
     }
 
     /// Looks only at reviews that ended the same way, so saved reviews never hide unposted findings.

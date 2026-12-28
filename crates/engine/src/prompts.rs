@@ -11,6 +11,7 @@ use crate::docs::prompt::{CHECK_COMMENTS, DOUBT_COMMENTS};
 use crate::knowledge::prompt::{
     CHECK_UNWRITTEN, DOUBT, EXTRACT, FIND_UNWRITTEN, JUDGE, SEARCH, WEIGH,
 };
+use crate::learn::LEARN;
 use crate::prompt::{DOUBT_MUST_FIX, REVIEW, SUMMARY, TRIAGE, VERIFY};
 use crate::ticket::prompt::CHECK_TICKET;
 
@@ -38,9 +39,10 @@ pub struct DefaultPrompt {
     pub rules: Option<&'static str>,
 }
 
-/// The steps of a review, of an answer to a comment and of a reading, in the order in which they are usually asked.
+/// The steps of a review, of an answer to a comment, of a reading and of learning from comments, in the
+/// order in which they are usually asked.
 #[must_use]
-pub fn default_prompts() -> [&'static DefaultPrompt; 17] {
+pub fn default_prompts() -> [&'static DefaultPrompt; 18] {
     [
         &REVIEW,
         &VERIFY,
@@ -59,6 +61,7 @@ pub fn default_prompts() -> [&'static DefaultPrompt; 17] {
         &DOUBT,
         &FIND_UNWRITTEN,
         &CHECK_UNWRITTEN,
+        &LEARN,
     ]
 }
 
@@ -177,7 +180,7 @@ mod tests {
             ),
             (
                 "extract_rules",
-                "da48ad56588a94bd01eb590b20e35a1ad4f2c044b1b8de688f3eb208cf096297",
+                "b86a2829427021e797aabaadef43e2aed6bc6022b8aa8add0a0a0ee0ee7b8908",
                 None,
             ),
             (
@@ -213,6 +216,11 @@ mod tests {
             (
                 "check_unwritten",
                 "35fa9132e8b991217caaeacf17b24c371e38ab3f3572041178dbf3c1e3c7d067",
+                None,
+            ),
+            (
+                "learn_from_comments",
+                "9c7313da62c92c638b9d181e85315233597ac39b63673ebcb060bc2881a7280b",
                 None,
             ),
         ] {

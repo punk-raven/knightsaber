@@ -462,6 +462,9 @@ async fn reads_only_the_conversation_of_a_comment_and_replies_to_its_first_one()
     for gone in [7, 9] {
         assert_eq!(repo.review_thread(7, CommentId(gone)).await.unwrap(), []);
     }
+    let all = repo.code_comments(7).await.unwrap();
+    let firsts: Vec<_> = all.iter().map(|own| (own.id.0, own.first.0)).collect();
+    assert_eq!(firsts, [(1, 1), (2, 2), (3, 2), (4, 1), (5, 1), (7, 6)]);
 
     Mock::given(method("POST"))
         .and(path("/repos/acme/web/pulls/7/comments/1/replies"))

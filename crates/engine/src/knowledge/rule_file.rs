@@ -17,7 +17,8 @@ use crate::redact::{Syntax, show_lines};
 use crate::related::SourceFile;
 
 const MAX_FILES: usize = 60;
-const MAX_FILE_BYTES: usize = 64 * 1024;
+/// Long guides are read in parts, and the spending limit of a reading ends them early.
+const MAX_FILE_BYTES: usize = 160 * 1024;
 const MAX_TOTAL_BYTES: usize = 400 * 1024;
 const MAX_FILE_GLOBS: usize = 50;
 /// Folders with code from elsewhere, whose rules are not those of this repository.
@@ -43,7 +44,19 @@ pub struct LeftOut {
 #[derive(Debug, Clone, Default)]
 pub struct RuleFiles {
     pub files: Vec<RuleFile>,
+    /// Those of other repositories. Nothing in this one decides which they are.
+    pub guides: Vec<RuleFile>,
     pub left_out: Vec<LeftOut>,
+}
+
+/// A rule file of another repository, as an admin chose it.
+#[derive(Debug, Clone)]
+pub struct Guide {
+    /// Stands for the path, such as `owner/repository:guide.md`.
+    pub name: String,
+    /// The files that it applies to. Empty for those that it names itself, or for all.
+    pub patterns: Vec<String>,
+    pub text: String,
 }
 
 /// Names the paragraphs, list items or headings that a rule was taken from, in their order. It
@@ -58,12 +71,16 @@ pub struct RuleFile {
     file_globs: Vec<String>,
     lines: Vec<String>,
     blocks: Vec<Block>,
+    /// The lines that belong to the code example that began above them.
+    inside_code: Vec<bool>,
 }
 
 /// A paragraph, list item, table row, heading or code example.
 #[derive(Debug, Clone)]
 struct Block {
     lines: Range<usize>,
+    /// The headings, list items and introductions that it belongs to.
+    above: Vec<Range<usize>>,
     id: String,
     /// Like `id`, but the same after a change of numbering, marks or upper and lower case.
     gist: String,
@@ -161,7 +178,7 @@ impl RuleFiles {
                 continue;
             }
             if content.len() > MAX_FILE_BYTES {
-                found.leave_out(path, "it is over 64 KB");
+                found.leave_out(path, "it is over 160 KB");
                 continue;
             }
             if found.files.len() == MAX_FILES || total + content.len() > MAX_TOTAL_BYTES {
@@ -196,10 +213,30 @@ impl RuleFiles {
         found
     }
 
+    /// Adds rule files of other repositories. What the repository itself says comes first.
+    pub(super) fn add_guides(&mut self, guides: Vec<Guide>) {
+        let mut digests: HashSet<String> = self.files.iter().map(RuleFile::digest).collect();
+        for guide in guides {
+            match RuleFile::of_guide(&guide) {
+                Ok(file) if digests.insert(file.digest()) => self.guides.push(file),
+                Ok(_) => self.leave_out(guide.name, "it says the same as another rule file"),
+                Err(UnusableGuide::TooLong) => self.leave_out(guide.name, "it is over 160 KB"),
+                Err(UnusableGuide::NoRules) => self.leave_out(guide.name, "it is empty"),
+                Err(UnusableGuide::Scope) => {
+                    self.leave_out(guide.name, "the paths in its first lines could not be read")
+                }
+            }
+        }
+    }
+
+    /// Those of the repository first.
+    pub fn all(&self) -> impl Iterator<Item = &RuleFile> {
+        self.files.iter().chain(&self.guides)
+    }
+
     /// Names all paragraphs of the files.
     pub fn blocks(&self) -> impl Iterator<Item = &str> {
-        let blocks = self.files.iter().flat_map(|file| &file.blocks);
-        blocks.map(|block| block.id.as_str())
+        self.all().flat_map(RuleFile::block_names)
     }
 
     /// Shows the paragraphs that share the most words with a text, as many as fit.
@@ -230,7 +267,7 @@ impl RuleFiles {
     /// The file and lines where the source of a rule stands now, first in the file it came from.
     #[must_use]
     pub fn locate(&self, path: &str, source: &[String]) -> Option<(&RuleFile, (u32, u32))> {
-        let (own, others): (Vec<_>, Vec<_>) = self.files.iter().partition(|file| file.path == path);
+        let (own, others): (Vec<_>, Vec<_>) = self.all().partition(|file| file.path == path);
         let mut files = own.into_iter().chain(others);
         files.find_map(|file| Some((file, file.find(source)?)))
     }
@@ -250,17 +287,60 @@ impl RuleFiles {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnreadableScope;
 
+/// Why a rule file of another repository cannot be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnusableGuide {
+    TooLong,
+    NoRules,
+    /// See [`UnreadableScope`].
+    Scope,
+}
+
+impl Guide {
+    /// Names the paragraphs, or says why nothing can be read.
+    pub fn blocks(&self) -> Result<Vec<String>, UnusableGuide> {
+        let file = RuleFile::of_guide(self)?;
+        Ok(file.blocks.into_iter().map(|block| block.id).collect())
+    }
+}
+
 impl RuleFile {
+    fn of_guide(guide: &Guide) -> Result<Self, UnusableGuide> {
+        if guide.text.len() > MAX_FILE_BYTES {
+            return Err(UnusableGuide::TooLong);
+        }
+        let globs = (!guide.patterns.is_empty()).then(|| guide.patterns.clone());
+        // Its folder in the other repository says nothing about this one.
+        let file = Self::read_for(&guide.name, "", &guide.text, globs);
+        let file = file.map_err(|UnreadableScope| UnusableGuide::Scope)?;
+        if file.blocks.is_empty() {
+            return Err(UnusableGuide::NoRules);
+        }
+        Ok(file)
+    }
+
     /// `folder` is where the file applies, which [`RuleFile::folder`] tells of an earlier version.
     pub fn read(path: &str, folder: &str, content: &str) -> Result<Self, UnreadableScope> {
+        Self::read_for(path, folder, content, None)
+    }
+
+    /// Like [`Self::read`]. With `globs`, what the file says about its paths does not count.
+    fn read_for(
+        path: &str,
+        folder: &str,
+        content: &str,
+        globs: Option<Vec<String>>,
+    ) -> Result<Self, UnreadableScope> {
         let raw: Vec<&str> = content.lines().collect();
-        let (file_globs, start) = front_matter(&raw)?;
+        let (own_globs, start) = front_matter(&raw)?;
+        let file_globs = globs.unwrap_or(own_globs);
         let lines = show_lines(raw, Syntax::Text);
         let mut file = Self {
             path: path.to_owned(),
             folder: folder.to_owned(),
             file_globs,
             blocks: Vec::new(),
+            inside_code: inside_code(&lines),
             lines,
         };
         file.blocks = file.split(start);
@@ -309,6 +389,10 @@ impl RuleFile {
         &self.lines
     }
 
+    pub(super) fn block_names(&self) -> impl Iterator<Item = &str> {
+        self.blocks.iter().map(|block| block.id.as_str())
+    }
+
     pub(super) fn block_count(&self) -> usize {
         self.blocks.len()
     }
@@ -320,6 +404,21 @@ impl RuleFile {
             Some([only]) => only.lines.clone(),
             _ => 0..0,
         }
+    }
+
+    /// What gives a block its meaning, which stands somewhere above it.
+    pub(super) fn above(&self, block: usize) -> &[Range<usize>] {
+        &self.blocks[block].above
+    }
+
+    pub(super) fn is_heading(&self, block: usize) -> bool {
+        heading_level(&self.lines[self.blocks[block].lines.start]).is_some()
+            && !self.is_inside_code(block)
+    }
+
+    /// Whether a code example would be cut in two in front of this block.
+    pub(super) fn is_inside_code(&self, block: usize) -> bool {
+        self.inside_code[self.blocks[block].lines.start]
     }
 
     /// Names the blocks that say something else than every block of the `earlier` files.
@@ -384,10 +483,9 @@ impl RuleFile {
                 continue;
             }
             let trimmed = line.trim_start();
-            let hashes = trimmed.bytes().take_while(|byte| *byte == b'#').count();
             if trimmed.is_empty() {
                 splitter.close(index, &self.lines);
-            } else if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
+            } else if let Some(hashes) = heading_level(line) {
                 splitter.close(index, &self.lines);
                 splitter.open(Kind::Heading(hashes), 0, index);
                 splitter.close(index + 1, &self.lines);
@@ -425,6 +523,7 @@ impl RuleFile {
                 id: id.finish(),
                 gist: gist.finish(),
                 lines,
+                above,
             }
         };
         splitter.done.into_iter().map(identify).collect()
@@ -508,6 +607,35 @@ impl Splitter {
             self.above.push(part);
         }
     }
+}
+
+fn heading_level(line: &str) -> Option<usize> {
+    let line = line.trim_start();
+    let hashes = line.bytes().take_while(|byte| *byte == b'#').count();
+    ((1..=6).contains(&hashes) && line[hashes..].starts_with(' ')).then_some(hashes)
+}
+
+/// Marks the lines after the first one of each code example, as Markdown sees them: only a fence of
+/// the same kind that is at least as long ends one. The blocks are cut in a simpler way, which
+/// cannot change without asking about every rule again.
+fn inside_code(lines: &[String]) -> Vec<bool> {
+    let mut open: Option<(char, usize)> = None;
+    let mark = |line: &String| {
+        let line = line.trim();
+        let was_open = open.is_some();
+        let Some(kind) = line.chars().next().filter(|kind| matches!(kind, '`' | '~')) else {
+            return was_open;
+        };
+        let rest = line.trim_start_matches(kind);
+        let length = line.len() - rest.len();
+        match open {
+            None if length >= 3 && !rest.contains('`') => open = Some((kind, length)),
+            Some((own, least)) if kind == own && length >= least && rest.is_empty() => open = None,
+            _ => {}
+        }
+        was_open
+    };
+    lines.iter().map(mark).collect()
 }
 
 fn is_fence(line: &str) -> bool {
@@ -800,6 +928,44 @@ mod tests {
         );
         let all = changed("# Code\n\nNever:\n\n1. Use `==`.\n2. Log errors.\n");
         assert_eq!(all, ["Never:", "1. Use `==`.", "2. Log errors."]);
+    }
+
+    /// Every stored rule is found by these names, so another one would ask about all of them again.
+    #[test]
+    fn the_names_of_paragraphs_stay_as_they_are_stored() {
+        let log = source(&read(TEXT), "log tokens");
+        assert_eq!(log, ["8da57b67e19aeb0d218a377f"]);
+        let web = RuleFile::read(
+            "web/AGENTS.md",
+            "web",
+            "---\npaths: src/**\n---\nUse tabs.\n",
+        );
+        assert_eq!(source(&web.unwrap(), "tabs"), ["08825527ca9f6a50ff7e974f"]);
+    }
+
+    #[test]
+    fn a_guide_applies_to_the_chosen_files_and_what_the_team_says_itself_is_not_read_twice() {
+        let guide = |name: &str, patterns: &[&str], text: &str| Guide {
+            name: name.into(),
+            patterns: patterns.iter().map(|own| (*own).to_owned()).collect(),
+            text: text.into(),
+        };
+        let mut found = RuleFiles::find(&[file("AGENTS.md", "Be kind.\n")]);
+        let matter = "---\npaths: lib/**\n---\nBe brief.\n";
+        found.add_guides(vec![
+            guide("a/b:docs/one.md", &["src/**"], matter),
+            guide("a/b:docs/two.md", &[], matter),
+            guide("a/b:same.md", &[], "Be kind.\n"),
+            guide("a/b:big.md", &[], &"x".repeat(MAX_FILE_BYTES + 1)),
+            guide("a/b:empty.md", &[], " \n"),
+        ]);
+        let scopes: Vec<_> = found.guides.iter().map(|own| own.scope(vec![])).collect();
+        assert_eq!(scopes[0].file_globs, ["src/**"]);
+        assert_eq!(scopes[1].file_globs, ["lib/**"]);
+        assert!(scopes.iter().all(|scope| scope.folder.is_empty()));
+        let left: Vec<_> = found.left_out.iter().map(|own| own.path.as_str()).collect();
+        assert_eq!(left, ["a/b:same.md", "a/b:big.md", "a/b:empty.md"]);
+        assert_eq!((found.files.len(), found.blocks().count()), (1, 3));
     }
 
     #[test]

@@ -7,9 +7,11 @@ use serde::{Deserialize, Serialize};
 
 use super::settings::{HIGHEST_PROOF_USD, LOWEST_PROOF_USD};
 use crate::draft::{Invalid, Refused, Thing};
+use crate::knowledge::GuideProblem;
 use crate::proofs::{AutomaticProofs, ProofSettings};
 use crate::scans::InvalidNames;
 use crate::settings::{InvalidStep, Limits};
+use crate::unread::InvalidIgnored;
 
 /// Travels in an address, so it is one of a fixed list and never text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,11 +33,17 @@ pub(super) enum Done {
     ProofAdded,
     Dismissed,
     Forgotten,
+    Kept,
     Deleted,
     Reset,
     CommonAgain,
     AccountAllowed,
     AccountStopped,
+    GuideAdded,
+    GuideIsNewest,
+    GuideHasNewer,
+    GuideTaken,
+    GuideRemoved,
 }
 
 /// Why nothing was saved.
@@ -70,6 +78,8 @@ pub(super) enum Refusal {
     /// Not the name of an account on GitHub.
     Account,
     PrivatePackages(InvalidNames),
+    IgnoredPaths(InvalidIgnored),
+    Guide(GuideProblem),
 }
 
 impl fmt::Display for Done {
@@ -89,11 +99,17 @@ impl fmt::Display for Done {
             Self::ProofAdded => "Proof added. It runs with the next proof.",
             Self::Dismissed => "Dismissed. It does not come up again.",
             Self::Forgotten => "Forgotten. It does not come back.",
+            Self::Kept => "Kept. It is suggested again only when much more is rejected.",
             Self::Deleted => "Deleted",
             Self::Reset => "The default is in use again",
             Self::CommonAgain => "The version for all repositories is in use again",
             Self::AccountAllowed => "Account allowed",
             Self::AccountStopped => "knightsaber no longer works for this account",
+            Self::GuideAdded => "Added. Read the rules to see what is in it.",
+            Self::GuideIsNewest => "This is the newest text",
+            Self::GuideHasNewer => "There is a newer version",
+            Self::GuideTaken => "The newer version is being read",
+            Self::GuideRemoved => "Removed, with the rules from it",
         })
     }
 }
@@ -149,6 +165,8 @@ impl fmt::Display for Refusal {
             Self::Models(reason) => write!(formatter, "{reason}"),
             Self::Invalid(reason) => write!(formatter, "{reason}"),
             Self::PrivatePackages(reason) => write!(formatter, "{reason}"),
+            Self::IgnoredPaths(reason) => write!(formatter, "{reason}"),
+            Self::Guide(problem) => write!(formatter, "{problem}"),
             Self::Refused(thing, reason) => formatter.write_str(&reason.describe(*thing)),
             Self::Account => {
                 formatter.write_str("Enter the name as it stands in its GitHub address.")

@@ -75,7 +75,13 @@ impl StoredFinding {
     /// The finding as a model gets it again. The code that proved it is not kept.
     pub fn as_finding(&self) -> Finding {
         let rule = self.rule.as_ref();
-        let rule = rule.map(|rule| format!(" It breaks this rule of the team: {}", rule.text));
+        let rule = rule.map(|rule| match rule.pack_rule {
+            Some(_) => format!(
+                " It breaks this rule of the rule pack {}: {}",
+                rule.source, rule.text
+            ),
+            None => format!(" It breaks this rule of the team: {}", rule.text),
+        });
         Finding {
             path: self.path.clone(),
             start_line: self.start_line,
@@ -101,6 +107,14 @@ pub(crate) struct StoredRule {
     /// An admin wrote it in the panel.
     #[serde(default)]
     pub is_own: bool,
+    /// The id of a rule that came with a pack, like `go/ignored-error`. `source` is the name of the
+    /// pack then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_rule: Option<String>,
+    /// The key of a rule from a file or of an own one, for its numbers. Findings from before there were
+    /// numbers have none, and are not counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_rule: Option<String>,
 }
 
 /// What the person who tries out the reviewer thinks of a finding. The mark itself never leaves the
@@ -198,6 +212,8 @@ pub(crate) fn findings(
                     text: rule.text.clone(),
                     source: rule.source.clone(),
                     is_own: rule.is_own,
+                    pack_rule: rule.pack.map(|from| from.id.to_owned()),
+                    team_rule: rule.key.clone(),
                 }),
             code: file.and_then(|file| code_id(file, finding.start_line, finding.end_line)),
             carried: false,
@@ -325,6 +341,31 @@ mod tests {
         let dropped: StoredDrop = serde_json::from_value(dropped).unwrap();
         assert_eq!((dropped.severity, dropped.category), (None, None));
         assert_eq!((dropped.ruling, dropped.impact), (None, None));
+    }
+
+    #[test]
+    fn a_rule_of_a_pack_is_never_called_one_of_the_team() {
+        let of_pack = StoredFinding {
+            rule: Some(StoredRule {
+                text: "Handle errors.".into(),
+                source: "Go".into(),
+                is_own: false,
+                pack_rule: Some("go/ignored-error".into()),
+                team_rule: None,
+            }),
+            ..test_util::stored()
+        };
+        let told = of_pack.as_finding().explanation;
+        assert!(told.ends_with(" It breaks this rule of the rule pack Go: Handle errors."));
+        // Saved before there were packs.
+        let saved = json!({"text": "Handle errors.", "source": "AGENTS.md:3"});
+        let rule: StoredRule = serde_json::from_value(saved).unwrap();
+        assert_eq!((&rule.pack_rule, &rule.team_rule), (&None, &None));
+        let saved = serde_json::to_value(rule).unwrap();
+        assert_eq!(
+            (saved.get("pack_rule"), saved.get("team_rule")),
+            (None, None)
+        );
     }
 
     #[test]

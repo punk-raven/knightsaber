@@ -138,6 +138,14 @@ async fn own_knowledge_is_added_changed_switched_and_deleted(pool: PgPool) {
             "kind=rule&name=A&text=x&folders=%5B".into(),
             "is not a folder or file pattern",
         ),
+        (
+            format!("kind=rule&name=A&text=x&reason={}", "r".repeat(301)),
+            "The reason has 301 characters. At most 300",
+        ),
+        (
+            format!("kind=rule&name=A&text=x&good_example={}", "g".repeat(401)),
+            "The good example has 401 characters. At most 400",
+        ),
     ] {
         let refused = panel.refused(&new, &body).await;
         assert!(refused.contains(reason), "{reason}");
@@ -211,6 +219,35 @@ async fn own_knowledge_is_added_changed_switched_and_deleted(pool: PgPool) {
     );
     let refused = panel.refused(&page, &late).await;
     assert!(refused.contains("Someone else deleted this entry") && refused.contains("Late words"));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_reason_and_examples_of_an_own_rule_are_kept_shown_and_never_lost_to_someone_else(
+    pool: PgPool,
+) {
+    let panel = open(pool).await;
+    let new = format!("{KNOWLEDGE}/new");
+    let hostile = encoded("</textarea><script>alert(1)</script>");
+    let body = format!("{RULE}&reason=Fraud.&bad_example={hostile}&good_example=+");
+    panel.send(&new, &body).await;
+    let stored = "SELECT count(*) FROM own_knowledge
+                  WHERE reason = 'Fraud.' AND bad_example LIKE '</textarea>%'
+                    AND good_example IS NULL";
+    assert_eq!(number(&panel, stored).await, 1);
+    let page = format!("{KNOWLEDGE}/own/1");
+    let html = panel.page(&page).await;
+    assert!(html.contains("Fraud.</textarea>"), "{html}");
+    assert!(!html.contains("<script>alert"), "{html}");
+
+    // Only the reason changes, and somebody with an older form is told.
+    let edit = format!("seen={}&{RULE}&reason=", seen(&html));
+    panel.send(&page, &format!("{edit}Theft.")).await;
+    let refused = panel.refused(&page, &format!("{edit}Late.")).await;
+    assert!(refused.contains("Someone else changed this entry"));
+    assert!(refused.contains("Late.") && refused.contains("Reason: Theft."));
+    let emptied = "SELECT count(*) FROM own_knowledge
+                   WHERE reason = 'Theft.' AND bad_example IS NULL";
+    assert_eq!(number(&panel, emptied).await, 1);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

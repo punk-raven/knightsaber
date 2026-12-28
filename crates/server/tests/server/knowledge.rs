@@ -18,13 +18,13 @@ use crate::fake::{Fake, Trouble, World, file, findings};
 use crate::faults::{Site, wait_until};
 use crate::support::serve;
 
-const RULES: &str =
+pub const RULES: &str =
     "# Rules\n\n- Handlers call a service.\n- Never print tokens.\n- Commit often.\n";
-const SERVICE: &str = "Rule: Handlers call a service.";
+pub const SERVICE: &str = "Rule: Handlers call a service.";
 const TOKENS: &str = "Rule: Never print tokens.";
 
 /// What the model takes from a rule file with `quote` in it.
-fn rule(quote: &str) -> Value {
+pub fn rule(quote: &str) -> Value {
     json!({
         "file": 1, "quote": quote, "rule": format!("Rule: {quote}"),
         "question": format!("Is it so: {quote}?"), "topic": "architecture",
@@ -32,11 +32,11 @@ fn rule(quote: &str) -> Value {
     })
 }
 
-fn look_for(rule: usize, patterns: &[&str], is_ban: bool) -> Value {
+pub fn look_for(rule: usize, patterns: &[&str], is_ban: bool) -> Value {
     json!({"rule": rule, "patterns": patterns, "is_ban": is_ban})
 }
 
-fn judged(rule: usize, verdicts: &[&str]) -> Value {
+pub fn judged(rule: usize, verdicts: &[&str]) -> Value {
     let places = (1..).zip(verdicts).map(
         |(place, verdict)| json!({"place": place, "reason": "", "line": 0, "verdict": verdict}),
     );
@@ -116,7 +116,7 @@ impl Panel {
     }
 
     /// One rule of a file, with what was found about it.
-    async fn rule(&self, text: &str) -> String {
+    pub async fn rule(&self, text: &str) -> String {
         let id = self.rule_id(text).await;
         let (status, html) = self
             .get(&format!("/agent-setup/knowledge/rules/{id}?repo=9"))
@@ -147,7 +147,7 @@ impl Panel {
     }
 
     /// Presses the button and returns how the reading ended.
-    async fn read(&self) -> String {
+    pub async fn read(&self) -> String {
         self.post("read", "repo=9").await;
         self.reading_ends(9).await
     }
@@ -180,7 +180,7 @@ impl Panel {
         panic!("the reading of {repo} did not end: {last}");
     }
 
-    async fn rule_id(&self, text: &str) -> i64 {
+    pub async fn rule_id(&self, text: &str) -> i64 {
         sqlx::query_scalar("SELECT id FROM rules WHERE claim ->> 'text' = $1 ORDER BY id DESC")
             .bind(text)
             .fetch_one(&self.site.pool)
@@ -188,14 +188,14 @@ impl Panel {
             .unwrap()
     }
 
-    async fn answer(&self, text: &str, answer: &str) -> String {
+    pub async fn answer(&self, text: &str, answer: &str) -> String {
         let id = self.rule_id(text).await;
         let body = format!("repo=9&place=9&rule={id}&answer={answer}");
         self.post("answer", &body).await
     }
 
     /// The decision about a rule, with the reason for it or for a pause.
-    async fn state(&self, text: &str) -> String {
+    pub async fn state(&self, text: &str) -> String {
         sqlx::query_scalar(
             "SELECT concat_ws(' ', decision::text, reason, paused) FROM rules
              WHERE claim ->> 'text' = $1 ORDER BY id DESC",
@@ -216,7 +216,7 @@ impl Panel {
     }
 
     /// How often a model was sent this text of a rule file.
-    fn times_read(&self, text: &str) -> usize {
+    pub fn times_read(&self, text: &str) -> usize {
         let world = self.world();
         let prompts = world.rule_prompts.iter();
         prompts.filter(|prompt| prompt.contains(text)).count()
@@ -686,6 +686,99 @@ async fn own_knowledge_goes_only_to_the_reviews_that_it_is_about(pool: PgPool) {
         .await
         .unwrap();
     assert!(!panel.review("two").await.contains("Text of"));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_reason_of_an_own_rule_reaches_the_review_and_that_of_background_does_not(
+    pool: PgPool,
+) {
+    let panel = Panel::start(pool).await;
+    let pool = &panel.site.pool;
+    add_own(pool, &[9], "rule", "Refunds", &["src/**"]).await;
+    add_own(pool, &[9], "background", "Everywhere", &[]).await;
+    sqlx::query("UPDATE own_knowledge SET reason = 'Why ' || title, bad_example = E'a\\nb'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let prompt = panel.review("one").await;
+    let lines = "\nReasons and examples:\n- Rule 1. Reason: Why Refunds\n\
+                 - Rule 1. Bad example: a\\nb\n";
+    assert!(prompt.contains(lines), "{prompt}");
+    assert!(!prompt.contains("Why Everywhere"), "{prompt}");
+}
+
+const EXPLAINED: &str = "- Handlers call a service.\n\nTests replace the service.\n\n\
+                         ```\nif paid:\n    db.get()\n```\n";
+
+/// Reads and confirms a rule whose file says why it exists.
+async fn confirm_explained(panel: &Panel) {
+    panel.write_rules(EXPLAINED).await;
+    let mut explained = rule("Handlers call a service.");
+    explained["reason"] = "Tests replace the service.".into();
+    explained["bad_example"] = "if paid: db.get()".into();
+    explained["good_example"] = "An invented example.".into();
+    panel.world().rules = json!([explained]);
+    assert_eq!(panel.read().await, "done");
+    let html = panel.rule(SERVICE).await;
+    assert!(html.contains("Tests replace the service.</pre>"), "{html}");
+    assert!(!html.contains("An invented example."), "{html}");
+    panel.answer(SERVICE, "use").await;
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_reason_in_a_rule_file_is_used_for_as_long_as_the_file_says_it(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    confirm_explained(&panel).await;
+    let reason = "- Rule 1. Reason: Tests replace the service.\n";
+    let example = "- Rule 1. Bad example: if paid:\\n    db.get()\n";
+    let prompt = panel.review("one").await;
+    assert!(
+        prompt.contains(reason) && prompt.contains(example),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("invented"), "{prompt}");
+
+    // The rule itself still stands, so it stays confirmed.
+    let shorter = EXPLAINED.replace("Tests replace the service.\n\n", "");
+    panel.write_rules(&shorter).await;
+    let prompt = panel.review("two").await;
+    assert!(
+        prompt.contains(SERVICE) && prompt.contains(example),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Tests replace"), "{prompt}");
+    assert_eq!(panel.state(SERVICE).await, "in_use");
+    // A reading looks too, without a review before it.
+    panel.write_rules("- Handlers call a service.\n").await;
+    assert_eq!(panel.read().await, "done");
+    assert!(!panel.rule(SERVICE).await.contains("db.get()</pre>"));
+    assert_eq!(panel.state(SERVICE).await, "in_use");
+}
+
+/// Rows as the version before the reasons left them.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn rules_from_before_the_reasons_stay_confirmed_and_are_not_paid_for_again(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    confirm_explained(&panel).await;
+    let pool = &panel.site.pool;
+    sqlx::query("UPDATE rules SET claim = claim - 'rationale'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let kept = "SELECT concat_ws(' ', id, fingerprint, decision, decided_by, decided_at, paused)
+                FROM rules";
+    let kept = async || -> Vec<String> { sqlx::query_scalar(kept).fetch_all(pool).await.unwrap() };
+    let before = kept().await;
+    assert_eq!(before.len(), 1);
+
+    panel.world().rule_prompts.clear();
+    let prompt = panel.review("one").await;
+    assert!(prompt.contains(SERVICE), "{prompt}");
+    assert!(!prompt.contains("Reasons and examples"), "{prompt}");
+    assert!(panel.rule(SERVICE).await.contains("In use"));
+    assert_eq!(panel.read().await, "done");
+    assert_eq!(kept().await, before);
+    assert!(panel.world().rule_prompts.is_empty(), "nothing is paid for");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

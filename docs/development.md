@@ -77,3 +77,14 @@ Every run saves what the finder reported. To compare verifiers without paying to
 ```sh
 cargo run -p knightsaber-eval -- run --repo <repo> --found-in <results> --found-in <more results> --finder <provider:model> --verifier <provider:model> --results <new folder> --max-usd 1 --call-usd 0.05
 ```
+
+### Measure the rule packs
+
+`crates/eval/tests/packs` has two files for each [rule pack](knowledge.md#rule-packs): one with a planted mistake for every rule, and one that does similar things right. This reviews all of them with real models, prints what was found, missed or reported without a reason, and stops at $3. It needs the key of each provider in the environment, such as `OPENROUTER_API_KEY`:
+
+```sh
+FINDER_MODEL=<provider:model> VERIFIER_MODEL=<provider:model> SUMMARIZER_MODEL=<provider:model> \
+  cargo test -p knightsaber-eval --test packs -- --ignored --nocapture
+```
+
+The samples are small and were written for these rules, so a good result here does not prove that a pack is quiet on real code.

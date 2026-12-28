@@ -60,6 +60,28 @@ impl ReviewStart {
     }
 }
 
+/// Whether the review comments that people write themselves are learned from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommentLearning {
+    pub is_on: bool,
+    /// When it was last switched on, as a Unix time. Nobody agreed to it for older comments.
+    pub since: i64,
+}
+
+impl CommentLearning {
+    pub(crate) fn switch(&mut self, is_on: bool) {
+        if is_on && !self.is_on {
+            self.since = OffsetDateTime::now_utc().unix_timestamp();
+        }
+        self.is_on = is_on;
+    }
+
+    pub(crate) fn covers(self, written_at: OffsetDateTime) -> bool {
+        self.is_on && written_at.unix_timestamp() >= self.since
+    }
+}
+
 /// Why a choice of models cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvalidStep {
@@ -429,6 +451,12 @@ pub struct Settings {
     /// What later reviews get to know about merged pull requests.
     #[serde(default)]
     pub memory: MemorySettings,
+    /// The keys of the rule packs that are on. One that only a newer version knows does nothing.
+    #[serde(default)]
+    pub packs: BTreeSet<String>,
+    /// The ids of single rules of packs that are off, also while their pack is on.
+    #[serde(default)]
+    pub pack_rules_off: BTreeSet<String>,
     /// What the steps of each role use that have no choice of their own.
     pub finder: StepModels,
     pub verifier: StepModels,
@@ -445,6 +473,9 @@ pub struct Settings {
     /// What is looked for without a model.
     #[serde(default)]
     pub scans: ScanSettings,
+    /// Patterns for files that no model reads, on top of the built-in ones.
+    #[serde(default)]
+    pub ignored_paths: Vec<String>,
     /// Stored next to the settings, but always read together with them.
     #[serde(skip)]
     pub(crate) prompts: OwnPrompts,
@@ -459,6 +490,8 @@ pub struct MemorySettings {
     /// words have to be the same.
     #[serde(default)]
     pub embedding: Option<ModelChoice>,
+    #[serde(default)]
+    pub comments: CommentLearning,
 }
 
 /// What people call the search with [`MemorySettings::embedding`].
@@ -511,6 +544,8 @@ impl Default for Settings {
             looks_up: false,
             checks_ticket: false,
             memory: MemorySettings::default(),
+            packs: BTreeSet::new(),
+            pack_rules_off: BTreeSet::new(),
             finder: only(GatewayKind::OpenRouter, "openai/gpt-6.2-sol"),
             verifier: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),
             summarizer: only(GatewayKind::OpenRouter, "openai/gpt-6-luna"),
@@ -518,6 +553,7 @@ impl Default for Settings {
             off: BTreeSet::new(),
             zero_retention: ZeroRetentionSettings::default(),
             scans: ScanSettings::default(),
+            ignored_paths: Vec::new(),
             prompts: OwnPrompts::default(),
         }
     }
@@ -553,6 +589,7 @@ impl Settings {
             CallStep::CheckComments | CallStep::DoubtComments => self.docs.comments,
             CallStep::CheckTicket => self.checks_ticket,
             CallStep::AnswerComment | CallStep::DoubtAnswer => self.answers != AnswersMode::Off,
+            CallStep::LearnFromComments => self.memory.comments.is_on,
             _ => !self.off.contains(&step),
         }
     }
@@ -1020,13 +1057,19 @@ mod tests {
             CallStep::DoubtComments,
             CallStep::DoubtProof,
             CallStep::CheckTicket,
+            CallStep::LearnFromComments,
         ] {
             assert_eq!(models(step), ["vendor/b"]);
         }
         assert_eq!(models(CallStep::Summarize), ["gemini-x"]);
         // The checks of the settings page are the switches of their prompts.
         let off: Vec<_> = steps::all().filter(|step| !read.is_on(*step)).collect();
-        assert_eq!(off, [CallStep::CheckTicket, CallStep::WeighRules]);
+        let expected = [
+            CallStep::CheckTicket,
+            CallStep::WeighRules,
+            CallStep::LearnFromComments,
+        ];
+        assert_eq!(off, expected);
     }
 
     #[test]

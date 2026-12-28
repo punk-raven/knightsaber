@@ -85,6 +85,20 @@ pub struct OtherAccount {
     pub repos: Vec<(i64, &'static str)>,
 }
 
+/// A repository that is not among those that the server reviews.
+pub struct Elsewhere {
+    pub id: i64,
+    pub name: &'static str,
+    /// `public`, `private` or `internal`.
+    pub visibility: &'static str,
+    /// Whether the App is installed on it, which a private one needs.
+    pub is_installed: bool,
+    /// The commits of branches and tags, such as `heads/main`.
+    pub refs: HashMap<&'static str, String>,
+    /// By commit and path.
+    pub files: HashMap<(String, &'static str), String>,
+}
+
 #[derive(Default)]
 pub struct World {
     pub pulls: HashMap<i64, Pull>,
@@ -103,6 +117,9 @@ pub struct World {
     pub doubt: Value,
     /// Everything that the model was sent to answer a reply.
     pub answer_prompts: Vec<String>,
+    /// What it learns from the comments of a merged pull request, and what it was sent.
+    pub lessons: Value,
+    pub learn_prompts: Vec<String>,
     pub findings: Value,
     pub missing_tests: Value,
     /// Which findings break which rule. Only reported when the finder was given rules.
@@ -135,6 +152,9 @@ pub struct World {
     /// The repositories of the installation, and those among them that are archived.
     pub repos: Vec<(i64, &'static str)>,
     pub archived: Vec<i64>,
+    /// Whether everybody can read these repositories.
+    pub are_public: bool,
+    pub elsewhere: Vec<Elsewhere>,
     /// Files by branch or commit and path, for the archive and for reading one file. The default
     /// branch of `acme/web` is `main`, and that of another repository has the name of the latter.
     pub tree: HashMap<(String, String), String>,
@@ -196,6 +216,8 @@ pub struct World {
     tokens: usize,
     /// The installation of every token, as it stands in a header, and the token that asks now.
     installations: HashMap<String, i64>,
+    /// The repositories that a token was asked for.
+    scopes: HashMap<String, Value>,
     caller: String,
     faults: Vec<Fault>,
 }
@@ -241,6 +263,15 @@ impl World {
             times,
             trouble,
         });
+    }
+
+    /// Adds a comment that somebody writes on the code and returns its number.
+    pub fn remark(&mut self, number: i64, login: &str, body: &str) -> i64 {
+        let id = self.reply(number, 0, login, body);
+        let comment = self.replies.last_mut().unwrap();
+        comment["in_reply_to_id"] = Value::Null;
+        comment["path"] = json!("src/price.py");
+        id
     }
 
     /// Adds a reply to an inline comment and returns its number.
@@ -352,6 +383,9 @@ impl World {
             // A second try numbers the rules anew, and finds nothing better here.
             let is_first = !prompt.contains("Tried before");
             json!({"rules": if is_first { self.searches.clone() } else { json!([]) }})
+        } else if schema.contains("\"lessons\"") {
+            self.learn_prompts.push(prompt.to_owned());
+            json!({"lessons": self.lessons})
         } else if schema.contains("same_lesson_as") {
             self.answer_prompts.push(request["messages"].to_string());
             self.answer.clone()
@@ -445,6 +479,45 @@ impl World {
         })
     }
 
+    /// Answers for a repository of [`Self::elsewhere`].
+    fn answer_elsewhere(&self, path: &str, query: &str) -> Option<Response> {
+        let path = path.strip_prefix("/repos/")?;
+        let mut all = self.elsewhere.iter();
+        let repo = all.find(|repo| {
+            let rest = path.strip_prefix(repo.name);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })?;
+        let (_, name) = repo.name.split_once('/').unwrap();
+        let is_let_in = repo.is_installed && self.scopes[&self.caller] == json!([name]);
+        if repo.visibility != "public" && !is_let_in {
+            return Some(refusal(404, "Not Found"));
+        }
+        let rest = &path[repo.name.len()..];
+        let found = if rest.is_empty() {
+            axum::Json(about(repo.id, repo.name, repo.visibility, "main")).into_response()
+        } else if let Some(name) = rest.strip_prefix("/commits/") {
+            match repo.refs.get(name) {
+                Some(commit) => commit.clone().into_response(),
+                None => refusal(422, "No commit found for SHA"),
+            }
+        } else if let Some(commit) = rest.strip_prefix("/compare/main...") {
+            if !repo.files.keys().any(|(known, _)| known == commit) {
+                return Some(refusal(404, "Not Found"));
+            }
+            axum::Json(json!({"status": "behind"})).into_response()
+        } else if let Some(path) = rest.strip_prefix("/contents/") {
+            let commit = query.strip_prefix("ref=").unwrap();
+            let mut files = repo.files.iter();
+            match files.find(|((at, own), _)| at == commit && *own == path) {
+                Some((_, text)) => text.clone().into_response(),
+                None => refusal(404, "Not Found"),
+            }
+        } else {
+            panic!("GitHub has no {path}");
+        };
+        Some(found)
+    }
+
     fn answer(&mut self, verb: &Method, path: &str, query: &str, body: &Value) -> Response {
         if path == "/chat/completions" {
             self.model_calls.push(body.clone());
@@ -464,6 +537,8 @@ impl World {
             self.tokens += 1;
             let installation = path.split('/').nth(3).unwrap().parse().unwrap();
             let caller = format!("Bearer t{}", self.tokens);
+            self.scopes
+                .insert(caller.clone(), body["repositories"].clone());
             self.installations.insert(caller, installation);
             return axum::Json(json!({"token": format!("t{}", self.tokens)})).into_response();
         }
@@ -526,6 +601,9 @@ impl World {
             }}}))
             .into_response();
         }
+        if let Some(answer) = self.answer_elsewhere(path, query) {
+            return answer;
+        }
         let default_branch = match path.split('/').nth(3) {
             Some("web") | None => "main",
             Some(name) => name,
@@ -544,6 +622,17 @@ impl World {
         let created = |id: usize| axum::Json(json!({"id": id})).into_response();
         let bot = json!({"type": "Bot", "login": APP_LOGIN});
         match (verb.as_str(), parts.as_slice()) {
+            ("GET", []) => {
+                let name = path.trim_start_matches("/repos/");
+                let mut repos = self.repos.iter();
+                match repos.find(|(_, repo)| *repo == name) {
+                    Some((id, name)) => {
+                        let visibility = if self.are_public { "public" } else { "private" };
+                        axum::Json(about(*id, name, visibility, default_branch)).into_response()
+                    }
+                    None => not_found(),
+                }
+            }
             ("GET", ["pulls"]) => {
                 let wants_open = !query.contains("state=closed");
                 let is_wanted = |(_, pull): &(&i64, &Pull)| pull.is_open == wants_open;
@@ -777,6 +866,13 @@ impl World {
     }
 }
 
+fn about(id: i64, name: &str, visibility: &str, default_branch: &str) -> Value {
+    json!({
+        "id": id, "full_name": name, "private": visibility != "public", "visibility": visibility,
+        "default_branch": default_branch,
+    })
+}
+
 fn pull_url(number: i64) -> String {
     format!("https://api.github.com/repos/acme/web/pulls/{number}")
 }
@@ -829,6 +925,7 @@ impl Fake {
         let world = Arc::new(Mutex::new(World {
             hook_url: "https://reviews.example.com/webhooks/github".to_owned(),
             findings: json!([]),
+            lessons: json!([]),
             custom_findings: json!([]),
             missing_tests: json!([]),
             rule_breaks: json!([]),

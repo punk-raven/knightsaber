@@ -8,7 +8,7 @@ use knightsaber_core::diff::FileDiff;
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_engine::answer::own_words;
 use knightsaber_engine::ticket::{CheckedTicket, Requirement, Standing, Ticket, TicketRequest};
-use knightsaber_engine::{ChangedFile, Crew, PullRequest};
+use knightsaber_engine::{ChangedFile, Crew, PullRequest, SkippedFile};
 use knightsaber_github::{GitHubError, RepoClient, RepoName, closing_references};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -16,6 +16,7 @@ use sqlx::types::Json;
 
 use crate::markdown::{code, safe_line, shorten};
 use crate::queue::Job;
+use crate::unread::OwnList;
 
 const MAX_TICKETS: usize = 3;
 /// Numbers that are looked up at most, because some can turn out to be no issues.
@@ -54,6 +55,7 @@ pub(crate) struct Subject<'a> {
     pub files: &'a [FileDiff],
     /// GitHub lists only a part of them.
     pub is_cut_off: bool,
+    pub own_list: &'a OwnList,
 }
 
 /// Returns nothing when no issue is linked. Never fails.
@@ -109,6 +111,13 @@ fn pull_request(subject: Subject<'_>) -> PullRequest {
     let filter = ReviewFilter::new(&[]).ok();
     let is_read = |diff: &&FileDiff| filter.as_ref().is_none_or(|filter| filter.keeps(diff));
     let (read, skipped): (Vec<_>, Vec<_>) = subject.files.iter().partition(is_read);
+    let is_named = |diff: &&FileDiff| subject.own_list.names(&diff.path);
+    let (named, read): (Vec<_>, Vec<_>) = read.into_iter().partition(is_named);
+    let skipped = skipped.into_iter().cloned().map(SkippedFile::from);
+    let named = named.into_iter().map(|diff| SkippedFile {
+        is_on_own_list: true,
+        ..diff.clone().into()
+    });
     let files = read.into_iter().map(|diff| ChangedFile {
         diff: diff.clone(),
         content: None,
@@ -118,7 +127,7 @@ fn pull_request(subject: Subject<'_>) -> PullRequest {
         title: subject.title,
         description: subject.description,
         files: files.collect(),
-        skipped: skipped.into_iter().cloned().map(Into::into).collect(),
+        skipped: skipped.chain(named).collect(),
         ..PullRequest::default()
     }
 }

@@ -2,10 +2,13 @@
 
 use knightsaber_core::finding::RuleId;
 
+use super::packs::FromPack;
+use super::rationale::Rationale;
 use super::scope::{Matcher, Scope};
 
 /// Rules from files that go with one request. Beyond this, the least consequential ones are left
-/// out. The own rules of an admin always go along, because whoever stores them limits them.
+/// out. The own rules of an admin always go along, because whoever stores them limits them. So do the
+/// rules of packs, which are short by themselves, so they never push out one of these.
 const MAX_CHARS: usize = 6_000;
 
 /// A rule that the owner of the repository confirmed.
@@ -13,6 +16,7 @@ const MAX_CHARS: usize = 6_000;
 pub struct ConfirmedRule {
     pub id: RuleId,
     pub text: String,
+    pub rationale: Rationale,
     /// The file and line it comes from.
     pub source: String,
     pub scope: Scope,
@@ -20,6 +24,13 @@ pub struct ConfirmedRule {
     pub allowed: Vec<String>,
     /// An admin wrote it in the panel. `source` is its title then.
     pub is_own: bool,
+    /// It came with the program. `source` is the name of its pack then.
+    pub pack: Option<FromPack>,
+    /// How whoever stores the rule finds it again, unlike `id`, which is only a number in a list. No
+    /// request has it. A rule of a pack has its own id for this.
+    pub key: Option<String>,
+    /// It comes from a rule file of another repository, and those of this one count more.
+    pub is_from_guide: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -57,14 +68,14 @@ impl RuleBook {
         let mut left = MAX_CHARS;
         let applies = |entry: &&Entry| paths.clone().any(|path| entry.covers(path));
         let fits = |entry: &&Entry| {
-            if entry.rule.is_own {
+            if entry.rule.is_own || entry.rule.pack.is_some() {
                 return true;
             }
             let fits = entry.rule.text.len() <= left;
             left = left.saturating_sub(entry.rule.text.len());
             fits
         };
-        RulesInUse(self.0.iter().filter(applies).take_while(fits).collect())
+        RulesInUse(self.0.iter().filter(applies).filter(fits).collect())
     }
 }
 
@@ -78,8 +89,9 @@ impl Entry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Claimed {
     Holds,
-    /// It is one of the rules, but not for this file.
+    /// It is one of the team's rules, but not for this file.
     ElsewhereOnly,
+    /// Also for a rule of a pack that is not for this file. What it is about can be a bug there too.
     Unknown,
 }
 
@@ -95,24 +107,36 @@ impl RulesInUse<'_> {
     pub fn check(&self, id: RuleId, path: &str) -> Claimed {
         match self.0.iter().find(|entry| entry.rule.id == id) {
             Some(entry) if entry.covers(path) => Claimed::Holds,
-            Some(_) => Claimed::ElsewhereOnly,
-            None => Claimed::Unknown,
+            Some(entry) if entry.rule.pack.is_none() => Claimed::ElsewhereOnly,
+            _ => Claimed::Unknown,
         }
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &ConfirmedRule> {
-        self.0.iter().map(|entry| &entry.rule)
+    /// The rules of the team, from files or written in the panel.
+    pub fn of_team(&self) -> impl Iterator<Item = &ConfirmedRule> {
+        let rules = self.0.iter().map(|entry| &entry.rule);
+        rules.filter(|rule| rule.pack.is_none())
+    }
+
+    /// The rules of packs, with where they stand.
+    pub fn of_packs(&self) -> impl Iterator<Item = (&ConfirmedRule, FromPack)> {
+        let rules = self.0.iter().map(|entry| &entry.rule);
+        rules.filter_map(|rule| Some((rule, rule.pack?)))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
+    use crate::knowledge::pack_rules;
 
     fn rule(id: i64, glob: &str, text: &str) -> ConfirmedRule {
         ConfirmedRule {
             id: RuleId(id),
             text: text.into(),
+            rationale: Rationale::default(),
             source: "AGENTS.md:1".into(),
             scope: Scope {
                 globs: vec![glob.into()],
@@ -120,12 +144,15 @@ mod tests {
             },
             allowed: vec!["api/old.py".into()],
             is_own: false,
+            pack: None,
+            key: None,
+            is_from_guide: false,
         }
     }
 
     fn ids(book: &RuleBook, paths: &[&str]) -> Vec<i64> {
         let rules = book.for_files(paths.iter().copied());
-        rules.iter().map(|rule| rule.id.0).collect()
+        rules.0.iter().map(|entry| entry.rule.id.0).collect()
     }
 
     #[test]
@@ -165,5 +192,24 @@ mod tests {
             rule(4, "**", "a"),
         ]);
         assert_eq!(ids(&book, &["a.py"]), [1, 2, 3]);
+    }
+
+    #[test]
+    fn rules_of_packs_neither_push_out_a_rule_of_the_team_nor_are_pushed_out() {
+        let long = "x".repeat(MAX_CHARS / 2);
+        let of_pack = |id| ConfirmedRule {
+            id: RuleId(id),
+            ..pack_rules(&["go".to_owned()].into(), &BTreeSet::new()).remove(0)
+        };
+        let team = |id| rule(id, "**", &long);
+        let without = RuleBook::new(vec![team(1), team(2), team(3)]);
+        assert_eq!(ids(&without, &["a.go"]), [1, 2]);
+        // Even in front of them.
+        let with = RuleBook::new(vec![of_pack(9), team(1), team(2), team(3), of_pack(10)]);
+        assert_eq!(ids(&with, &["a.go"]), [9, 1, 2, 10]);
+        assert_eq!(ids(&with, &["a.py"]), [1, 2]);
+        let shown = with.for_files(["a.go", "a.py"].into_iter());
+        assert_eq!(shown.check(RuleId(9), "a.go"), Claimed::Holds);
+        assert_eq!(shown.check(RuleId(9), "a.py"), Claimed::Unknown);
     }
 }

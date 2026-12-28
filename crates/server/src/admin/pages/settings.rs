@@ -176,6 +176,9 @@ pub(in crate::admin) struct ReviewSettings {
     /// The names in the field, one on each line. They can differ from what is saved.
     pub private_packages: String,
     pub has_bad_names: bool,
+    /// The same for the files that no model reads.
+    pub ignored_paths: String,
+    pub has_bad_paths: bool,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for ReviewSettings {
@@ -284,7 +287,28 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewSettings {
                     about: "Finds known security holes. Sends package names and versions to osv.dev.",
                     is_on: self.scans.packages,
                 }}
-                {PrivatePackages { names: &self.private_packages, is_bad: self.has_bad_names }}
+                {LineList {
+                    id: "private-packages",
+                    about_id: "private-packages-about",
+                    action: "/settings/private-packages",
+                    name: "names",
+                    label: "Private packages",
+                    about: "Their names are never sent. Write one on each line, such as @acme/*.",
+                    lines: &self.private_packages,
+                    is_bad: self.has_bad_names,
+                }}
+                {LineList {
+                    id: "ignored-paths",
+                    about_id: "ignored-paths-about",
+                    action: "/settings/ignored-paths",
+                    name: "paths",
+                    label: "Files to leave out",
+                    about: "No model reviews them, in any repository. The checks for secrets and \
+                            packages still do. Write one folder or pattern on each line, such as \
+                            gen/** or *.pb.go.",
+                    lines: &self.ignored_paths,
+                    is_bad: self.has_bad_paths,
+                }}
             </div>
         }
         .render(cx)
@@ -355,26 +379,30 @@ impl<L: DataLoader> WebRenderSync<L> for AnswersChoice {
     }
 }
 
-/// Names that never leave the server.
-struct PrivatePackages<'a> {
-    names: &'a str,
+/// A list to write, with one entry on each line.
+struct LineList<'a> {
+    id: &'static str,
+    about_id: &'static str,
+    action: &'static str,
+    name: &'static str,
+    label: &'static str,
+    about: &'static str,
+    lines: &'a str,
     is_bad: bool,
 }
 
-impl<L: DataLoader> WebRenderSync<L> for PrivatePackages<'_> {
+impl<L: DataLoader> WebRenderSync<L> for LineList<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         html_sync! {
-            <form class="tc-lines" method="post" action="/settings/private-packages" data-inplace>
-                <label for="private-packages">"Private packages"</label>
-                <p id="private-packages-about">
-                    "Their names are never sent. Write one on each line, such as @acme/*."
-                </p>
+            <form class="tc-lines" method="post" action={self.action} data-inplace>
+                <label for={self.id}>{self.label}</label>
+                <p id={self.about_id}>{self.about}</p>
                 {TextArea {
-                    id: Some("private-packages"),
-                    name: Some("names"),
-                    value: self.names,
+                    id: Some(self.id),
+                    name: Some(self.name),
+                    value: self.lines,
                     invalid: self.is_bad,
-                    described_by: Some("private-packages-about"),
+                    described_by: Some(self.about_id),
                     ..TextArea::default()
                 }}
                 {save_button()}
@@ -812,6 +840,16 @@ impl<L: DataLoader> WebRenderSync<L> for MemoryPage {
                         name: "memory",
                         label: "Remember merged pull requests",
                         is_on: self.settings.is_on,
+                    },
+                }}
+                {Setting {
+                    name: "Learn from review comments",
+                    about: "After a merge, a model reads what people with write access wrote on the code. What comes up in two pull requests is suggested under Knowledge. Costs at most one call for each merge.",
+                    control: SwitchForm {
+                        action: "/settings/memory/comments",
+                        name: "comments",
+                        label: "Learn from review comments",
+                        is_on: self.settings.comments.is_on,
                     },
                 }}
             </div>

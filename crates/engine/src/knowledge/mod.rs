@@ -11,7 +11,9 @@ mod excerpt;
 mod extract;
 mod look;
 mod names;
+mod packs;
 pub(crate) mod prompt;
+mod rationale;
 mod rule_file;
 mod scope;
 mod search;
@@ -38,12 +40,16 @@ pub(crate) use excerpt::block_at;
 pub(crate) use extract::tidy;
 use extract::{Extracted, Section, chunks, extract};
 use look::Code;
+pub(crate) use rationale::list_rationales;
 
 pub use background::{Background, Fact};
 pub use book::{ConfirmedRule, RuleBook};
 pub use claim::{CheckedClaim, Claim, Evidence, Kind, Outcome, Topic};
+pub use packs::{FromPack, PACKS, Pack, PackRule, pack, pack_rule, pack_rules};
+pub use rationale::{MAX_EXAMPLE_CHARS, MAX_REASON_CHARS, Rationale};
 pub use rule_file::{
-    LeftOut, RuleFile, RuleFiles, Source, UnreadableScope, is_document, is_rule_file,
+    Guide, LeftOut, RuleFile, RuleFiles, Source, UnreadableScope, UnusableGuide, is_document,
+    is_rule_file,
 };
 pub use scope::{Matcher, Scope, is_valid as is_valid_glob};
 pub use search::{Place, Tally};
@@ -99,6 +105,13 @@ impl Repository {
         Self::of(files.into_iter().map(Arc::new).collect())
     }
 
+    /// Adds rule files of other repositories, which are read after those of this one.
+    #[must_use]
+    pub fn with_guides(mut self, guides: Vec<Guide>) -> Self {
+        self.rule_files.add_guides(guides);
+        self
+    }
+
     pub(crate) fn of(files: Vec<Arc<SourceFile>>) -> Self {
         let rule_files = RuleFiles::find(&files);
         let code: Vec<Arc<SourceFile>> = files
@@ -128,9 +141,14 @@ impl Repository {
         known: &HashSet<String>,
         open: &[Claim],
     ) -> impl Stream<Item = Result<Part, LlmError>> + Send + 'a {
-        let new = chunks(&self.rule_files.files, known)
-            .into_iter()
-            .map(Task::Read);
+        let RuleFiles { files, guides, .. } = &self.rule_files;
+        // What this repository says too is its own rule. The texts of others never share a request
+        // with its files, so that they cannot change what is read there.
+        let own = files.iter().flat_map(RuleFile::block_names);
+        let own = known.iter().map(String::as_str).chain(own);
+        let known_or_own = own.map(str::to_owned).collect();
+        let new = chunks(files, known).into_iter();
+        let new = new.chain(chunks(guides, &known_or_own)).map(Task::Read);
         let again = open.chunks(OPEN_CLAIMS_PER_PART);
         let again = again.map(|claims| Task::CheckAgain(claims.to_vec()));
         let tasks = (1..).zip(new.chain(again));

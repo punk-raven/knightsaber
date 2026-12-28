@@ -2,9 +2,16 @@
 //! with the same name is left out. Nothing of a repository is ever run.
 
 mod altered;
+mod imports;
 mod modules;
+mod numbers;
 mod outline;
+mod packages;
+mod readability;
 mod search;
+mod signature;
+mod typed;
+mod typed_imports;
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -25,7 +32,12 @@ use crate::redact::{Syntax, show_line, show_lines};
 use crate::related::{SourceFile, is_test};
 use crate::review::{ChangedFile, PullRequest, SkippedFile};
 
+pub(crate) use self::imports::imports_among;
 pub(crate) use self::outline::Family;
+pub(crate) use self::packages::{is_manifest, is_own};
+pub(crate) use self::readability::Compared;
+pub use self::readability::{Clarity, Crossing, HarderFunction, Measure};
+pub(crate) use self::typed::Typed;
 
 /// More names than this come only from changes that move or generate code.
 const MAX_ALTERED: usize = 40;
@@ -112,16 +124,26 @@ impl ChangedNames {
             .iter()
             .map(|own| module_path(&own.path))
             .collect();
-        let modules = paths.iter().filter_map(|path| path.rsplit('/').next());
+        // These files of Rust stand for their folder.
+        let of_folder = |path: &&str| !matches!(*path, "mod" | "lib" | "main");
+        let modules = paths
+            .iter()
+            .filter_map(|path| path.rsplit('/').find(of_folder));
         let words = Words::new(names.iter().map(String::as_str).chain(modules));
         move |path, content| {
             // An import can give everything of a module, or its default, another name.
+            let imports: &[&str] = match Family::of(path) {
+                Some(Family::Rust) => &["use ", "mod "],
+                _ => &["from", "import", "require"],
+            };
             let is_import = |at: usize| {
                 let line = content[..at].rsplit('\n').next().unwrap_or_default();
-                ["from", "import", "require"]
-                    .iter()
-                    .any(|word| line.contains(word))
+                imports.iter().any(|word| line.contains(word))
             };
+            // Without these, nobody knows what an import means.
+            if is_manifest(path) {
+                return true;
+            }
             Family::of(path).is_some()
                 && words.as_ref().is_some_and(|words| {
                     let mut found = words.find(content);
@@ -138,6 +160,8 @@ pub(crate) fn definition_around(
     content: &str,
     lines: &RangeInclusive<usize>,
 ) -> Option<Range<usize>> {
+    // Decisions about code in other languages end with any change of the file, as they always did.
+    Family::of(path).filter(|family| !family.is_typed())?;
     let (outline, _) = read(path, content, Instant::now() + MAX_LOOK)?;
     let around = outline.around(*lines.start(), |own| {
         own.kind != Kind::Value && own.lines.contains(lines.end())
@@ -216,8 +240,9 @@ impl Callers {
     /// when they cannot be found.
     pub async fn look_up(pull_request: &PullRequest) -> Self {
         let (files, skipped) = (pull_request.files.clone(), pull_request.skipped.clone());
-        let sources = sources(pull_request);
-        let found = spawn_blocking(move || Self::among(&sources, &files, &skipped)).await;
+        let (sources, manifests) = (sources(pull_request), manifests(pull_request));
+        let found =
+            spawn_blocking(move || Self::among(&sources, &manifests, &files, &skipped)).await;
         found.unwrap_or_else(|_| {
             tracing::warn!("could not find who uses the changed code");
             Self::default()
@@ -225,11 +250,17 @@ impl Callers {
     }
 
     pub fn find(pull_request: &PullRequest) -> Self {
-        let sources = sources(pull_request);
-        Self::among(&sources, &pull_request.files, &pull_request.skipped)
+        let (sources, manifests) = (sources(pull_request), manifests(pull_request));
+        let PullRequest { files, skipped, .. } = pull_request;
+        Self::among(&sources, &manifests, files, skipped)
     }
 
-    fn among(sources: &[Arc<SourceFile>], files: &[ChangedFile], skipped: &[SkippedFile]) -> Self {
+    fn among(
+        sources: &[Arc<SourceFile>],
+        manifests: &[Arc<SourceFile>],
+        files: &[ChangedFile],
+        skipped: &[SkippedFile],
+    ) -> Self {
         let changed = ChangedNames::of(files, skipped);
         if changed.altered.is_empty() {
             return Self::default();
@@ -238,8 +269,16 @@ impl Callers {
         let gone = changed.gone.iter();
         let files: Vec<&SourceFile> = sources.iter().map(|file| &**file).chain(gone).collect();
         let is_changed = |path: &str| paths.contains(path);
-        let search = Search::new(&files, sources.len(), Instant::now() + MAX_TIME);
+        let deadline = Instant::now() + MAX_TIME;
+        let search = Search::new(&files, sources.len(), deadline);
         let mut uses = search.uses(&changed.altered);
+        let is_typed = |own: &Altered| Family::of(&own.path).is_some_and(Family::is_typed);
+        if changed.altered.iter().any(is_typed) {
+            let (files, manifests) = (files.clone(), manifests.iter().map(|file| &**file));
+            let left = search.bytes_left();
+            let typed = Typed::new(files, sources.len(), manifests, left, deadline);
+            uses.extend(typed.uses(&changed.altered));
+        }
         // One use of each file comes before the second of any.
         let mut in_file: HashMap<(usize, usize), usize> = HashMap::new();
         uses.sort_by_key(|own| {
@@ -346,6 +385,13 @@ fn sources(pull_request: &PullRequest) -> Vec<Arc<SourceFile>> {
     code.map(Arc::clone).collect()
 }
 
+fn manifests(pull_request: &PullRequest) -> Vec<Arc<SourceFile>> {
+    let all = pull_request.codebase.all();
+    all.filter(|file| is_manifest(&file.path))
+        .map(Arc::clone)
+        .collect()
+}
+
 fn show<'a>(
     callers: impl Iterator<Item = &'a Caller>,
     batch: &Batch<'_>,
@@ -388,4 +434,8 @@ fn show<'a>(
 }
 
 #[cfg(test)]
+mod readability_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod typed_tests;

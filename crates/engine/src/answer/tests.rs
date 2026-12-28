@@ -90,13 +90,18 @@ impl Case {
         let all = draft.as_object_mut().unwrap();
         all.extend(change.as_object().unwrap().clone());
         let draft: Draft = serde_json::from_value(draft).unwrap();
-        self.talk(|talk| draft.weigh(talk, &ShownCode::new(talk)))
+        self.talk(|talk| draft.weigh(talk, &shown(talk)))
     }
 
     fn proof(&self, quote: &str) -> Option<(String, u32)> {
-        let proof = self.talk(|talk| ShownCode::new(talk).find(quote, talk))?;
+        let proof = self.talk(|talk| shown(talk).find(quote, talk))?;
         Some((proof.path, proof.line))
     }
+}
+
+fn shown(talk: &Talk<'_>) -> ShownCode {
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    runtime.unwrap().block_on(ShownCode::new(talk))
 }
 
 #[test]

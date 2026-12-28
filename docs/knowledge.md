@@ -10,13 +10,89 @@ Reviews use only the rules you confirmed, and only for files they apply to. A fi
 
 When the text of a rule changes or goes away, the rule is paused until you read the rules again and answer. Everything else stays confirmed, and a new reading pays only for text it has not read before.
 
+### Why a rule exists
+
+When the rule file itself says why a rule exists, or shows a bad or a good example, the server keeps one of each: a reason of up to 300 characters and examples of up to 400. The page of the rule shows them before you confirm it. They have to stand in the file word for word, so a model cannot invent them, and one that disappears from the file is no longer used. The rule itself stays confirmed.
+
+Reviews get them with the rule, so that a finding can say why the rule exists. All reasons and examples of one request take up at most 6,000 characters, reasons first. What does not fit is left out, but never the rule.
+
+Rules that were read by an older version stay confirmed and work as before, without a reason. The same holds for a reason that you add later in a paragraph of its own. Both are picked up when the text of the rule itself changes, and you are then asked about the rule again.
+
+### Long rule files
+
+A rule file can have up to 160 KB, and all of a repository together up to 400 KB. A long one is read in parts that end at its headings where possible. No part cuts a code example, unless that is longer than 24,000 characters, and each one is shown the headings that it stands under. The spending limit of a reading stays as it is. When it ends a reading early, the next one goes on with the parts that are missing.
+
+## Rule files of other repositories
+
+A repository can also use a guide that lives somewhere else, such as the style guide of a language or one for your whole organization. Choose the repository on the page Knowledge, press "Add a rule file of another repository" and enter its address:
+
+```
+https://github.com/owner/repository/blob/main/docs/guide.md
+```
+
+- **The version is fixed.** The server turns the branch or tag into the commit that it is at that moment, and stores that commit and the text. When the branch moves, nothing changes. "Look for a newer version" asks GitHub and says whether the text is another one. It is only read when you press "Read the newer version". An address with a commit is fine too, as long as the default branch has it. Newer versions are then looked for on the default branch.
+- **Adding costs nothing.** "Read the rules" reads it with the other files, compares its rules with your code and asks you about each one. No rule of it is used before you confirm it.
+- **It is for all files, or for those you choose** when you add it. If you choose none, `paths`, `globs` or `applyTo` at its top count, as in your own files. To change them later, remove the guide and add it again. Other files that it imports are not read.
+- **Your own rules come first.** When there is no room for all rules in a request, those of a guide are left out before those from your files. Reviews are told that a rule of your own counts more when both are about the same thing. That is an instruction to the model, not a guarantee.
+- **Findings name it**, as `owner/repository:docs/guide.md:12`.
+- **Reviews never ask for it.** If the other repository disappears, the rules you confirmed stay, and you see that it is gone when you look for a newer version. Removing the guide deletes its rules, also the confirmed ones.
+
+A repository can use up to 5 of them. Only Markdown and text files on the GitHub that the server is connected to can be added.
+
+### Who can see a private guide
+
+The other repository has to be public, or belong to the same account and have the App installed. For any other, the server says the same as for one that does not exist.
+
+Whoever runs the server has the key of the App, and can read every repository that it is installed on anyway. People who read the reviews of your repository may not. The text of a guide is never shown to them, but findings show the rules that you confirmed, with their reasons and examples. So a private guide can only be used in a private repository, and its page says who will see its rules. Before each review with such a rule, the server asks GitHub whether the repository is still private. If it is not, or if GitHub does not answer, the review goes on without the rules of private guides.
+
 ## Your own knowledge
 
 "Add knowledge" on the same page is for what stands in no file. A **rule** makes reviews report code that breaks it, and the finding names your rule. **Background** is something that reviews should know, such as "Invoices are sent by an old service that cannot be changed". They report nothing for it.
 
+A rule can also have a reason, a bad example and a good example, with the same lengths as [those from files](#why-a-rule-exists). All three are optional.
+
 Each entry has a short title and up to 500 characters, is for all repositories or for those you choose, and can be limited to folders or files. It counts from the next review on, and only when a changed file matches. At most 20 can be on for a repository, with those for all repositories, so that they leave room for the code. Reading the rule files again never changes them. They are lines in a list of their own and never change a prompt, and nothing in a pull request can pass as one of them.
 
-When you add a suggestion, the page names up to three entries of yours that share words with it, so that nothing is there twice. Each entry shows when a review last looked at one of its files. "Clean up" appears when there is something to look at again: entries that no review has used for 90 days, and those whose files have matched nothing in any repository for a week. The files are compared once a day. Nothing is switched off or deleted because of it.
+When you add a suggestion, the page names up to three entries of yours that share words with it, so that nothing is there twice. Each entry shows when a review last looked at one of its files. "Clean up" appears when there is something to look at again: entries that no review has used for 90 days, those whose files have matched nothing in any repository for a week, and [rules that are mostly rejected](#numbers-for-each-rule). The files are compared once a day. Nothing is switched off or deleted because of it.
+
+## Rule packs
+
+A rule pack is a list of 10 usual mistakes that make software behave wrongly, for one language or kind of file. The packs come with knightsaber. All of them are off until you switch one on, on the page Knowledge under "Rule packs". The page of a pack shows every rule with its reason, a bad and a good example, and what the pack leaves alone. A pack is on for all repositories.
+
+| Pack | Reports, for example | Does not report | Files |
+|---|---|---|---|
+| Go | A goroutine that nothing stops, a shared slice or map, an ignored error, 24 hours used as "next day" | Names, order of imports, line length, grouping, speed outside of code that runs very often | `*.go` without tests |
+| SQL and migrations | A missing tenant or "deleted" filter that similar queries have, a change that locks a large table, a column removed while running code still reads it | Upper or lower case of keywords, formatting, small lookup tables | `*.sql` and folders for migrations. SQL inside other code is not covered |
+| GitHub workflows | The text of a title or branch inside `run`, code of a fork that runs with secrets, a token with more rights than needed | Names of steps, order of keys | `.github/workflows` and `action.yml` |
+| TypeScript and React | A promise that nobody waits for, an effect that uses an old value or never cleans up, outside data cast to a type, state changed in place | Missing memoization, `any` in tests, style of components | TypeScript and JavaScript files without tests |
+| Python | A mutable default, a blocking call in async code, an exception that is swallowed, times with and without a zone compared | Missing type hints and docstrings, line length | `*.py` without tests |
+| Rust | A lock held across an await, work lost when a future is dropped, `unwrap` on outside data, a number cut by `as` | An extra clone outside of code that runs very often, `unwrap` in tests | `*.rs` without tests, benches and examples |
+
+- **Your own rules come first.** Packs are added to them and have a room of their own, so they never push one out. Where your rules, instructions or background say otherwise, the review is told to follow yours.
+- **A finding names its rule**, such as `go/ignored-error`, and you can answer and mark it like any other. These names stay the same in later versions.
+- **A single rule can be off.** Open it from the page of its pack and press "Stop using". The others go on.
+- **They cost no extra call.** The search for bugs gets the rules of a pack only together with files that it is for. One pack adds about 6,500 characters to such a request. When several are for the same request, some examples are left out. The check of a finding gets only the reason and the examples of the rule that it names.
+
+A finding of a pack can stop a merge only for [the same reasons](reviews.md) as any other. The Action, the command line and coding tools do not use packs.
+
+**The packs were not measured yet.** Tests show that their rules reach the right requests, but nobody has counted how many mistakes they find with a real model, or how often they are wrong. [Development](development.md#measure-the-rule-packs) says how to try them on small samples.
+
+## Numbers for each rule
+
+The page of a rule says what became of its findings in the last 90 days, and the list shows the same in short. This counts rules from files, your own rules and those of packs.
+
+- **Fired**: different findings that reviews showed, each counted once for a pull request, however often it was reviewed again.
+- **Fixed**: findings that a later push resolved. When a push only removes code, this is noticed with the next review that reads something.
+- **Rejected**: findings that somebody called wrong, trivial or "won't fix", in a reply or in the panel. A reply that says "wrong" counts when the second look agreed. What was rejected never counts as fixed.
+
+"won't fix" counts like "wrong". Such a finding may be true, but the team decided that it is not worth a change, and a rule with many of them makes noise too. The page says how many there were of each, so that you can tell a false rule from one that nobody follows.
+
+A rule is suggested under "Clean up" when at least 5 of its findings were rejected, and at least three times as many as were fixed. **Nothing is switched off by itself.** Press "Stop using" on its page, or "Keep this rule". After that, and after you switch a rule on again, only findings from then on count for the suggestion, so it comes back after 5 more were rejected at the earliest.
+
+- A rule from a file is counted in its own repository, and keeps its numbers as long as its text stays the same. Your own rules and those of packs are counted in all repositories together.
+- When you change the words of your own rule, its numbers begin again.
+- Findings from before this version are not counted, because they do not say which rule they are about.
+- The numbers come from the stored reviews. When those [are deleted](data.md), their numbers go too.
 
 ## Asked for in a pull request
 
@@ -27,6 +103,20 @@ Anybody with write access can write `/remember` and a sentence in a pull request
 ```
 
 It appears as "Suggested" with their name. Reviews use it only after an admin presses Add. A comment has room for 5 such lines, and lines from people without write access do nothing. A suggestion that was added or dismissed does not come back.
+
+## Learned from review comments
+
+knightsaber can also learn from the comments that people write on each other's code. It is off until you switch on "Learn from review comments" under Settings > Memory, because it costs money and sends these comments to a model.
+
+After a pull request is merged, also one that knightsaber did not review, the server reads the comments on its code:
+
+1. **Only from people with write access**, and only from the time since you switched it on. Comments of bots, and everything below a comment that a bot or knightsaber wrote, are left out. Replies to findings are [learned from](reviews.md) where they are answered.
+2. **Only what can be a rule.** Very short comments, praise, comments that only ask something and suggested changes without a sentence are left out without a model. Most pull requests then cost nothing.
+3. **One question for each pull request.** A model gets at most 30 comments, 12,000 characters together, with the names of their files and what was learned before. It gets no code and no names of people. It answers with at most 3 general sentences, and each has to quote a comment.
+
+The same point in two merged pull requests appears as "Suggested", with links to both. Reviews use it only after an admin presses Add. A suggestion that was added or dismissed does not come back.
+
+This uses the verifier's model unless you choose another for "Learn from comments" on the page Prompts. It counts for the limits of the day and of the provider, and [zero data retention](providers.md) holds for it too. When a limit is reached, it waits for up to 3 days. When GitHub or the model fails, it is tried up to 5 times. After that, the comments of this pull request are skipped. Reviews and merges never wait for it.
 
 ## Merged pull requests
 

@@ -536,7 +536,12 @@ async fn show(
         is_live: settings.mode == Mode::Live,
         refresh_seconds: is_running.then_some(10),
         starts: admin.starts(&settings).await?,
-        content: ProofPage { proof, files, spot },
+        content: ProofPage {
+            proof,
+            files,
+            on_github: admin.on_github(),
+            spot,
+        },
     }
     .respond()
 }

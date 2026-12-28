@@ -18,6 +18,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::batch::{Batch, NotReviewed, plan};
+use crate::code_map::Callers;
 use crate::crew::Crew;
 use crate::knowledge::{Matcher, RulesInUse, is_limit};
 use crate::memory::FinderMemory;
@@ -284,11 +285,6 @@ impl Look<'_> {
         found_by: Option<CallId>,
     ) -> Result<BatchReview, LlmError> {
         let mut review = BatchReview::default();
-        let related = |findings: &[Finding]| {
-            self.pull_request
-                .codebase
-                .around(findings, &batch.text, self.options.related_chars)
-        };
         let suspects = Suspects {
             findings,
             part: u32::try_from(at + 1).unwrap_or(u32::MAX),
@@ -300,7 +296,7 @@ impl Look<'_> {
             suspects,
             self.options,
             batch,
-            related,
+            &Callers::default(),
             self.pull_request,
             &mut review,
         )

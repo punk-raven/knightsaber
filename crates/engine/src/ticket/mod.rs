@@ -138,6 +138,9 @@ impl TicketRequest {
     pub fn new(pull_request: &PullRequest, tickets: &[Ticket], is_cut_off: bool) -> Self {
         let mut plan = plan(&pull_request.files, MAX_CHANGE_CHARS, 1);
         let shown = plan.batches.pop().unwrap_or_default();
+        // What the ticket asks for can be in there.
+        let mut skipped = pull_request.skipped.iter();
+        let has_own_gap = skipped.any(|file| file.is_on_own_list);
         let mut changes = format!("All changed files:\n{}", file_list(pull_request));
         for left_out in &plan.not_reviewed {
             let path = show_line(&left_out.path);
@@ -162,7 +165,7 @@ impl TicketRequest {
                 "{}\n{description}",
                 show_line(&pull_request.title)
             ))),
-            is_whole: plan.not_reviewed.is_empty() && !is_cut_off,
+            is_whole: plan.not_reviewed.is_empty() && !is_cut_off && !has_own_gap,
         }
     }
 

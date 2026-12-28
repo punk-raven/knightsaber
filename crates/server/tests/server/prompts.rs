@@ -85,7 +85,7 @@ async fn saving_a_step_as_it_is_changes_nothing(pool: PgPool) {
     let panel = Panel::open(pool).await;
     let before = panel.settings().load().await.unwrap();
     let steps = steps(&panel, LIST).await;
-    assert_eq!(steps.len(), 20);
+    assert_eq!(steps.len(), 21);
     for step in steps {
         // Browsers send these line ends.
         let form = panel.step_form(&step, "model=&backup=none").await;
@@ -139,10 +139,10 @@ async fn every_prompt_is_on_one_page_with_what_it_is_for(pool: PgPool) {
         assert_eq!(badges(&all, name), [kind, origin], "{name}");
     }
     for (show, count, has_custom) in [
-        ("all", 20, true),
+        ("all", 21, true),
         ("review", 9, true),
         ("answers", 2, false),
-        ("knowledge", 6, false),
+        ("knowledge", 7, false),
         ("proof", 3, false),
         ("custom", 0, true),
     ] {

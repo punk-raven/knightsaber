@@ -11,12 +11,15 @@ use serde::Deserialize;
 
 use super::call::{Asker, Step};
 use super::claim::{Claim, Kind, Topic};
+use super::rationale::{MAX_EXAMPLE_CHARS, MAX_REASON_CHARS, Rationale};
 use super::rule_file::{RuleFile, line_numbers};
 use super::scope::is_valid;
 use crate::redact::{hide_tokens, show_line};
 
 /// Little enough that the list of rules fits into one answer.
 const MAX_CHUNK_CHARS: usize = 6_000;
+/// Beyond this, a code example that never ends no longer keeps a part from being cut.
+const MAX_UNCUT_CHARS: usize = 4 * MAX_CHUNK_CHARS;
 const MAX_CLAIMS: usize = 60;
 const MIN_QUOTE_CHARS: usize = 8;
 const MAX_QUOTE_CHARS: usize = 600;
@@ -62,6 +65,7 @@ fn sections<'a>(file: &'a RuleFile, known: &HashSet<String>) -> Vec<Section<'a>>
         while end < file.block_count() && size(file, &(start..end + 1)) <= MAX_CHUNK_CHARS {
             end += 1;
         }
+        let end = good_cut(file, start, end);
         let blocks = start..end;
         let new: HashSet<usize> = blocks
             .clone()
@@ -73,6 +77,27 @@ fn sections<'a>(file: &'a RuleFile, known: &HashSet<String>) -> Vec<Section<'a>>
         start = end;
     }
     sections
+}
+
+/// Moves the end of a part to a heading if it would not get much shorter, and never into a code
+/// example or right behind a heading.
+fn good_cut(file: &RuleFile, start: usize, end: usize) -> usize {
+    let last = file.block_count();
+    if end == last {
+        return end;
+    }
+    let fits = |cut: &usize| !file.is_inside_code(*cut);
+    let before = || (start + 1..=end).rev().filter(fits);
+    let half = |cut: &usize| size(file, &(start..*cut)) >= MAX_CHUNK_CHARS / 2;
+    let at_heading = before()
+        .take_while(half)
+        .find(|cut| file.is_heading(*cut) && !file.is_heading(*cut - 1));
+    let anywhere = || before().find(|cut| !file.is_heading(*cut - 1));
+    let later = || {
+        let mut later = end + 1..=last;
+        later.find(|cut| *cut == last || fits(cut) || size(file, &(start..*cut)) >= MAX_UNCUT_CHARS)
+    };
+    at_heading.or_else(anywhere).or_else(later).unwrap_or(end)
 }
 
 fn size(file: &RuleFile, blocks: &Range<usize>) -> usize {
@@ -97,6 +122,13 @@ struct Proposal {
     applies_to: Vec<String>,
     kind: ProposedKind,
     enforced_by: Option<String>,
+    // An own version of the prompt can be older than these, so they explain themselves.
+    /// Why the rule exists, copied exactly from its file, or null when the file does not say it.
+    reason: Option<String>,
+    /// Code that breaks the rule, copied exactly from its file, or null when the file shows none.
+    bad_example: Option<String>,
+    /// Code that keeps to the rule, copied exactly from its file, or null when the file shows none.
+    good_example: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -124,10 +156,15 @@ pub(super) async fn extract(
     let mut user = format!("Overview of the repository:\n{overview}\nFiles with rules:\n");
     for (number, section) in (1..).zip(sections) {
         let _ = writeln!(user, "\n{number}. {}", show_line(&section.file.path));
-        let lines = section.file.lines_of(&section.blocks);
-        for (line, text) in (lines.start + 1..).zip(&section.file.lines()[lines]) {
-            let _ = writeln!(user, "{line:>5} {text}");
-        }
+        let mut show = |lines: Range<usize>| {
+            for (line, text) in (lines.start + 1..).zip(&section.file.lines()[lines]) {
+                let _ = writeln!(user, "{line:>5} {text}");
+            }
+        };
+        // Without the headings, nobody could tell what a later part of a file is about.
+        let above = section.file.above(section.blocks.start);
+        above.iter().cloned().for_each(&mut show);
+        show(section.file.lines_of(&section.blocks));
     }
     let answer = asker.ask::<Rules>(Step::Extract, &user).await?;
     let mut claims: Vec<Claim> = Vec::new();
@@ -192,6 +229,10 @@ impl Section<'_> {
             .filter(|glob| is_valid(glob))
             .take(MAX_GLOBS)
             .collect();
+        let rationale = self.rationale(
+            &proposal.quote,
+            [proposal.reason, proposal.bad_example, proposal.good_example],
+        );
         let lost_scope = globs.is_empty() && !proposal.applies_to.is_empty();
         Some(Claim {
             path: self.file.path.clone(),
@@ -211,13 +252,46 @@ impl Section<'_> {
                 kind
             },
             scope: self.file.scope(globs),
+            rationale,
         })
+    }
+
+    /// Keeps what really stands in the file and says more than the quote.
+    fn rationale(&self, quote: &str, [reason, bad, good]: [Option<String>; 3]) -> Rationale {
+        let quote = words(quote);
+        let reason = reason.filter(|reason| words(reason) != quote);
+        let mut rationale = Rationale {
+            reason: self.copied(reason, MAX_REASON_CHARS),
+            bad_example: self.copied(bad, MAX_EXAMPLE_CHARS),
+            good_example: self.copied(good, MAX_EXAMPLE_CHARS),
+        };
+        if rationale.bad_example == rationale.good_example {
+            rationale.bad_example = None;
+            rationale.good_example = None;
+        }
+        rationale
+    }
+
+    /// Returns the text as the file has it, with its lines when it is made of whole ones.
+    fn copied(&self, text: Option<String>, max_chars: usize) -> Option<String> {
+        let fits = |text: &String| text.chars().count() <= max_chars;
+        let text = Some(words(&text?)).filter(fits)?;
+        let lines = self.place_of(&text)?;
+        let whole = self.file.lines()[lines].join("\n");
+        let is_whole = fits(&whole) && words(&whole) == text;
+        Some(if is_whole { whole } else { text })
     }
 
     /// The lines that contain the quote, however its words are wrapped.
     fn find(&self, quote: &str) -> Option<Range<usize>> {
         let quote = words(quote);
-        if !(MIN_QUOTE_CHARS..=MAX_QUOTE_CHARS).contains(&quote.len()) {
+        let fits = quote.len() <= MAX_QUOTE_CHARS;
+        fits.then(|| self.place_of(&quote)).flatten()
+    }
+
+    /// Like [`Self::find`], for words with single spaces between them.
+    fn place_of(&self, quote: &str) -> Option<Range<usize>> {
+        if quote.len() < MIN_QUOTE_CHARS {
             return None;
         }
         let mut text = String::new();
@@ -229,7 +303,7 @@ impl Section<'_> {
                 text.push(' ');
             }
         }
-        let start = text.find(&quote)?;
+        let start = text.find(quote)?;
         let line_at = |offset: usize| {
             let after = starts.partition_point(|(start, _)| *start <= offset);
             starts[after - 1].1
@@ -245,7 +319,7 @@ impl Section<'_> {
     }
 }
 
-fn words(text: &str) -> String {
+pub(super) fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -278,6 +352,9 @@ mod tests {
             applies_to: Vec::new(),
             kind: ProposedKind::Review,
             enforced_by: None,
+            reason: None,
+            bad_example: None,
+            good_example: None,
         }
     }
 
@@ -300,6 +377,63 @@ mod tests {
         for invented in ["Handlers call the database.", "", "tabs", &"x".repeat(601)] {
             assert_eq!(section.claim(proposal(invented)), None, "{invented}");
         }
+    }
+
+    #[test]
+    fn a_reason_and_examples_are_kept_only_as_the_file_states_them() {
+        let text = "- Handlers call a service, because tests\n  replace it.\n\n```python\nif paid:\n    \
+                    db.get()\n```\n\nBetter is `service.get()`.\n";
+        let file = file(text);
+        let section = only_section(&file, &HashSet::new());
+        let quote = "Handlers call a service, because tests replace it.";
+        let with = |[reason, bad, good]: [&str; 3]| {
+            let claim = section.claim(Proposal {
+                reason: Some(reason.into()),
+                bad_example: Some(bad.into()),
+                good_example: Some(good.into()),
+                ..proposal(quote)
+            });
+            let own = claim.unwrap().rationale;
+            [own.reason, own.bad_example, own.good_example]
+        };
+        assert_eq!(
+            with([
+                "because tests replace it.",
+                "if paid: db.get()",
+                "service.get()"
+            ]),
+            [
+                "because tests replace it.",
+                "if paid:\n    db.get()",
+                "service.get()"
+            ]
+            .map(|text| Some(text.to_owned()))
+        );
+        // Invented, empty, the rule once more, and one example for both.
+        let invented = "Databases are slow.";
+        assert_eq!(with([invented, "db.delete()", ""]), [None, None, None]);
+        assert_eq!(with([quote, "db.get()", "db.get()"]), [None, None, None]);
+        assert_eq!(
+            section.claim(proposal(quote)).unwrap().rationale,
+            Rationale::default()
+        );
+    }
+
+    #[test]
+    fn a_reason_or_example_that_is_too_long_is_left_out() {
+        let long = "é".repeat(MAX_REASON_CHARS);
+        let file = file(&format!("- Use tabs.\n- {long}é\n"));
+        let section = only_section(&file, &HashSet::new());
+        let with = |reason: String| {
+            let reason = Some(reason);
+            let claim = section.claim(Proposal {
+                reason,
+                ..proposal("Use tabs.")
+            });
+            claim.unwrap().rationale.reason
+        };
+        assert_eq!(with(long.clone()), Some(long.clone()));
+        assert_eq!(with(long + "é"), None);
     }
 
     #[test]
@@ -372,5 +506,58 @@ mod tests {
     fn long_words_of_a_model_are_shortened() {
         assert_eq!(tidy(" a\n b ", 10), "a b");
         assert_eq!(tidy(&"é".repeat(20), 10), format!("{}...", "é".repeat(7)));
+    }
+
+    /// The text of every part that a model reads, as the lines of the file.
+    fn parts(file: &RuleFile) -> Vec<Range<usize>> {
+        let chunks = chunks(std::slice::from_ref(file), &HashSet::new());
+        let sections = chunks.iter().flatten();
+        sections
+            .map(|section| file.lines_of(&section.blocks))
+            .collect()
+    }
+
+    #[test]
+    fn long_files_are_split_at_their_headings() {
+        let sentence = "Write short names for things that live shortly.\n\n".repeat(40);
+        let text: String = (0..12)
+            .map(|number| format!("## Topic {number}\n\n{sentence}"))
+            .collect();
+        let file = file(&format!("# Guide\n\n{text}"));
+        let parts = parts(&file);
+        assert!(parts.len() > 3);
+        for part in &parts[1..] {
+            let first = &file.lines()[part.start];
+            assert!(first.starts_with("## Topic"), "{first}");
+        }
+    }
+
+    #[test]
+    fn no_part_cuts_a_code_example_or_ends_with_a_heading() {
+        // The inner fences and the comments look like the end of the example and like headings.
+        let code = "# not a heading\n```\ncall(value)\n```\n\n".repeat(60);
+        let example = format!("### Example\n\n````md\n{code}````\n\n");
+        let text = format!("- Keep functions short.\n{example}").repeat(8);
+        let file = file(&text);
+        let lines = file.lines();
+        let parts = parts(&file);
+        assert!(parts.len() > 3);
+        for part in &parts {
+            let fences = lines[part.clone()].iter();
+            let fences = fences.filter(|line| line.starts_with("````")).count();
+            assert_eq!(fences % 2, 0, "{part:?}");
+            assert_ne!(lines[part.end - 1], "### Example");
+        }
+    }
+
+    #[test]
+    fn a_code_example_that_never_ends_is_still_read_in_parts() {
+        let file = file(&format!("````\n{}", "a\n```\nb\n```\n".repeat(9_000)));
+        let parts = parts(&file);
+        assert!(parts.len() > 2);
+        for part in parts {
+            let size: usize = file.lines()[part].iter().map(|line| line.len() + 1).sum();
+            assert!(size <= MAX_UNCUT_CHARS + 100, "{size}");
+        }
     }
 }

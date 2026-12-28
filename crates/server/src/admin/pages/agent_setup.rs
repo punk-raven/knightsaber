@@ -193,6 +193,7 @@ pub(super) struct ShortText<'a> {
     pub value: &'a str,
     pub placeholder: &'static str,
     pub most: usize,
+    pub is_required: bool,
     pub invalid: bool,
 }
 
@@ -210,7 +211,7 @@ impl<L: DataLoader> WebRenderSync<L> for ShortText<'_> {
                         name: Some(self.id),
                         value: self.value,
                         placeholder: Some(self.placeholder),
-                        required: true,
+                        required: self.is_required,
                         invalid: self.invalid,
                         described_by: Some(&hint),
                         ..TextArea::default()

@@ -10,15 +10,38 @@ One summary comment per pull request, updated on every push:
 - a table of what changed in which files, and what to look at first
 - the findings by type, with links to their inline comments. Architecture findings are explained here, because they rarely belong to one line
 - the files that were not reviewed, and why
+- one line when the change makes code [harder to follow](#harder-to-follow)
 - one prompt that hands all findings to a coding agent
 
-Every other finding worth a comment is posted on its line, with a one-click fix where that is safe and a prompt for a coding agent.
+Large changes are read in parts. A file stays together with its test and with the changed files that it imports, where they fit into one part. Imports are known in Python, TypeScript, JavaScript, Go, Rust and Java.
+
+Every other finding worth a comment is posted on its line, with a one-click fix where that is safe and a prompt for a coding agent. When the code that a finding quotes stands at other lines than the model said, the comment goes to the quoted code.
 
 A finding has a severity (must fix, should fix or suggestion) and one type: functional correctness, security, access and privacy, data integrity, concurrency, reliability, performance, architecture, API contract, maintainability, tests or documentation. What the shown code does not prove is marked as not certain.
 
 "Must fix" is only for what should stop a merge. When the check and the sorting step agree on that, one more question to a model covers all such findings of the review: who sets the problem off, what it harms, what limits it, and which lines prove it. Plain code then decides. A finding is "must fix" when normal use or somebody without the rights sets it off, it does serious harm to the product, nothing shown limits it, and the quoted lines are real. Wrong money, access or stored data also counts when it takes unlucky timing. Everything else becomes "should fix" and stays an inline comment. The panel says why in one line. Findings of custom prompts, of the scanners and of the check of rules and comments keep their own rules. When this question fails, the labels stay as they were and the review says so.
 
 The score is not a model's opinion. It follows [a fixed rule](../crates/server/src/score.rs) from the open findings, so the same findings always score the same. A review that did not cover everything never scores above 3. Findings of earlier pushes stay in the summary, and count, until their code changes.
+
+## Files that are left out
+
+No model reviews these files. [The full list](../crates/core/src/filter.rs) is short.
+
+- **Only counted in the summary.** Lock files, data, snapshot files, source maps, images, minified CSS and deleted files.
+- **Named in the summary and in the panel.** Files that can hold code that runs: those in `node_modules`, `vendor`, `dist`, `build`, `.next` and `__snapshots__`, and `*.min.js`. Up to five files are named. When there are more, each folder is one line with a count, and at most five lines are shown. They do not lower the score. Look at them yourself, because anyone can put code there.
+
+When a pull request changes nothing else, no comment is posted. The check says "Nothing to review" and why, and the panel names the files with code. The Action writes them to its log.
+
+Generated code is reviewed like any other. The author of a pull request chooses the names and writes the comments, so neither `user.pb.go` nor "DO NOT EDIT" at the top of a file proves that a tool wrote it. If you trust such files, put them on your own list.
+
+Under Settings > Reviews, "Files to leave out" takes your own list. It counts for all repositories, from the next review on.
+
+- **How to write it.** One folder or pattern on each line, such as `gen/**`, `*.pb.go`, `*_pb2.py` or `docs`. A line that begins with `!` makes an exception. At most 100 lines with 200 characters each.
+- **What people see.** The summary and the panel name these files and say that your list is the reason. They do not lower the score.
+- **What still looks at them.** The checks for secrets, packages, code patterns and setup files. The text of such a file can also still be shown as code around another change.
+- **Earlier findings.** What a model found in such a file leaves the summary with the next review.
+
+When every changed file is on the list, there is no review, as with a pull request that only changes a lock file. The [Action](action.md) and the command line have no panel, so only the built-in list counts there.
 
 ## Who gets a review
 
@@ -76,9 +99,41 @@ To undo it, press "Bring it back" on the review of #12.
 - **Three modes.** Settings > Reviews has Off, Silent and Live. Silent is the start: the panel shows below each finding what would have been answered, and nothing is posted or changed. While reviews are silent, answers are too. "Try an answer" below a finding does the same with a text that you write there.
 - **What it never does.** It does not approve, merge, or close a conversation. A leaked secret stays on the list whatever anybody writes, and only the package check itself can tell that a package is fixed. A comment cannot change rules, prompts, settings or scores in any other way.
 - **When it stops.** After 5 answers of a model in one conversation, or $0.50 a day for a pull request, a person decides. "won't fix" and "reopen" cost nothing and always work.
-- **Suggested knowledge.** When people give the same reason in two pull requests of a repository, it appears as "Suggested" on the page Knowledge. So does what somebody with write access writes after [`/remember`](knowledge.md#asked-for-in-a-pull-request). Reviews use it only after you press Add.
+- **Suggested knowledge.** When people give the same reason in two pull requests of a repository, it appears as "Suggested" on the page Knowledge. So does what somebody with write access writes after [`/remember`](knowledge.md#asked-for-in-a-pull-request), and, when you switch it on, what people repeat in [their own review comments](knowledge.md#learned-from-review-comments). Reviews use it only after you press Add.
 
 Only findings with a comment of their own on a line can be answered, not those that are only in the summary.
+
+## Harder to follow
+
+Code costs more when a reader has to keep more possibilities in mind. A review compares each changed Python, TypeScript and JavaScript file with its old version. When a function goes over a limit that it did not cross before, or a new function is over it, the summary has one line such as:
+
+> **Harder to follow:** `Cart.total` in `shop/cart.py` (complexity 18, was 12; nesting 4, was 3).
+
+It names the worst three, and the page of the review in the panel up to ten, also in silent mode. It only informs: there is no comment on a line, and neither the score nor the check changes. No model is asked, so it costs nothing.
+
+The limits were tried on 2,158 recent changes of eight open source projects. 15 of 100 changes got the line: 8 in Django, 32 in Excalidraw, and 10 to 15 in the others.
+
+| Number | Limit | What it counts |
+|---|---|---|
+| Complexity | 15 | Each break in the straight flow, see below |
+| Nesting | 3 | The most structures inside each other |
+| Parameters | 5 | What a call can give, without `self`, `cls` and `this`. `*args` and an object that is taken apart are one each |
+| Longest block | 15 | Statements directly in one block, or in one `case`. A statement counts once, whatever its number of lines |
+
+How complexity is counted:
+
+- `if`, a loop, `catch` or `except`, `a ? b : c` and a whole `switch` or `match` are one point each, and one more for each structure around them.
+- `else`, `else if` and `elif` are one point, however deep they are. An `else if` is not nested deeper than its `if`.
+- A run of the same `and` or `or` is one point. `a and b or c` has two runs.
+- A comprehension is a loop. Each further `for` in it, each `if` in it, and an `if` behind a `case` are one point.
+- A jump to a label is one point. `try`, `finally`, `with`, `??` and an early `return` are none.
+- A function without a name, such as a lambda or a callback, counts for the function around it and is one level of nesting. A function with a name is measured by itself, also inside of another one or of a class.
+
+What does not count: a new layout, a function or file that only has another name or place, tests, generated files, and code outside of functions with a name. What cannot be compared is left out: a file that the review could not download, one above 512 KB, a function with syntax errors, and one of several with the same name when their number changed. The line stays after a push until its file changes.
+
+When a change brings in code that cannot be read, the summary names the file under "Not read fully". The models still review it.
+
+**A hint for the bug search.** When a changed signature lets a call go wrong in a new way, the search for bugs is told so, in at most 1,000 characters that come out of the room for the code around the change. There are three such cases: parameters of the same plain type next to each other, a parameter that is only true or false, and a check of a plain value that returns no checked value. This is never a finding by itself.
 
 ## The ticket of a pull request
 
@@ -102,12 +157,14 @@ It is off at first, because it costs up to two more model calls for each part of
 
 - **What it can see.** Code, configuration and Markdown files of the commit under review. It asks for at most 5 things for each check, and gets 8,000 characters. Known forms of keys and passwords are taken out, and files made to hold secrets are not read.
 - **What it cannot do.** It runs nothing, opens no address and sees no other repository or commit. A finding is still refuted only by lines that stand in the code.
-- **When something goes wrong,** what the model said before counts. When code and configuration are over 32 MB together, it only sees what a review reads anyway: Python and TypeScript, and JavaScript with "Look at callers".
+- **When something goes wrong,** what the model said before counts. When code and configuration are over 32 MB together, it only sees what a review reads anyway: Python and TypeScript, JavaScript with "Look at callers", and Go, Rust or Java when the pull request changes a file in that language.
 
 ## Who uses the changed code
 
-"Look at callers" under Settings > Reviews is off at first, because no test has shown yet that it finds more bugs. When it is on, the bug search also sees who uses what a pull request changes, renames or removes, also as a subclass or under another name. It reads Python, TypeScript and JavaScript with [tree-sitter](https://tree-sitter.github.io) and follows imports, so that something else with the same name is left out. It never runs any code and calls no model.
+"Look at callers" under Settings > Reviews is off at first, because no test has shown yet that it finds more bugs. When it is on, the bug search also sees who uses what a pull request changes, renames or removes, also as a subclass or under another name. It reads Python, TypeScript, JavaScript, Go, Rust and Java with [tree-sitter](https://tree-sitter.github.io) and follows imports, so that something else with the same name is left out. It never runs any code and calls no model.
 
 The places share the room of the other code around the change, so a review gets no more than 4,000 characters of them for each part of the change. A repository above 32 MB is read a second time, and only the files that mention the changed names are kept. A file above 512 KB, or one that cannot be read, is left out. After 10 seconds or 24 MB of parsed code the review goes on with what was found.
+
+In Go, Rust and Java, the types in the code decide which method is meant. This also holds for the definitions of what a change uses, which every review looks up. When it is not clear what a name means, it is left out: for example a method of a value whose type the code does not say, one that is called through an interface, or a function that exists once for each system. Imports are followed with the names in `go.mod` and `Cargo.toml`, and with the `package` line in Java. Folders such as `vendor`, `build` and `generated`, and files that say that a program wrote them, are left out.
 
 What it cannot see: values in a database, settings and data files, addresses of pages, messages between programs, and code that is only reached over two or more steps.

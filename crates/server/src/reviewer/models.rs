@@ -8,7 +8,7 @@ use std::time::Instant;
 use anyhow::Result;
 use futures_util::{StreamExt, TryStreamExt, future, stream};
 use knightsaber_core::filter::ReviewFilter;
-use knightsaber_engine::knowledge::Repository;
+use knightsaber_engine::knowledge::{Repository, pack_rules};
 use knightsaber_engine::{
     ChangedFile, ChangedNames, Codebase, Crew, CustomPrompt, Earlier, FinderMemory, Fingerprint,
     NotReviewed, PromptGap, PullRequest, Review, ReviewError, ReviewOptions, SkippedFile,
@@ -32,6 +32,7 @@ use crate::publish::remove_nul;
 use crate::queue::{FileVersions, History, Job};
 use crate::record::{self, FindingKind, StoredFinding};
 use crate::settings::{MissingModel, Settings};
+use crate::unread::OwnList;
 
 const PARALLEL_DOWNLOADS: usize = 8;
 /// Keeps one huge pull request from using up the hourly GitHub quota. Other files show less context.
@@ -60,12 +61,18 @@ impl Change {
         mut files: Vec<PatchFile>,
         unlisted: usize,
         history: History,
+        own_list: &OwnList,
     ) -> Result<Self> {
         let filter = ReviewFilter::new(&[])?;
-        let skipped = files
+        let mut skipped: Vec<SkippedFile> = files
             .extract_if(.., |file| !filter.keeps(&file.diff))
             .map(|file| file.diff.into())
             .collect();
+        let named = files.extract_if(.., |file| own_list.names(&file.diff.path));
+        skipped.extend(named.map(|file| SkippedFile {
+            is_on_own_list: true,
+            ..file.diff.into()
+        }));
         let versions = files
             .iter()
             .filter(|file| !file.version.is_empty())
@@ -231,10 +238,14 @@ impl Reviewer {
                 &mut notes,
             ),
             async {
-                Ok(
-                    knowledge_for_review(&self.knowledge, repo, job.installation_id, job.repo_id)
-                        .await,
-                )
+                let known = knowledge_for_review(
+                    &self.knowledge,
+                    repo,
+                    job.installation_id,
+                    job.repo_id,
+                    pack_rules(&settings.packs, &settings.pack_rules_off),
+                );
+                Ok(known.await)
             },
             async {
                 if !settings.memory.is_on {
@@ -345,11 +356,13 @@ pub(super) async fn read(
     let callers = settings.shows_callers;
     let changed = listed.iter().filter(|file| !is_reviewed(&file.diff.path));
     let changed = changed.map(|file| file.diff.path.as_str());
-    let whole = settings.looks_up || settings.docs.needs_whole_repository(changed);
+    let whole = settings.looks_up || settings.docs.needs_whole_repository(changed.clone());
+    let changed = changed.chain(skipped.iter().map(|file| file.path.as_str()));
+    let changed: Vec<String> = changed.map(str::to_owned).collect();
     let (files, instructions, codebase) = future::try_join3(
         download(repo, listed, |file| is_reviewed(&file.diff.path)),
         repo.branch_file(&info.base_ref, INSTRUCTIONS_PATH, MAX_INSTRUCTIONS_BYTES),
-        async { Ok(fetch_codebase(repo, &info.head_sha, whole, callers).await) },
+        async { Ok(fetch_codebase(repo, &info.head_sha, &changed, whole, callers).await) },
     )
     .await?;
     let codebase = match codebase {
@@ -486,29 +499,35 @@ fn prompt_gap(gap: &PromptGap, names: &PromptNames) -> String {
 
 /// Reads the code around the change, so that the review can look up definitions and callers.
 /// Changed rules and lookups can be about the `whole` repository, but a review does not fail for
-/// them. The files that are only read for `callers` go without a word when they do not fit.
+/// them. The files that are only read for `callers`, or because the `changed` ones are in the same
+/// language, go without a word when they do not fit.
 pub(crate) async fn fetch_codebase(
     repo: &RepoClient,
     commit: &str,
+    changed: &[String],
     whole: bool,
     callers: bool,
 ) -> Result<Codebase, ArchiveError> {
+    let paths: Vec<&str> = changed.iter().map(String::as_str).collect();
+    let reads = Codebase::reader(&paths, callers);
     let mut files = Err(ArchiveError::TooLarge);
     if whole && let Ok(filter) = ReviewFilter::new(&[]) {
-        let is_wanted = move |path: &str| {
-            Codebase::reads(path)
-                || Repository::reads(path, &filter)
-                || (callers && Codebase::reads_callers(path))
-        };
+        let reads = reads.clone();
+        let is_wanted = move |path: &str| reads(path) || Repository::reads(path, &filter);
         files = repo.source_files(commit, CODEBASE_LIMITS, is_wanted).await;
     }
     if matches!(files, Err(ArchiveError::TooLarge)) {
-        let is_wanted = if callers {
-            Codebase::reads_callers
-        } else {
-            Codebase::reads
-        };
-        files = repo.source_files(commit, CODEBASE_LIMITS, is_wanted).await;
+        files = repo.source_files(commit, CODEBASE_LIMITS, reads).await;
+    }
+    // The callers are looked for in another way then.
+    if matches!(files, Err(ArchiveError::TooLarge))
+        && !callers
+        && changed
+            .iter()
+            .any(|path| Codebase::reads_only_for_change(path))
+    {
+        let reads = Codebase::reader(&[], false);
+        files = repo.source_files(commit, CODEBASE_LIMITS, reads).await;
     }
     index(files?).await
 }
@@ -521,10 +540,13 @@ async fn fetch_users(
     skipped: Vec<SkippedFile>,
     notes: &mut Vec<String>,
 ) -> Result<Codebase, ArchiveError> {
+    let paths = files.iter().map(|file| file.diff.path.as_str());
+    let paths = paths.chain(skipped.iter().map(|file| file.path.as_str()));
+    let reads = Codebase::reader(&paths.collect::<Vec<_>>(), true);
     let changed = tokio::task::spawn_blocking(move || ChangedNames::of(&files, &skipped).filter());
     let has_use = changed.await.map_err(|error| unreadable(&error))?;
     let limits = CODEBASE_LIMITS;
-    let found = repo.files_with(commit, limits, Codebase::reads_callers, has_use);
+    let found = repo.files_with(commit, limits, reads, has_use);
     let codebase = index(found.await?).await?;
     notes.push(
         "The repository is over the size limit, so only files that can use the changed code were \

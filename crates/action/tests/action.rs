@@ -26,6 +26,8 @@ const LINE: &str = "total = price";
 
 /// What GitHub knows, and how the model behaves.
 struct World {
+    /// The only one that the pull request changes.
+    file: &'static str,
     head: &'static str,
     /// Whom the token belongs to.
     login: &'static str,
@@ -161,7 +163,7 @@ impl World {
                 "author_association": "MEMBER",
             })),
             ("GET", "/repos/acme/web/pulls/7/files") => ok(json!([{
-                "filename": "a.py", "status": "added", "sha": "blob", "changes": 1,
+                "filename": self.file, "status": "added", "sha": "blob", "changes": 1,
                 "patch": format!("@@ -0,0 +1 @@\n+{LINE}"),
             }])),
             ("GET", "/repos/acme/web/git/blobs/blob") => ResponseTemplate::new(200)
@@ -250,6 +252,7 @@ impl Site {
     async fn new() -> Self {
         let outside = Outside(Arc::new(Mutex::new(World {
             head: "abc1234def",
+            file: "a.py",
             login: LOGIN,
             is_draft: false,
             author: "dev",
@@ -624,6 +627,25 @@ fn assert_ended(world: &World, conclusion: &str, title: &str) {
     assert_eq!(check["status"], "completed", "{check}");
     assert_eq!(check["conclusion"], conclusion, "{check}");
     assert_eq!(check["output"]["title"], title, "{check}");
+}
+
+#[tokio::test]
+async fn foreign_code_alone_is_named_in_the_log_and_costs_nothing() {
+    let site = Site::new().await;
+    site.world().file = "vendor/a.py";
+    site.world().login = APP;
+    let event = pull_request("opened", "abc1234def");
+    let Ended {
+        is_success, log, ..
+    } = site.run("pull_request", &event).await;
+    assert!(is_success, "{log}");
+    assert!(log.contains("vendor/a.py (it is in a folder"), "{log}");
+    assert!(log.contains("only changes files that are not reviewed"));
+    let world = site.world();
+    assert_ended(&world, "success", "Nothing to review");
+    assert!(world.summaries.is_empty() && world.reviews.is_empty());
+    let paid = |(_, path, _): &&(String, String, Value)| path == "/chat/completions";
+    assert!(!world.asked.iter().any(|asked| paid(&asked)));
 }
 
 #[tokio::test]

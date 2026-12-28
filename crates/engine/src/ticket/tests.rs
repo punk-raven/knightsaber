@@ -1,7 +1,7 @@
 use knightsaber_core::diff::{FileDiff, FileStatus};
 
 use super::*;
-use crate::review::ChangedFile;
+use crate::review::{ChangedFile, SkippedFile};
 
 const PATCH: &str = "@@ -1,2 +1,4 @@\n import csv\n-def export(rows):\n+def export(rows, columns):\n+    writer = csv.writer(out)\n+    writer.writerow(columns)\n";
 
@@ -117,6 +117,20 @@ fn nothing_is_missing_when_not_all_of_the_change_was_shown() {
             .contains("The text of src/large.py is not shown.")
     );
     assert_eq!(judged(&large, missing()).0, Standing::Unclear);
+
+    // A lock file cannot hold what is missing, but a file that the owner leaves out can.
+    for (is_on_own_list, expected) in [(false, Standing::Missing), (true, Standing::Unclear)] {
+        let mut change = change("");
+        let path = || "src/page.ts".to_owned();
+        change.skipped.push(SkippedFile {
+            is_on_own_list,
+            ..FileDiff::from_hunks(path(), path(), FileStatus::Added, PATCH)
+                .unwrap()
+                .into()
+        });
+        let request = TicketRequest::new(&change, &[ticket(BODY)], false);
+        assert_eq!(judged(&request, missing()).0, expected);
+    }
 }
 
 #[test]

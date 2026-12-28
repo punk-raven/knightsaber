@@ -6,17 +6,20 @@ mod crew;
 mod custom;
 mod docs;
 pub mod knowledge;
+pub mod learn;
 mod lookup;
 mod memory;
 mod merged;
 mod must_fix;
 mod prompt;
 mod prompts;
+mod quote;
 mod redact;
 mod related;
 mod render;
 mod review;
 mod settled;
+mod skipped_code;
 pub mod ticket;
 mod triage;
 mod verify;
@@ -24,7 +27,7 @@ mod vet;
 
 pub use again::{Earlier, EarlierFinding, Fate, changed_lines};
 pub use batch::{BatchPlan, NotReviewed, plan};
-pub use code_map::ChangedNames;
+pub use code_map::{ChangedNames, Clarity, Crossing, HarderFunction, Measure};
 pub use crew::{Crew, Role};
 pub use custom::{
     CUSTOM_PLACE, CustomPrompt, MAX_PROMPT_FINDINGS, MAX_PROMPT_PARTS, MAX_PROMPT_USD, PromptGap,
@@ -44,5 +47,6 @@ pub use review::{
     StepUsage, Summary, WalkthroughGroup, finder_requests, recheck, review,
 };
 pub use settled::{Settled, surroundings_id};
+pub use skipped_code::{SkippedPlace, skipped_code};
 pub use verify::{Impact, Ruling};
 pub use vet::{FindingCalls, Fingerprint};

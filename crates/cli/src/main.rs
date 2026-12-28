@@ -9,7 +9,7 @@ use knightsaber::models::{ModelArgs, VerifierArgs};
 use knightsaber::{ReviewSettings, git, rules};
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_core::placement::Placement;
-use knightsaber_engine::{FinderMemory, NotReviewed, Review, plan, review};
+use knightsaber_engine::{FinderMemory, NotReviewed, Review, plan, review, skipped_code};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -106,6 +106,11 @@ async fn run_review(args: ReviewArgs) -> Result<()> {
             plan.not_reviewed.len()
         );
         return Ok(());
+    }
+    // First, because without any other file there is no review.
+    for place in skipped_code(&pull_request.skipped) {
+        let path = place.path.escape_debug();
+        println!("Not reviewed: {path} ({})\n", place.reason);
     }
     let options = args.settings.options()?;
     let crew = args.models.connect()?;

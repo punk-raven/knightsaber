@@ -3,17 +3,23 @@
 use knightsaber_ui::parts::CodeText;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
+use super::on_github::OnGitHub;
 use super::words;
 use crate::tickets::{self, TicketCheck};
 
 pub(super) struct TicketBox<'a> {
     pub check: &'a TicketCheck,
     pub repo: &'a str,
+    pub on_github: &'a OnGitHub,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for TicketBox<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Self { check, repo } = self;
+        let Self {
+            check,
+            repo,
+            on_github,
+        } = self;
         if let Some(problem) = &check.problem {
             return html_sync! {
                 <section class="rv-box">
@@ -25,7 +31,7 @@ impl<L: DataLoader> WebRenderSync<L> for TicketBox<'_> {
         }
         for ticket in &check.tickets {
             let title = words::name(&ticket.title);
-            let url = format!("https://github.com/{repo}/issues/{}", ticket.number);
+            let url = on_github.issue(repo, ticket.number);
             html_sync! {
                 <section class="rv-box">
                     <h2>{tickets::headline(ticket)}</h2>

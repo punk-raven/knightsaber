@@ -16,7 +16,7 @@ use thiserror::Error;
 
 use crate::again::Earlier;
 use crate::batch::{Batch, BatchPlan, NotReviewed, plan};
-use crate::code_map::{Callers, old_file};
+use crate::code_map::{Callers, Clarity, Compared, old_file};
 use crate::crew::Crew;
 use crate::custom::{self, CustomPrompt, PromptGap};
 use crate::docs::{self, DocChecks};
@@ -26,9 +26,11 @@ use crate::memory::FinderMemory;
 use crate::merged::{MERGED_FOR_REVIEW, MergedChange, merged_list};
 use crate::must_fix::doubt_must_fix;
 use crate::prompt::{
-    AGAIN_FOR_REVIEW, CALLERS_FOR_REVIEW, REVIEW, SUMMARY, add_background, rule_list, user_prompt,
+    AGAIN_FOR_REVIEW, CALLERS_FOR_REVIEW, REVIEW, SUMMARY, add_background, add_packs,
+    add_rationales, rule_list, user_prompt,
 };
 use crate::prompts::Prompts;
+use crate::quote::take_quoted_lines;
 use crate::redact::{HIDDEN, hide_tokens, show_line};
 use crate::related::{Codebase, SourceFile, is_test};
 use crate::settled::Settled;
@@ -55,6 +57,9 @@ pub struct ChangedFile {
 pub struct SkippedFile {
     pub path: String,
     pub is_deleted: bool,
+    /// The list of the owner names it. Otherwise it is deleted, or its name or kind says that there is
+    /// nothing to review.
+    pub is_on_own_list: bool,
     /// The code that is no longer there, when the file was deleted.
     pub old: Option<SourceFile>,
 }
@@ -65,6 +70,7 @@ impl From<FileDiff> for SkippedFile {
         Self {
             old: is_deleted.then(|| old_file(&diff)).flatten(),
             is_deleted,
+            is_on_own_list: false,
             path: diff.path,
         }
     }
@@ -84,7 +90,8 @@ pub struct PullRequest {
 #[derive(Debug, Clone)]
 pub struct ReviewOptions {
     pub instructions: String,
-    /// Confirmed rules of the repository. Each request gets only those for its files.
+    /// Confirmed rules of the repository, and those of the packs that are on. Each request gets only
+    /// those for its files.
     pub rules: RuleBook,
     /// What an admin wrote down about the repository. Each request gets only what is about its files.
     pub background: Background,
@@ -400,6 +407,8 @@ pub struct Review {
     /// Files whose rules or comments were not compared with the code. The files themselves can
     /// have been reviewed.
     pub unchecked: Vec<NotReviewed>,
+    /// What the change makes harder to read. It changes neither findings nor the score.
+    pub clarity: Clarity,
     /// What custom prompts did not look at. The files themselves can have been reviewed.
     pub prompt_gaps: Vec<PromptGap>,
     /// Everything the finder reported, for checking it again with another verifier.
@@ -463,7 +472,7 @@ pub async fn review(
     let finder = Finder::Model(Searcher { crew, memory });
     if !options.summarize {
         let (merged, sorted) = find_and_sort(plan, finder, crew, options, pull_request).await?;
-        return Ok(conclude(Summary::default(), merged, sorted, pull_request));
+        return Ok(conclude(Summary::default(), merged, sorted, pull_request).await);
     }
     let ((summary, cut_off), (mut merged, sorted)) = futures_util::try_join!(
         async { Ok(summarize(crew, options, pull_request).await?) },
@@ -492,7 +501,7 @@ pub async fn review(
             }
         }
     };
-    Ok(conclude(summary, merged, sorted, pull_request))
+    Ok(conclude(summary, merged, sorted, pull_request).await)
 }
 
 /// Checks and sorts candidates of an earlier review again, without finding more and without a
@@ -506,7 +515,7 @@ pub async fn recheck(
     let plan = plan_new_files(options, pull_request)?;
     let source = Finder::Earlier(candidates);
     let (merged, sorted) = find_and_sort(plan, source, crew, options, pull_request).await?;
-    Ok(conclude(Summary::default(), merged, sorted, pull_request))
+    Ok(conclude(Summary::default(), merged, sorted, pull_request).await)
 }
 
 fn plan_new_files<'a>(
@@ -533,10 +542,12 @@ async fn review_batches(
     } else {
         Callers::default()
     };
+    let compared = Compared::look_up(pull_request).await;
     let task = Task {
         options,
         pull_request,
         callers: &callers,
+        compared: &compared,
     };
     let calls: Vec<_> = (1..)
         .zip(plan.batches)
@@ -553,6 +564,7 @@ async fn review_batches(
     for review in reviews {
         merged.add(review);
     }
+    merged.clarity = compared.clarity;
     Ok(merged)
 }
 
@@ -684,17 +696,23 @@ async fn label_again(
 }
 
 /// Places the findings and adds what does not depend on their order.
-fn conclude(
+async fn conclude(
     summary: Summary,
     mut merged: BatchReview,
     sorted: Sorted,
     pull_request: &PullRequest,
 ) -> Review {
+    for finding in &mut merged.repeated {
+        take_quoted_lines(finding, &pull_request.files);
+    }
     let place_all = |findings: Vec<Checked>| -> Vec<PlacedFinding> {
         let diffs = || pull_request.files.iter().map(|file| &file.diff);
-        let findings = findings.into_iter();
-        findings
-            .map(|checked| PlacedFinding {
+        let findings = findings.into_iter().map(|mut checked| {
+            // The lines of these were looked up, and what they quote can be a text elsewhere.
+            if !checked.is_from_docs {
+                take_quoted_lines(&mut checked.finding, &pull_request.files);
+            }
+            PlacedFinding {
                 fingerprint: Fingerprint::of(&checked.finding),
                 placement: place(&checked.finding, diffs()),
                 uncertain: checked.uncertain(),
@@ -702,42 +720,46 @@ fn conclude(
                 label_reason: checked.label_reason,
                 calls: checked.calls,
                 finding: checked.finding,
-            })
-            .collect()
+            }
+        });
+        findings.collect()
     };
     let mut comments = sorted.comments;
     // An author who changed tests has thought about them, and an existing test may already cover the
     // behavior.
     let mut paths = pull_request.files.iter().map(|file| &file.diff.path);
     let has_tests = paths.any(|path| is_test(path));
-    let mut missing_tests = merged.untested.into_iter();
-    let missing_test = missing_tests
-        .find(|(missing, _)| {
-            !has_tests
-                && missing.harm != Harm::Other
-                && !pull_request.codebase.is_tested(&missing.finding)
-        })
-        .map(|(MissingTest { finding, .. }, found_by)| Checked {
-            finding: Finding {
-                severity: finding.severity.min(Severity::ShouldFix),
-                category: Category::Tests,
-                replacement: None,
-                rule: None,
-                ..finding
-            },
-            ruling: Ruling::Confirmed,
-            impact: Impact::Low,
-            is_checked: false,
-            prompt: None,
-            is_from_docs: false,
-            must_stop: false,
-            label_reason: None,
-            // Nobody checks or sorts it.
-            calls: FindingCalls {
-                found_by,
-                ..FindingCalls::default()
-            },
-        });
+    let mut untested = None;
+    for (missing, found_by) in merged.untested {
+        if !has_tests
+            && missing.harm != Harm::Other
+            && !pull_request.codebase.look_is_tested(&missing.finding).await
+        {
+            untested = Some((missing, found_by));
+            break;
+        }
+    }
+    let missing_test = untested.map(|(MissingTest { finding, .. }, found_by)| Checked {
+        finding: Finding {
+            severity: finding.severity.min(Severity::ShouldFix),
+            category: Category::Tests,
+            replacement: None,
+            rule: None,
+            ..finding
+        },
+        ruling: Ruling::Confirmed,
+        impact: Impact::Low,
+        is_checked: false,
+        prompt: None,
+        is_from_docs: false,
+        must_stop: false,
+        label_reason: None,
+        // Nobody checks or sorts it.
+        calls: FindingCalls {
+            found_by,
+            ..FindingCalls::default()
+        },
+    });
     comments.extend(missing_test);
     merged.dropped.extend(sorted.dropped);
     let mut usage = merged.usage.finder;
@@ -750,6 +772,7 @@ fn conclude(
         reviewed: merged.reviewed,
         not_reviewed: merged.not_reviewed,
         unchecked: merged.unchecked,
+        clarity: merged.clarity,
         prompt_gaps: merged.prompt_gaps,
         candidates: merged.candidates,
         dropped: merged.dropped,
@@ -775,6 +798,7 @@ pub(crate) struct BatchReview {
     reviewed: Vec<String>,
     not_reviewed: Vec<NotReviewed>,
     unchecked: Vec<NotReviewed>,
+    clarity: Clarity,
     pub(crate) prompt_gaps: Vec<PromptGap>,
     ungrounded: usize,
     repeated: Vec<Finding>,
@@ -898,6 +922,7 @@ struct Task<'a> {
     pull_request: &'a PullRequest,
     /// Empty unless the options ask for them.
     callers: &'a Callers,
+    compared: &'a Compared,
 }
 
 /// Collects candidates freely, then keeps only those a second model lets through.
@@ -912,6 +937,7 @@ async fn review_batch(
         options,
         pull_request,
         callers,
+        ..
     } = task;
     let mut review = BatchReview::default();
     let changed_files = file_list(pull_request);
@@ -999,13 +1025,6 @@ async fn review_batch(
         review
             .untested
             .extend(untested.map(|missing| (missing, found_by)));
-        let related = |findings: &[Finding]| {
-            let mut related = callers.list_about(findings, &batch, options.related_chars / 2);
-            let room = options.related_chars - related.len();
-            let around = pull_request.codebase.around(findings, &batch.text, room);
-            related.push_str(&around);
-            related
-        };
         check(
             crew,
             Suspects {
@@ -1016,7 +1035,7 @@ async fn review_batch(
             },
             options,
             &batch,
-            related,
+            callers,
             pull_request,
             &mut review,
         )
@@ -1044,18 +1063,43 @@ pub fn finder_requests(
     } else {
         Callers::default()
     };
+    let compared = Compared::of(&pull_request.files, &pull_request.skipped);
     let task = Task {
         options,
         pull_request,
         callers: &callers,
+        compared: &compared,
     };
     let changed_files = file_list(pull_request);
     let plan = plan_new_files(options, pull_request).unwrap_or_default();
     let requests = plan.batches.iter().map(|batch| {
         let rules = options.rules.for_files(batch.paths());
-        finder_request(prompts, task, batch, &rules, &changed_files)
+        let callers = callers_for(task, batch);
+        let room = options.related_chars - callers.len();
+        let diffs = batch.files.iter().map(|file| &file.diff);
+        let related = pull_request.codebase.used_by(diffs, &batch.text, room);
+        let elsewhere = Elsewhere { related, callers };
+        finder_request(prompts, task, batch, &rules, &changed_files, &elsewhere)
     });
     requests.collect()
+}
+
+/// Code from elsewhere that a finder sees with its part of the change.
+struct Elsewhere {
+    related: String,
+    /// With the hints for calls.
+    callers: String,
+}
+
+fn callers_for(task: Task<'_>, batch: &Batch<'_>) -> String {
+    let room = (task.options.related_chars / 2).saturating_sub(CALLERS_FOR_REVIEW.len());
+    let mut callers = task.callers.list_for(batch, room);
+    if !callers.is_empty() {
+        callers.insert_str(0, CALLERS_FOR_REVIEW);
+    }
+    let room = task.options.related_chars - callers.len();
+    callers.push_str(&task.compared.hints_for(batch, room));
+    callers
 }
 
 fn finder_request(
@@ -1064,29 +1108,24 @@ fn finder_request(
     batch: &Batch<'_>,
     rules: &RulesInUse<'_>,
     changed_files: &str,
+    elsewhere: &Elsewhere,
 ) -> FinderRequest {
     let Task {
         options,
         pull_request,
-        callers,
+        ..
     } = task;
-    let room = (options.related_chars / 2).saturating_sub(CALLERS_FOR_REVIEW.len());
-    let mut callers = callers.list_for(batch, room);
-    if !callers.is_empty() {
-        callers.insert_str(0, CALLERS_FOR_REVIEW);
-    }
-    let related = pull_request.codebase.used_by(
-        batch.files.iter().map(|file| &file.diff),
-        &batch.text,
-        options.related_chars - callers.len(),
-    );
-    let mut user = user_prompt(pull_request, &options.instructions, &batch.text, &related);
-    user.push_str(&callers);
-    if !rules.is_empty() {
+    let Elsewhere { related, callers } = elsewhere;
+    let mut user = user_prompt(pull_request, &options.instructions, &batch.text, related);
+    user.push_str(callers);
+    let has_own_rules = rules.of_team().next().is_some();
+    let mut system = prompts.system_with_rules(&REVIEW, has_own_rules);
+    if has_own_rules {
         user.push_str(&rule_list(rules));
+        add_rationales(&mut system, &mut user, rules);
     }
+    add_packs(&mut system, &mut user, rules);
     let _ = write!(user, "\nAll files of the pull request:\n{changed_files}");
-    let mut system = prompts.system_with_rules(&REVIEW, !rules.is_empty());
     let background = options.background.list_for(batch.paths());
     add_background(&mut system, &mut user, CallStep::Find, &background);
     if !options.merged.is_empty() {
@@ -1115,8 +1154,14 @@ impl Searcher<'_> {
         changed_files: &str,
     ) -> Result<Completion<Candidates>, LlmError> {
         let Self { crew, memory } = self;
+        let callers = callers_for(task, batch);
+        let room = task.options.related_chars - callers.len();
+        let diffs = batch.files.iter().map(|file| &file.diff);
+        let codebase = &task.pull_request.codebase;
+        let related = codebase.look_used_by(diffs, &batch.text, room).await;
+        let elsewhere = Elsewhere { related, callers };
         let FinderRequest { system, user } =
-            finder_request(&crew.prompts, task, batch, rules, changed_files);
+            finder_request(&crew.prompts, task, batch, rules, changed_files, &elsewhere);
         if let Some(answer) = memory.recall(&system, &user) {
             return Ok(answer);
         }
@@ -1222,7 +1267,7 @@ pub(crate) async fn check(
     suspects: Suspects<'_>,
     options: &ReviewOptions,
     batch: &Batch<'_>,
-    related: impl Fn(&[Finding]) -> String,
+    callers: &Callers,
     pull_request: &PullRequest,
     review: &mut BatchReview,
 ) -> Result<(), LlmError> {
@@ -1238,7 +1283,11 @@ pub(crate) async fn check(
             continue;
         }
         let mut verified_by = None;
-        let related = related(&candidates);
+        let mut related = callers.list_about(&candidates, batch, options.related_chars / 2);
+        let room = options.related_chars - related.len();
+        let codebase = &pull_request.codebase;
+        let around = codebase.look_around(&candidates, &batch.text, room).await;
+        related.push_str(&around);
         let shown = Shown {
             code: &batch.text,
             related: &related,
@@ -1318,7 +1367,7 @@ pub(crate) async fn check(
                 // The team asked for it, but its own prompts must never stop a merge.
                 finding.severity = finding.severity.min(Severity::ShouldFix);
             } else if !finding.category.is_bug() && impact != Impact::High {
-                // The same goes for its rules.
+                // The same goes for its rules and the packs that it switched on.
                 finding.severity = if finding.rule.is_some() {
                     finding.severity.min(Severity::ShouldFix)
                 } else {

@@ -635,6 +635,9 @@ impl Answerer {
         let _room = Arc::clone(&self.reviewer.memory)
             .acquire_many_owned(REVIEW_MIB)
             .await?;
+        // The finding already says which rule of a pack it is about.
+        let no_packs = Vec::new();
+        let changed = [case.finding.path.clone()];
         let (
             codebase,
             Known {
@@ -642,12 +645,13 @@ impl Answerer {
             },
             known,
         ) = tokio::join!(
-            fetch_codebase(repo, &case.pull.head_sha, false, false),
+            fetch_codebase(repo, &case.pull.head_sha, &changed, false, false),
             knowledge_for_review(
                 &self.reviewer.knowledge,
                 repo,
                 job.installation_id,
-                job.repo_id
+                job.repo_id,
+                no_packs,
             ),
             self.lessons.known(job.repo_id),
         );

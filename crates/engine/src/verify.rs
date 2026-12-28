@@ -10,7 +10,8 @@ use crate::custom::{CustomPrompt, custom_wish};
 use crate::knowledge::RuleBook;
 use crate::lookup::{LookedUp, Lookup};
 use crate::prompt::{
-    ASKED_FOR_VERIFY, LOOKED_UP_FOR_VERIFY, VERIFY, add_background, describe, lookups_for_verify,
+    ASKED_FOR_VERIFY, LOOKED_UP_FOR_VERIFY, VERIFY, add_background, add_rationales_of, describe,
+    lookups_for_verify,
 };
 use crate::redact::{Syntax, hide_tokens, show_line, show_text};
 use crate::vet::{is_shown, squash};
@@ -169,6 +170,7 @@ pub async fn verify(
     );
     let names_rules = list_findings(&mut user, findings, rules);
     let mut system = crew.prompts.system_with_rules(&VERIFY, names_rules);
+    add_rationales_of(&mut system, &mut user, findings, rules);
     if let Some(prompt) = asked_by {
         system.push_str(ASKED_FOR_VERIFY);
         let _ = write!(

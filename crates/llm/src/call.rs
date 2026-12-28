@@ -104,6 +104,8 @@ pub enum CallStep {
     AnswerComment,
     /// Tries to reject that a finding was wrong or is fixed.
     DoubtAnswer,
+    /// Finds what the review comments of people say about the repository in general.
+    LearnFromComments,
 }
 
 named!(CallStep {
@@ -128,6 +130,7 @@ named!(CallStep {
     Custom = "custom",
     AnswerComment = "answer_comment",
     DoubtAnswer = "doubt_answer",
+    LearnFromComments = "learn_from_comments",
 });
 
 /// Why a call gave no answer, or none that helped. Unlike an [`LlmError`], it can never quote a provider or a model.

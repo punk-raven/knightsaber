@@ -96,8 +96,10 @@ pub async fn load(
     let contents = read_blobs(repo, &names).await?;
     let whole =
         whole || DocChecks::default().needs_whole_repository(diffs.iter().map(|d| d.path.as_str()));
-    let reads =
-        |path: &str| Codebase::reads_callers(path) || (whole && Repository::reads(path, filter));
+    let changed = diffs.iter().chain(&skipped);
+    let changed: Vec<&str> = changed.map(|file| file.path.as_str()).collect();
+    let reads_code = Codebase::reader(&changed, true);
+    let reads = |path: &str| reads_code(path) || (whole && Repository::reads(path, filter));
     Ok(PullRequest {
         title: title.trim().to_owned(),
         description: description.trim().to_owned(),

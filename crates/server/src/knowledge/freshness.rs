@@ -7,11 +7,11 @@ use std::time::Duration;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use knightsaber_core::finding::RuleId;
 use knightsaber_engine::knowledge::{Background, ConfirmedRule, RuleBook, RuleFile};
-use knightsaber_github::RepoClient;
+use knightsaber_github::{ReadLimits, RepoClient};
 use sqlx::types::Json;
 
 use super::own::ForReview;
-use super::store::{KnowledgeStore, Paused, SeenFile, StoredRule};
+use super::store::{KnowledgeStore, Paused, SeenFile, Standing, StoredRule};
 
 /// The review downloads its files in the meantime, so this rarely costs any time.
 const MAX_WAIT: Duration = Duration::from_secs(10);
@@ -28,12 +28,14 @@ pub(crate) struct Known {
     pub own: Vec<(i64, Vec<String>)>,
 }
 
-/// Never fails. Without an answer from GitHub, the rules are used as they were confirmed.
+/// Never fails. Without an answer from GitHub, the rules are used as they were confirmed. `packed` are
+/// the rules of packs to use besides.
 pub(crate) async fn knowledge_for_review(
     store: &KnowledgeStore,
     repo: &RepoClient,
     installation_id: i64,
     repo_id: i64,
+    packed: Vec<ConfirmedRule>,
 ) -> Known {
     let (own, confirmed) = tokio::join!(
         store.own_for_review(repo_id),
@@ -49,7 +51,9 @@ pub(crate) async fn knowledge_for_review(
     });
     let mut rules = own.rules;
     rules.extend(confirmed);
-    // They come from two tables, so their own numbers can be the same.
+    // Last, so that the rules of the team have the same numbers with and without them.
+    rules.extend(packed);
+    // They come from two tables and the program, so their own numbers can be the same.
     for (number, rule) in (1..).zip(&mut rules) {
         rule.id = RuleId(number);
     }
@@ -82,19 +86,54 @@ async fn confirmed_rules(
         Err(_) => tracing::warn!("checking whether the rules have changed took too long"),
     }
     rules.retain(|rule| rule.paused.is_none());
-    rules.sort_by_key(|rule| rule.claim.topic);
-    Ok(rules.into_iter().map(confirmed_rule).collect())
+    let guides = store.guide_names(repo_id).await?;
+    let is_private = |rule: &StoredRule| guides.get(&rule.claim.path) == Some(&true);
+    if rules.iter().any(is_private) && !is_closed(repo).await {
+        rules.retain(|rule| !is_private(rule));
+    }
+    let is_from_guide = |rule: &StoredRule| guides.contains_key(&rule.claim.path);
+    // The first ones win when there is no room for all, and those of the team come first.
+    rules.sort_by_key(|rule| (is_from_guide(rule), rule.claim.topic));
+    let rules = rules.into_iter();
+    Ok(rules
+        .map(|rule| confirmed_rule(is_from_guide(&rule), rule))
+        .collect())
 }
 
-fn confirmed_rule(rule: StoredRule) -> ConfirmedRule {
+/// Whether only people who were let in can read the repository. It can have become public since a
+/// private guide was added, and reviews show the rules of that.
+async fn is_closed(repo: &RepoClient) -> bool {
+    let limits = ReadLimits {
+        time: MAX_WAIT,
+        ..ReadLimits::default()
+    };
+    match repo.limited(limits).about().await {
+        Ok(about) if about.is_closed => true,
+        Ok(_) => {
+            tracing::warn!("leaving out the rules of private guides in a repository that is not");
+            false
+        }
+        Err(error) => {
+            tracing::warn!(%error, "leaving out the rules of private guides");
+            false
+        }
+    }
+}
+
+fn confirmed_rule(is_from_guide: bool, rule: StoredRule) -> ConfirmedRule {
+    let key = Some(rule.key());
     let Json(claim) = rule.claim;
     ConfirmedRule {
         id: RuleId(rule.id),
         source: format!("{}:{}", claim.path, claim.lines.0),
         text: claim.text,
+        rationale: claim.rationale,
         scope: claim.scope,
         allowed: rule.allowed_files,
         is_own: false,
+        pack: None,
+        key,
+        is_from_guide,
     }
 }
 
@@ -157,8 +196,14 @@ async fn update(
     let now = content.and_then(|text| RuleFile::read(&file.path, &file.folder, &text).ok());
     let own = rules.iter().filter(|rule| rule.claim.path == file.path);
     let places = own.map(|rule| {
-        let lines = now.as_ref().and_then(|now| now.find(&rule.claim.source));
-        (rule.id, lines.ok_or(Paused::of_gone(is_there)))
+        let place = now.as_ref().and_then(|now| {
+            let lines = now.find(&rule.claim.source)?;
+            Some(Standing {
+                lines,
+                rationale: rule.claim.rationale.still_in(now),
+            })
+        });
+        (rule.id, place.ok_or(Paused::of_gone(is_there)))
     });
     store
         .update_places(repo_id, &file, &places.collect())

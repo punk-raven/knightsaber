@@ -209,6 +209,11 @@ pub(crate) fn finding_of(body: &str) -> Option<Fingerprint> {
     Some(Fingerprint::from(fingerprint.to_owned()))
 }
 
+/// Whether knightsaber wrote it, under whatever name. The Action can post with the token of a person.
+pub(crate) fn is_ours(body: &str) -> bool {
+    body.contains("<!-- ai-review")
+}
+
 /// Finds out which comment is about which finding. Older comments do not tell.
 pub(crate) fn links(comments: &[LineComment]) -> Links {
     let links = comments.iter().filter_map(|comment| {
@@ -249,7 +254,7 @@ pub(crate) fn outdated_note(head_sha: &str) -> String {
 #[cfg(test)]
 mod tests {
     use knightsaber_core::finding::{Finding, RuleId, Severity};
-    use knightsaber_engine::knowledge::{ConfirmedRule, RuleBook, Scope};
+    use knightsaber_engine::knowledge::{ConfirmedRule, Rationale, RuleBook, Scope};
     use knightsaber_engine::{FindingCalls, Summary};
     use knightsaber_github::CommentId;
     use proptest::prelude::*;
@@ -315,7 +320,7 @@ mod tests {
             &PromptNames::new(),
             vec![record::test_util::carried()],
         );
-        Draft::new(&review, Report::new(&review, "abc", 1, 0), open, look)
+        Draft::new(&review, Report::new(&review, "abc", 1), open, look)
     }
 
     #[test]
@@ -453,10 +458,14 @@ mod tests {
             let rules = RuleBook::new(vec![ConfirmedRule {
                 id: RuleId(1),
                 text: rule,
+                rationale: Rationale::default(),
                 source,
                 scope: Scope::default(),
                 allowed: Vec::new(),
                 is_own,
+                pack: None,
+                key: None,
+                is_from_guide: false,
             }]);
             let found = vec![placed(finding, INLINE, uncertain)];
             let draft = draft_under(&rules, found, &look);

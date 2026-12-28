@@ -3,6 +3,7 @@
 mod decisions;
 mod elsewhere;
 mod lessons;
+mod merged;
 mod store;
 mod text;
 mod triage;
@@ -11,6 +12,7 @@ mod worker;
 pub(crate) use decisions::{Decision, DecisionKind, Decisions, reopen};
 pub(crate) use elsewhere::settled_elsewhere;
 pub(crate) use lessons::{Lessons, Place, Suggestion};
+pub(crate) use merged::CommentLearner;
 pub(crate) use store::{AnswerStatus, Answers, Reply, StoredAnswer, Trial};
 pub(crate) use text::plain;
 pub(crate) use worker::Answerer;
