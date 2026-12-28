@@ -22,6 +22,8 @@ pub(crate) use vectors::{ByMeaning, Embedder};
 const MAX_SUMMARY_CHARS: usize = 1_000;
 /// How many a repository keeps. The oldest merges go first, however often they were used.
 const MAX_KEPT: i64 = 1_000;
+/// How long after its merge a change is kept, however often it was used. Decisions last as long.
+const KEPT_DAYS: i32 = 180;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Memories {
@@ -62,6 +64,16 @@ impl Memories {
         );
         let entries = entries.bind(repo_id).bind(MOST_LISTED);
         Ok((entries.fetch_all(&self.pool).await?, count))
+    }
+
+    /// Those that somebody forgot keep their number, so that they do not come back.
+    pub async fn forget_old(&self) -> sqlx::Result<u64> {
+        let deleted = sqlx::query(
+            "DELETE FROM memories
+             WHERE summary IS NOT NULL AND merged_at < now() - make_interval(days => $1)",
+        );
+        let deleted = deleted.bind(KEPT_DAYS).execute(&self.pool).await?;
+        Ok(deleted.rows_affected())
     }
 
     pub async fn entry(&self, repo_id: i64, number: i64) -> sqlx::Result<Option<Entry>> {

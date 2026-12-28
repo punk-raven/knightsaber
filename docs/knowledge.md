@@ -36,7 +36,7 @@ When a pull request that knightsaber has reviewed is merged, the summary of its 
 
 - **It can only add findings.** The search for bugs sees them, as something to know. The steps that check, drop and sort findings do not.
 - **Old ones are recognized.** Before each review, the server compares the files with the branch as it is now. When one has changed since, the entry is marked as possibly outdated and comes after the others. When all of them are gone, or the change was reverted with the button on GitHub, it is forgotten.
-- **Being used changes nothing.** The newest merge comes first, always with its date. A repository keeps the newest 1,000.
+- **Being used changes nothing.** The newest merge comes first, always with its date. Each is forgotten 180 days after its merge, and a repository keeps at most the newest 1,000.
 - **You can forget any.** "Merged changes" on the page Knowledge lists them with their source and last use. Forgetting deletes the text and keeps only the number, so that it does not come back. The page of a review names the ones it was told about.
 
 Pull requests that nobody reviewed are not remembered, and neither are those merged before you switched it on.

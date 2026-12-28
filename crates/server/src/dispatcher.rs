@@ -406,6 +406,11 @@ impl Dispatcher {
                 Ok(count) => tracing::info!(count, "deleted old readings"),
                 Err(error) => tracing::error!(%error, "could not delete old readings"),
             }
+            match self.reviewer.memories.forget_old().await {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "deleted old merged changes"),
+                Err(error) => tracing::error!(%error, "could not delete old merged changes"),
+            }
             match self.prover.store.forget_old().await {
                 Ok(0) => {}
                 Ok(count) => tracing::info!(count, "deleted old proofs"),
