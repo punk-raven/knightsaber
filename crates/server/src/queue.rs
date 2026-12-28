@@ -665,6 +665,17 @@ impl Queue {
         Ok(())
     }
 
+    /// Stores what the panel says about a review that has nothing to [`Self::record`].
+    pub(crate) async fn note(&self, job: &Job, notes: &[String]) -> sqlx::Result<()> {
+        sqlx::query("UPDATE reviews SET notes = $3 WHERE id = $1 AND claim = $2")
+            .bind(job.id)
+            .bind(job.claim)
+            .bind(notes)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Returns the texts of an earlier attempt that could not be posted.
     pub(crate) async fn draft(&self, job: &Job) -> sqlx::Result<Option<Draft>> {
         let draft: Option<Json<Draft>> =

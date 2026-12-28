@@ -302,7 +302,8 @@ async fn keeps_grounded_findings_and_never_sends_secrets() {
         start_line: 2,
         end_line: 2,
     };
-    assert_eq!(placements, [inline, Placement::Summary]);
+    // The second one named a line that does not exist, and its quote stands on line 2.
+    assert_eq!(placements, [inline, inline]);
     assert_eq!(result.ungrounded, 2);
     assert_eq!(result.usage.cost_usd, 2.0);
     let mut sent = models.sent_to("finder").await;
@@ -445,6 +446,7 @@ async fn what_another_part_can_contain_is_not_reported_as_missing() {
     })
     .await;
     let skipped = |path: &str, is_deleted| SkippedFile {
+        is_on_own_list: false,
         path: path.into(),
         is_deleted,
         old: None,
@@ -541,6 +543,37 @@ async fn a_known_finding_is_not_reported_but_named_when_the_finder_sees_it_again
     assert!(second.findings.is_empty() && second.minor.is_empty());
     assert_eq!(second.repeated.len(), 1);
     assert_eq!(Fingerprint::of(&second.repeated[0]), known);
+}
+
+#[tokio::test]
+async fn a_finding_at_wrong_lines_moves_to_its_quote_and_is_still_recognized() {
+    let content = "import cart\n\nx = 1\ncheckout(cart)\n";
+    let change = pull_request(vec![added("a.py", content)]);
+    let at_line = async |line: u32, options: &ReviewOptions| {
+        let models = Models::start(move |step, _| match step {
+            "summarizer" => summary(),
+            "verifier" => json!({"verdicts": [verdict(1, "confirmed", "high")]}),
+            _ => found(&[finding("a.py", line, "checkout(cart)")]),
+        });
+        models.await.review(options, &change).await
+    };
+    let right = at_line(4, &ReviewOptions::default()).await;
+    let wrong = at_line(2, &ReviewOptions::default()).await;
+    assert_eq!((lines(&right), lines(&wrong)), (vec![4], vec![4]));
+    let expected = Placement::Inline {
+        start_line: 4,
+        end_line: 4,
+    };
+    assert_eq!(wrong.findings[0].placement, expected);
+    assert_eq!(wrong.findings[0].fingerprint, right.findings[0].fingerprint);
+
+    let known = ReviewOptions {
+        already_reported: [right.findings[0].fingerprint.clone()].into(),
+        ..ReviewOptions::default()
+    };
+    let again = at_line(1, &known).await;
+    assert!(again.findings.is_empty(), "it would be posted twice");
+    assert_eq!(again.repeated[0].start_line, 4);
 }
 
 /// How the triage compares a finding with the earlier ones.
@@ -754,6 +787,7 @@ async fn the_walkthrough_names_only_files_of_the_pull_request() {
     odd.diff.path = "odd\n.py".into();
     let change = PullRequest {
         skipped: vec![SkippedFile {
+            is_on_own_list: false,
             path: "old.py".into(),
             is_deleted: true,
             old: None,
@@ -1698,6 +1732,7 @@ async fn without_rules_every_request_is_byte_for_byte_what_it_was() {
     let change = PullRequest {
         description: "Simpler totals.".into(),
         skipped: vec![SkippedFile {
+            is_on_own_list: false,
             path: "uv.lock".into(),
             is_deleted: false,
             old: None,

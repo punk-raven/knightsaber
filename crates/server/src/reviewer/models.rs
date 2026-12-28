@@ -32,6 +32,7 @@ use crate::publish::remove_nul;
 use crate::queue::{FileVersions, History, Job};
 use crate::record::{self, FindingKind, StoredFinding};
 use crate::settings::{MissingModel, Settings};
+use crate::unread::OwnList;
 
 const PARALLEL_DOWNLOADS: usize = 8;
 /// Keeps one huge pull request from using up the hourly GitHub quota. Other files show less context.
@@ -60,12 +61,18 @@ impl Change {
         mut files: Vec<PatchFile>,
         unlisted: usize,
         history: History,
+        own_list: &OwnList,
     ) -> Result<Self> {
         let filter = ReviewFilter::new(&[])?;
-        let skipped = files
+        let mut skipped: Vec<SkippedFile> = files
             .extract_if(.., |file| !filter.keeps(&file.diff))
             .map(|file| file.diff.into())
             .collect();
+        let named = files.extract_if(.., |file| own_list.names(&file.diff.path));
+        skipped.extend(named.map(|file| SkippedFile {
+            is_on_own_list: true,
+            ..file.diff.into()
+        }));
         let versions = files
             .iter()
             .filter(|file| !file.version.is_empty())

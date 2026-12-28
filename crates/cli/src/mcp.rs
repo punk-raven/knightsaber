@@ -8,11 +8,12 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Args;
-use knightsaber_core::filter::ReviewFilter;
+use knightsaber_core::filter::{ReviewFilter, SkippedCode};
 use knightsaber_core::finding::{Category, Severity};
 use knightsaber_engine::knowledge::{CheckedClaim, LeftOut, Outcome, Place};
 use knightsaber_engine::{
-    FinderMemory, NotReviewed, PlacedFinding, PullRequest, ReviewOptions, SkippedFile, plan, review,
+    FinderMemory, NotReviewed, PlacedFinding, PullRequest, ReviewOptions, SkippedFile,
+    SkippedPlace, plan, review, skipped_code,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::ProgressNotificationParam;
@@ -154,6 +155,7 @@ struct Problem {
 
 #[derive(Debug, Serialize, JsonSchema)]
 struct Skipped {
+    /// Or a folder that ends in a slash, or a pattern, when there are many.
     file: String,
     reason: String,
 }
@@ -410,8 +412,12 @@ impl Change {
             file: file.path.clone(),
             reason: file.reason.to_owned(),
         });
-        let skipped = self.pull_request.skipped.iter().map(Into::into);
-        left_out.chain(skipped).collect()
+        let skipped = &self.pull_request.skipped;
+        let code = skipped_code(skipped).into_iter().map(Into::into);
+        let is_code =
+            |file: &&SkippedFile| !file.is_deleted && SkippedCode::of(&file.path).is_some();
+        let others = skipped.iter().filter(|file| !is_code(file)).map(Into::into);
+        left_out.chain(code).chain(others).collect()
     }
 }
 
@@ -420,12 +426,18 @@ impl From<&SkippedFile> for Skipped {
         let reason = if file.is_deleted {
             "the file was deleted"
         } else {
-            "a lock file, data, a generated or binary file, or no line changed"
+            "a lock file, data or a binary file, or no line changed"
         };
         Self {
             file: file.path.clone(),
             reason: reason.to_owned(),
         }
+    }
+}
+
+impl From<SkippedPlace> for Skipped {
+    fn from(SkippedPlace { path, reason, .. }: SkippedPlace) -> Self {
+        Self { file: path, reason }
     }
 }
 

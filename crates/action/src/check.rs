@@ -48,7 +48,7 @@ pub(crate) async fn finish(
         Some(Ok(ReviewedOnce::NothingToReview)) => (
             CheckConclusion::Success,
             "Nothing to review",
-            "No file of the pull request needs a review.",
+            "The pull request only changes files that are not reviewed, such as lock files, data, or code in folders like vendor, dist and node_modules. The log of the workflow names those with code.",
         ),
         Some(Ok(ReviewedOnce::Replaced)) => (
             CheckConclusion::Cancelled,

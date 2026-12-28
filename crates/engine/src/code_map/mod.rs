@@ -2,6 +2,7 @@
 //! with the same name is left out. Nothing of a repository is ever run.
 
 mod altered;
+mod imports;
 mod modules;
 mod outline;
 mod search;
@@ -25,6 +26,7 @@ use crate::redact::{Syntax, show_line, show_lines};
 use crate::related::{SourceFile, is_test};
 use crate::review::{ChangedFile, PullRequest, SkippedFile};
 
+pub(crate) use self::imports::imports_among;
 pub(crate) use self::outline::Family;
 
 /// More names than this come only from changes that move or generate code.

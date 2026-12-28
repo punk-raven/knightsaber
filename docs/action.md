@@ -78,6 +78,6 @@ Do not change the name later in the life of a pull request: knightsaber only tru
 
 ## What the server does and the action does not
 
-- There is no panel. Settings are those of a new server, and `.knightsaber/instructions.md` [counts here too](reviews.md#review-instructions).
+- There is no panel. Settings are those of a new server, and `.knightsaber/instructions.md` [counts here too](reviews.md#review-instructions). You cannot name files to leave out. Only [the built-in list](reviews.md#files-that-are-left-out) counts.
 - Nothing is remembered between runs beyond the comments on the pull request. Every push reads the whole pull request again and costs the same again. A finding that has a comment gets no second one, as long as the model quotes the same code for it.
 - Replies to findings get no answer. There are no proofs, no rules or knowledge of a repository, and no checks for secrets, packages and insecure code.

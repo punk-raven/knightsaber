@@ -40,6 +40,10 @@ fn checkout(name: &str) -> PathBuf {
     let changed = format!("KEY = \"{SECRET}\"\ndef total(price):\n    return price\n");
     fs::write(repo.join("src/cart.py"), changed).unwrap();
     fs::write(repo.join("uv.lock"), "version = 1\n").unwrap();
+    fs::create_dir_all(repo.join("vendor")).unwrap();
+    for number in 0..9 {
+        fs::write(repo.join(format!("vendor/{number}.py")), "run()\n").unwrap();
+    }
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "--quiet", "-m", "Simplify"]);
     repo
@@ -259,7 +263,13 @@ async fn a_change_is_listed_for_free_and_then_reviewed() {
         .call_structured("list_changes", json!({"base": "main"}))
         .await;
     assert_eq!(listed["to_review"], json!(["src/cart.py"]));
-    assert_eq!(listed["not_reviewed"][0]["file"], "uv.lock");
+    let reason = "9 files in a folder for built or foreign code";
+    assert_eq!(
+        listed["not_reviewed"][0],
+        json!({"file": "vendor/", "reason": reason})
+    );
+    assert_eq!(listed["not_reviewed"][1]["file"], "uv.lock");
+    assert_eq!(listed["not_reviewed"].as_array().unwrap().len(), 2);
     assert_eq!(listed["parts"], 1);
     assert!(model.received_requests().await.unwrap().is_empty());
 

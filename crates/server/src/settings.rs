@@ -448,6 +448,9 @@ pub struct Settings {
     /// What is looked for without a model.
     #[serde(default)]
     pub scans: ScanSettings,
+    /// Patterns for files that no model reads, on top of the built-in ones.
+    #[serde(default)]
+    pub ignored_paths: Vec<String>,
     /// Stored next to the settings, but always read together with them.
     #[serde(skip)]
     pub(crate) prompts: OwnPrompts,
@@ -522,6 +525,7 @@ impl Default for Settings {
             off: BTreeSet::new(),
             zero_retention: ZeroRetentionSettings::default(),
             scans: ScanSettings::default(),
+            ignored_paths: Vec::new(),
             prompts: OwnPrompts::default(),
         }
     }

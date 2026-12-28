@@ -23,6 +23,7 @@ use crate::record;
 use crate::settings::Settings;
 use crate::spending::SHARE_FOR_FINDING;
 use crate::summary::{Links, Report, SUMMARY_MARKER};
+use crate::unread::{OwnList, Unread};
 
 /// Longer than any review.
 const NO_TIME_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
@@ -81,8 +82,17 @@ pub async fn review_once(
     let changed_files = info.changed_files;
     let listed = repo.changed_files(number).await?;
     let unlisted = changed_files.saturating_sub(listed.len());
-    let change = Change::new(info, listed, unlisted, History::default())?;
-    let unread_files = change.skipped.len();
+    let change = Change::new(
+        info,
+        listed,
+        unlisted,
+        History::default(),
+        &OwnList::default(),
+    )?;
+    let unread = Unread::of(&change.skipped);
+    for note in unread.notes() {
+        tracing::info!(?note);
+    }
     let mut notes = Vec::new();
     let Read {
         pull_request,
@@ -127,7 +137,8 @@ pub async fn review_once(
 
     let comments = repo.marked_line_comments(number, COMMENT_MARKER).await?;
     let told = told(repo, number, &comments).await?;
-    let report = Report::new(&review, &head_sha, changed_files, unread_files)
+    let report = Report::new(&review, &head_sha, changed_files)
+        .with_unread(unread)
         .with_prompt_gaps(gaps)
         .with_unanswered(without);
     let files = &pull_request.files;

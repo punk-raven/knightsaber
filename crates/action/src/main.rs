@@ -100,7 +100,9 @@ async fn run(args: Args) -> Result<String> {
         ReviewedOnce::Posted { findings, new } => {
             format!("Reviewed pull request #{number}. Findings: {findings}, new comments: {new}.")
         }
-        ReviewedOnce::NothingToReview => nothing("no file of the pull request needs a review"),
+        ReviewedOnce::NothingToReview => {
+            nothing("the pull request only changes files that are not reviewed")
+        }
         ReviewedOnce::Replaced => nothing(
             "the pull request has changed in the meantime. The run for the new commit reviews it, \
              or a new comment that says /review",

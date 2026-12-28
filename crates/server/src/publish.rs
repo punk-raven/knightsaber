@@ -315,7 +315,7 @@ mod tests {
             &PromptNames::new(),
             vec![record::test_util::carried()],
         );
-        Draft::new(&review, Report::new(&review, "abc", 1, 0), open, look)
+        Draft::new(&review, Report::new(&review, "abc", 1), open, look)
     }
 
     #[test]

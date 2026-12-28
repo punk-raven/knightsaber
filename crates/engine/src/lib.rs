@@ -12,11 +12,13 @@ mod merged;
 mod must_fix;
 mod prompt;
 mod prompts;
+mod quote;
 mod redact;
 mod related;
 mod render;
 mod review;
 mod settled;
+mod skipped_code;
 pub mod ticket;
 mod triage;
 mod verify;
@@ -44,5 +46,6 @@ pub use review::{
     StepUsage, Summary, WalkthroughGroup, finder_requests, recheck, review,
 };
 pub use settled::{Settled, surroundings_id};
+pub use skipped_code::{SkippedPlace, skipped_code};
 pub use verify::{Impact, Ruling};
 pub use vet::{FindingCalls, Fingerprint};

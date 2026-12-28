@@ -17,6 +17,7 @@ use crate::record::{FindingKind, StoredFinding};
 use crate::scans::Scans;
 use crate::score::Assessment;
 use crate::tickets::{self, TicketCheck};
+use crate::unread::{Unread, UnreadCode};
 
 pub(crate) const SUMMARY_MARKER: &str = "\n\n<!-- ai-review-summary -->";
 const MAX_OVERVIEW_BYTES: usize = 2_000;
@@ -39,6 +40,12 @@ pub(crate) struct Report {
     /// Those of them that no model reads, whatever happens.
     unread_files: usize,
     not_reviewed: Vec<LeftOut>,
+    /// Files that were left out on purpose and have to be named. They cost no points.
+    #[serde(default)]
+    left_out: Vec<LeftOut>,
+    /// Skipped files that can hold code that runs. They cost no points.
+    #[serde(default)]
+    unread_code: UnreadCode,
     /// Files whose rules or comments were not compared with the code.
     #[serde(default)]
     unchecked: Vec<LeftOut>,
@@ -75,13 +82,15 @@ impl From<&NotReviewed> for LeftOut {
 }
 
 impl Report {
-    pub fn new(review: &Review, head_sha: &str, files: usize, unread_files: usize) -> Self {
+    pub fn new(review: &Review, head_sha: &str, files: usize) -> Self {
         Self {
             summary: review.summary.clone(),
             head_sha: head_sha.to_owned(),
             files,
-            unread_files,
+            unread_files: 0,
             not_reviewed: review.not_reviewed.iter().map(LeftOut::from).collect(),
+            left_out: Vec::new(),
+            unread_code: UnreadCode::default(),
             unchecked: review.unchecked.iter().map(LeftOut::from).collect(),
             prompt_gaps: Vec::new(),
             unanswered: Vec::new(),
@@ -89,6 +98,16 @@ impl Report {
             tickets: Vec::new(),
             is_cut_short: review.is_cut_short,
             over_limit: review.over_limit() + review.late(),
+        }
+    }
+
+    /// Replaces what is said about the files that no model reads.
+    pub fn with_unread(self, unread: Unread) -> Self {
+        Self {
+            unread_files: unread.usual,
+            left_out: unread.named.iter().map(LeftOut::from).collect(),
+            unread_code: unread.code,
+            ..self
         }
     }
 
@@ -121,11 +140,10 @@ impl Report {
     }
 
     /// The same for a newer commit that has nothing new for the models.
-    pub fn at(self, head_sha: &str, files: usize, unread_files: usize) -> Self {
+    pub fn at(self, head_sha: &str, files: usize) -> Self {
         Self {
             head_sha: head_sha.to_owned(),
             files,
-            unread_files,
             over_limit: 0,
             ..self
         }
@@ -169,9 +187,12 @@ impl Report {
 
         // The most important parts take their room first, whatever their place in the comment.
         let mut not_reviewed = String::new();
-        if !self.not_reviewed.is_empty() {
-            let title = format!("Not reviewed ({})", self.not_reviewed.len());
-            not_reviewed = fold(&title, true, &|room| fill(&self.left_out_files(), room));
+        let count = self.not_reviewed.len() + self.left_out.len();
+        if count > 0 {
+            let title = format!("Not reviewed ({count})");
+            // What was left out on purpose need not take up the page.
+            let is_open = !self.not_reviewed.is_empty();
+            not_reviewed = fold(&title, is_open, &|room| fill(&self.left_out_files(), room));
         }
         let mut by_type = String::new();
         if !architecture.is_empty() {
@@ -210,6 +231,12 @@ impl Report {
             });
             let items = Vec::from_iter(items);
             by_type += &fold(&title, false, &|room| fill(&items, room));
+        }
+        // Last of all, so that it takes no room from anything but the prompt, which repeats findings.
+        let code = &self.unread_code;
+        if code.files > 0 {
+            let title = format!("Not reviewed, built or foreign code ({})", code.files);
+            not_reviewed += &fold(&title, false, &|room| fill(&unread_places(code), room));
         }
         by_type += &prompt_to_fix_all(main.into_iter().chain(minor), room);
         format!("{opening}{about}{not_reviewed}{by_type}{closing}")
@@ -286,7 +313,7 @@ impl Report {
         if self.unread_files > 0 {
             let _ = write!(
                 closing,
-                ", {} not read (lock files, generated, data or deleted)",
+                ", {} not read (lock files, data or deleted)",
                 self.unread_files
             );
         }
@@ -296,19 +323,33 @@ impl Report {
     }
 
     fn left_out_files(&self) -> Vec<String> {
-        let listed = self.not_reviewed.iter().take(MAX_LISTED_FILES);
+        let all = self.not_reviewed.iter().chain(&self.left_out);
+        let listed = all.clone().take(MAX_LISTED_FILES);
         let mut files: Vec<String> = listed
             .map(|file| {
                 let path = code(&shorten(&file.path, MAX_LINE_BYTES));
                 format!("\n- {path}: {}", file.reason)
             })
             .collect();
-        let hidden = self.not_reviewed.len().saturating_sub(MAX_LISTED_FILES);
+        let hidden = all.count().saturating_sub(MAX_LISTED_FILES);
         if hidden > 0 {
             files.push(format!("\n- {hidden} more files"));
         }
         files
     }
+}
+
+fn unread_places(unread: &UnreadCode) -> Vec<String> {
+    let places = unread.places.iter();
+    let mut lines: Vec<String> = places
+        .map(|place| format!("\n- {}: {}", code(&place.path), place.reason))
+        .collect();
+    match unread.unnamed() {
+        0 => {}
+        1 => lines.push("\n- 1 more file".to_owned()),
+        count => lines.push(format!("\n- {count} more files")),
+    }
+    lines
 }
 
 /// Leaves the explanations out when they do not all fit, because no other comment names these.
@@ -404,6 +445,7 @@ fn change_name(change: ChangeType) -> &'static str {
 #[cfg(test)]
 mod tests {
     use knightsaber_core::finding::Severity;
+    use knightsaber_engine::SkippedFile;
     use proptest::prelude::*;
     use serde_json::json;
 
@@ -438,6 +480,8 @@ mod tests {
             files: 3,
             unread_files: 1,
             not_reviewed: Vec::new(),
+            left_out: Vec::new(),
+            unread_code: UnreadCode::default(),
             unchecked: Vec::new(),
             prompt_gaps: Vec::new(),
             unanswered: Vec::new(),
@@ -469,6 +513,7 @@ mod tests {
 
         let mut stored = serde_json::to_value(report()).unwrap();
         stored.as_object_mut().unwrap().remove("unchecked");
+        stored.as_object_mut().unwrap().remove("unread_code");
         assert!(serde_json::from_value::<Report>(stored).is_ok());
     }
 
@@ -612,10 +657,88 @@ mod tests {
         assert!(body.contains("- `19.py`: the change is too large\n- 3 more files"));
         assert!(shown.text.contains("Review score 3 of 5"));
 
+        // What was left out on purpose is named too, but costs nothing.
+        let on_purpose = Unread {
+            usual: 0,
+            named: vec![NotReviewed {
+                path: "gen/a.ts".into(),
+                reason: "it is on the list",
+            }],
+            code: UnreadCode::default(),
+        };
+        let body = report().with_unread(on_purpose).render(
+            &[],
+            &Decisions::default(),
+            &Links::new(),
+            &Look::default(),
+        );
+        let shown = read_whole(&body);
+        assert!(shown.folds.contains(&"Not reviewed (1)".to_owned()));
+        assert!(body.contains("- `gen/a.ts`: it is on the list"));
+        assert!(shown.text.contains("Review score 5 of 5"));
+
         let mut unpaid = report();
         unpaid.is_cut_short = true;
         let body = unpaid.render(&[], &Decisions::default(), &Links::new(), &Look::default());
         assert!(body.contains("Review score 3 of 5") && body.contains("not complete"));
+    }
+
+    fn skipped(path: String) -> SkippedFile {
+        SkippedFile {
+            path,
+            is_deleted: false,
+            is_on_own_list: false,
+            old: None,
+        }
+    }
+
+    #[test]
+    fn skipped_code_is_named_in_a_few_lines_and_costs_nothing() {
+        let render = |report: Report, findings: &[StoredFinding]| {
+            report.render(
+                findings,
+                &Decisions::default(),
+                &Links::new(),
+                &Look::default(),
+            )
+        };
+        // The largest number of folders, with names that try to leave their line.
+        let bad = "\n# @all `|<b>[x](https://evil.example)".repeat(20);
+        let files = (0..3_000).map(|n| skipped(format!("{n}{bad}/vendor/{bad}{}.js", n % 2)));
+        let files: Vec<_> = files.collect();
+        let mut many = report().with_unread(Unread::of(&files));
+        let body = render(many, &[]);
+        let shown = read_whole(&body);
+        shown.assert_reaches_nobody();
+        let title = "Not reviewed, built or foreign code (3000)";
+        assert!(shown.folds.contains(&title.to_owned()), "{body}");
+        assert!(body.contains("\n- 2995 more files\n"), "{body}");
+        assert!(shown.text.contains("Review score 5 of 5"));
+        assert!(body.len() - render(report(), &[]).len() < 3_000);
+
+        // Neither the files that a limit left out nor the findings lose their room.
+        let findings = all_kinds()
+            .into_iter()
+            .cycle()
+            .take(400)
+            .map(|own| StoredFinding {
+                title: "A long title. ".repeat(15),
+                ..own
+            });
+        let findings: Vec<_> = findings.collect();
+        let mut without = report();
+        without.not_reviewed = (0..23).map(|n| left_out(&format!("{n}.py"))).collect();
+        many = report().with_unread(Unread::of(&files));
+        many.not_reviewed = (0..23).map(|n| left_out(&format!("{n}.py"))).collect();
+        let (without, with) = (render(without, &findings), render(many, &findings));
+        read_whole(&with);
+        assert!(
+            without.contains("did not fit here"),
+            "there is room for all"
+        );
+        let count = |body: &str| body.matches("A long title").count();
+        assert_eq!(count(&with), count(&without));
+        assert!(with.contains("- `19.py`: the change is too large\n- 3 more files"));
     }
 
     #[test]

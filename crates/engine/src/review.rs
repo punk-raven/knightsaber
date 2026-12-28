@@ -30,6 +30,7 @@ use crate::prompt::{
     add_rationales, rule_list, user_prompt,
 };
 use crate::prompts::Prompts;
+use crate::quote::take_quoted_lines;
 use crate::redact::{HIDDEN, hide_tokens, show_line};
 use crate::related::{Codebase, SourceFile, is_test};
 use crate::settled::Settled;
@@ -56,6 +57,9 @@ pub struct ChangedFile {
 pub struct SkippedFile {
     pub path: String,
     pub is_deleted: bool,
+    /// The list of the owner names it. Otherwise it is deleted, or its name or kind says that there is
+    /// nothing to review.
+    pub is_on_own_list: bool,
     /// The code that is no longer there, when the file was deleted.
     pub old: Option<SourceFile>,
 }
@@ -66,6 +70,7 @@ impl From<FileDiff> for SkippedFile {
         Self {
             old: is_deleted.then(|| old_file(&diff)).flatten(),
             is_deleted,
+            is_on_own_list: false,
             path: diff.path,
         }
     }
@@ -692,11 +697,17 @@ fn conclude(
     sorted: Sorted,
     pull_request: &PullRequest,
 ) -> Review {
+    for finding in &mut merged.repeated {
+        take_quoted_lines(finding, &pull_request.files);
+    }
     let place_all = |findings: Vec<Checked>| -> Vec<PlacedFinding> {
         let diffs = || pull_request.files.iter().map(|file| &file.diff);
-        let findings = findings.into_iter();
-        findings
-            .map(|checked| PlacedFinding {
+        let findings = findings.into_iter().map(|mut checked| {
+            // The lines of these were looked up, and what they quote can be a text elsewhere.
+            if !checked.is_from_docs {
+                take_quoted_lines(&mut checked.finding, &pull_request.files);
+            }
+            PlacedFinding {
                 fingerprint: Fingerprint::of(&checked.finding),
                 placement: place(&checked.finding, diffs()),
                 uncertain: checked.uncertain(),
@@ -704,8 +715,9 @@ fn conclude(
                 label_reason: checked.label_reason,
                 calls: checked.calls,
                 finding: checked.finding,
-            })
-            .collect()
+            }
+        });
+        findings.collect()
     };
     let mut comments = sorted.comments;
     // An author who changed tests has thought about them, and an existing test may already cover the

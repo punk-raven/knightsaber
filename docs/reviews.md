@@ -12,13 +12,35 @@ One summary comment per pull request, updated on every push:
 - the files that were not reviewed, and why
 - one prompt that hands all findings to a coding agent
 
-Every other finding worth a comment is posted on its line, with a one-click fix where that is safe and a prompt for a coding agent.
+Large changes are read in parts. A file stays together with its test and with the changed files that it imports, where they fit into one part. Imports are known in Python, TypeScript and JavaScript.
+
+Every other finding worth a comment is posted on its line, with a one-click fix where that is safe and a prompt for a coding agent. When the code that a finding quotes stands at other lines than the model said, the comment goes to the quoted code.
 
 A finding has a severity (must fix, should fix or suggestion) and one type: functional correctness, security, access and privacy, data integrity, concurrency, reliability, performance, architecture, API contract, maintainability, tests or documentation. What the shown code does not prove is marked as not certain.
 
 "Must fix" is only for what should stop a merge. When the check and the sorting step agree on that, one more question to a model covers all such findings of the review: who sets the problem off, what it harms, what limits it, and which lines prove it. Plain code then decides. A finding is "must fix" when normal use or somebody without the rights sets it off, it does serious harm to the product, nothing shown limits it, and the quoted lines are real. Wrong money, access or stored data also counts when it takes unlucky timing. Everything else becomes "should fix" and stays an inline comment. The panel says why in one line. Findings of custom prompts, of the scanners and of the check of rules and comments keep their own rules. When this question fails, the labels stay as they were and the review says so.
 
 The score is not a model's opinion. It follows [a fixed rule](../crates/server/src/score.rs) from the open findings, so the same findings always score the same. A review that did not cover everything never scores above 3. Findings of earlier pushes stay in the summary, and count, until their code changes.
+
+## Files that are left out
+
+No model reviews these files. [The full list](../crates/core/src/filter.rs) is short.
+
+- **Only counted in the summary.** Lock files, data, snapshot files, source maps, images, minified CSS and deleted files.
+- **Named in the summary and in the panel.** Files that can hold code that runs: those in `node_modules`, `vendor`, `dist`, `build`, `.next` and `__snapshots__`, and `*.min.js`. Up to five files are named. When there are more, each folder is one line with a count, and at most five lines are shown. They do not lower the score. Look at them yourself, because anyone can put code there.
+
+When a pull request changes nothing else, no comment is posted. The check says "Nothing to review" and why, and the panel names the files with code. The Action writes them to its log.
+
+Generated code is reviewed like any other. The author of a pull request chooses the names and writes the comments, so neither `user.pb.go` nor "DO NOT EDIT" at the top of a file proves that a tool wrote it. If you trust such files, put them on your own list.
+
+Under Settings > Reviews, "Files to leave out" takes your own list. It counts for all repositories, from the next review on.
+
+- **How to write it.** One folder or pattern on each line, such as `gen/**`, `*.pb.go`, `*_pb2.py` or `docs`. A line that begins with `!` makes an exception. At most 100 lines with 200 characters each.
+- **What people see.** The summary and the panel name these files and say that your list is the reason. They do not lower the score.
+- **What still looks at them.** The checks for secrets, packages, code patterns and setup files. The text of such a file can also still be shown as code around another change.
+- **Earlier findings.** What a model found in such a file leaves the summary with the next review.
+
+When every changed file is on the list, there is no review, as with a pull request that only changes a lock file. The [Action](action.md) and the command line have no panel, so only the built-in list counts there.
 
 ## Who gets a review
 

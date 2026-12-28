@@ -40,6 +40,7 @@ mod spending;
 mod steps;
 mod summary;
 mod tickets;
+mod unread;
 mod vault;
 mod webhook;
 
