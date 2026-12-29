@@ -712,6 +712,20 @@ async fn a_restart_posts_what_was_decided_exactly_once(pool: PgPool) {
     );
 }
 
+/// The answer stands in the row of the first comment and shows the text of the second one.
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn an_edit_of_the_second_of_two_comments_is_told_and_not_of_the_first(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    let [first, second] = stage.write_two_and_wait().await;
+    stage.settle().await;
+    let edited = "This comment was edited after the answer.";
+    stage.hear("edited", &first).await;
+    let page = stage.findings_page("aaa").await;
+    assert!(page.contains(SECOND) && !page.contains(edited), "{page}");
+    stage.hear("edited", &second).await;
+    assert!(stage.findings_page("aaa").await.contains(edited));
+}
+
 #[sqlx::test(migrator = "MIGRATIONS")]
 async fn an_edit_counts_before_the_answer_and_a_deleted_comment_is_forgotten(pool: PgPool) {
     let stage = Stage::set(pool, AnswersMode::Live).await;
