@@ -90,8 +90,8 @@ impl Stage {
             .env("GITHUB_API_URL", &self.fake.url)
             .env("GITHUB_CLIENT_ID", "client")
             .env("GITHUB_PRIVATE_KEY_PATH", &self.key_path)
-            .env("GITHUB_WEBHOOK_SECRET", WEBHOOK_SECRET)
-            .env("ADMIN_PASSWORD", PASSWORD)
+            .env("GITHUB_WEBHOOK_SECRET", WEBHOOK_SECRET.as_str())
+            .env("ADMIN_PASSWORD", PASSWORD.as_str())
             .env("ALLOWED_ACCOUNTS", "acme")
             .env("MESHAPI_API_KEY", "gateway-key")
             .env("MESHAPI_URL", &self.fake.url)
@@ -166,7 +166,7 @@ impl Program {
             .header("x-github-event", "pull_request")
             .header(
                 "x-hub-signature-256",
-                signature(body.as_bytes(), WEBHOOK_SECRET),
+                signature(body.as_bytes(), &WEBHOOK_SECRET),
             )
             .body(body)
             .send()
@@ -407,17 +407,18 @@ async fn the_log_explains_a_failure_without_code_or_keys(pool: PgPool) {
     let log = program.log.lock().unwrap();
     assert!(log.contains("did not match the expected structure"));
     assert!(log.contains("repo=\"acme/web\" number=7"));
-    for secret in [
+    let never_logged = [
         "wrong()",
         "Add totals",
         "gateway-key",
-        WEBHOOK_SECRET,
-        PASSWORD,
+        &WEBHOOK_SECRET,
+        &PASSWORD,
         "Bearer",
         "local-only",
-    ] {
-        assert!(!log.contains(secret), "{secret} is in the log");
-    }
+    ];
+    // Tells the place in the list and not the text, which would be in the log of the test then.
+    let logged = never_logged.iter().position(|text| log.contains(text));
+    assert_eq!(logged, None);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

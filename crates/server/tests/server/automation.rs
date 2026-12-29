@@ -107,7 +107,7 @@ async fn search(pool: &PgPool, router: &Router) {
         .unwrap();
     let event = json!({"action": "added", "installation": {"account": {"login": "acme"}}});
     let body = event.to_string().into();
-    let request = signed("installation_repositories", body, WEBHOOK_SECRET);
+    let request = signed("installation_repositories", body, &WEBHOOK_SECRET);
     router.clone().oneshot(request).await.unwrap();
     wait_until(async || swept(pool).await).await;
 }
@@ -182,7 +182,7 @@ async fn a_review_under_way_moves_on_to_the_new_commit(pool: PgPool) {
     let (router, _stop) = serve_saved(pool.clone(), &fake.url, |_| {}).await;
     Panel::of(&router).await.reviews("manual").await;
     let body = event("synchronize", "bbb").to_string().into();
-    let request = signed("pull_request", body, WEBHOOK_SECRET);
+    let request = signed("pull_request", body, &WEBHOOK_SECRET);
     router.clone().oneshot(request).await.unwrap();
     assert_eq!(outcome(&pool, "bbb").await, "saved");
     let expected = rows(&[("aaa", "superseded"), ("bbb", "saved")]);

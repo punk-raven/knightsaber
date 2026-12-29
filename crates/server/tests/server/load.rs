@@ -31,7 +31,7 @@ async fn a_burst_of_webhooks_is_accepted_and_every_review_runs_once(
         .map(|number| {
             let mut event = opened(&format!("commit-{number}"));
             event["number"] = number.into();
-            let request = webhook(&event, WEBHOOK_SECRET);
+            let request = webhook(&event, &WEBHOOK_SECRET);
             let server = &server;
             async move {
                 let sent = Instant::now();

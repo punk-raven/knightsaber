@@ -38,8 +38,8 @@ fn scan(path: &str, text: &str) -> SecretReport {
 #[track_caller]
 fn assert_found(path: &str, text: &str, secret: &str, kind: &str) {
     let report = scan(path, text);
-    assert_eq!(report.findings.len(), 1, "{kind}: {report:?}");
-    assert!(report.findings[0].title.ends_with(kind), "{report:?}");
+    assert_eq!(report.findings.len(), 1, "{kind}");
+    assert!(report.findings[0].title.ends_with(kind), "{kind}");
     // The end is the part that no fixed start of a format can contain.
     let end = &secret[secret.len() - 8..];
     assert!(!format!("{report:?}").contains(end), "{kind}");
@@ -48,7 +48,7 @@ fn assert_found(path: &str, text: &str, secret: &str, kind: &str) {
 #[track_caller]
 fn assert_nothing(path: &str, text: &str) {
     let report = scan(path, text);
-    assert_eq!(report, SecretReport::default(), "{path}: {text}");
+    assert!(report == SecretReport::default(), "{path}");
 }
 
 /// The formats that the list below leaves out, because tests of their own look at them.
@@ -490,7 +490,7 @@ fn an_ignore_comment_and_a_sample_make_a_match_quiet_but_not_invisible() {
     let line = format!("f('ghp_{}')", random(36));
     let why = |path: &str, text: &str| {
         let report = scan(path, text);
-        assert!(report.findings.is_empty(), "{report:?}");
+        assert!(report.findings.is_empty(), "{path}");
         report.quiet[0].why
     };
     for comment in [
@@ -636,7 +636,7 @@ fn a_secret_in_many_files_is_one_finding() {
     let found = &report.findings[0];
     assert_eq!(found.path, "a.ts");
     let end = "This pull request also adds it to 2 other files.";
-    assert!(found.explanation.ends_with(end), "{}", found.explanation);
+    assert!(found.explanation.ends_with(end));
 }
 
 #[test]

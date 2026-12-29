@@ -25,7 +25,7 @@ use zip::{CompressionMethod, ZipWriter};
 use crate::admin::{form, page_at as get, sign_in, text};
 use crate::knowledge::number;
 use crate::support::{
-    PATIENCE, WEBHOOK_SECRET, found, opened, serve_with, signed, summary, webhook,
+    PASSWORD, PATIENCE, WEBHOOK_SECRET, found, opened, serve_with, signed, summary, webhook,
 };
 
 mod automatic;
@@ -428,7 +428,7 @@ impl Site {
     async fn push(&self, head: &str, action: &str) -> StatusCode {
         let mut event = opened(head);
         event["action"] = json!(action);
-        self.send(webhook(&event, WEBHOOK_SECRET)).await.status()
+        self.send(webhook(&event, &WEBHOOK_SECRET)).await.status()
     }
 
     async fn ask(&self, comment: i64) {
@@ -440,7 +440,7 @@ impl Site {
         });
         let body = event.to_string().into_bytes();
         let answer = self
-            .send(signed("issue_comment", body, WEBHOOK_SECRET))
+            .send(signed("issue_comment", body, &WEBHOOK_SECRET))
             .await;
         assert_eq!(answer.status(), StatusCode::ACCEPTED);
     }
@@ -713,11 +713,12 @@ async fn a_good_change_is_proven_and_shown(pool: PgPool) {
     headers.insert("sec-fetch-site", "cross-site".parse().unwrap());
     let answer = text(site.send(from_github).await).await;
     assert!(answer.contains(&format!("url={next}\"")), "{answer}");
-    let body = "password=correct+horse+battery&next=%2Fproofs%2F1";
-    let answer = site.send(form("/sign-in", "", "same-origin", body)).await;
+    let password = PASSWORD.replace(' ', "+");
+    let body = format!("password={password}&next=%2Fproofs%2F1");
+    let answer = site.send(form("/sign-in", "", "same-origin", &body)).await;
     assert_eq!(answer.headers()[LOCATION], "/proofs/1");
-    let body = "password=correct+horse+battery&next=https%3A%2F%2Fevil.test%2Fproofs%2F1";
-    let answer = site.send(form("/sign-in", "", "same-origin", body)).await;
+    let body = format!("password={password}&next=https%3A%2F%2Fevil.test%2Fproofs%2F1");
+    let answer = site.send(form("/sign-in", "", "same-origin", &body)).await;
     assert_eq!(answer.headers()[LOCATION], "/");
 
     let cookie = sign_in(&site.router).await;

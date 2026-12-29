@@ -491,9 +491,10 @@ mod tests {
             webhook_secret: webhook_secret.into(),
             address: None,
         };
-        for (secret, is_saved) in [("hush", true), ("hush", true), ("another", false)] {
-            let saved = link.try_to_save(&app(secret), None, None).await.unwrap();
-            assert_eq!(saved, is_saved, "{secret}");
+        let mut saved = Vec::new();
+        for secret in ["hush", "hush", "another"] {
+            saved.push(link.try_to_save(&app(secret), None, None).await.unwrap());
         }
+        assert_eq!(saved, [true, true, false]);
     }
 }

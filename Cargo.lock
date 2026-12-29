@@ -1649,7 +1649,6 @@ dependencies = [
  "serde_urlencoded",
  "sha2",
  "sqlx",
- "subtle",
  "tar",
  "thiserror",
  "time",

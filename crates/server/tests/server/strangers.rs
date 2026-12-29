@@ -35,7 +35,7 @@ pub fn listed(id: i64, number: i64, login: &str, created_at: &str) -> Value {
 }
 
 pub async fn comment_on(site: &Site, event: &Value) -> StatusCode {
-    let request = signed("issue_comment", event.to_string().into(), WEBHOOK_SECRET);
+    let request = signed("issue_comment", event.to_string().into(), &WEBHOOK_SECRET);
     let response = site.router.clone().oneshot(request).await.unwrap();
     response.status()
 }
@@ -252,7 +252,7 @@ async fn other_accounts_cause_no_work_at_all(pool: PgPool) {
     // One question about the App's events, one about its installations.
     wait_until(async || fake.world().requests == 2).await;
     for _ in 0..3 {
-        let request = webhook(&opened("aaa"), WEBHOOK_SECRET);
+        let request = webhook(&opened("aaa"), &WEBHOOK_SECRET);
         let status = router.clone().oneshot(request).await.unwrap().status();
         assert_eq!(status, StatusCode::NO_CONTENT);
     }

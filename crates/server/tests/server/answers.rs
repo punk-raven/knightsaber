@@ -102,7 +102,7 @@ impl Stage {
         let request = signed(
             "pull_request_review_comment",
             event.to_string().into(),
-            WEBHOOK_SECRET,
+            &WEBHOOK_SECRET,
         );
         let response = self.site.router.clone().oneshot(request).await.unwrap();
         response.status()

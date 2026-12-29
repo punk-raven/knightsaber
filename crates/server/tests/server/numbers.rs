@@ -186,7 +186,7 @@ async fn every_kind_of_rule_counts_what_became_of_its_findings(pool: PgPool) {
         "pull_request": {"number": 7}, "comment": reply,
     });
     let event = event.to_string().into();
-    let event = signed("pull_request_review_comment", event, WEBHOOK_SECRET);
+    let event = signed("pull_request_review_comment", event, &WEBHOOK_SECRET);
     let heard = site.router.clone().oneshot(event).await.unwrap();
     assert!(heard.status().is_success());
     wait_until(async || {

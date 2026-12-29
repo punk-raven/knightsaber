@@ -63,7 +63,7 @@ async fn another_look_keeps_the_comments_that_are_already_there(pool: PgPool) {
     fake.world().open(7, "aaa", vec![file("a.py", "wrong()")]);
     fake.world().findings = findings(&[("a.py", "wrong()")]);
     let (router, stop) = serve(pool.clone(), Mode::Live, &fake.url).await;
-    let event = webhook(&opened("aaa"), WEBHOOK_SECRET);
+    let event = webhook(&opened("aaa"), &WEBHOOK_SECRET);
     router.oneshot(event).await.unwrap();
     assert_eq!(outcome(&pool, "aaa").await, "posted");
     let summary = fake.world().summaries[0].1.clone();
@@ -77,7 +77,7 @@ async fn another_look_keeps_the_comments_that_are_already_there(pool: PgPool) {
     .await;
     let files = vec![file("a.py", "wrong()"), file("b.py", "fine()")];
     fake.world().open(7, "bbb", files);
-    let event = webhook(&opened("bbb"), WEBHOOK_SECRET);
+    let event = webhook(&opened("bbb"), &WEBHOOK_SECRET);
     router.oneshot(event).await.unwrap();
     assert_eq!(outcome(&pool, "bbb").await, "posted");
     let world = fake.world();

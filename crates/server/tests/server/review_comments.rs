@@ -364,7 +364,7 @@ async fn the_same_merge_is_read_once_also_when_it_was_missed(pool: PgPool) {
     let (router, _stop) = serve_saved(pool.clone(), &fake.url, |_| {}).await;
     let sources = "SELECT count(*) FROM lesson_sources";
     wait_until(async || number(&pool, sources).await == 2).await;
-    let again = webhook(&Stage::closed(21, true), WEBHOOK_SECRET);
+    let again = webhook(&Stage::closed(21, true), &WEBHOOK_SECRET);
     let status = router.oneshot(again).await.unwrap().status();
     assert_eq!(status, StatusCode::ACCEPTED);
     wait_until(async || number(&pool, OPEN).await == 0).await;

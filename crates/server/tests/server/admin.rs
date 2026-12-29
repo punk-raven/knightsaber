@@ -1,8 +1,8 @@
 use crate::fake::{Fake, file, findings};
 use crate::knowledge::number;
 use crate::support::{
-    PASSWORD, TestServer, WEBHOOK_SECRET, finding, opened, outcome, serve, serve_with, triage,
-    webhook,
+    PASSWORD, TestServer, WEBHOOK_SECRET, finding, made_up, opened, outcome, serve, serve_with,
+    triage, webhook,
 };
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -188,7 +188,7 @@ async fn the_panel_keeps_bugs_remarks_missing_tests_and_dropped_findings_apart(p
     }
     let (router, _stop) = serve(pool.clone(), Mode::Silent, &fake.url).await;
     let send = async |request| router.clone().oneshot(request).await.unwrap();
-    send(webhook(&opened("aaa"), WEBHOOK_SECRET)).await;
+    send(webhook(&opened("aaa"), &WEBHOOK_SECRET)).await;
     assert_eq!(outcome(&pool, "aaa").await, "saved");
 
     let cookie: &str = &sign_in(&router).await;
@@ -235,13 +235,13 @@ async fn findings_of_a_silent_review_can_be_marked_and_are_counted_once(pool: Pg
     }
     let (router, _stop) = serve(pool.clone(), Mode::Silent, &fake.url).await;
     let send = async |request| router.clone().oneshot(request).await.unwrap();
-    send(webhook(&opened("aaa"), WEBHOOK_SECRET)).await;
+    send(webhook(&opened("aaa"), &WEBHOOK_SECRET)).await;
     assert_eq!(outcome(&pool, "aaa").await, "saved");
     // The minor finding is carried over to this review, but must not count twice.
     let changed = vec![file("0.py", "new()"), file("1.py", "two()")];
     fake.world().open(7, "bbb", changed);
     fake.world().findings = json!([]);
-    send(webhook(&opened("bbb"), WEBHOOK_SECRET)).await;
+    send(webhook(&opened("bbb"), &WEBHOOK_SECRET)).await;
     assert_eq!(outcome(&pool, "bbb").await, "saved");
     let requests = fake.world().requests;
 
@@ -411,11 +411,8 @@ async fn another_password_ends_every_session(pool: PgPool) {
         .await;
         router.oneshot(page(&cookie)).await.unwrap().status()
     };
-    assert_eq!(after_restart(PASSWORD).await, StatusCode::OK);
-    assert_eq!(
-        after_restart("another long password").await,
-        StatusCode::SEE_OTHER
-    );
+    assert_eq!(after_restart(&PASSWORD).await, StatusCode::OK);
+    assert_eq!(after_restart(&made_up()).await, StatusCode::SEE_OTHER);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

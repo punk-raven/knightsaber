@@ -68,7 +68,7 @@ impl Site {
     }
 
     pub async fn event(&self, event: &Value) -> StatusCode {
-        let request = webhook(event, WEBHOOK_SECRET);
+        let request = webhook(event, &WEBHOOK_SECRET);
         self.router.clone().oneshot(request).await.unwrap().status()
     }
 

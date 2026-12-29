@@ -54,9 +54,10 @@ pub struct WeakSecret;
 #[error("a saved secret cannot be decrypted")]
 pub(crate) struct Unreadable;
 
-/// What is stored of a secret that only has to be recognized again.
-pub(crate) fn hash(secret: &str) -> [u8; 32] {
-    Sha256::digest(secret).into()
+/// What is stored of a random value that only has to be recognized again. Not for passwords, which
+/// can be guessed.
+pub(crate) fn hash(random: &str) -> [u8; 32] {
+    Sha256::digest(random).into()
 }
 
 /// 32 random bytes in hex that nobody can guess.

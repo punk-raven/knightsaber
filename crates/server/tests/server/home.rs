@@ -78,7 +78,7 @@ impl Home {
         let event = json!({
             "action": "deleted", "installation": {"id": 5, "account": {"login": account}},
         });
-        let event = signed("installation", event.to_string().into(), WEBHOOK_SECRET);
+        let event = signed("installation", event.to_string().into(), &WEBHOOK_SECRET);
         let answer = self.router.clone().oneshot(event).await.unwrap();
         assert_eq!(answer.status(), StatusCode::NO_CONTENT);
     }

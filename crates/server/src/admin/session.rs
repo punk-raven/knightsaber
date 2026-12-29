@@ -1,22 +1,21 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
+use aws_lc_rs::hmac;
 use axum::extract::{Request, State};
 use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{AppendHeaders, Html, IntoResponse, Redirect, Response};
 use secrecy::{ExposeSecret, SecretString};
-use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use subtle::ConstantTimeEq;
 
 use super::encode_path;
 use super::guard::Guard;
 use super::pages;
 use super::proofs::ProofLink;
 use super::setup;
-use crate::vault::{hash, random_secret};
+use crate::vault::random_secret;
 
 const COOKIE_NAME: &str = "__Host-session";
 const LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
@@ -28,7 +27,7 @@ type TokenHash = [u8; 32];
 #[derive(Clone)]
 pub(super) struct Sessions {
     pool: PgPool,
-    password_hash: TokenHash,
+    password: hmac::Key,
     guard: Guard,
 }
 
@@ -40,11 +39,15 @@ pub(super) enum SignIn {
     TooEarly(Duration),
 }
 
+fn key(password: &str) -> hmac::Key {
+    hmac::Key::new(hmac::HMAC_SHA256, password.as_bytes())
+}
+
 impl Sessions {
     pub fn new(pool: PgPool, password: &SecretString) -> Self {
         Self {
             pool,
-            password_hash: hash(password.expose_secret()),
+            password: key(password.expose_secret()),
             guard: Guard::default(),
         }
     }
@@ -53,7 +56,7 @@ impl Sessions {
         if let Err(wait) = self.guard.begin(client) {
             return Ok(SignIn::TooEarly(wait));
         }
-        if !bool::from(hash(password).ct_eq(&self.password_hash)) {
+        if !self.is_password(password) {
             tracing::warn!(%client, "someone tried a wrong admin password");
             tokio::time::sleep(FAILURE_DELAY).await;
             return Ok(SignIn::WrongPassword);
@@ -86,8 +89,17 @@ impl Sessions {
 
     /// Depends on the password, so that every session ends when it changes.
     fn token_hash(&self, token: &str) -> TokenHash {
-        let hash = Sha256::new().chain_update(self.password_hash);
-        hash.chain_update(token).finalize().into()
+        let tag = hmac::sign(&self.password, token.as_bytes());
+        tag.as_ref()
+            .try_into()
+            .expect("the tag has the length of SHA-256")
+    }
+
+    /// Compares what both passwords sign, so that the time it takes tells nothing about the right one.
+    fn is_password(&self, guess: &str) -> bool {
+        const SAME: &[u8] = b"sign-in";
+        let guess = hmac::sign(&key(guess), SAME);
+        hmac::verify(&self.password, SAME, guess.as_ref()).is_ok()
     }
 
     /// What to tie something to that only this session may finish.

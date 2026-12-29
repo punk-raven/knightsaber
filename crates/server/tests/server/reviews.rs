@@ -2,7 +2,8 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use crate::support::{
-    TestServer, WEBHOOK_SECRET, change, finding, found, models, opened, signed, summary, webhook,
+    TestServer, WEBHOOK_SECRET, change, finding, found, made_up, models, opened, signed, summary,
+    webhook,
 };
 use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode};
@@ -22,11 +23,11 @@ async fn only_signed_events_are_queued_and_only_once(pool: PgPool) {
     let server = TestServer::start(pool, Mode::Silent).await;
     server.pull_request("aaa", &[]).await;
 
-    let forged = server.send(webhook(&opened("aaa"), "guess")).await;
+    let forged = server.send(webhook(&opened("aaa"), &made_up())).await;
     assert_eq!(forged.status(), StatusCode::UNAUTHORIZED);
     let mut draft = opened("draft");
     draft["pull_request"]["draft"] = json!(true);
-    let ignored = server.send(webhook(&draft, WEBHOOK_SECRET)).await;
+    let ignored = server.send(webhook(&draft, &WEBHOOK_SECRET)).await;
     assert_eq!(ignored.status(), StatusCode::NO_CONTENT);
     for _ in 0..3 {
         assert_eq!(server.push("aaa").await.status(), StatusCode::ACCEPTED);
@@ -43,7 +44,7 @@ async fn only_signed_events_are_queued_and_only_once(pool: PgPool) {
 async fn odd_webhooks_queue_nothing(pool: PgPool) {
     let server = TestServer::start(pool, Mode::Silent).await;
     let answer = async |event: &str, body: Vec<u8>| {
-        let request = signed(event, body, WEBHOOK_SECRET);
+        let request = signed(event, body, &WEBHOOK_SECRET);
         server.send(request).await.status()
     };
     let mut traversal = opened("aaa");

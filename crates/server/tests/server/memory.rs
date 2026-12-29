@@ -306,7 +306,7 @@ async fn only_reviewed_merges_count_and_missed_ones_are_found(pool: PgPool) {
         .await
         .unwrap();
     event["pull_request"]["merged"] = json!(true);
-    let request = webhook(&event, WEBHOOK_SECRET);
+    let request = webhook(&event, &WEBHOOK_SECRET);
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     assert_eq!(number(&pool, waiting).await, 0);
