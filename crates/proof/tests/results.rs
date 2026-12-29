@@ -546,3 +546,21 @@ fn the_preview_is_a_small_moving_picture() {
     clip.end = b"<svg/>";
     assert!(preview(&clip).is_none());
 }
+
+#[test]
+fn a_caption_of_wide_letters_is_no_reason_to_fail() {
+    let judged = result(&good()).items;
+    for letter in ["W", "m", "@"] {
+        let caption = letter.repeat(70);
+        let clip = Clip {
+            start: &PICTURE,
+            end: &PICTURE,
+            start_caption: &caption,
+            end_caption: &caption,
+            target: None,
+            times: judged[0].new_times.unwrap(),
+            tone: Tone::Good,
+        };
+        assert!(preview(&clip).is_some(), "{letter}");
+    }
+}
