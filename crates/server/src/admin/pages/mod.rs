@@ -221,15 +221,6 @@ pub(super) fn amount(usd: f64) -> String {
     }
 }
 
-pub(super) fn duration(ms: i64) -> String {
-    let seconds = ms.max(0).unsigned_abs().div_ceil(1000);
-    match (seconds / 60, seconds % 60) {
-        (0, seconds) => format!("{seconds} s"),
-        (minutes, 0) => format!("{minutes} min"),
-        (minutes, seconds) => format!("{minutes} min {seconds} s"),
-    }
-}
-
 /// `1 finding`, `2 findings`.
 pub(super) fn counted(count: impl TryInto<i64>, one: &str, many: &str) -> String {
     let count = count.try_into().unwrap_or(i64::MAX);
@@ -271,16 +262,12 @@ mod tests {
     }
 
     #[test]
-    fn prices_amounts_and_times_are_short_but_exact_enough() {
+    fn prices_and_amounts_are_short_but_exact_enough() {
         assert_eq!(
             [0.0, 0.0028, 0.05, 0.1, 40.0].map(price),
             ["Free", "$0.0028", "$0.050", "$0.10", "$40.00"]
         );
         assert_eq!([25.0, 1.5, 0.505].map(amount), ["25.00", "1.50", "0.505"]);
-        assert_eq!(
-            [0, 400, 91_000, 120_000].map(duration),
-            ["0 s", "1 s", "1 min 31 s", "2 min"]
-        );
     }
 
     #[test]
