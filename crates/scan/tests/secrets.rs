@@ -400,7 +400,7 @@ fn is_reported(parts: &[(&str, &str)]) -> bool {
     let file = FileDiff::from_hunks(path(), path(), FileStatus::Modified, &patch).unwrap();
     let report = find_secrets([&file], []);
     let found = report.findings.len() + report.quiet.len();
-    assert_eq!(found, 1, "{patch}{report:?}");
+    assert_eq!(found, 1, "{parts:?}");
     report.quiet.is_empty()
 }
 
