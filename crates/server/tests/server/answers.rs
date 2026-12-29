@@ -288,6 +288,17 @@ async fn several_comments_in_a_row_get_one_answer(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_question_about_a_version_or_a_file_is_not_a_command(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    for (asked, text) in (1..).zip(["Won't fix in 2.0?", "Won't fix in guard.py?"]) {
+        stage.say("kim", text).await;
+        let decided = "SELECT count(*) FROM finding_decisions";
+        assert_eq!(stage.number(decided).await, 0, "{text}");
+        assert_eq!(stage.asked_model(), asked, "{text}");
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
 async fn wont_fix_sets_a_finding_aside_and_keeps_the_score(pool: PgPool) {
     let stage = Stage::set(pool, AnswersMode::Live).await;
     let score = |summary: &str| {
