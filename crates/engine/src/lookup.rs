@@ -58,6 +58,18 @@ pub struct LookedUp {
 }
 
 impl LookedUp {
+    /// Adds the lookups of one round in their order, because each leaves less room for the next.
+    /// This does not hold up other work.
+    async fn add_all(mut self, codebase: &Codebase, lookups: Vec<Lookup>) -> Self {
+        let look = move |own: &Codebase| {
+            for lookup in lookups.iter().take_while(|_| own.is_wanted()) {
+                self.add(own, lookup);
+            }
+            self
+        };
+        codebase.aside(look).await
+    }
+
     fn add(&mut self, codebase: &Codebase, lookup: &Lookup) {
         let path = lookup.path.as_deref().map(|path| path.trim_matches('/'));
         let path = path.filter(|path| !path.is_empty());
@@ -116,6 +128,10 @@ impl LookedUp {
         let _ = writeln!(self.text, "\nLines in {place} with \"{named}\": {count}.");
         let (mut room, mut places) = (self.room(), 0);
         for (file, found) in files {
+            // Hiding the secrets of a whole file takes long.
+            if places == MAX_PLACES {
+                break;
+            }
             let lines = Lines::of(file);
             let (mut end, mut in_file) = (0, 0);
             for at in found {
@@ -229,9 +245,7 @@ impl Inquiry<'_> {
             if open.is_empty() {
                 break;
             }
-            for lookup in &lookups {
-                looked_up.add(self.codebase, lookup);
-            }
+            looked_up = looked_up.add_all(self.codebase, lookups).await;
             let asked: Vec<Finding> = open.iter().map(|(_, own)| (*own).clone()).collect();
             let shown = Shown {
                 looked_up: Some(&looked_up),
@@ -343,6 +357,57 @@ mod tests {
             assert_eq!(seen.code, "", "{text}");
         }
         assert_eq!(look(&codebase, None, 1, None).text, "");
+    }
+
+    #[test]
+    fn shows_two_places_of_each_file_until_there_are_six() {
+        let twice = format!("save(1);\n{}save(2);\n", "\n".repeat(20));
+        let paths = ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"];
+        let codebase = codebase(&paths.map(|path| (path, twice.as_str())));
+        let seen = look(&codebase, None, 1, Some("save("));
+        assert!(seen.text.contains("with \"save(\": 10."), "{}", seen.text);
+        let shown = seen.code.lines().filter(|line| line.starts_with("==="));
+        let shown: Vec<_> = shown.collect();
+        let [a, b, c] = ["=== a.rs ===", "=== b.rs ===", "=== c.rs ==="];
+        assert_eq!(shown, [a, a, b, b, c, c]);
+    }
+
+    #[test]
+    fn a_round_of_lookups_leaves_the_thread_that_asks_and_finds_the_same() {
+        let many = "call(y);\n\n\n\n\n\n\n\n\n\n".repeat(500);
+        let codebase = codebase(&[("a.rs", "fn a() {}\n"), ("b.rs", &many), ("c.rs", &many)]);
+        let lookup = |path: Option<&str>, text: Option<&str>| Lookup {
+            finding: 1,
+            path: path.map(Into::into),
+            line: None,
+            text: text.map(Into::into),
+        };
+        let lookups = vec![
+            lookup(None, Some("call(")),
+            lookup(Some("a.rs"), None),
+            lookup(Some("gone.rs"), None),
+            lookup(Some("b.rs"), None),
+            lookup(Some("c.rs"), None),
+        ];
+        let mut direct = LookedUp::default();
+        for lookup in &lookups {
+            direct.add(&codebase, lookup);
+        }
+        // The only thread for such work is busy, so a round that needs it has to wait.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let (free, is_free) = std::sync::mpsc::channel::<()>();
+        runtime.spawn_blocking(move || is_free.recv());
+        let found = runtime.block_on(async {
+            let mut round = std::pin::pin!(LookedUp::default().add_all(&codebase, lookups));
+            assert!(futures_util::poll!(&mut round).is_pending());
+            free.send(()).unwrap();
+            round.await
+        });
+        assert!(!direct.code.is_empty());
+        assert_eq!((found.text, found.code), (direct.text, direct.code));
     }
 
     #[test]
