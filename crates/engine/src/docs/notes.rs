@@ -6,8 +6,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::language::{Comment, Form, Language};
-use crate::knowledge::block_at;
+use super::language::{Comment, Form, Language, blank};
+use crate::knowledge::{block_at, indent_of};
 
 /// Lines after a comment that it can speak about when it is not about a definition.
 const MAX_PARAGRAPH: usize = 12;
@@ -189,14 +189,7 @@ fn pairs(language: &'static Language, text: &str) -> Pairs {
 
 /// The lines of the text without comments, and with single spaces.
 fn without_comments(text: &str, comments: &[Comment]) -> Vec<String> {
-    let mut bare = String::with_capacity(text.len());
-    let mut done = 0;
-    for Comment { span, .. } in comments {
-        bare.push_str(&text[done..span.start]);
-        bare.extend(text[span.clone()].chars().filter(|c| *c == '\n'));
-        done = span.end;
-    }
-    bare.push_str(&text[done..]);
+    let bare = blank(text, comments);
     let lines = bare.lines().map(|line| {
         let words: Vec<&str> = line.split_whitespace().collect();
         words.join(" ")
@@ -209,15 +202,14 @@ fn without_comments(text: &str, comments: &[Comment]) -> Vec<String> {
 
 /// What a comment on lines of its own is about. One with a gap below it is about nothing special.
 fn code_below(lines: &[&str], is_comment: &[bool], comment: &Comment) -> Option<Range<usize>> {
-    let indent = |line: &str| line.len() - line.trim_start().len();
     let mut first = comment.lines.end;
     while is_comment[first] {
         first += 1;
     }
-    let own = indent(lines[comment.lines.start]);
+    let own = indent_of(lines[comment.lines.start]);
     let next = lines.get(first)?;
     if next.trim().is_empty()
-        || indent(next) < own
+        || indent_of(next) < own
         || next.trim_start().starts_with(['}', ')', ']'])
     {
         return None;
@@ -228,7 +220,7 @@ fn code_below(lines: &[&str], is_comment: &[bool], comment: &Comment) -> Option<
             && end - first < MAX_PARAGRAPH
             && !is_comment[end]
             && !lines[end].trim().is_empty()
-            && indent(lines[end]) == indent(next)
+            && indent_of(lines[end]) == indent_of(next)
         {
             end = block_at(lines, end).end.max(end + 1);
         }

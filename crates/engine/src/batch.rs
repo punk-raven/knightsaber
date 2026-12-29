@@ -55,6 +55,33 @@ fn render_within(file: &ChangedFile, max_chars: usize) -> Option<String> {
         .find(|text| text.len() <= max_chars)
 }
 
+/// Puts items into one request until one of the limits is reached. An item that is over a limit by
+/// itself gets a request of its own.
+pub(crate) fn in_requests<T, const N: usize>(
+    items: impl IntoIterator<Item = T>,
+    limits: [usize; N],
+    size_of: impl Fn(&T) -> [usize; N],
+) -> Vec<Vec<T>> {
+    let mut requests: Vec<Vec<T>> = Vec::new();
+    let mut sizes = [0; N];
+    for item in items {
+        let own = size_of(&item);
+        for (size, own) in sizes.iter_mut().zip(own) {
+            *size += own;
+        }
+        match requests.last_mut() {
+            Some(request) if sizes.iter().zip(limits).all(|(size, most)| *size <= most) => {
+                request.push(item);
+            }
+            _ => {
+                sizes = own;
+                requests.push(vec![item]);
+            }
+        }
+    }
+    requests
+}
+
 /// Every file left out is reported, so a partial review never looks like a complete one.
 ///
 /// Files that belong together share a batch where they fit. That never takes more batches, or leaves

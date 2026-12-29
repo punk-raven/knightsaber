@@ -36,11 +36,12 @@ pub(crate) use call::{Asker, PARALLEL_CALLS, Step, is_limit};
 pub(crate) use changes::{BrokenRule, EarlierFile};
 pub(crate) use check::blocking;
 use check::{Checked, Rule, check};
-pub(crate) use excerpt::block_at;
+pub(crate) use excerpt::{block_at, indent_of};
 pub(crate) use extract::tidy;
 use extract::{Extracted, Section, chunks, extract};
 use look::Code;
 pub(crate) use rationale::list_rationales;
+pub(crate) use rule_file::resolve;
 
 pub use background::{Background, Fact};
 pub use book::{ConfirmedRule, RuleBook};

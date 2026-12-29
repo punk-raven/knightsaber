@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::shown::ShownCode;
 use super::*;
+use crate::redact::hide_tokens;
 use crate::related::SourceFile;
 
 const APP: &str = "\

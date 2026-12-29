@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use knightsaber::git;
-use knightsaber_core::diff::LineKind;
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_engine::PullRequest;
 use serde::{Deserialize, Serialize};
@@ -167,11 +166,7 @@ impl Bug {
         );
         let adds_a_line = file
             .diff
-            .hunks
-            .iter()
-            .flat_map(|hunk| &hunk.lines)
-            .filter(|line| line.kind == LineKind::Added)
-            .filter_map(|line| line.new_line)
+            .added_lines()
             .any(|line| (self.start_line..=self.end_line).contains(&line));
         ensure!(
             adds_a_line,

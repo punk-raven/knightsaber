@@ -75,10 +75,28 @@ impl FileDiff {
         })
     }
 
+    /// The shown lines of all hunks.
+    pub fn lines(&self) -> impl Iterator<Item = &DiffLine> {
+        self.hunks.iter().flat_map(|hunk| &hunk.lines)
+    }
+
+    /// The numbers of the lines that the change adds.
+    pub fn added_lines(&self) -> impl Iterator<Item = u32> {
+        self.lines()
+            .filter(|line| line.kind == LineKind::Added)
+            .filter_map(|line| line.new_line)
+    }
+
+    /// What the change shows of the new version.
+    #[must_use]
+    pub fn new_text(&self) -> String {
+        let lines = self.lines().filter(|line| line.kind != LineKind::Removed);
+        let lines: Vec<&str> = lines.map(|line| line.text.as_str()).collect();
+        lines.join("\n")
+    }
+
     pub fn changed_lines(&self) -> usize {
-        self.hunks
-            .iter()
-            .flat_map(|hunk| &hunk.lines)
+        self.lines()
             .filter(|line| line.kind != LineKind::Context)
             .count()
     }

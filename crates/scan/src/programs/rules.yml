@@ -115,7 +115,7 @@ rules:
     message: >-
       A value such as ../../etc/passwd leads out of the folder. Look the file up by an id, or check
       that the resolved path is still inside the folder.
-    pattern-sources:
+    pattern-sources: &python-request
       - pattern: request.args
       - pattern: request.form
       - pattern: request.values
@@ -140,13 +140,7 @@ rules:
     message: >-
       A link to this page can lead people to a false copy of it. Allow only paths of this site, or a
       fixed list of addresses.
-    pattern-sources:
-      - pattern: request.args
-      - pattern: request.form
-      - pattern: request.values
-      - pattern: request.GET
-      - pattern: request.POST
-      - pattern: request.query_params
+    pattern-sources: *python-request
     pattern-sanitizers:
       - pattern: url_for(...)
       - pattern: url_has_allowed_host_and_scheme(...)

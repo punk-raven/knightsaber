@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 use super::{Answer, Rejection, Reply, Unread, whole_output};
 use crate::client::{Prompt, Usage};
 use crate::error::LlmError;
+use crate::listing::amount;
 
 /// Text and code have about three or four bytes for a token. A server that counts far fewer tokens
 /// than that has cut the prompt.
@@ -83,7 +84,7 @@ pub(super) fn read(style: &Style, reply: &Reply<'_>) -> Result<Answer, Unread> {
     let from_header = reply.headers.get("x-litellm-response-cost");
     let from_header = from_header.and_then(|cost| cost.to_str().ok()?.parse().ok());
     let through_vercel = &choice.message.provider_metadata["gateway"]["gatewayCost"];
-    let cost = [counted.charged(), from_header, dollars(through_vercel)]
+    let cost = [counted.charged(), from_header, amount(through_vercel)]
         .into_iter()
         .flatten()
         .filter(|cost: &f64| cost.is_finite() && *cost >= 0.0)
@@ -214,15 +215,15 @@ where
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct InputDetails {
-    cached_tokens: Option<u64>,
-    cache_write_tokens: Option<u64>,
+pub(super) struct InputDetails {
+    pub cached_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct OutputDetails {
-    reasoning_tokens: Option<u64>,
+pub(super) struct OutputDetails {
+    pub reasoning_tokens: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -240,9 +241,4 @@ impl ReplyUsage {
             self.cost
         }
     }
-}
-
-/// An amount that can come as a number or as a text.
-fn dollars(value: &Value) -> Option<f64> {
-    value.as_f64().or_else(|| value.as_str()?.parse().ok())
 }

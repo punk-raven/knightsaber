@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
-use knightsaber_core::diff::{FileDiff, FileStatus, LineKind, PatchKind};
+use knightsaber_core::diff::{FileDiff, FileStatus, PatchKind};
 use tokio::time::{Instant, timeout_at};
 
 use crate::secrets::{FileKind, is_test_or_example};
@@ -118,16 +118,11 @@ async fn load(file: &FileDiff, texts: &impl FileTexts, versions: Versions) -> Op
     if !is_short(&text) || !old.as_ref().is_none_or(is_short) {
         return None;
     }
-    let lines = whole.hunks.iter().flat_map(|hunk| &hunk.lines);
-    let added = lines
-        .filter(|line| line.kind == LineKind::Added)
-        .filter_map(|line| line.new_line)
-        .collect();
     Some(ChangedFile {
         path: file.path.clone(),
         text,
         old,
-        added,
+        added: whole.added_lines().collect(),
         is_example: is_test_or_example(&file.path),
     })
 }

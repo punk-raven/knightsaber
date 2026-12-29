@@ -17,6 +17,7 @@ use super::before::{after, before};
 use super::language::Language;
 use super::notes::{Note, worth_asking};
 use super::{Drop, EDITED_PROMPT, Found, TOO_MANY};
+use crate::batch::in_requests;
 use crate::crew::Crew;
 use crate::knowledge::{Asker, PARALLEL_CALLS, Step, blocking, tidy};
 use crate::redact::show_line;
@@ -140,7 +141,8 @@ pub(super) async fn check(crew: &Crew, files: &[&ChangedFile], codebase: &Codeba
     }
     // Nobody may have noticed a text whose code alone changed, so it comes before new ones.
     parts.sort_by_key(|part| part.notes.iter().all(|note| note.is_new));
-    let mut groups = group(parts);
+    let limits = [CHARS_PER_CALL, TEXTS_PER_CALL];
+    let mut groups = in_requests(parts, limits, |part| [part.text.len(), part.notes.len()]);
     for part in groups.drain(MAX_CALLS.min(groups.len())..).flatten() {
         found.leave_out(&part.path, TOO_MANY);
     }
@@ -203,11 +205,8 @@ fn parts_of(file: &ChangedFile) -> Result<Vec<Part>, &'static str> {
         return Ok(Vec::new());
     };
     let Some(content) = after(file) else {
-        let lines = file.diff.hunks.iter().flat_map(|hunk| &hunk.lines);
-        let lines = lines.filter(|line| line.kind != LineKind::Removed);
-        let lines: Vec<&str> = lines.map(|line| line.text.as_str()).collect();
         // Without any comment near the change, nothing was missed.
-        return if language.comments(&lines.join("\n")).is_empty() {
+        return if language.comments(&file.diff.new_text()).is_empty() {
             Ok(Vec::new())
         } else {
             Err("its full text was not available")
@@ -291,26 +290,6 @@ fn wanted(range: &Range<usize>, notes: &[Note], diff: &FileDiff) -> BTreeSet<u32
         }
     }
     wanted
-}
-
-/// Puts parts into one request until it is full.
-fn group(parts: Vec<Part>) -> Vec<Vec<Part>> {
-    let mut groups: Vec<Vec<Part>> = Vec::new();
-    let mut size = 0;
-    let mut texts = 0;
-    for part in parts {
-        size += part.text.len();
-        texts += part.notes.len();
-        match groups.last_mut() {
-            Some(group) if size <= CHARS_PER_CALL && texts <= TEXTS_PER_CALL => group.push(part),
-            _ => {
-                size = part.text.len();
-                texts = part.notes.len();
-                groups.push(vec![part]);
-            }
-        }
-    }
-    groups
 }
 
 fn texts_of(group: &[Part]) -> impl Iterator<Item = (&Part, &Note)> {

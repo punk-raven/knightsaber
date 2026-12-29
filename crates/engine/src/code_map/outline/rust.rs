@@ -301,16 +301,7 @@ impl<'a> Reader<'a> {
         match value.kind() {
             "self" => Receiver::Own,
             "identifier" => Receiver::Named(self.text(value)),
-            "field_expression" => {
-                let first = value.child_by_field_name("value");
-                let first = first.filter(|own| matches!(own.kind(), "self" | "identifier"));
-                match (first, value.child_by_field_name("field")) {
-                    (Some(first), Some(field)) => {
-                        Receiver::Member(self.text(first), self.text(field))
-                    }
-                    _ => Receiver::Unknown,
-                }
-            }
+            "field_expression" => self.member(value, "value"),
             _ => Receiver::Unknown,
         }
     }

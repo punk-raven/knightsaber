@@ -6,14 +6,14 @@
 
 use std::fmt::Write;
 
-use knightsaber_llm::{CallStep, LlmError, Prompt, Purpose};
+use knightsaber_llm::{CallStep, LlmError};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::answer::{Lesson, MAX_LESSON_CHARS, own_words};
 use crate::crew::Crew;
 use crate::prompts::DefaultPrompt;
-use crate::redact::{Syntax, hide_tokens, show_line, show_lines};
+use crate::redact::{Syntax, show_line, show_lines};
 use crate::vet::squash;
 
 /// How many comments of one pull request are looked at.
@@ -130,16 +130,7 @@ pub async fn learn(
             let _ = writeln!(user, "{number}. {}", show_line(lesson));
         }
     }
-    let draft: Draft = crew
-        .model(CallStep::LearnFromComments)
-        .complete(&Prompt {
-            purpose: Purpose::of(CallStep::LearnFromComments),
-            system: &crew.prompts.system(&LEARN),
-            user: &hide_tokens(&user),
-            max_output_tokens: MAX_OUTPUT_TOKENS,
-        })
-        .await?
-        .output;
+    let draft: Draft = crew.ask(&LEARN, &user, MAX_OUTPUT_TOKENS).await?.output;
     Ok(draft.weigh(&shown, known.len()))
 }
 

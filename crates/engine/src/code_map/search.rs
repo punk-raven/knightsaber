@@ -42,7 +42,7 @@ pub(super) enum Certainty {
 }
 
 impl Certainty {
-    fn of(is_sure: bool) -> Self {
+    pub(super) fn of(is_sure: bool) -> Self {
         if is_sure { Self::Sure } else { Self::Likely }
     }
 }

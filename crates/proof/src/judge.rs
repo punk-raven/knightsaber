@@ -242,6 +242,10 @@ fn judge_item(item: &Item, evidence: &Evidence) -> Judged {
     };
     let (old, new) = (see(Side::Old), see(Side::New));
     let (verdict, reason) = match item.kind {
+        // Without this, "all of them hold" would be true of none.
+        _ if old.is_empty() || new.is_empty() => {
+            open("It was not tried, because the time ran out.")
+        }
         Kind::Claim => judge_claim(item, &old, &new),
         Kind::Flow => judge_flow(item, &old, &new),
         Kind::Own => judge_own(item, &old, &new),
@@ -295,9 +299,6 @@ fn shown_instead(seen: &[Seen<'_>], attempts: &[Attempt]) -> Option<String> {
 fn judge_claim(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, String) {
     let is_miss = |seen: &Seen<'_>| matches!(seen, Seen::Fails(_) | Seen::Missing(_));
     let holds = |seen: &Seen<'_>| *seen == Seen::Holds;
-    if new.is_empty() || old.is_empty() {
-        return open("It was not tried, because the time ran out.");
-    }
     if new.iter().all(holds) {
         return if old.iter().all(holds) {
             open("The old version already did this, so the test does not show a change.")
@@ -334,8 +335,7 @@ fn judge_claim(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, Str
 /// An own proof says how the app has to be, so only the new version decides whether it holds. The old
 /// one decides whether a failure counts against the pull request.
 fn judge_own(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, String) {
-    let is_met = !new.is_empty() && new.iter().all(|seen| *seen == Seen::Holds);
-    if is_met && !old.is_empty() {
+    if new.iter().all(|seen| *seen == Seen::Holds) {
         let shown = item.checks.iter().map(ToString::to_string);
         let shown = shown.collect::<Vec<_>>().join(". ");
         return (Verdict::Proven, format!("{shown}."));
@@ -346,9 +346,6 @@ fn judge_own(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, Strin
 fn judge_flow(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, String) {
     let holds = |seen: &Seen<'_>| *seen == Seen::Holds;
     let breaks = |seen: &Seen<'_>| matches!(seen, Seen::Fails(_) | Seen::Missing(_) | Seen::Errors);
-    if new.is_empty() || old.is_empty() {
-        return open("It was not tried, because the time ran out.");
-    }
     let worked = old.iter().all(holds);
     if worked && new.iter().all(holds) {
         return (Verdict::Same, "It works in both versions.".into());

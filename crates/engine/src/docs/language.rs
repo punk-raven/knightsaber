@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use crate::knowledge::indent_of;
 use crate::redact::Syntax;
 
 /// More lines than the first part of any definition has.
@@ -97,6 +98,18 @@ pub(crate) struct Comment {
     pub span: Range<usize>,
 }
 
+/// The text without these comments, with everything else still on its line.
+pub(crate) fn blank(text: &str, comments: &[Comment]) -> String {
+    let mut bare = String::with_capacity(text.len());
+    let mut done = 0;
+    for Comment { span, .. } in comments {
+        bare.push_str(&text[done..span.start]);
+        bare.extend(text[span.clone()].chars().filter(|c| *c == '\n'));
+        done = span.end;
+    }
+    bare + &text[done..]
+}
+
 impl Language {
     pub fn of(path: &str) -> Option<&'static Self> {
         debug_assert!(
@@ -121,7 +134,8 @@ impl Language {
                 && last.is_alone
                 && comment.is_alone
                 && last.lines.end == comment.lines.start
-                && scan.indent(last.lines.start) == scan.indent(comment.lines.start)
+                && indent_of(scan.lines[last.lines.start])
+                    == indent_of(scan.lines[comment.lines.start])
             {
                 last.lines.end = comment.lines.end;
                 last.span.end = comment.span.end;
@@ -134,7 +148,6 @@ impl Language {
 
     /// The line where the definition begins that a string on `line` would describe.
     fn definition_above(&self, lines: &[&str], line: usize) -> Option<usize> {
-        let indent = |line: usize| lines[line].len() - lines[line].trim_start().len();
         let is_blank = |line: &usize| lines[*line].trim().is_empty();
         let above = (0..line).rev().find(|above| !is_blank(above))?;
         if !lines[above].contains(':') {
@@ -142,7 +155,7 @@ impl Language {
         }
         let head = (0..=above).rev().take(MAX_HEAD_LINES).find(|head| {
             !is_blank(head)
-                && indent(*head) < indent(line)
+                && indent_of(lines[*head]) < indent_of(lines[line])
                 && !lines[*head].trim_start().starts_with([')', ']', '}'])
         })?;
         let text = lines[head].trim_start();
@@ -186,10 +199,6 @@ impl<'a> Scan<'a> {
             last_code: None,
             found: Vec::new(),
         }
-    }
-
-    fn indent(&self, line: usize) -> usize {
-        self.lines[line].len() - self.lines[line].trim_start().len()
     }
 
     fn line_of(&self, at: usize) -> usize {

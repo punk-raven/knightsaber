@@ -282,16 +282,7 @@ impl<'a> Reader<'a> {
         match object.kind() {
             "this" | "super" => Receiver::Own,
             "identifier" => Receiver::Named(self.text(object)),
-            "field_access" => {
-                let first = object.child_by_field_name("object");
-                let first = first.filter(|own| matches!(own.kind(), "this" | "identifier"));
-                match (first, object.child_by_field_name("field")) {
-                    (Some(first), Some(field)) => {
-                        Receiver::Member(self.text(first), self.text(field))
-                    }
-                    _ => Receiver::Unknown,
-                }
-            }
+            "field_access" => self.member(object, "object"),
             _ => Receiver::Unknown,
         }
     }

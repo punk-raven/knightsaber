@@ -277,16 +277,7 @@ impl<'a> Reader<'a> {
         };
         match operand.kind() {
             "identifier" => Receiver::Named(self.text(operand)),
-            "selector_expression" => {
-                let first = operand.child_by_field_name("operand");
-                let first = first.filter(|first| first.kind() == "identifier");
-                match (first, operand.child_by_field_name("field")) {
-                    (Some(first), Some(field)) => {
-                        Receiver::Member(self.text(first), self.text(field))
-                    }
-                    _ => Receiver::Unknown,
-                }
-            }
+            "selector_expression" => self.member(operand, "operand"),
             _ => Receiver::Unknown,
         }
     }

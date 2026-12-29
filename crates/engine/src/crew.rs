@@ -4,10 +4,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use knightsaber_llm::{CallStep, ModelClient, Share, Windows};
+use knightsaber_llm::{
+    CallStep, Completion, LlmError, ModelClient, Prompt, Purpose, Share, Windows,
+};
+use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
 
 use crate::custom::CustomPrompt;
-use crate::prompts::Prompts;
+use crate::prompts::{DefaultPrompt, Prompts};
+use crate::redact::hide_tokens;
 
 /// The part of what a review may cost after which guides and custom prompts begin no more work,
 /// because the search for bugs comes first.
@@ -122,6 +127,23 @@ impl Crew {
             Role::Verifier => &self.verifier,
             Role::Summarizer => &self.summarizer,
         })
+    }
+
+    /// Asks the model of a step, with the instructions of that step.
+    pub(crate) async fn ask<T: DeserializeOwned + JsonSchema>(
+        &self,
+        prompt: &DefaultPrompt,
+        user: &str,
+        max_output_tokens: u32,
+    ) -> Result<Completion<T>, LlmError> {
+        self.model(prompt.step)
+            .complete(&Prompt {
+                purpose: Purpose::of(prompt.step),
+                system: &self.prompts.system(prompt),
+                user: &hide_tokens(user),
+                max_output_tokens,
+            })
+            .await
     }
 
     /// The same crew with what its own servers say about how much their models read at once.

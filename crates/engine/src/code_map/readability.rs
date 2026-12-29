@@ -534,9 +534,7 @@ fn lines_without_name(function: &Function<'_>, content: &str) -> HashSet<u64> {
 
 /// The lines of the new version that the change adds, counted from 0.
 pub(super) fn added_lines(diff: &FileDiff) -> HashSet<usize> {
-    let lines = diff.hunks.iter().flat_map(|hunk| &hunk.lines);
-    let added = lines.filter(|line| line.kind == LineKind::Added);
-    let added = added.filter_map(|line| line.new_line);
+    let added = diff.added_lines();
     added.map(|line| line.saturating_sub(1) as usize).collect()
 }
 

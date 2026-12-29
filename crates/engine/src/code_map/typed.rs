@@ -728,11 +728,7 @@ impl<'a> Typed<'a> {
             let found = |line| use_at(&open.outline, &lines, (*index, *altered), file, line);
             // Several files for several systems can define the same.
             let is_clear = altered.how == How::Gone || self.only(address, 0).is_some();
-            let certainty = if is_clear {
-                Certainty::Sure
-            } else {
-                Certainty::Likely
-            };
+            let certainty = Certainty::of(is_clear);
             let is_own = |own: &&Definition<'_>| {
                 own.name == address.name && own.owner == address.owner.as_deref()
             };

@@ -10,16 +10,16 @@ mod tests;
 use std::fmt::Write;
 
 use knightsaber_core::diff::LineKind;
-use knightsaber_llm::{CallStep, LlmError, Prompt, Purpose};
+use knightsaber_llm::{CallStep, LlmError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use self::prompt::CHECK_TICKET;
 use crate::batch::{Batch, plan};
 use crate::crew::Crew;
 use crate::docs::{EDITED_PROMPT, NO_ANSWER, NO_MODEL, NO_MONEY};
 use crate::knowledge::is_limit;
+use crate::memory;
 use crate::prompt::user_prompt;
 use crate::prompts::Prompts;
 use crate::redact::{Syntax, hide_tokens, show_line, show_lines};
@@ -172,23 +172,13 @@ impl TicketRequest {
     /// Stays the same for as long as the model would be told the same.
     #[must_use]
     pub fn key(&self, prompts: &Prompts) -> String {
-        let mut hash = Sha256::new();
-        hash.update(prompts.system(&CHECK_TICKET));
-        hash.update([0]);
-        hash.update(&self.user);
-        hex::encode(hash.finalize())
+        memory::id(&prompts.system(&CHECK_TICKET), &self.user)
     }
 
     /// Returns the tickets in the order they were given, or says why there is no answer.
     pub async fn ask(&self, crew: &Crew) -> Result<Vec<CheckedTicket>, &'static str> {
         let answer = crew
-            .model(CallStep::CheckTicket)
-            .complete::<Claims>(&Prompt {
-                purpose: Purpose::of(CallStep::CheckTicket),
-                system: &crew.prompts.system(&CHECK_TICKET),
-                user: &self.user,
-                max_output_tokens: MAX_OUTPUT_TOKENS,
-            })
+            .ask::<Claims>(&CHECK_TICKET, &self.user, MAX_OUTPUT_TOKENS)
             .await;
         match answer {
             Ok(answer) => Ok(self.weigh(answer.output)),
@@ -314,12 +304,7 @@ fn lines_of(shown: &Batch<'_>) -> Vec<ShownLine> {
     let files = shown.files.iter().flat_map(|file| {
         let path = &file.diff.path;
         let shown_path = show_line(path);
-        let lines: Vec<_> = file
-            .diff
-            .hunks
-            .iter()
-            .flat_map(|hunk| &hunk.lines)
-            .collect();
+        let lines: Vec<_> = file.diff.lines().collect();
         let texts = lines.iter().map(|line| line.text.as_str());
         let texts = show_lines(texts, Syntax::of(path));
         let lines = lines.into_iter().zip(texts);

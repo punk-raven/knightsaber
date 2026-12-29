@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use super::outline::Family;
+use crate::knowledge::resolve;
 
 /// Folders that a package leaves out of its name.
 const LEFT_OUT: [&str; 4] = ["src", "lib", "dist", "source"];
@@ -75,19 +76,9 @@ impl Modules {
     }
 
     fn beside(&self, folder: &str, relative: &str) -> Vec<usize> {
-        let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
-        for part in relative.split('/') {
-            match part {
-                "" | "." => {}
-                ".." => {
-                    if parts.pop().is_none() {
-                        return Vec::new();
-                    }
-                }
-                part => parts.push(part),
-            }
-        }
-        let path = parts.join("/");
+        let Some(path) = resolve(folder, relative) else {
+            return Vec::new();
+        };
         let exact = || self.exact.get(&path);
         // A name such as `cart.service` ends in something that is no ending of a file.
         let found = exact().or_else(|| self.exact.get(module_path(&path)));

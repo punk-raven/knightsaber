@@ -270,7 +270,7 @@ fn plain(rates: Rates) -> Price {
 }
 
 /// Reads an amount, which can be a number or a text. A negative one means that there is no price.
-fn amount(value: &Value) -> Option<f64> {
+pub(crate) fn amount(value: &Value) -> Option<f64> {
     let amount = value.as_f64().or_else(|| value.as_str()?.parse().ok())?;
     (amount.is_finite() && amount >= 0.0).then_some(amount)
 }
