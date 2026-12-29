@@ -132,6 +132,10 @@ async fn own_knowledge_is_added_changed_switched_and_deleted(pool: PgPool) {
     assert_eq!(saved, format!("{page}?done=saved#detail"));
     let api = panel.page(&format!("{KNOWLEDGE}?repo=10")).await;
     assert!(!api.contains("New words"), "{api}");
+    // A form for something that is not there any more leads back to the list.
+    let gone = format!("{KNOWLEDGE}/suggested/77");
+    assert_eq!(panel.send(&gone, "name=&text=").await, KNOWLEDGE);
+
     let late = edit.replace("New+words", "Late+words");
     let refused = panel.refused(&page, &late).await;
     assert!(refused.contains("Someone else changed this entry"));
