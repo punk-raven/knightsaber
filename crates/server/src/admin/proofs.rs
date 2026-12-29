@@ -589,10 +589,15 @@ fn content_type(name: &str) -> Option<&'static str> {
 
 fn wanted_part(range: &str, size: i32) -> Option<Range<i32>> {
     let (first, last) = range.strip_prefix("bytes=")?.split_once('-')?;
-    let (start, end) = match (first.parse::<i32>(), last.parse::<i32>()) {
-        (Ok(start), Ok(last)) if last >= start => (start, last.min(size - 1) + 1),
-        (Ok(start), Err(_)) if last.is_empty() => (start, size),
-        (Err(_), Ok(count)) if first.is_empty() && count > 0 => (size - count.min(size), size),
+    // A browser may name an end that is far behind the last byte.
+    let number = |text: &str| {
+        let number = text.parse::<u64>().ok()?;
+        Some(i32::try_from(number).unwrap_or(i32::MAX))
+    };
+    let (start, end) = match (number(first), number(last)) {
+        (Some(start), Some(last)) if last >= start => (start, last.min(size - 1) + 1),
+        (Some(start), None) if last.is_empty() => (start, size),
+        (None, Some(count)) if first.is_empty() && count > 0 => (size - count.min(size), size),
         _ => return None,
     };
     let is_inside = (0..size).contains(&start);
@@ -683,7 +688,9 @@ mod tests {
         assert_eq!(wanted_part("bytes=0-", 100), Some(0..100));
         assert_eq!(wanted_part("bytes=10-19", 100), Some(10..20));
         assert_eq!(wanted_part("bytes=90-500", 100), Some(90..100));
+        assert_eq!(wanted_part("bytes=0-4294967295", 100), Some(0..100));
         assert_eq!(wanted_part("bytes=-10", 100), Some(90..100));
+        assert_eq!(wanted_part("bytes=-4294967296", 100), Some(0..100));
         assert_eq!(wanted_part("bytes=0-", i32::MAX), Some(0..MAX_PART_BYTES));
         for wrong in [
             "bytes=100-",

@@ -864,6 +864,13 @@ async fn a_new_push_replaces_the_running_proof(pool: PgPool) {
         site.hub().runs[0].conclusion == Some("cancelled")
     })
     .await;
+    let cookie = sign_in(&site.router).await;
+    for page in ["1", "1/full"] {
+        let page = format!("/agent-setup/proofs/results/{page}");
+        let page = site.page(&page, &cookie).await;
+        assert!(page.contains("took its place"), "{page}");
+        assert!(!page.contains("as soon as there is one"), "{page}");
+    }
     let hub = site.hub();
     assert_eq!(hub.runs[1].inputs["head"], newer);
     assert_ne!(hub.runs[0].inputs["order"], hub.runs[1].inputs["order"]);
@@ -1114,7 +1121,7 @@ async fn the_spending_limit_ends_a_proof(pool: PgPool) {
     assert!(site.hub().prompts.is_empty());
 }
 
-/// Unless the month ends within a day, when the proof waits for the new one.
+/// On the last day of a month, the proof waits for the new one instead.
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn the_monthly_limit_of_a_provider_ends_a_proof(pool: PgPool) {
     let site = Site::start(pool, Mode::Live, Hub::new(runner(good))).await;
@@ -1128,10 +1135,17 @@ async fn the_monthly_limit_of_a_provider_ends_a_proof(pool: PgPool) {
     .fetch_one(&site.pool)
     .await
     .unwrap();
+    site.ask(1).await;
     if is_last_day {
+        let waits = "SELECT count(*) FROM proofs WHERE status = 'queued' AND result IS NULL
+                        AND available_at > now() AND leased_until IS NULL AND attempts > 0";
+        site.until("the proof waits", async || {
+            number(&site.pool, waits).await == 1
+        })
+        .await;
+        assert!(site.hub().prompts.is_empty());
         return;
     }
-    site.ask(1).await;
     let result = site.result().await;
     let expected = "The spending limit for MeshAPI was reached.";
     assert_eq!(result["problem"], expected, "{result}");

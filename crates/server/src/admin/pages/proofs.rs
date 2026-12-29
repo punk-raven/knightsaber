@@ -333,14 +333,22 @@ impl<L: DataLoader> WebRenderSync<L> for ResultDetail {
             {if let Some(result) = result {
                 Summary { proof: proof.id, result, files }.render(cx)?;
             } else {
-                html_sync! { <p class="tc-quiet" role="status">{SOON}</p> }.render(cx)?;
+                html_sync! { <p class="tc-quiet" role="status">{no_result(proof)}</p> }.render(cx)?;
             }}
         }
         .render(cx)
     }
 }
 
-const SOON: &str = "This page shows the result as soon as there is one.";
+/// What stands where the result would be.
+fn no_result(proof: &Proof) -> &'static str {
+    match proof.status {
+        ProofStatus::Replaced => {
+            "A newer commit or proof took its place before there was a result."
+        }
+        _ => "This page shows the result as soon as there is one.",
+    }
+}
 
 struct Summary<'a> {
     proof: i64,
@@ -530,7 +538,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProofPage {
                 }.render(cx)?;
             } else if !never_ran {
                 html_sync! {
-                    <p class="pb-lead" role="status">{SOON}</p>
+                    <p class="pb-lead" role="status">{no_result(proof)}</p>
                 }.render(cx)?;
             }}
             {result.problem.as_deref().map(|text| PageAlert { text, is_error: false })}
