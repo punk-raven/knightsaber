@@ -1,6 +1,6 @@
 //! What a server may spend, and what it does once that is spent.
 
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 use futures_util::future::join_all;
 use knightsaber_server::{Limits, Mode, SettingsStore};
 use serde_json::json;
@@ -180,14 +180,14 @@ async fn calls_of_a_dead_worker_count_at_their_full_price(pool: PgPool) {
 async fn an_unreported_price_is_estimated_and_a_lost_answer_counts_too(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     site.fake.world().findings = findings(&[]);
-    let lost = Trouble::LoseReply;
+    // What a lost answer costs depends on the model, so it has to be the same one every time.
     site.fake
         .world()
-        .go_wrong(Method::POST, "/chat/completions", 1, lost);
+        .next_call_goes_wrong("reviewer", Trouble::LoseReply);
     site.push("aaa").await;
     assert_eq!(site.outcome("aaa").await, "posted");
     let (total, estimated, held) = spent(&site.pool).await;
-    // One lost answer at the full price of about 1.60, and two tiny ones by the table.
+    // One lost answer at the full price of about 1.60, and three tiny ones by the table.
     assert!((1.6..1.7).contains(&total), "spent {total}");
     assert!((total - estimated).abs() < 1e-9);
     assert!(held.abs() < 1e-9);
