@@ -369,7 +369,8 @@ impl<'a> Look<'a> {
                     return name.ends_with(".includes") || name.ends_with(".contains");
                 }
                 "member_expression" | "method_invocation" => {
-                    return self.called(node).ends_with("equals");
+                    let name = self.called(node);
+                    return name.ends_with(".equals") || name.ends_with(".equalsIgnoreCase");
                 }
                 "array" | "tuple" | "list" | "set" | "array_expression" | "expression_list"
                 | "tuple_expression" => is_among_others = true,
@@ -827,7 +828,8 @@ fn compared<'a>(condition: Node<'_>, content: &'a str) -> HashSet<&'a str> {
             "let_condition" => true,
             "method_invocation" => {
                 let name = node.child_by_field_name("name");
-                if name.is_some_and(|own| text(own, content) == "equals") {
+                let name = name.map(|own| text(own, content));
+                if matches!(name, Some("equals" | "equalsIgnoreCase")) {
                     let own = node.child_by_field_name("object");
                     found.extend(own.map(|own| text(own, content)));
                     let own = node.child_by_field_name("arguments");
