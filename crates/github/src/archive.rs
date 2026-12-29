@@ -35,8 +35,12 @@ pub struct ArchivedFile {
 pub enum ArchiveError {
     #[error(transparent)]
     GitHub(#[from] GitHubError),
+    /// The wanted files are too many. Asking for fewer can help.
     #[error("the repository is over the size limit")]
     TooLarge,
+    /// The archive itself is too large, whatever is wanted from it.
+    #[error("the repository is over the size limit")]
+    ArchiveTooLarge,
     #[error("the archive could not be read")]
     Unreadable(#[source] io::Error),
 }
@@ -135,7 +139,7 @@ fn explain(error: io::Error) -> ArchiveError {
             .downcast_ref::<io::Error>()
             .and_then(io::Error::get_ref);
         if current.is::<OverLimit>() || inner.is_some_and(|inner| inner.is::<OverLimit>()) {
-            return ArchiveError::TooLarge;
+            return ArchiveError::ArchiveTooLarge;
         }
         cause = inner.map_or_else(|| current.source(), |inner| Some(inner));
     }
@@ -243,13 +247,13 @@ mod tests {
         let bomb = archive(&[("r/zeros.bin", file, &vec![0; 2_000_000])]);
         assert!(bomb.len() < 10_000);
         let unpacked = read_files(&bomb[..], LIMITS, |_| true, |_, _| true);
-        assert!(matches!(unpacked, Err(ArchiveError::TooLarge)));
+        assert!(matches!(unpacked, Err(ArchiveError::ArchiveTooLarge)));
         let tight = ArchiveLimits {
             compressed_bytes: 20,
             ..LIMITS
         };
         let compressed = read_files(&archive(&many)[..], tight, |_| true, |_, _| true);
-        assert!(matches!(compressed, Err(ArchiveError::TooLarge)));
+        assert!(matches!(compressed, Err(ArchiveError::ArchiveTooLarge)));
     }
 
     #[test]
