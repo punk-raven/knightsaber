@@ -9,6 +9,7 @@ use futures_util::future::join_all;
 use knightsaber_server::{App, MIGRATIONS, Mode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio_util::sync::DropGuard;
@@ -1075,7 +1076,18 @@ async fn a_burst_of_events_for_one_pull_request_never_deadlocks(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn a_review_goes_on_while_its_lease_waits_for_a_lock(pool: PgPool) {
+async fn a_review_goes_on_while_its_lease_waits_for_a_lock(
+    _: PgPoolOptions,
+    options: PgConnectOptions,
+) {
+    // Whatever notes something on the locked review holds a connection until the lock is gone: the
+    // lease, the scanners and every model call that ends before the finder is asked. As many as a
+    // server has by default are enough for all of them, and the 5 that a test usually gets are not.
+    let pool = PgPoolOptions::new()
+        .max_connections(20)
+        .connect_with(options)
+        .await
+        .unwrap();
     let site = Site::start(pool, Mode::Silent).await;
     let slow = Trouble::Slow(Duration::from_secs(1));
     {

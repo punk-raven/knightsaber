@@ -399,7 +399,7 @@ impl KnowledgeStore {
         Ok(Ok(()))
     }
 
-    /// The guides with their texts, for a reading, and the commit of each.
+    /// The guides with their texts, for a reading.
     pub(super) async fn guide_texts(&self, job: &ReadingJob) -> sqlx::Result<GuideTexts> {
         let rows: Vec<(i64, String, String, String, Vec<String>, String)> = sqlx::query_as(
             "SELECT id, commit_sha, source, path, patterns, content FROM rule_guides
@@ -411,8 +411,8 @@ impl KnowledgeStore {
         .await?;
         let mut texts = GuideTexts::default();
         for (id, commit, source, path, patterns, text) in rows {
-            texts.ids.push(id);
-            texts.commits.push(commit);
+            texts.versions.ids.push(id);
+            texts.versions.commits.push(commit);
             texts.guides.push(Guide {
                 name: name(&source, &path),
                 patterns,
@@ -420,24 +420,6 @@ impl KnowledgeStore {
             });
         }
         Ok(texts)
-    }
-
-    /// Notes that these versions were read to their end.
-    pub(super) async fn guides_were_read(
-        &self,
-        ids: &[i64],
-        commits: &[String],
-    ) -> sqlx::Result<()> {
-        sqlx::query(
-            "UPDATE rule_guides AS g SET was_read = true
-             FROM unnest($1::bigint[], $2::text[]) AS seen (id, commit_sha)
-             WHERE g.id = seen.id AND g.commit_sha = seen.commit_sha",
-        )
-        .bind(ids)
-        .bind(commits)
-        .execute(self.pool())
-        .await?;
-        Ok(())
     }
 
     /// The names of the guides, and whether each one is private.
@@ -450,9 +432,31 @@ impl KnowledgeStore {
 
 #[derive(Default)]
 pub(super) struct GuideTexts {
-    pub ids: Vec<i64>,
-    pub commits: Vec<String>,
+    pub versions: GuideVersions,
     pub guides: Vec<Guide>,
+}
+
+/// The guides that a reading looks at, and the commit of each.
+#[derive(Default)]
+pub(super) struct GuideVersions {
+    ids: Vec<i64>,
+    commits: Vec<String>,
+}
+
+impl GuideVersions {
+    /// Notes that these versions were read to their end.
+    pub async fn were_read(&self, connection: &mut PgConnection) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE rule_guides AS g SET was_read = true
+             FROM unnest($1::bigint[], $2::text[]) AS seen (id, commit_sha)
+             WHERE g.id = seen.id AND g.commit_sha = seen.commit_sha",
+        )
+        .bind(&self.ids)
+        .bind(&self.commits)
+        .execute(connection)
+        .await?;
+        Ok(())
+    }
 }
 
 /// Opens the repository of a stored guide again.
