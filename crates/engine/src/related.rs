@@ -525,8 +525,10 @@ fn is_python(path: &str) -> bool {
 #[must_use]
 pub fn is_test(path: &str) -> bool {
     path.split('/').any(|part| {
-        matches!(part, "test" | "tests" | "spec" | "e2e" | "__tests__")
-            || part.starts_with("test_")
+        matches!(
+            part,
+            "test" | "tests" | "tests.rs" | "spec" | "e2e" | "__tests__"
+        ) || part.starts_with("test_")
             || part.contains("_test.")
             || part.contains(".test.")
             || part.contains(".spec.")

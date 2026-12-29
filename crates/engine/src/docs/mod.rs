@@ -45,7 +45,7 @@ pub(crate) const EDITED_PROMPT: &str = "the model gave no usable answer, and its
 /// Whether nothing but a comment or a docstring stands on a line, which is counted from 1.
 pub(crate) fn is_only_comment(path: &str, content: &str, line: u32) -> bool {
     let at = line.saturating_sub(1) as usize;
-    if let Some(language) = Language::of(path) {
+    if let Some(language) = Language::with_marks(path) {
         let mut comments = language.comments(content).into_iter();
         return comments.any(|comment| comment.is_alone && comment.lines.contains(&at));
     }

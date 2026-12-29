@@ -226,12 +226,28 @@ impl Answer {
 /// Leaves out the lines of a comment that quote somebody else, and code.
 #[must_use]
 pub fn own_words(comment: &str) -> String {
-    let mut is_code = false;
+    // The marks that opened the block of code around a line.
+    let mut open: Option<&str> = None;
     let own = comment.lines().filter(|line| {
         let line = line.trim_start();
-        let is_fence = line.starts_with("```") || line.starts_with("~~~");
-        is_code ^= is_fence;
-        !is_code && !is_fence && !line.starts_with('>')
+        let Some((marks, rest)) = fence(line) else {
+            return open.is_none() && !line.starts_with('>');
+        };
+        match open {
+            Some(first) if marks.starts_with(first) && rest.trim().is_empty() => open = None,
+            Some(_) => {}
+            None => open = Some(marks),
+        }
+        false
     });
     own.collect::<Vec<_>>().join("\n")
+}
+
+/// The marks that begin or end a block of code, and what follows them.
+fn fence(line: &str) -> Option<(&str, &str)> {
+    let mark = line.chars().next().filter(|mark| "`~".contains(*mark))?;
+    let rest = line.trim_start_matches(mark);
+    let marks = &line[..line.len() - rest.len()];
+    // With another backtick behind them, they are code within the line.
+    (marks.len() >= 3 && !(mark == '`' && rest.contains(mark))).then_some((marks, rest))
 }
