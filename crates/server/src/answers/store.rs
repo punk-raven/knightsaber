@@ -366,7 +366,8 @@ impl Answers {
 
     async fn end(&self, job: &Job, status: AnswerStatus, note: &str) -> sqlx::Result<()> {
         sqlx::query(
-            "UPDATE answers SET status = $3, note = $4, finished_at = now(), leased_until = NULL
+            "UPDATE answers SET status = $3, note = $4, finished_at = now(), leased_until = NULL,
+                                reply = CASE WHEN was_deleted THEN NULL ELSE reply END
              WHERE id = $1 AND claim = $2",
         )
         .bind(job.id)
@@ -446,7 +447,9 @@ impl Answers {
         let stored = sqlx::query(
             "UPDATE answers
              SET status = $3, outcome = $4, fingerprint = $5, commenter = $6,
-                 question = CASE WHEN was_deleted THEN '' ELSE $7 END, head_sha = $8, reply = $9, covers = $10,
+                 question = CASE WHEN was_deleted THEN '' ELSE $7 END, head_sha = $8,
+                 reply = CASE WHEN was_deleted AND $3 <> 'posting' THEN NULL ELSE $9 END,
+                 covers = $10,
                  is_silent = $3 <> 'posting', over_limit = false, attempts = 0,
                  finished_at = CASE WHEN $3 = 'posting' THEN NULL ELSE now() END,
                  leased_until = CASE WHEN $3 = 'posting' THEN leased_until END
