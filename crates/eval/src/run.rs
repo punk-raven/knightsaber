@@ -152,12 +152,20 @@ pub async fn run(
     let mut next = None;
     let mut reserved_usd = 0.0;
     let mut running = FuturesUnordered::new();
+    // Ends the run once the reviews under way are saved, because their calls are paid.
+    let mut problem = None;
     loop {
-        while running.len() < limits.parallel.get() {
+        while problem.is_none() && running.len() < limits.parallel.get() {
             if next.is_none()
                 && let Some((case, earlier_usd)) = waiting.next()
             {
-                let pull_request = source.load(case, options).await?;
+                let pull_request = match source.load(case, options).await {
+                    Ok(pull_request) => pull_request,
+                    Err(error) => {
+                        problem = Some(error);
+                        break;
+                    }
+                };
                 next = Some(Job {
                     reserved_usd: Preview::of(case, &pull_request, options).reserve(limits),
                     case,
@@ -193,7 +201,12 @@ pub async fn run(
                 tracing::warn!(case = result.case, error, "review failed");
             }
         }
-        results.save(&result)?;
+        if let Err(error) = results.save(&result) {
+            problem.get_or_insert(error);
+        }
+    }
+    if let Some(problem) = problem {
+        return Err(problem);
     }
     if let Some(job) = next {
         tracing::warn!(
