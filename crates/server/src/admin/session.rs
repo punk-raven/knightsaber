@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use subtle::ConstantTimeEq;
 
+use super::encode_path;
 use super::guard::Guard;
 use super::proofs::ProofLink;
 use super::setup;
@@ -71,7 +72,7 @@ impl Sessions {
         .bind(LIFETIME.as_secs_f64())
         .execute(&self.pool)
         .await?;
-        Ok(SignIn::Done(cookie(&token, LIFETIME)))
+        Ok(SignIn::Done(cookie(COOKIE_NAME, &token, LIFETIME)))
     }
 
     pub async fn sign_out(&self, headers: &HeaderMap) -> sqlx::Result<String> {
@@ -81,7 +82,7 @@ impl Sessions {
                 .execute(&self.pool)
                 .await?;
         }
-        Ok(cookie("", Duration::ZERO))
+        Ok(cookie(COOKIE_NAME, "", Duration::ZERO))
     }
 
     /// Depends on the password, so that every session ends when it changes.
@@ -135,7 +136,7 @@ fn ask_to_sign_in(request: &Request) -> Response {
     let Some(link) = ProofLink::read(&address).filter(|_| request.method().is_safe()) else {
         return Redirect::to("/sign-in").into_response();
     };
-    let sign_in = format!("/sign-in?next={}", url_encode(&link.to_string()));
+    let sign_in = format!("/sign-in?next={}", encode_path(&link.to_string()));
     if is_cross_site(request) {
         return lead_to(&sign_in, "Proof", "Open the proof");
     }
@@ -167,14 +168,6 @@ fn lead_to(address: &str, title: &str, text: &str) -> Response {
     Html(page).into_response()
 }
 
-fn url_encode(text: &str) -> String {
-    let encoded = text.bytes().map(|byte| match byte {
-        b'/' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => char::from(byte).to_string(),
-        _ => format!("%{byte:02X}"),
-    });
-    encoded.collect()
-}
-
 /// Refuses forms that another website submits on behalf of a signed-in person.
 pub(super) async fn require_same_origin(request: Request, next: Next) -> Response {
     let is_same_origin = request
@@ -192,9 +185,10 @@ pub(super) fn redirect_with_cookie(to: &str, cookie: String) -> Response {
     (AppendHeaders([(SET_COOKIE, cookie)]), Redirect::to(to)).into_response()
 }
 
-fn cookie(token: &str, lifetime: Duration) -> String {
+/// A cookie that only pages of this server get, over https, and no script can read.
+pub(super) fn cookie(name: &str, value: &str, lifetime: Duration) -> String {
     format!(
-        "{COOKIE_NAME}={token}; Path=/; Max-Age={}; Secure; HttpOnly; SameSite=Strict",
+        "{name}={value}; Path=/; Max-Age={}; Secure; HttpOnly; SameSite=Strict",
         lifetime.as_secs()
     )
 }

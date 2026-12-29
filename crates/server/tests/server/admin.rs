@@ -45,8 +45,11 @@ pub async fn sign_in(router: &Router) -> String {
     let response = router.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
-    assert!(cookie.contains("Secure; HttpOnly; SameSite=Strict"));
-    cookie.split(';').next().unwrap().to_owned()
+    let (session, flags) = cookie.split_once("; ").unwrap();
+    let expected = "Path=/; Max-Age=43200; Secure; HttpOnly; SameSite=Strict";
+    assert_eq!(flags, expected);
+    assert!(session.starts_with("__Host-session="));
+    session.to_owned()
 }
 
 /// Opens a page that has to be there, and returns its text.
