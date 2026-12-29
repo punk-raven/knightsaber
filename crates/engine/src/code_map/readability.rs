@@ -9,7 +9,6 @@ use std::time::Instant;
 use knightsaber_core::diff::{FileDiff, LineKind};
 use serde::{Deserialize, Serialize};
 
-use super::altered::before;
 use super::copies::{Changed, OneMoreCopy, Version};
 use super::numbers::{Function, Measured, Numbers, measure, measure_tree};
 use super::outline::{Family, parse};
@@ -18,6 +17,7 @@ use super::signature::new_risks;
 use super::switched_off::SwitchedOff;
 use super::{MAX_LOOK, MAX_TIME, promises, switched_off};
 use crate::batch::Batch;
+use crate::docs::before;
 use crate::knowledge::blocking;
 use crate::redact::show_line;
 use crate::related::{SourceFile, is_test};
