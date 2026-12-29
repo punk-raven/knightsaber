@@ -7,6 +7,7 @@ mod elsewhere;
 mod installation;
 mod issues;
 mod limited;
+mod proposal;
 mod pull_request;
 mod registration;
 #[cfg(feature = "test-util")]
@@ -23,6 +24,7 @@ pub use installation::{
 };
 pub use issues::{Issue, closing_references};
 pub use limited::{BranchCommits, CommitPatches, LimitedReads, ReadError, ReadLimits};
+pub use proposal::{Draft, Proposed, ProposedPull};
 pub use pull_request::{
     Author, BranchFile, CheckConclusion, CheckRunId, CommentId, FolderEntry, LineComment, Merge,
     PatchFile, PullRequestInfo, ReviewComment, Versions,

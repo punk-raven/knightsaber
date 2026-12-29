@@ -9,6 +9,7 @@ use knightsaber::budget::{RunBudget, dollars};
 use knightsaber::mcp::{self, McpArgs};
 use knightsaber::models::{ModelArgs, VerifierArgs};
 use knightsaber::rules::{one_line, printable};
+use knightsaber::setup::{self, SetupArgs};
 use knightsaber::{ReviewSettings, git, rules};
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_core::placement::Placement;
@@ -33,6 +34,9 @@ enum Command {
     /// Let a coding tool ask for reviews, over the Model Context Protocol on standard input and
     /// output.
     Mcp(McpArgs),
+    /// Open a pull request with the files that a repository on GitHub needs for proofs, or that are
+    /// out of date there.
+    SetupProofs(SetupArgs),
 }
 
 #[derive(Args)]
@@ -96,6 +100,10 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Command::Mcp(args) => mcp::serve(args).await,
+        Command::SetupProofs(args) => {
+            println!("{}", printable(&setup::run(args).await?));
+            Ok(())
+        }
     }
 }
 

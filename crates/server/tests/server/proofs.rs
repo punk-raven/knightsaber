@@ -95,6 +95,11 @@ struct Hub {
     prompts: Vec<String>,
     /// Every request that changes something on GitHub.
     writes: Vec<String>,
+    /// Whether GitHub lists the repository as one that the App is installed on.
+    is_listed: bool,
+    /// Whether the installation lets the App write code, and what it wrote.
+    may_write: bool,
+    pushed: Option<Value>,
 }
 
 impl Hub {
@@ -128,6 +133,9 @@ impl Hub {
             agrees: true,
             prompts: Vec::new(),
             writes: Vec::new(),
+            is_listed: false,
+            may_write: false,
+            pushed: None,
         }
     }
 
@@ -191,14 +199,29 @@ impl Hub {
             if is_for_workflows && !self.may_start {
                 return refuse(422);
             }
+            if body["permissions"]["contents"] == "write" {
+                assert_eq!(body["repositories"], json!(["web"]));
+                if !self.may_write {
+                    return refuse(422);
+                }
+            }
             return ok(json!({"token": "t"}));
+        }
+        if (verb, path) == ("DELETE", "/installation/token") {
+            self.writes.push("access ended".into());
+            return StatusCode::NO_CONTENT.into_response();
         }
         if path == "/app/installations" {
             let created_at = "2026-01-01T00:00:00Z";
             return ok(json!([{"id": 5, "account": {"login": "acme"}, "created_at": created_at}]));
         }
         if path == "/installation/repositories" {
-            return ok(json!({"repositories": []}));
+            let web = json!({
+                "id": 9, "full_name": "acme/web", "archived": false,
+                "pushed_at": "2026-01-01T00:00:00Z",
+            });
+            let listed = self.is_listed.then_some(web);
+            return ok(json!({"repositories": listed.into_iter().collect::<Value>()}));
         }
         if path == "/app" {
             return ok(json!({
@@ -331,6 +354,30 @@ impl Hub {
             ("GET", ["pulls", "7", "comments" | "reviews"]) => ok(json!([])),
             ("POST", ["pulls", "7", "reviews"]) => ok(json!({"id": 1})),
             ("GET", ["tarball", _]) => refuse(404),
+            ("GET", []) => ok(json!({"default_branch": "main", "owner": {"login": "acme"}})),
+            ("GET", ["git", "matching-refs", "heads", "knightsaber", "proofs"]) => {
+                let refs = self
+                    .pushed
+                    .iter()
+                    .map(|pushed| json!({"ref": pushed["ref"]}));
+                ok(refs.collect())
+            }
+            ("GET", ["pulls"]) if self.pushed.is_none() => ok(json!([])),
+            ("GET", ["pulls"]) => {
+                assert_eq!(query, "state=open&head=acme%3Aknightsaber%2Fproofs");
+                ok(json!([{"number": 12, "html_url": "https://elsewhere.test/"}]))
+            }
+            ("GET", ["git", "commits", _]) => ok(json!({"tree": {"sha": "old-tree"}})),
+            ("POST", ["git", "trees"]) if std::mem::take(&mut self.is_busy) => refuse(502),
+            ("POST", ["git", "trees" | "commits"]) => ok(json!({"sha": "new"})),
+            ("POST", ["git", "refs"]) => {
+                self.pushed = Some(body.clone());
+                ok(body.clone())
+            }
+            ("POST", ["pulls"]) => {
+                assert_eq!(body["base"], "main");
+                ok(json!({"number": 12, "html_url": "https://elsewhere.test/"}))
+            }
             // A push starts a review too, which has its own tests.
             ("POST", ["check-runs"]) | ("PATCH", ["check-runs", _]) => refuse(403),
             other => panic!("nobody expected {other:?}"),
@@ -1241,6 +1288,69 @@ async fn settings_are_checked_and_kept(pool: PgPool) {
                           "limit_minutes": 45,
                           "automatic": {"is_on": false, "repos": [], "a_day": 10, "since": 0}});
     assert_eq!(stored, expected);
+}
+
+/// The button needs more than reviews do, so nothing may go wrong where it is not allowed.
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_button_opens_the_pull_request_that_sets_proofs_up(pool: PgPool) {
+    let mut hub = Hub::new(runner(good));
+    hub.files.clear();
+    hub.is_listed = true;
+    let site = Site::start(pool, Mode::Silent, hub).await;
+    let cookie = sign_in(&site.router).await;
+    let setup = "/agent-setup/proofs/setup";
+    let one = format!("{setup}/9");
+    let is_known = async || site.page(setup, &cookie).await.contains("acme/web");
+    site.until("the repository is listed", is_known).await;
+    let page = site.page(setup, &cookie).await;
+    for part in [
+        "acme/web",
+        "Open the pull request",
+        "knightsaber setup-proofs acme/web",
+    ] {
+        assert!(page.contains(part), "{part} is missing in {page}");
+    }
+
+    let press = async || site.send(form(&one, &cookie, "same-origin", "")).await;
+    let refused = press().await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(text(refused).await.contains("may only read code"));
+    assert!(site.hub().pushed.is_none());
+
+    // What went wrong while a file was written is said too, and the access ends all the same.
+    site.hub().may_write = true;
+    site.hub().is_busy = true;
+    let failed = press().await;
+    assert_eq!(failed.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let page = text(failed).await;
+    assert!(
+        page.contains("The pull request was not opened: GitHub answered 502"),
+        "{page}"
+    );
+    assert_eq!(site.hub().writes.last().unwrap(), "access ended");
+
+    let opened = press().await;
+    let to = opened.headers()[LOCATION].to_str().unwrap().to_owned();
+    assert_eq!(to, format!("{one}?news=opened&pull=12#detail"));
+    assert_eq!(site.hub().writes.last().unwrap(), "access ended");
+    let page = site.page(to.trim_end_matches("#detail"), &cookie).await;
+    // The address is made here and never taken from an answer.
+    assert!(
+        page.contains("/acme/web/pull/12") && !page.contains("elsewhere.test"),
+        "{page}"
+    );
+
+    let writes = site.hub().writes.len();
+    let again = press().await;
+    assert!(
+        again.headers()[LOCATION]
+            .to_str()
+            .unwrap()
+            .contains("news=still_open&pull=12")
+    );
+    assert_eq!(site.hub().writes.len(), writes + 1);
+    let unknown = form(&format!("{setup}/10"), &cookie, "same-origin", "");
+    assert_eq!(site.send(unknown).await.status(), StatusCode::NOT_FOUND);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
