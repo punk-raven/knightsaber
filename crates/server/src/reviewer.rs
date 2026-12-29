@@ -7,8 +7,8 @@ use futures_util::future::OptionFuture;
 use knightsaber_core::diff::FileDiff;
 use knightsaber_engine::{Clarity, FinderMemory, Review, ReviewError};
 use knightsaber_github::{
-    ArchiveLimits, Author, CheckConclusion, CheckRunId, CommentId, GitHubError, PullRequestInfo,
-    RepoClient, RepoName, ReviewComment,
+    ArchiveLimits, Author, CheckConclusion, CheckRunId, CommentId, GitHubError, LineComment,
+    PullRequestInfo, RepoClient, RepoName, ReviewComment,
 };
 use knightsaber_llm::{CallStep, HttpClient, LimitPeriod, LlmError};
 use sqlx::PgPool;
@@ -588,8 +588,8 @@ impl Reviewer {
     }
 
     async fn publish(&self, job: &Job, repo: &RepoClient, draft: &Draft) -> Result<()> {
-        let summary = self.publish_summary(job, repo, draft, &Links::new()).await;
-        if let Some(findings) = &draft.findings {
+        let done = if let Some(findings) = &draft.findings {
+            let summary = self.publish_summary(job, repo, draft, &Links::new()).await;
             if let Err(error) = &summary {
                 let error = format!("{error:#}");
                 tracing::warn!(error, "could not post the summary");
@@ -597,11 +597,19 @@ impl Reviewer {
             let marker = review_marker(job.id, &job.head_sha);
             let commit = (job.number, job.head_sha.as_str());
             post_findings(repo, commit, &marker, findings, summary.is_ok()).await?;
+            self.follow_up(job, repo, draft).await
         } else {
-            summary?;
-        }
+            // No comment is added, so the summary can have its links at once.
+            let comments = repo.marked_line_comments(job.number, COMMENT_MARKER).await;
+            let links = comments.as_deref().map(links).unwrap_or_default();
+            self.publish_summary(job, repo, draft, &links).await?;
+            match comments {
+                Ok(comments) => note_outdated(job, repo, &comments).await,
+                Err(error) => Err(error.into()),
+            }
+        };
         // The review is already posted, so what goes wrong from here on must not mark it as failed.
-        if let Err(error) = self.follow_up(job, repo, draft).await {
+        if let Err(error) = done {
             let error = format!("{error:#}");
             tracing::warn!(error, "could not link or mark the comments");
         }
@@ -620,9 +628,7 @@ impl Reviewer {
         } else {
             Ok(())
         };
-        let note = outdated_note(&job.head_sha);
-        repo.note_outdated_comments(&comments, COMMENT_MARKER, &note)
-            .await?;
+        note_outdated(job, repo, &comments).await?;
         linked
     }
 
@@ -744,6 +750,13 @@ impl Reviewer {
             .await?;
         Ok(())
     }
+}
+
+async fn note_outdated(job: &Job, repo: &RepoClient, comments: &[LineComment]) -> Result<()> {
+    let note = outdated_note(&job.head_sha);
+    repo.note_outdated_comments(comments, COMMENT_MARKER, &note)
+        .await?;
+    Ok(())
 }
 
 /// Posts a review of a pull request and its commit. The `marker` ends it.
