@@ -15,7 +15,7 @@ docker create --name "$name" --init --cpus 4 --memory 4g --shm-size 1g \
   -e GITHUB_EVENT_PATH=/home/runner/temp/event.json \
   -e PROOF_OLD=/home/runner/work/old -e PROOF_NEW=/home/runner/work/new \
   -e PROOF_OUT=/home/runner/temp/knightsaber-proof \
-  "$image" bash -c 'until [ -e /home/runner/go ]; do sleep 0.1; done; exec node /opt/trusted/proof.mjs' >/dev/null
+  "$image" bash -c 'until [ -e /home/runner/go ]; do sleep 0.1; done; exec timeout "$(node -p "JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH)).inputs.minutes")m" node /opt/trusted/proof.mjs' >/dev/null
 docker start "$name" >/dev/null
 docker exec "$name" mkdir -p /home/runner/work /home/runner/temp
 docker cp -q "$old" "$name:/home/runner/work/old"
