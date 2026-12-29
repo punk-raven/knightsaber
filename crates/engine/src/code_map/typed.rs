@@ -519,9 +519,10 @@ impl<'a> Typed<'a> {
             let own = (0..).zip(&outline.definitions);
             let own = own.filter(|(_, own)| own.name == address.name && own.owner == owner);
             let own: Vec<Found> = own.map(|(at, _)| (file, at)).collect();
-            // Another module can have a type with the same name.
+            // Another module can have a type with the same name. Counted from the start, because the
+            // answer is kept for everyone who asks. Types never lead back to methods.
             let is_meant = |owner: &str| {
-                let class = self.outer(file, owner, step + 1);
+                let class = self.outer(file, owner, 0);
                 class.is_some_and(|class| class.package == address.package)
             };
             if !own.is_empty() && (!is_rust || owner.is_none_or(is_meant)) {

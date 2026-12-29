@@ -20,8 +20,11 @@ const FOLDER_FILES: [&str; 3] = ["mod", "lib", "main"];
 /// Folders in which each file is a Rust crate of its own.
 const CRATE_FOLDERS: [&str; 4] = ["bin", "tests", "examples", "benches"];
 
-/// `import "a/b"`, also with a name, or `import (` with all lines to its end.
-static GO: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?m)^import\s*(?:\(([^)]*)\)|([^\n(]*))"));
+/// `import "a/b"`, also with a name, or `import (` with all lines to its end, which is not in a
+/// comment.
+static GO: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"(?m)^import\s*(?:\(((?:[^)/]|//.*|/\*(?s:.*?)\*/|/)*)\)|([^\n(]*))")
+});
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| pattern(r#"["`]([^"`\n]+)["`]"#));
 /// `import static com.acme.Cart.total;` or `import com.acme.*;`.
 static JAVA: LazyLock<Regex> =

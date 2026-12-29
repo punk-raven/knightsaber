@@ -220,6 +220,27 @@ fn rust_definitions_follow_modules_and_types() {
 }
 
 #[test]
+fn a_rust_module_can_be_passed_on_as_self() {
+    let core = |line| {
+        [
+            ("core/Cargo.toml", "[package]\nname = \"core\"\n"),
+            ("app/Cargo.toml", "[package]\nname = \"app\"\n"),
+            ("core/src/lib.rs", line),
+            ("core/src/inner/mod.rs", "pub mod tax;\n"),
+            ("core/src/inner/tax.rs", "pub fn rate() {}\n"),
+        ]
+    };
+    for (line, call) in [
+        ("mod inner;\npub use crate::inner::tax::{self};\n", "tax"),
+        ("mod inner;\npub use crate::inner::tax::{self as t};\n", "t"),
+    ] {
+        let new = format!("fn run() {{\n    core::{call}::rate();\n}}\n");
+        let found = used("app/src/main.rs", &new, &core(line));
+        assert_eq!(found, ["core/src/inner/tax.rs: pub fn rate() {}"], "{line}");
+    }
+}
+
+#[test]
 fn a_rust_name_that_can_mean_something_else_is_left_out() {
     for body in [
         "use acme_core::Cart;\nfn run(cart: Vec<Cart>) { cart.save(); }",

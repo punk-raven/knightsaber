@@ -48,18 +48,20 @@ pub(super) fn altered(
     let mut found: Vec<Altered> = Vec::new();
     let mut add = |own: &Definition<'_>, name: &str, owner: Option<&str>, how: How| {
         let is_same = |other: &&mut Altered| other.name == name && other.owner.as_deref() == owner;
+        let words = changed.iter().filter(|(line, _)| own.lines.contains(line));
+        let words = words.map(|(_, word)| word.clone());
         if let Some(known) = found.iter_mut().find(is_same) {
             known.how = known.how.min(how);
+            known.words.extend(words);
             return;
         }
-        let words = changed.iter().filter(|(line, _)| own.lines.contains(line));
         found.push(Altered {
             path: diff.path.clone(),
             name: name.to_owned(),
             owner: owner.map(str::to_owned),
             how,
             is_class: own.kind == Kind::Class || is_special(own.name),
-            words: words.map(|(_, word)| word.clone()).collect(),
+            words: words.collect(),
         });
     };
     let (before, after) = (by_name(&old_outline), by_name(&new_outline));

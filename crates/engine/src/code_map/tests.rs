@@ -157,6 +157,47 @@ fn methods_are_told_apart_by_what_else_the_file_names() {
 }
 
 #[test]
+fn an_overload_is_no_use_of_its_function() {
+    let old = "export function total(a: string): number;\nexport function total(a: number): number;\nexport function total(a: boolean): number;\nexport function total(a: any) {\n  return 1;\n}\n\nexport function bill() {\n  return total(1);\n}\n";
+    let new = old.replace("return 1;", "return 2;");
+    let others = [("app.ts", "import { total } from './cart';\ntotal(1);\n")];
+    let mut pull_request = change(&[], &others);
+    // Only the changed line is shown anyway.
+    let diff = "diff --git a/cart.ts b/cart.ts\n--- a/cart.ts\n+++ b/cart.ts\n@@ -5 +5 @@\n-  return 1;\n+  return 2;\n";
+    pull_request.codebase = Codebase::new([
+        crate::fixtures::source("cart.ts", &new),
+        crate::fixtures::source("app.ts", others[0].1),
+    ]);
+    pull_request.files.push(ChangedFile {
+        diff: parse(diff).unwrap().remove(0),
+        content: Some(new),
+        already_reviewed: false,
+    });
+    let found = shown(&pull_request);
+    assert!(
+        !found
+            .iter()
+            .any(|head| head.contains("uses total in total")),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&"app.ts (uses total)".to_owned()),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn the_changed_words_of_a_setter_are_known() {
+    let old = "class A:\n    @property\n    def x(self):\n        return 1\n\n    @x.setter\n    def x(self, value):\n        self.old = value\n";
+    let diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -8 +8 @@\n-        self.old = value\n+        self.fresh = value\n";
+    let diff = parse(diff).unwrap().remove(0);
+    let new = old.replace("old", "fresh");
+    let found = altered(&diff, old, &new, Instant::now() + MAX_TIME).unwrap();
+    let own = found.iter().find(|own| own.name == "x").unwrap();
+    assert!(own.words.contains("fresh"), "{own:?}");
+}
+
+#[test]
 fn subclasses_come_before_other_uses_of_a_class() {
     let old = "class Note:\n    id = 1\n";
     let new = "class Note:\n    id = 1\n\n    def __eq__(self, other):\n        return True\n";

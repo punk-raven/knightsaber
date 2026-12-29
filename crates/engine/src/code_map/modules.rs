@@ -31,7 +31,7 @@ impl Modules {
             let module = module_path(path);
             modules
                 .exact
-                .entry(module.to_owned())
+                .entry(place(path).to_owned())
                 .or_default()
                 .push(index);
             let parts = named_parts(module.split('/'));
@@ -81,7 +81,7 @@ impl Modules {
         };
         let exact = || self.exact.get(&path);
         // A name such as `cart.service` ends in something that is no ending of a file.
-        let found = exact().or_else(|| self.exact.get(module_path(&path)));
+        let found = exact().or_else(|| self.exact.get(place(&path)));
         found.cloned().unwrap_or_default()
     }
 }
@@ -92,6 +92,16 @@ pub(super) fn module_path(path: &str) -> &str {
     match path.rsplit_once('/') {
         Some((folder, file)) if FOLDER_FILES.contains(&file) => folder,
         _ => path,
+    }
+}
+
+/// Like [`module_path`], and empty for a file that stands for the whole repository.
+fn place(path: &str) -> &str {
+    let path = module_path(path);
+    if FOLDER_FILES.contains(&path) {
+        ""
+    } else {
+        path
     }
 }
 
@@ -140,6 +150,21 @@ mod tests {
         assert_eq!(find(total, "..tax"), [PATHS[4]]);
         assert_eq!(find(total, ".."), [PATHS[5]]);
         assert_eq!(find(total, ".total"), [PATHS[6]]);
+    }
+
+    #[test]
+    fn a_file_in_the_root_can_stand_for_the_repository() {
+        let modules = Modules::new(["index.js", "test/a.js", "b.js"]);
+        for (from, module) in [
+            ("test/a.js", ".."),
+            ("test/a.js", "../"),
+            ("test/a.js", "../index"),
+            ("b.js", "."),
+            ("b.js", "./"),
+        ] {
+            assert_eq!(modules.find(from, module), [0], "{from} {module}");
+        }
+        assert_eq!(modules.find("test/a.js", "."), [0; 0]);
     }
 
     #[test]

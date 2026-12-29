@@ -434,11 +434,12 @@ impl<'a> Reader<'a> {
                 let place = self.content.get(node.byte_range()).unwrap_or_default();
                 let word = path.rsplit("::").next().unwrap_or_default();
                 let found = place.find(word).map(|at| &place[at..at + word.len()]);
+                let local = local.or(found);
                 Link {
                     module: Some(Cow::Owned(path)),
                     taken: Taken::Module,
-                    local: local.or(found),
-                    exported: None,
+                    local,
+                    exported: local.filter(|_| is_public),
                     line,
                 }
             } else {
