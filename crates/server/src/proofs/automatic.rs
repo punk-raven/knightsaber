@@ -14,6 +14,7 @@ use time::OffsetDateTime;
 
 use super::store::{Proof, ProofStore};
 use super::worker::{Prover, unprovable};
+use crate::locks::begin_locked;
 use crate::repos::ChosenRepos;
 
 use crate::vault::random_secret;
@@ -153,11 +154,7 @@ impl ProofStore {
 
     /// Counts a proof for today, unless a limit is reached.
     async fn take_turn(&self, proof: &Proof, a_day: u32) -> sqlx::Result<Turn> {
-        let mut transaction = self.pool().begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(COUNT_LOCK)
-            .execute(&mut *transaction)
-            .await?;
+        let mut transaction = begin_locked(self.pool(), COUNT_LOCK).await?;
         let (is_taken, of_pull_request, today): (bool, i64, i64) = sqlx::query_as(
             "SELECT
                  EXISTS (SELECT FROM proofs WHERE repo_id = $1 AND number = $2 AND id <> $3

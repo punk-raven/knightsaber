@@ -7,6 +7,7 @@ use sqlx::PgPool;
 use tokio::sync::Notify;
 
 use super::Verdict;
+use crate::locks::begin_locked;
 use crate::queue::PullId;
 
 /// People often write several comments in a row. They get one answer.
@@ -249,11 +250,7 @@ impl Answers {
     /// Takes the next answer. A pull request gets one at a time, so that every answer knows what
     /// the one before has decided.
     pub async fn claim(&self, lease: Duration) -> sqlx::Result<Option<Job>> {
-        let mut transaction = self.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(CLAIM_LOCK)
-            .execute(&mut *transaction)
-            .await?;
+        let mut transaction = begin_locked(&self.pool, CLAIM_LOCK).await?;
         let job = sqlx::query_as(
             "UPDATE answers
              SET status = CASE WHEN status = 'posting' THEN status ELSE 'running' END,

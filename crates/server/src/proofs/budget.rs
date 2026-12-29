@@ -1,13 +1,10 @@
 //! Keeps the model calls of a proof within its own limit, the daily one and those of the provider.
 
-use std::time::Duration;
-
 use knightsaber_llm::{Budget, Cost, LlmError, Pending, PlannedCall, ReservationId};
 use sqlx::PgPool;
 
-use crate::spending::{LOCK, provider_has_room};
-
-const LOOK_AGAIN: Duration = Duration::from_secs(1);
+use crate::locks::begin_locked;
+use crate::spending::{LOCK, LOOK_AGAIN, accounting, provider_has_room};
 
 #[derive(Debug)]
 pub(super) struct ProofBudget {
@@ -20,12 +17,8 @@ pub(super) struct ProofBudget {
 impl ProofBudget {
     /// Returns nothing while calls that are still running might leave enough.
     async fn try_to_reserve(&self, call: PlannedCall<'_>) -> Result<Option<i64>, LlmError> {
-        let mut transaction = self.pool.begin().await.map_err(accounting)?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(LOCK)
-            .execute(&mut *transaction)
-            .await
-            .map_err(accounting)?;
+        let transaction = begin_locked(&self.pool, LOCK).await;
+        let mut transaction = transaction.map_err(accounting)?;
         let (today, held, own): (f64, f64, f64) = sqlx::query_as(
             "SELECT
                  COALESCE((SELECT sum(usd) FROM spending WHERE day = utc_today()), 0),
@@ -116,10 +109,6 @@ impl Budget for ProofBudget {
             }
         })
     }
-}
-
-fn accounting(error: sqlx::Error) -> LlmError {
-    LlmError::Accounting(error.into())
 }
 
 #[cfg(test)]
