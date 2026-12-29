@@ -1,12 +1,12 @@
 //! What people see when a pull request is compared with the issues that it closes.
 
-use axum::http::{Method, StatusCode};
+use axum::http::Method;
 use knightsaber_server::{GitHubUrls, Mode, SettingsStore};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-use crate::admin::{form, page_at, sign_in, text};
+use crate::admin::{page_at, send_form, sign_in, text};
 use crate::fake::{Fake, Trouble, file};
 use crate::faults::Site;
 
@@ -37,9 +37,7 @@ async fn site(pool: PgPool, is_on: bool) -> Site {
 async fn prepare(site: &Site, is_on: bool) {
     if is_on {
         let cookie = sign_in(&site.router).await;
-        let switch = form("/settings/checks", &cookie, "same-origin", "ticket=true");
-        let response = site.router.clone().oneshot(switch).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        send_form(&site.router, &cookie, "/settings/checks", "ticket=true").await;
         let settings = SettingsStore::new(site.pool.clone()).load().await.unwrap();
         assert!(settings.checks_ticket);
     }
@@ -53,15 +51,6 @@ async fn prepare(site: &Site, is_on: bool) {
         claim("missing", BUTTON, ""),
         claim("done", BUTTON, "made_up_button()"),
     ]);
-}
-
-async fn review(site: &Site, head: &str) -> String {
-    site.push(head).await;
-    site.outcome(head).await
-}
-
-fn summary(site: &Site) -> String {
-    site.fake.world().summaries.last().unwrap().1.clone()
 }
 
 fn asked_model(site: &Site) -> usize {
@@ -83,9 +72,9 @@ pub async fn panel(site: &Site, head: &str) -> String {
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn the_summary_and_the_panel_say_what_is_done_and_what_is_missing(pool: PgPool) {
     let site = site(pool.clone(), true).await;
-    assert_eq!(review(&site, "aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
 
-    let shown = summary(&site);
+    let shown = site.summary();
     for expected in [
         "Ticket #12: 1 done, 1 missing, 1 cannot be told",
         "- **Done** · Says: Export all rows as a file. `a.py:1`",
@@ -114,13 +103,13 @@ async fn the_summary_and_the_panel_say_what_is_done_and_what_is_missing(pool: Pg
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn an_answer_is_used_again_until_the_issue_or_the_change_moves(pool: PgPool) {
     let site = site(pool, true).await;
-    review(&site, "aaa").await;
+    site.review("aaa").await;
     let same = || vec![file("a.py", "export_rows(file)")];
 
     site.fake.world().open(7, "bbb", same());
-    assert_eq!(review(&site, "bbb").await, "skipped");
+    assert_eq!(site.review("bbb").await, "skipped");
     assert_eq!(asked_model(&site), 1);
-    assert!(summary(&site).contains("Ticket #12: 1 done, 1 missing"));
+    assert!(site.summary().contains("Ticket #12: 1 done, 1 missing"));
     assert!(panel(&site, "bbb").await.contains("Ticket #12: 1 done"));
 
     {
@@ -129,20 +118,20 @@ async fn an_answer_is_used_again_until_the_issue_or_the_change_moves(pool: PgPoo
         world.issues.insert(12, issue(12, "acme/web", WISH));
         world.requirements = json!([claim("done", WISH, "export_rows(file)")]);
     }
-    review(&site, "ccc").await;
+    site.review("ccc").await;
     assert_eq!(asked_model(&site), 2);
-    assert!(summary(&site).contains("Ticket #12: 1 done<"));
+    assert!(site.summary().contains("Ticket #12: 1 done<"));
 
     let more = vec![file("a.py", "export_rows(file)"), file("b.py", "button()")];
     site.fake.world().open(7, "ddd", more);
-    review(&site, "ddd").await;
+    site.review("ddd").await;
     assert_eq!(asked_model(&site), 3);
 
     // Without a link, the summary no longer says anything about it.
     site.fake.world().linked.clear();
     review_same(&site, "eee").await;
     assert_eq!(asked_model(&site), 3);
-    assert!(!summary(&site).contains("Ticket #"));
+    assert!(!site.summary().contains("Ticket #"));
 }
 
 /// Pushes a commit that changes no file.
@@ -167,9 +156,9 @@ async fn an_issue_of_another_repository_is_never_read(pool: PgPool) {
         pull["pull_request"] = json!({"url": "https://api.github.com/repos/acme/web/pulls/7"});
         world.issues.insert(7, pull);
     }
-    assert_eq!(review(&site, "aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     assert_eq!(asked_model(&site), 0);
-    assert!(!summary(&site).contains("Ticket"));
+    assert!(!site.summary().contains("Ticket"));
     let world = site.fake.world();
     assert!(
         !world
@@ -194,8 +183,8 @@ async fn the_description_links_an_issue_when_github_does_not(pool: PgPool) {
     site.fake
         .world()
         .go_wrong(Method::POST, "/graphql", 5, refused);
-    assert_eq!(review(&site, "aaa").await, "posted");
-    assert!(summary(&site).contains("Ticket #12: 1 done"));
+    assert_eq!(site.review("aaa").await, "posted");
+    assert!(site.summary().contains("Ticket #12: 1 done"));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -212,8 +201,8 @@ async fn an_issue_cannot_give_orders(pool: PgPool) {
             "standing": "done",
         }]);
     }
-    assert_eq!(review(&site, "aaa").await, "posted");
-    let shown = summary(&site);
+    assert_eq!(site.review("aaa").await, "posted");
+    let shown = site.summary();
     assert!(shown.contains("Ticket #12: 1 cannot be told"), "{shown}");
     for bad in ["@everyone", "<img src=x", "evil.example"] {
         assert!(!shown.contains(bad), "{bad} in {shown}");
@@ -231,8 +220,8 @@ async fn a_failure_leaves_the_review_as_it_is(pool: PgPool) {
     site.fake
         .world()
         .go_wrong(Method::GET, "/issues/12", 1, refused);
-    assert_eq!(review(&site, "aaa").await, "posted");
-    assert!(!summary(&site).contains("Ticket"));
+    assert_eq!(site.review("aaa").await, "posted");
+    assert!(!site.summary().contains("Ticket"));
     let note = "Not compared with the change, because GitHub did not give the linked issue.";
     assert!(panel(&site, "aaa").await.contains(note));
 
@@ -240,7 +229,7 @@ async fn a_failure_leaves_the_review_as_it_is(pool: PgPool) {
     site.fake.world().requirements = json!("nonsense");
     review_same(&site, "bbb").await;
     assert!(asked_model(&site) > 0);
-    assert!(!summary(&site).contains("Ticket"));
+    assert!(!site.summary().contains("Ticket"));
     let note = "because the model gave no usable answer.";
     assert!(panel(&site, "bbb").await.contains(note));
 }
@@ -248,9 +237,9 @@ async fn a_failure_leaves_the_review_as_it_is(pool: PgPool) {
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn nothing_is_asked_while_the_check_is_off(pool: PgPool) {
     let site = site(pool, false).await;
-    assert_eq!(review(&site, "aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     assert_eq!(asked_model(&site), 0);
-    assert!(!summary(&site).contains("Ticket"));
+    assert!(!site.summary().contains("Ticket"));
     let world = site.fake.world();
     let is_about_issue = |path: &String| path == "/graphql" || path.ends_with("/issues/12");
     assert!(!world.asked.iter().any(is_about_issue));
@@ -262,7 +251,7 @@ async fn links_of_the_panel_lead_to_the_github_of_the_company(pool: PgPool) {
     let urls = GitHubUrls::parse(&fake.url, "https://git.acme.test").unwrap();
     let site = Site::start_around(fake, pool, Mode::Live, |app| app.github_urls = urls).await;
     prepare(&site, true).await;
-    assert_eq!(review(&site, "aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let page = panel(&site, "aaa").await;
     for link in ["pull/7", "issues/12"] {
         let link = format!("https://git.acme.test/acme/web/{link}");

@@ -4,19 +4,17 @@
 use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
-use axum::body::Body;
-use axum::http::header::{COOKIE, LOCATION};
-use axum::http::{Method, Request, StatusCode};
-use knightsaber_server::{Mode, SettingsStore};
+use axum::http::{Method, StatusCode};
+use knightsaber_server::Mode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-use crate::admin::{form, sign_in, text};
+use crate::admin::{page_at, send_form, sign_in, text};
 use crate::calls::StoredCall;
 use crate::fake::{Fake, Trouble, World, file, findings};
 use crate::faults::{Site, wait_until};
-use crate::support::{PATIENCE, serve};
+use crate::support::{PATIENCE, change, serve};
 
 pub const RULES: &str =
     "# Rules\n\n- Handlers call a service.\n- Never print tokens.\n- Commit often.\n";
@@ -131,19 +129,20 @@ impl Panel {
     }
 
     pub async fn get(&self, url: &str) -> (StatusCode, String) {
-        let request = Request::get(url).header(COOKIE, &self.cookie);
-        let request = request.body(Body::empty()).unwrap();
+        let request = page_at(url, &self.cookie);
         let response = self.site.router.clone().oneshot(request).await.unwrap();
         (response.status(), text(response).await)
     }
 
     /// Sends a form and returns where the browser is sent next.
+    pub async fn send(&self, url: &str, body: &str) -> String {
+        send_form(&self.site.router, &self.cookie, url, body).await
+    }
+
+    /// Like [`Panel::send`], for a form on the page Knowledge.
     pub async fn post(&self, action: &str, body: &str) -> String {
-        let url = format!("/agent-setup/knowledge/{action}");
-        let request = form(&url, &self.cookie, "same-origin", body);
-        let response = self.site.router.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{action} {body}");
-        response.headers()[LOCATION].to_str().unwrap().to_owned()
+        self.send(&format!("/agent-setup/knowledge/{action}"), body)
+            .await
     }
 
     /// Presses the button and returns how the reading ended.
@@ -211,8 +210,7 @@ impl Panel {
     pub async fn review(&self, head: &str) -> String {
         let line = format!("db.put({head})");
         self.world().open(7, head, vec![file("src/c.py", &line)]);
-        self.site.push(head).await;
-        assert_eq!(self.site.outcome(head).await, "posted");
+        assert_eq!(self.site.review(head).await, "posted");
         self.world().prompts.last().unwrap().clone()
     }
 
@@ -453,10 +451,7 @@ async fn a_repository_is_never_read_twice_at_once_and_a_reading_can_be_cancelled
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn reaching_the_cost_limit_leaves_a_part_that_the_next_reading_completes(pool: PgPool) {
     let panel = Panel::start(pool).await;
-    let store = SettingsStore::new(panel.site.pool.clone());
-    let mut settings = store.load().await.unwrap();
-    settings.reading_usd = 1.0;
-    store.save(&settings).await.unwrap();
+    change(&panel.site.pool, |settings| settings.reading_usd = 1.0).await;
     panel.world().reported_cost = Some(0.9);
     assert_eq!(panel.read().await, "partial");
     let html = panel.page().await;
@@ -469,8 +464,7 @@ async fn reaching_the_cost_limit_leaves_a_part_that_the_next_reading_completes(p
     assert!(!panel.rule(SERVICE).await.contains("places follow it."));
     assert_eq!(panel.world().rule_prompts.len(), 1);
 
-    settings.reading_usd = 100.0;
-    store.save(&settings).await.unwrap();
+    change(&panel.site.pool, |settings| settings.reading_usd = 100.0).await;
     assert_eq!(panel.read().await, "done");
     assert_eq!(panel.times_read("Commit often."), 1);
     assert!(

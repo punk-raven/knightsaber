@@ -5,7 +5,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 
 use crate::admin::{page_at, sign_in, text};
-use crate::calls::StoredCall;
+use crate::calls::{StoredCall, stored_findings};
 use crate::fake::{file, findings};
 use crate::faults::Site;
 use crate::prompts::site_with_prompt;
@@ -45,18 +45,12 @@ async fn stopped(pool: PgPool, severity: &str, facts: Value) -> Site {
 }
 
 async fn reviewed(site: &Site) -> Value {
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     stored(site, "aaa").await
 }
 
 async fn stored(site: &Site, head: &str) -> Value {
-    let findings: Value = sqlx::query_scalar("SELECT findings FROM reviews WHERE head_sha = $1")
-        .bind(head)
-        .fetch_one(&site.pool)
-        .await
-        .unwrap();
-    findings[0].clone()
+    stored_findings(&site.pool, head).await[0].clone()
 }
 
 async fn panel(site: &Site) -> String {
@@ -120,8 +114,7 @@ async fn what_only_insiders_can_set_off_does_not_stop_a_merge(pool: PgPool) {
         world.open(7, "bbb", listed);
         world.findings = json!([]);
     }
-    site.push("bbb").await;
-    assert_eq!(site.outcome("bbb").await, "posted");
+    assert_eq!(site.review("bbb").await, "posted");
     let later = stored(&site, "bbb").await;
     assert_eq!(later["carried"], true);
     for name in ["severity", "label_reason", "calls"] {

@@ -12,7 +12,7 @@ use tower::ServiceExt;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::admin::{form, page_at, sign_in, text};
+use crate::admin::{form, open_page, page_at, send_form, sign_in, text};
 use crate::fake::{Fake, file, findings};
 use crate::faults::{Site, wait_until};
 use crate::support::{models, serve_with};
@@ -99,10 +99,7 @@ impl Panel {
     }
 
     pub async fn page(&self, url: &str) -> String {
-        let request = page_at(url, &self.cookie);
-        let response = self.router.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK, "{url}");
-        text(response).await
+        open_page(&self.router, &self.cookie, url).await
     }
 
     pub async fn leads(&self, url: &str) -> String {
@@ -113,10 +110,7 @@ impl Panel {
 
     /// Sends a form that is accepted, and returns where it leads.
     pub async fn send(&self, url: &str, body: &str) -> String {
-        let request = form(url, &self.cookie, "same-origin", body);
-        let response = self.router.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{url} {body}");
-        response.headers()[LOCATION].to_str().unwrap().to_owned()
+        send_form(&self.router, &self.cookie, url, body).await
     }
 
     /// Sends a form that is refused, and returns the page that says why.
@@ -412,8 +406,7 @@ async fn without_a_secret_only_a_server_without_a_key_can_be_added(pool: PgPool)
         let page = panel.refused(own, &format!("address={address}")).await;
         assert!(page.contains(reason), "{address}: {page}");
     }
-    let address = format!("{}/own", panel.outside.uri());
-    let address = address.replace(':', "%3A").replace('/', "%2F");
+    let address = encoded(&format!("{}/own", panel.outside.uri()));
     panel.send(own, &format!("address={address}")).await;
     let page = panel.page("/settings/own_server").await;
     assert!(page.contains("local-coder") && page.contains("Server answered, just now"));
@@ -705,8 +698,7 @@ async fn at_the_limit_of_a_provider_the_backup_answers_or_the_review_waits(pool:
 async fn a_model_that_the_key_may_not_use_is_named_and_the_backup_answers(pool: PgPool) {
     let site = site_with_backup(pool).await;
     site.fake.world().missing_model = Some("finder");
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let refused: Vec<(String, String)> =
         sqlx::query_as("SELECT provider, id FROM provider_models WHERE is_refused")
             .fetch_all(&site.pool)

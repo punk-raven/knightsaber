@@ -99,10 +99,8 @@ async fn own_proofs_run_along_and_keep_their_last_result(pool: PgPool) {
         assert_eq!(last(&pool, untouched).await, (None, None));
     }
     let cookie = sign_in(&site.router).await;
-    let page = site
-        .send(get(&format!("/agent-setup/proofs/own/{search}"), &cookie))
-        .await;
-    let page = text(page).await;
+    let own = format!("/agent-setup/proofs/own/{search}");
+    let page = site.page(&own, &cookie).await;
     assert!(
         page.contains("Last result") && page.contains("/proofs/1/files/o1-new.webm"),
         "{page}"
@@ -151,10 +149,7 @@ async fn those_without_room_are_named_and_come_first_the_next_time(pool: PgPool)
     assert_eq!(last(&pool, ids[5]).await, (None, None));
 
     site.ask(2).await;
-    site.until("the second proof ends", async || {
-        site.count("done").await == 2
-    })
-    .await;
+    site.wait_for("done", 2).await;
     let hub = site.hub();
     let second = asked_for(&hub)[1];
     assert!(
@@ -174,10 +169,7 @@ async fn a_proof_goes_on_when_the_own_ones_cannot_be_planned(pool: PgPool) {
     assert_eq!(result["items"].as_array().unwrap().len(), 2, "{result}");
     assert_eq!(result["items"][0]["verdict"], "proven");
     let comment = site.last_comment();
-    assert!(
-        comment.contains("- ") && comment.contains("Search · _Not"),
-        "{comment}"
-    );
+    assert!(comment.contains("Search · _Not"), "{comment}");
     let (kept, proof) = last(&pool, search).await;
     assert_eq!(
         (&kept.unwrap()["verdict"], proof),

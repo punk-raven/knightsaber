@@ -13,6 +13,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::admin::{form, page_at, sign_in, text};
+use crate::automation::know_repo;
 use crate::fake::{Fake, file, findings};
 use crate::faults::Site;
 use crate::providers::{Panel, between, encoded};
@@ -66,18 +67,6 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
         .fetch_one(pool)
         .await
         .unwrap()
-}
-
-/// Makes `acme/web` a repository that knightsaber is installed on.
-async fn know_repo(pool: &PgPool) {
-    sqlx::query(
-        "INSERT INTO sweeps (repo_id, installation_id, repo, swept_until)
-         VALUES (9, 5, 'acme/web', now())
-         ON CONFLICT DO NOTHING",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -520,7 +509,7 @@ async fn folders_come_from_the_repositories_that_were_picked(pool: PgPool) {
     assert_eq!(stranger.unwrap().status(), StatusCode::SEE_OTHER);
 }
 
-/// Starts with one finding of the review itself, and a prompt that looks at the web folder.
+/// Starts with a prompt that looks at the web folder and finds something there.
 pub async fn site_with_prompt(pool: PgPool) -> Site {
     let fake = Fake::start().await;
     fake.world().open(
@@ -556,8 +545,7 @@ pub async fn site_with_prompt(pool: PgPool) -> Site {
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_custom_prompt_adds_findings_that_name_it(pool: PgPool) {
     let site = site_with_prompt(pool).await;
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     {
         let world = site.fake.world();
         assert_eq!(world.custom_prompts.len(), 1);
@@ -624,8 +612,7 @@ async fn a_custom_prompt_that_fails_leaves_a_note_and_the_review(pool: PgPool) {
     site.fake.world().findings = findings(&[("a.py", "wrong()")]);
     site.fake.world().triage = triage(&["comment"]);
     site.fake.world().missing_model = Some("custom");
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let notes = site.notes("aaa").await.join(" ");
     let note = "The prompt \"Forms\" did not look at 1 file";
     let world = site.fake.world();
@@ -659,8 +646,7 @@ pub async fn edit_find(site: &Site, text: &str) {
 async fn an_edited_prompt_is_all_that_the_model_is_told(pool: PgPool) {
     let site = site_with_prompt(pool).await;
     edit_find(&site, "Look hard.").await;
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let world = site.fake.world();
     let messages: Value = serde_json::from_str(&world.custom_prompts[0]).unwrap();
     assert_eq!(messages[0]["content"], "Look hard.");
@@ -672,8 +658,7 @@ async fn an_edited_prompt_without_usable_answers_never_looks_like_no_findings(po
     let site = site_with_prompt(pool).await;
     edit_find(&site, "Say what you think.").await;
     site.fake.world().custom_findings = findings(&[("a.py", "This looks odd.")]);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "failed");
+    assert_eq!(site.review("aaa").await, "failed");
     {
         let world = site.fake.world();
         let check = &world.checks[0];
@@ -712,8 +697,7 @@ async fn findings_that_an_edited_prompt_did_not_check_are_still_reported(pool: P
         world.triage = triage(&["comment"]);
         world.verdicts = json!([]);
     }
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let said = "Findings were not checked, because the model gave no usable answer. The prompt \
                 Verify was edited.";
     assert!(site.notes("aaa").await.iter().any(|note| note == said));

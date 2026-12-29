@@ -52,8 +52,7 @@ async fn site(pool: PgPool, routes: &[&'static str]) -> Site {
 async fn every_call_of_a_review_demands_that_nothing_is_kept(pool: PgPool) {
     let site = site(pool, &["reviewer", "verifier", "summarizer"]).await;
     docs::open(&site, "aaa", true);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let calls = StoredCall::all(&site.pool).await;
     for step in [
         "find",
@@ -78,8 +77,7 @@ async fn without_a_route_nothing_is_sent_and_the_pull_request_says_so(pool: PgPo
     site.fake
         .world()
         .open(7, "aaa", vec![file("a.py", "wrong()")]);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "failed");
+    assert_eq!(site.review("aaa").await, "failed");
     site.no_check_is_left_spinning().await;
     let world = site.fake.world();
     assert!(world.model_calls.is_empty());

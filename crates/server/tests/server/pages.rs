@@ -10,7 +10,7 @@ use sqlx::PgPool;
 
 use crate::admin::{form, page_at, sign_in, text};
 use crate::fake::{Fake, Trouble, file};
-use crate::support::{TestServer, serve};
+use crate::support::serve;
 use axum::Router;
 use axum::http::Method;
 use tokio_util::sync::DropGuard;
@@ -651,27 +651,15 @@ async fn a_review_can_be_asked_for_again_when_there_is_something_new(pool: PgPoo
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn marks_come_back_as_a_part_of_the_page(pool: PgPool) {
-    let server = TestServer::start(pool.clone(), Mode::Silent).await;
-    let cookie = sign_in(&server.router).await;
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, status,
-                              claim, findings, finished_at)
-         VALUES (5, 9, 'acme/web', 7, 'aaa', 'main', 'saved', 1, $1, now()) RETURNING id",
-    )
-    .bind(json!([finding("a.py", 1, "One")]))
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let panel = Panel::start(pool).await;
+    let findings = json!([finding("a.py", 1, "One")]);
+    let id = panel.review("aaa", &findings).await;
     // A made-up place to go back to is ignored.
     let url = format!("/marks?review={id}&tab=files&item=//evil.example");
     let body = format!("review={id}&claim=1&list=findings&position=0&mark=useful");
-    let saved = server.send(form(&url, &cookie, "same-origin", &body)).await;
-    let back = format!("/reviews/{id}/files");
-    assert_eq!(saved.headers()[LOCATION], back.as_str());
-    let marks = server
-        .send(page_at(&format!("/reviews/{id}/marks"), &cookie))
-        .await;
-    let marks = text(marks).await;
+    let (_, back) = panel.post(&url, "same-origin", &body).await;
+    assert_eq!(back, format!("/reviews/{id}/files"));
+    let marks = panel.html(&format!("/reviews/{id}/marks")).await;
     assert_eq!(marks.matches(r#"aria-pressed="true""#).count(), 1);
     assert!(marks.contains("1 of 1") && !marks.contains("<html"));
 }

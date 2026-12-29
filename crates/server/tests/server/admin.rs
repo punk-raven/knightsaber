@@ -1,4 +1,5 @@
 use crate::fake::{Fake, file, findings};
+use crate::knowledge::number;
 use crate::support::{
     PASSWORD, TestServer, WEBHOOK_SECRET, finding, opened, outcome, save_settings, serve,
     serve_with, triage, webhook,
@@ -46,6 +47,21 @@ pub async fn sign_in(router: &Router) -> String {
     let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
     assert!(cookie.contains("Secure; HttpOnly; SameSite=Strict"));
     cookie.split(';').next().unwrap().to_owned()
+}
+
+/// Opens a page that has to be there, and returns its text.
+pub async fn open_page(router: &Router, cookie: &str, url: &str) -> String {
+    let response = router.clone().oneshot(page_at(url, cookie)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "{url}");
+    text(response).await
+}
+
+/// Sends a form that is accepted, and returns where it leads.
+pub async fn send_form(router: &Router, cookie: &str, url: &str, body: &str) -> String {
+    let request = form(url, cookie, "same-origin", body);
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER, "{url} {body}");
+    response.headers()[LOCATION].to_str().unwrap().to_owned()
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -143,14 +159,8 @@ async fn the_panel_keeps_bugs_remarks_missing_tests_and_dropped_findings_apart(p
     send(webhook(&opened("aaa"), WEBHOOK_SECRET)).await;
     assert_eq!(outcome(&pool, "aaa").await, "saved");
 
-    let password = format!("password={}", PASSWORD.replace(' ', "+"));
-    let signed_in = send(form("/sign-in", "", "same-origin", &password)).await;
-    let cookie = signed_in.headers()[SET_COOKIE].to_str().unwrap();
-    let cookie = cookie.split(';').next().unwrap();
-    let id: i64 = sqlx::query_scalar("SELECT id FROM reviews")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let cookie: &str = &sign_in(&router).await;
+    let id = number(&pool, "SELECT id FROM reviews").await;
     let html = text(send(page_at(&format!("/reviews/{id}/findings"), cookie)).await).await;
     let place = |text: &str| {
         html.find(text)
@@ -203,10 +213,7 @@ async fn findings_of_a_silent_review_can_be_marked_and_are_counted_once(pool: Pg
     assert_eq!(outcome(&pool, "bbb").await, "saved");
     let requests = fake.world().requests;
 
-    let password = format!("password={}", PASSWORD.replace(' ', "+"));
-    let signed_in = send(form("/sign-in", "", "same-origin", &password)).await;
-    let cookie = signed_in.headers()[SET_COOKIE].to_str().unwrap();
-    let cookie = cookie.split(';').next().unwrap();
+    let cookie: &str = &sign_in(&router).await;
     let (id, claim): (i64, i32) =
         sqlx::query_as("SELECT id, claim FROM reviews WHERE head_sha = 'aaa'")
             .fetch_one(&pool)
@@ -215,10 +222,7 @@ async fn findings_of_a_silent_review_can_be_marked_and_are_counted_once(pool: Pg
     let body = |claim: i32, list: &str, position: usize, mark: &str| {
         format!("review={id}&claim={claim}&list={list}&position={position}&mark={mark}")
     };
-    let later: i64 = sqlx::query_scalar("SELECT id FROM reviews WHERE head_sha = 'bbb'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let later = number(&pool, "SELECT id FROM reviews WHERE head_sha = 'bbb'").await;
     let url = &format!("/marks?review={later}&tab=findings&item=findings-0");
     let mark = async |list: &str, position: usize, mark: &str| {
         let body = body(claim, list, position, mark);
@@ -240,17 +244,12 @@ async fn findings_of_a_silent_review_can_be_marked_and_are_counted_once(pool: Pg
     let unmarked = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
     assert_eq!(totals().await, unmarked);
 
-    let useful = body(claim, "findings", 0, "useful");
     for (cookie, site, claim_offset, status) in [
         (cookie, "cross-site", 0, StatusCode::FORBIDDEN),
         ("", "same-origin", 0, StatusCode::SEE_OTHER),
         (cookie, "same-origin", 1, StatusCode::CONFLICT),
     ] {
-        let sent = if claim_offset == 0 {
-            useful.clone()
-        } else {
-            body(claim + claim_offset, "findings", 0, "useful")
-        };
+        let sent = body(claim + claim_offset, "findings", 0, "useful");
         assert_eq!(send(form(url, cookie, site, &sent)).await.status(), status);
     }
     assert_eq!(mark("findings", 2, "useful").await, StatusCode::CONFLICT);

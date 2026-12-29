@@ -63,6 +63,14 @@ pub async fn save_settings(pool: &PgPool, mode: Mode) {
         .unwrap();
 }
 
+/// Changes the stored settings.
+pub async fn change(pool: &PgPool, change: impl FnOnce(&mut Settings)) {
+    let store = SettingsStore::new(pool.clone());
+    let mut settings = store.load().await.unwrap();
+    change(&mut settings);
+    store.save(&settings).await.unwrap();
+}
+
 /// Starts the server against a stand-in for GitHub and the gateway, until the guard is dropped.
 pub async fn serve(pool: PgPool, mode: Mode, outside: &str) -> (Router, DropGuard) {
     serve_with(pool, mode, outside, |_| {}).await
@@ -264,18 +272,22 @@ impl TestServer {
 /// busy machine can need many times as long as an idle one.
 pub const PATIENCE: Duration = Duration::from_secs(300);
 
+/// The status of the review of a commit, once it has ended.
+pub async fn status(pool: &PgPool, head_sha: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT status::text FROM reviews WHERE head_sha = $1 AND finished_at IS NOT NULL",
+    )
+    .bind(head_sha)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
 /// Waits until the review of a commit has ended and returns its status.
 pub async fn outcome(pool: &PgPool, head_sha: &str) -> String {
     let began = Instant::now();
     while began.elapsed() < PATIENCE {
-        let status: Option<String> = sqlx::query_scalar(
-            "SELECT status::text FROM reviews WHERE head_sha = $1 AND finished_at IS NOT NULL",
-        )
-        .bind(head_sha)
-        .fetch_optional(pool)
-        .await
-        .unwrap();
-        if let Some(status) = status {
+        if let Some(status) = status(pool, head_sha).await {
             return status;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;

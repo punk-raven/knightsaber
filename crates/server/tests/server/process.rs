@@ -19,9 +19,9 @@ use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
 use crate::fake::{Fake, Trouble, file, findings};
-use crate::support::{
-    PASSWORD, PATIENCE, WEBHOOK_SECRET, opened, outcome, save_settings, signature,
-};
+use crate::faults::wait_for;
+use crate::knowledge::number;
+use crate::support::{PASSWORD, WEBHOOK_SECRET, opened, outcome, save_settings, signature};
 
 const EXIT_LIMIT: Duration = Duration::from_secs(60);
 
@@ -121,17 +121,6 @@ impl Stage {
         }
     }
 
-    async fn until(&self, what: &str, is_done: impl AsyncFn() -> bool) {
-        let began = Instant::now();
-        while began.elapsed() < PATIENCE {
-            if is_done().await {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        panic!("gave up waiting until {what}");
-    }
-
     /// Moves every deadline into the past, as if minutes had gone by.
     async fn let_time_pass(&self) {
         sqlx::query(
@@ -145,7 +134,7 @@ impl Stage {
     }
 
     async fn checks_are_closed(&self, titles: &[&str]) {
-        self.until("every check is closed", async || {
+        wait_for("every check is closed", async || {
             let world = self.fake.world();
             world.checks.iter().all(|check| check.status == "completed")
         })
@@ -214,11 +203,10 @@ async fn a_review_killed_while_the_model_answers_is_finished_later(pool: PgPool)
     stage.slow(Method::POST, "/chat/completions", 3);
     let first = stage.launch().await;
     assert_eq!(first.send(&opened("aaa")).await, 202);
-    stage
-        .until("the model is asked", async || {
-            !stage.fake.world().prompts.is_empty()
-        })
-        .await;
+    wait_for("the model is asked", async || {
+        !stage.fake.world().prompts.is_empty()
+    })
+    .await;
     first.kill().await;
     // The second question may not have been sent yet. The next process must not wait for it.
     stage.fake.world().recover();
@@ -236,11 +224,10 @@ async fn a_review_killed_after_github_accepted_it_is_not_repeated(pool: PgPool) 
     stage.slow(Method::POST, "/pulls/7/reviews", 1);
     let first = stage.launch().await;
     first.send(&opened("aaa")).await;
-    stage
-        .until("the review is accepted", async || {
-            stage.fake.world().reviews.len() == 1
-        })
-        .await;
+    wait_for("the review is accepted", async || {
+        stage.fake.world().reviews.len() == 1
+    })
+    .await;
     first.kill().await;
 
     stage.let_time_pass().await;
@@ -262,11 +249,10 @@ async fn a_review_killed_before_github_got_it_is_posted_later(pool: PgPool) {
     stage.slow(Method::POST, "/issues/7/comments", 1);
     let first = stage.launch().await;
     first.send(&opened("aaa")).await;
-    stage
-        .until("the summary is accepted", async || {
-            stage.fake.world().summaries.len() == 1
-        })
-        .await;
+    wait_for("the summary is accepted", async || {
+        stage.fake.world().summaries.len() == 1
+    })
+    .await;
     first.kill().await;
 
     stage.let_time_pass().await;
@@ -287,11 +273,10 @@ async fn a_restart_hands_the_review_over_without_using_up_an_attempt(pool: PgPoo
         if restart == 0 {
             program.send(&opened("aaa")).await;
         }
-        stage
-            .until("the model is asked", async || {
-                stage.fake.world().prompts.len() == restart + 1
-            })
-            .await;
+        wait_for("the model is asked", async || {
+            stage.fake.world().prompts.len() == restart + 1
+        })
+        .await;
         program.stop().await;
         stage.fake.world().recover();
     }
@@ -332,16 +317,11 @@ async fn two_servers_share_the_work_without_repeating_any(pool: PgPool) {
             assert_eq!(server.send(&event).await, 202);
         }
     }
-    stage
-        .until("every review has ended", async || {
-            let left = "SELECT count(*) FROM reviews WHERE finished_at IS NULL";
-            sqlx::query_scalar::<_, i64>(left)
-                .fetch_one(&stage.pool)
-                .await
-                .unwrap()
-                == 0
-        })
-        .await;
+    wait_for("every review has ended", async || {
+        let left = "SELECT count(*) FROM reviews WHERE finished_at IS NULL";
+        number(&stage.pool, left).await == 0
+    })
+    .await;
     let world = stage.fake.world();
     let mut numbers: Vec<i64> = world.reviews.iter().map(|(number, _)| *number).collect();
     numbers.sort_unstable();
@@ -367,11 +347,10 @@ async fn a_review_survives_losing_the_database(_: PgPoolOptions, options: PgConn
         .go_wrong(Method::POST, "/chat/completions", 1, slow);
     let program = stage.launch().await;
     program.send(&opened("aaa")).await;
-    stage
-        .until("the model is asked", async || {
-            !stage.fake.world().prompts.is_empty()
-        })
-        .await;
+    wait_for("the model is asked", async || {
+        !stage.fake.world().prompts.is_empty()
+    })
+    .await;
 
     let name = options.get_database().unwrap();
     let mut outside = PgConnection::connect_with(&options.clone().database("postgres"))
@@ -394,19 +373,17 @@ async fn a_review_survives_losing_the_database(_: PgPoolOptions, options: PgConn
     assert_eq!(during.as_u16(), 503);
 
     // The attempt that could not store its result is given up once its lease has run out.
-    stage
-        .until("the review is posted", async || {
-            stage.let_time_pass().await;
-            stage.fake.world().reviews.len() == 1
-        })
-        .await;
+    wait_for("the review is posted", async || {
+        stage.let_time_pass().await;
+        stage.fake.world().reviews.len() == 1
+    })
+    .await;
     assert_eq!(outcome(&stage.pool, "aaa").await, "posted");
-    stage
-        .until("the server is healthy", async || {
-            let response = Client::new().get(&health).send().await.unwrap();
-            response.status().is_success()
-        })
-        .await;
+    wait_for("the server is healthy", async || {
+        let response = Client::new().get(&health).send().await.unwrap();
+        response.status().is_success()
+    })
+    .await;
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -415,11 +392,10 @@ async fn the_log_explains_a_failure_without_code_or_keys(pool: PgPool) {
     stage.fake.world().findings = json!("wrong() as an answer in the wrong shape");
     let program = stage.launch().await;
     program.send(&opened("aaa")).await;
-    stage
-        .until("the failure is logged", async || {
-            program.log.lock().unwrap().contains("review failed")
-        })
-        .await;
+    wait_for("the failure is logged", async || {
+        program.log.lock().unwrap().contains("review failed")
+    })
+    .await;
     let log = program.log.lock().unwrap();
     assert!(log.contains("did not match the expected structure"));
     assert!(log.contains("repo=\"acme/web\" number=7"));
@@ -676,7 +652,7 @@ async fn eight_large_reviews_at_once_stay_within_bounds(pool: PgPool) {
     program.stop().await;
 }
 
-/// What was saved before the crash is not paid for again.
+/// The next program takes over a reading that was cut off in its first call to a model.
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_reading_of_the_rules_survives_a_crash(pool: PgPool) {
     let stage = Stage::set(pool).await;
@@ -696,7 +672,7 @@ async fn a_reading_of_the_rules_survives_a_crash(pool: PgPool) {
     stage.slow(Method::POST, "/chat/completions", 1);
     let first = stage.launch().await;
     let asked = async || stage.fake.world().rule_prompts.len() == 1;
-    stage.until("the model is asked", asked).await;
+    wait_for("the model is asked", asked).await;
     first.kill().await;
 
     sqlx::query("UPDATE rule_readings SET leased_until = now() - interval '1 second'")
@@ -712,7 +688,7 @@ async fn a_reading_of_the_rules_survives_a_crash(pool: PgPool) {
                 .unwrap();
         reading == ("done".into(), 2)
     };
-    stage.until("the reading ends", ended).await;
+    wait_for("the reading ends", ended).await;
     let log = second.log.lock().unwrap().clone();
     assert!(!log.contains("Use tabs"), "{log}");
 }

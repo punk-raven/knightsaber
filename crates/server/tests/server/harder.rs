@@ -35,12 +35,7 @@ fn cart(count: usize) -> Value {
 
 async fn review(site: &Site, head: &str, files: Vec<Value>) -> String {
     site.fake.world().open(7, head, files);
-    site.push(head).await;
-    site.outcome(head).await
-}
-
-fn summary(site: &Site) -> String {
-    site.fake.world().summaries.last().unwrap().1.clone()
+    site.review(head).await
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -51,7 +46,7 @@ async fn a_function_that_crosses_a_limit_is_one_line_and_changes_nothing_else(po
         review(&site, "aaa", vec![cart(14), other()]).await,
         "posted"
     );
-    let without = summary(&site);
+    let without = site.summary();
     assert!(!without.contains("Harder to follow"), "{without}");
     let (check, calls) = (site.last_check(), site.fake.world().model_calls.len());
 
@@ -59,7 +54,7 @@ async fn a_function_that_crosses_a_limit_is_one_line_and_changes_nothing_else(po
         review(&site, "bbb", vec![cart(16), other()]).await,
         "posted"
     );
-    let with = summary(&site);
+    let with = site.summary();
     assert_eq!(with.matches("Harder to follow").count(), 1, "{with}");
     let rest = with
         .replace(&format!("\n\n{LINE}"), "")
@@ -76,23 +71,23 @@ async fn the_line_stays_until_its_file_changes_or_leaves(pool: PgPool) {
     let site = Site::start(pool, Mode::Live).await;
     let other = |line| file("b.py", line);
     review(&site, "aaa", vec![cart(16), other("b = 1")]).await;
-    assert!(summary(&site).contains(LINE));
+    assert!(site.summary().contains(LINE));
     // Only the other file is read again.
     assert_eq!(
         review(&site, "bbb", vec![cart(16), other("b = 2")]).await,
         "posted"
     );
-    assert!(summary(&site).contains(LINE));
+    assert!(site.summary().contains(LINE));
     assert_eq!(
         review(&site, "ccc", vec![cart(14), other("b = 2")]).await,
         "posted"
     );
-    assert!(!summary(&site).contains("Harder to follow"));
+    assert!(!site.summary().contains("Harder to follow"));
 
     review(&site, "ddd", vec![cart(17), other("b = 2")]).await;
-    assert!(summary(&site).contains("complexity 17, was 15"));
+    assert!(site.summary().contains("complexity 17, was 15"));
     assert_eq!(review(&site, "eee", vec![other("b = 2")]).await, "skipped");
-    assert!(!summary(&site).contains("Harder to follow"));
+    assert!(!site.summary().contains("Harder to follow"));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -131,7 +126,7 @@ async fn a_file_with_syntax_errors_is_named_and_reviewed_all_the_same(pool: PgPo
         review(&site, "aaa", vec![file("a.py", line)]).await,
         "posted"
     );
-    let shown = summary(&site);
+    let shown = site.summary();
     let named = "Not read fully, because of syntax errors or syntax that knightsaber does not know: `a.py`.";
     assert!(shown.contains(named), "{shown}");
     assert!(!shown.contains("Not reviewed"), "{shown}");

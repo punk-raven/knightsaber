@@ -19,8 +19,7 @@ async fn review(panel: &Panel, head: &str) -> String {
     let line = format!("s.items = {head}");
     let changed = vec![file("src/c.go", &line)];
     panel.world().open(7, head, changed);
-    panel.site.push(head).await;
-    assert_eq!(panel.site.outcome(head).await, "posted");
+    assert_eq!(panel.site.review(head).await, "posted");
     // The search for bugs is always the same.
     let search = panel.world().prompts.last().unwrap().clone();
     assert!(

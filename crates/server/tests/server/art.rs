@@ -4,12 +4,9 @@ use knightsaber_server::{Mode, PublicUrl};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
+use crate::admin::page_at;
 use crate::fake::{Fake, file, findings};
 use crate::support::{TestServer, WEBHOOK_SECRET, opened, outcome, serve, serve_with, webhook};
-
-fn get(url: &str) -> Request<Body> {
-    Request::get(url).body(Body::empty()).unwrap()
-}
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn anyone_can_load_the_pictures_and_nothing_else(pool: PgPool) {
@@ -22,7 +19,9 @@ async fn anyone_can_load_the_pictures_and_nothing_else(pool: PgPool) {
         "finding-must-fix-security",
         "finding-suggestion-api-contract",
     ] {
-        let response = server.send(get(&format!("/art/v1/{name}.svg"))).await;
+        let response = server
+            .send(page_at(&format!("/art/v1/{name}.svg"), ""))
+            .await;
         assert_eq!(response.status(), StatusCode::OK, "{name}");
         for (header, value) in [
             ("content-type", "image/svg+xml"),
@@ -50,7 +49,7 @@ async fn anyone_can_load_the_pictures_and_nothing_else(pool: PgPool) {
         "/art/v1/must-fix.svg%00",
         "/art/v1//etc/passwd",
     ] {
-        let response = server.send(get(unknown)).await;
+        let response = server.send(page_at(unknown, "")).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{unknown}");
     }
     let sent = Request::post("/art/v1/must-fix.svg").body(Body::empty());
