@@ -405,13 +405,6 @@ fn list(findings: &[&StoredFinding], links: &Links, room: usize, look: &Look) ->
 }
 
 fn table(groups: &[WalkthroughGroup], room: usize) -> String {
-    // Summaries from before the files were grouped have only lines of text.
-    let is_line = |group: &WalkthroughGroup| group.label.is_empty() && group.files.is_empty();
-    if groups.iter().all(is_line) {
-        let lines = groups.iter();
-        let lines = lines.map(|group| format!("\n- {}", sentence(&group.summary)));
-        return fill(&Vec::from_iter(lines), room);
-    }
     let mut names = HashMap::new();
     for path in groups.iter().flat_map(|group| &group.files) {
         let paths: &mut HashSet<&str> = names.entry(file_name(path)).or_default();
@@ -971,18 +964,6 @@ mod tests {
         let count = |body: &str| body.matches("A long title").count();
         assert_eq!(count(&with), count(&without));
         assert!(with.contains("- `19.py`: the change is too large\n- 3 more files"));
-    }
-
-    #[test]
-    fn summaries_from_before_the_table_still_load_and_render() {
-        let old = json!({"overview": "Old.", "walkthrough": ["One | part", "Two"], "focus": []});
-        let mut saved = serde_json::to_value(report()).unwrap();
-        saved["summary"] = old;
-        let report: Report = serde_json::from_value(saved).unwrap();
-        let body = report.render(&[], &Decisions::default(), &Links::new(), &Look::default());
-        assert!(body.contains("\n- One &#124; part\n- Two\n"), "{body}");
-        assert!(body.contains("<sub>Reviewed commit"));
-        assert_eq!(read_whole(&body).table_rows, 0);
     }
 
     /// Every field that v0.1.0 and v0.1.1 write, in the shape of their structs.
