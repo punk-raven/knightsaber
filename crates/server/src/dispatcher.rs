@@ -118,6 +118,18 @@ impl Dispatcher {
         );
     }
 
+    /// Whether there is an App to work with, and settings that say how.
+    async fn can_work(&self) -> bool {
+        if !self.reviewer.github.is_ready() {
+            return false;
+        }
+        let is_allowed = self.reviewer.settings.allow_work().await;
+        is_allowed.unwrap_or_else(|error| {
+            tracing::error!(%error, "could not look whether the settings can be read");
+            false
+        })
+    }
+
     async fn review_queued(&self, stop: &CancellationToken) {
         let mut running = JoinSet::new();
         let mut sweep = tokio::time::interval(SWEEP_EVERY);
@@ -145,7 +157,7 @@ impl Dispatcher {
         while !stop.is_cancelled() {
             let reader = Arc::clone(&self.reader);
             let interrupt = stop.clone();
-            let is_ready = self.reviewer.github.is_ready();
+            let is_ready = self.can_work().await;
             // In a task of its own, so that a crash ends only this reading.
             let work = tokio::spawn(async move {
                 Ok::<_, anyhow::Error>(is_ready && reader.work_on_next(&interrupt).await?)
@@ -177,7 +189,7 @@ impl Dispatcher {
         let mut running = JoinSet::new();
         let mut sweep = tokio::time::interval(PROOF_SWEEP_EVERY);
         while !stop.is_cancelled() {
-            while running.len() < PARALLEL_PROOFS && self.reviewer.github.is_ready() {
+            while running.len() < PARALLEL_PROOFS && self.can_work().await {
                 match self.prover.store.claim(LEASE).await {
                     Ok(Some(proof)) => {
                         let (prover, stop) = (Arc::clone(&self.prover), stop.clone());
@@ -218,7 +230,7 @@ impl Dispatcher {
         let mut running = JoinSet::new();
         let mut sweep = tokio::time::interval(ANSWER_SWEEP_EVERY);
         while !stop.is_cancelled() {
-            while running.len() < PARALLEL_ANSWERS && self.reviewer.github.is_ready() {
+            while running.len() < PARALLEL_ANSWERS && self.can_work().await {
                 match self.answerer.store.claim(LEASE).await {
                     Ok(Some(job)) => {
                         let (answerer, stop) = (Arc::clone(&self.answerer), stop.clone());
@@ -254,7 +266,7 @@ impl Dispatcher {
     }
 
     async fn fill(&self, running: &mut JoinSet<()>) {
-        while running.len() < self.limit && self.reviewer.github.is_ready() {
+        while running.len() < self.limit && self.can_work().await {
             match self.reviewer.queue.claim(LEASE).await {
                 Ok(Some(job)) => {
                     let reviewer = Arc::clone(&self.reviewer);
@@ -337,7 +349,7 @@ impl Dispatcher {
                 () = self.answerer.store.wait_for_merge() => {}
                 _ = sweep.tick() => {}
             }
-            if !self.reviewer.github.is_ready() {
+            if !self.can_work().await {
                 continue;
             }
             let learner = Arc::clone(&self.learner);

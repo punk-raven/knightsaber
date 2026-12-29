@@ -283,7 +283,7 @@ impl Webhook {
     async fn merged(&self, event: Event) -> Answered {
         self.check(&event.repository)?;
         let noted = async {
-            let memory = self.settings.load().await?.memory;
+            let memory = self.settings.load_stored().await?.memory;
             let merge = Merge {
                 installation_id: event.installation.id,
                 repo_id: event.repository.id,
@@ -372,7 +372,7 @@ impl Webhook {
     }
 
     async fn start_or_hold(&self, held: Held<'_>) -> sqlx::Result<()> {
-        if self.settings.load().await?.review_start.is_manual {
+        if self.settings.load_stored().await?.review_start.is_manual {
             self.queue.add_waiting(held).await
         } else {
             self.queue.push(held.review).await

@@ -149,7 +149,7 @@ impl CatchUp<'_> {
                 warn(error, "could not check which knowledge still has files");
             }
             if sweep.searched {
-                let start = self.settings.load().await?.review_start;
+                let start = self.settings.load_stored().await?.review_start;
                 for missed in found {
                     if start.holds(missed.updated_at) {
                         self.queue.add_waiting(missed.held(STARTED_BY_HAND)).await?;
@@ -173,7 +173,7 @@ impl CatchUp<'_> {
     /// Keeps the first start from reviewing everything that is open.
     async fn queue_newest(&self, mut already_open: Vec<Missed>) -> sqlx::Result<()> {
         already_open.sort_by_key(|missed| std::cmp::Reverse(missed.created_at));
-        let is_manual = self.settings.load().await?.review_start.is_manual;
+        let is_manual = self.settings.load_stored().await?.review_start.is_manual;
         for (index, missed) in already_open.iter().enumerate() {
             if !is_manual && index < self.limits.first_start_reviews {
                 self.queue.push_missed(&missed.review).await?;
@@ -196,7 +196,7 @@ impl CatchUp<'_> {
         repo: &InstalledRepo,
         sweep: &Sweep,
     ) -> anyhow::Result<Vec<Missed>> {
-        let memory = self.settings.load().await?.memory;
+        let memory = self.settings.load_stored().await?.memory;
         if memory.is_on || memory.comments.is_on {
             let taken = self.take_merges(installation, repo, sweep, &memory).await;
             if memory.is_on {

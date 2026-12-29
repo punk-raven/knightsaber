@@ -755,7 +755,7 @@ impl Prover {
 
     /// Writes the one comment about proofs. Returns false in silent mode, which posts nothing.
     async fn comment(&self, proof: &Proof, repo: &RepoClient, text: &str) -> Result<bool> {
-        if self.reviewer.settings.load().await?.mode == Mode::Silent {
+        if self.reviewer.settings.load_stored().await?.mode == Mode::Silent {
             return Ok(false);
         }
         let known = match self.store.comment(proof).await? {

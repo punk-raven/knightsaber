@@ -409,7 +409,7 @@ impl Admin {
     ) -> Result<Response, PageError> {
         let place = repos.place;
         let settings = match place.repo {
-            Some(repo) => self.settings.load_for(repo).await?,
+            Some(repo) => self.settings.show_for(repo).await?,
             None => self.settings.load().await?,
         };
         let stay = match &shown {

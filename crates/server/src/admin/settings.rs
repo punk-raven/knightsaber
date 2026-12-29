@@ -30,8 +30,8 @@ use crate::unread::read_ignored;
 pub(super) const LOWEST_PROOF_USD: f64 = 0.1;
 pub(super) const HIGHEST_PROOF_USD: f64 = 100.0;
 
-const UNREADABLE: &str = "The stored settings cannot be read. Until they are repaired, the \
-    defaults count and no change is saved. The log of the server says what is wrong with them.";
+const UNREADABLE: &str = "The stored settings cannot be read. Until they are repaired, \
+    reviews and all other work wait, and no change is saved. The log of the server says what is wrong with them.";
 
 /// The parts of the settings. Each has its own address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -655,7 +655,7 @@ impl Admin {
         })
     }
 
-    /// Says that the defaults count, when they do.
+    /// Says that all work waits, when it does.
     pub(super) async fn unreadable_settings(&self) -> Result<Option<String>, PageError> {
         let is_readable = self.settings.are_readable().await?;
         Ok((!is_readable).then(|| UNREADABLE.to_owned()))

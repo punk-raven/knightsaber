@@ -667,7 +667,7 @@ impl Admin {
     }
 
     async fn search_question(&self, repo: &KnownRepo, spot: Spot) -> Result<Question, PageError> {
-        let settings = self.settings.load_for(repo.repo_id).await?;
+        let settings = self.settings.show_for(repo.repo_id).await?;
         let providers = self.providers.list().await?;
         let steps = ReadingKind::Unwritten.steps().iter();
         // The first model answers, unless its provider is down.
@@ -980,7 +980,7 @@ impl Admin {
         );
         let reloads = entries.is_reading() && !entries.has_questions() && is_quiet;
         let settings = match spot.repo {
-            Some(repo) => self.settings.load_for(repo).await?,
+            Some(repo) => self.settings.show_for(repo).await?,
             None => self.settings.load().await?,
         };
         SetupPage {

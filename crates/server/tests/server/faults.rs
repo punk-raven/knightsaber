@@ -429,6 +429,45 @@ async fn looking_for_lost_events_leaves_quota_for_reviews(pool: PgPool) {
     assert!(!swept(&pool).await, "the rest would never be looked at");
 }
 
+/// With the defaults, code could go where the owner does not want it.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn nothing_is_reviewed_while_the_settings_cannot_be_read(pool: PgPool) {
+    let site = Site::with_finding(pool).await;
+    let run = async |statement: &'static str| {
+        let done = sqlx::query(statement).execute(&site.pool).await;
+        done.unwrap();
+    };
+    run("CREATE TABLE kept AS SELECT data FROM settings").await;
+    run("UPDATE settings SET data = data - 'limits'").await;
+    // Nobody knows whether it has to wait for a person. The search finds it later.
+    let answer = site.event(&opened("aaa")).await;
+    assert_eq!(answer, StatusCode::INTERNAL_SERVER_ERROR);
+
+    run(
+        "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref)
+         SELECT 5, 9, 'acme/web', 7, 'aaa', 'main'
+         WHERE NOT EXISTS (SELECT FROM reviews)",
+    )
+    .await;
+    let state = async || -> (String, i32, Option<String>) {
+        sqlx::query_as("SELECT status::text, attempts, error FROM reviews")
+            .fetch_one(&site.pool)
+            .await
+            .unwrap()
+    };
+    wait_until(async || state().await.2.is_some()).await;
+    let first = state().await;
+    assert!(first.2.as_ref().unwrap().contains("cannot be read"));
+    // It is due, and longer than the pause between two looks at the queue.
+    run("UPDATE reviews SET available_at = now()").await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(state().await, first, "waiting uses up no attempts");
+    assert!(site.fake.world().prompts.is_empty());
+
+    run("UPDATE settings SET data = kept.data FROM kept").await;
+    assert_eq!(site.outcome("aaa").await, "posted");
+}
+
 /// Whether the search has gone past the time at which the App was installed.
 pub async fn swept(pool: &PgPool) -> bool {
     let recent = "SELECT EXISTS (SELECT FROM sweeps WHERE swept_until > now() - interval '1 hour')";

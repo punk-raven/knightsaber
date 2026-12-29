@@ -653,7 +653,7 @@ impl Admin {
             return Ok(unknown_repo());
         };
         let settings = match spot.repo {
-            Some(repo) => self.settings.load_for(repo).await?,
+            Some(repo) => self.settings.show_for(repo).await?,
             None => self.settings.load().await?,
         };
         if let Some(first) = settings.prompts.custom.first() {
