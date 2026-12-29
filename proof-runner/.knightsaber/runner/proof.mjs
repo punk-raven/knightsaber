@@ -72,13 +72,12 @@ class App {
 
   /// Both versions run in the same folder, so that no path differs between them.
   place() {
+    must('sudo', '-n', 'mkdir', '-p', APP_FOLDER);
     if (app.needs_docker) {
-      must('sudo', '-n', 'mkdir', '-p', APP_FOLDER);
       must('sudo', '-n', 'chown', String(process.getuid()), APP_FOLDER);
       cpSync(this.source, APP_FOLDER, { recursive: true, verbatimSymlinks: true });
       return;
     }
-    must('sudo', '-n', 'mkdir', '-p', APP_FOLDER);
     must('sudo', '-n', 'cp', '-a', `${this.source}/.`, APP_FOLDER);
     must('sudo', '-n', 'chown', '-R', `${APP_USER}:`, APP_FOLDER);
   }
@@ -221,14 +220,17 @@ async function doStep(page, step) {
   }
 }
 
-async function firstShown(find) {
+/// Asks until the answer is yes or the patience is over, and returns the last answer.
+async function waitFor(ask) {
   const until = Date.now() + PATIENCE_MS;
   for (;;) {
-    const [first] = await shown(find);
-    if (first || Date.now() > until) return first ?? null;
+    const answer = await ask();
+    if (answer || Date.now() > until) return answer;
     await sleep(100);
   }
 }
+
+const firstShown = (find) => waitFor(async () => (await shown(find))[0] ?? null);
 
 /// Says whether a check holds, and which element shows it.
 async function doCheck(page, check) {
@@ -248,28 +250,16 @@ async function doCheck(page, check) {
     case 'field': {
       const element = await firstShown(field(page, check.label)(false));
       const holds = async () => (await element.inputValue().catch(() => null)) === check.value;
-      const until = Date.now() + PATIENCE_MS;
-      while (element && !(await holds()) && Date.now() < until) await sleep(100);
-      return { held: element !== null && (await holds()), element };
+      return { held: element !== null && (await waitFor(holds)), element };
     }
-    case 'address': {
-      const until = Date.now() + PATIENCE_MS;
-      while (address(page) !== check.path && Date.now() < until) await sleep(100);
-      return { held: address(page) === check.path };
-    }
+    case 'address':
+      return { held: await waitFor(() => address(page) === check.path) };
     default:
       return { held: false };
   }
 }
 
-async function isGone(locator) {
-  const until = Date.now() + PATIENCE_MS;
-  for (;;) {
-    if ((await shown(locator)).length === 0) return true;
-    if (Date.now() > until) return false;
-    await sleep(100);
-  }
-}
+const isGone = (locator) => waitFor(async () => (await shown(locator)).length === 0);
 
 /// Empty when the page belongs to someone else.
 function address(page) {
