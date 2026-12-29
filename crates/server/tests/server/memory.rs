@@ -252,6 +252,14 @@ async fn what_no_longer_stands_is_marked_or_forgotten(pool: PgPool) {
     assert!(!reverted.contains("#40,"), "{reverted}");
     let texts = "SELECT count(*) FROM memories WHERE number IN (20, 40) AND summary IS NOT NULL";
     assert_eq!(stage.number(texts).await, 0);
+
+    // A revert on another branch leaves alone what still stands on this one.
+    stage.learn(50, 5, PRICES, "src/price.py").await;
+    stage.review(51, "Revert the cents", "undo.py").await;
+    stage.panel.world().pulls.get_mut(&51).unwrap().base = "release".into();
+    stage.merge(51, 6, Some("Reverts acme/web#50")).await;
+    let kept = stage.review(52, "Unrelated", "src/price.py").await;
+    assert!(kept.contains("#50,"), "{kept}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -481,6 +489,18 @@ async fn the_panel_shows_what_is_remembered_and_what_can_go(pool: PgPool) {
         .unwrap();
     let (_, stale) = stage.panel.get(clean_up).await;
     assert!(stale.contains("Not used for 90 days"), "{stale}");
+    // Nothing could use one while it was off.
+    let id = stage
+        .number("SELECT id FROM own_knowledge WHERE title = 'Old'")
+        .await;
+    let switch = format!("/agent-setup/knowledge/own/{id}/switch");
+    for state in ["off", "on"] {
+        let form = format!("switch={state}&back={}", encoded(clean_up));
+        stage.panel.send(&switch, &form).await;
+    }
+    let unused =
+        "SELECT count(*) FROM own_knowledge WHERE counted_since < now() - interval '1 day'";
+    assert_eq!(stage.number(unused).await, 1);
 
     // Before something is added, the page shows what is there already.
     sqlx::query(
