@@ -12,6 +12,10 @@ pub(crate) fn plain(text: &str, max_chars: usize) -> String {
         }
         chars += word.chars().count() + 1;
         if chars > max_chars {
+            // Languages without spaces between words can have everything in the first one.
+            if out.is_empty() {
+                out.extend(word.chars().take(max_chars.saturating_sub(1)));
+            }
             out.push_str(" ...");
             break;
         }
@@ -78,6 +82,10 @@ mod tests {
             "Bad x click(https/evil.test) img src=x acme/team wwwevil.test 12 b"
         );
         assert_eq!(plain("one two three", 8), "one two ...");
+        assert_eq!(
+            plain("\u{5b89}\u{5168}\u{6f0f}\u{6d1e}", 3),
+            "\u{5b89}\u{5168} ..."
+        );
         assert_eq!(
             plain("_a_ __b__ yaml.safe_load c_", 80),
             "a b yaml.safe_load c"
