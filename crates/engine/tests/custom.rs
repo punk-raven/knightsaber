@@ -322,8 +322,8 @@ async fn what_was_checked_for_a_custom_prompt_stays_when_a_later_check_fails() {
     let gaps: Vec<_> = gaps.collect();
     assert_eq!(gaps, [(2, "the model gave no usable answer")]);
     assert_eq!(review.cut_off, 1);
-    // The half that was checked, and the triage.
-    assert_eq!(review.usage_by_step.verifier.cost_usd, 0.02);
+    // The half that was checked.
+    assert_eq!(review.usage_by_step.verifier.cost_usd, 0.01);
 }
 
 /// Without its template, a prompt can lead to answers that mean nothing. That is not "no findings".

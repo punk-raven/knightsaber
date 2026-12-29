@@ -2238,8 +2238,9 @@ async fn what_was_checked_against_the_guides_stays_when_a_later_check_fails() {
     let gaps: Vec<_> = gaps.collect();
     assert_eq!(gaps, [(1, "the model gave no usable answer")]);
     assert_eq!(review.cut_off, 1);
-    // The guides, the half that was checked, and the triage.
-    assert_eq!(review.usage_by_step.verifier.cost_usd, 1.5);
+    // The guides and the half that was checked. The search, the triage and the summary add the rest.
+    assert_eq!(review.usage_by_step.verifier.cost_usd, 1.0);
+    assert_eq!(review.usage.cost_usd, 2.5);
 }
 
 #[tokio::test]
