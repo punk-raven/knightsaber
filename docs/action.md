@@ -2,39 +2,7 @@
 
 Any repository can have its pull requests reviewed in a workflow of its own, without a server and without a database.
 
-1. Save the key of a [model provider](providers.md#model-providers) as a secret of the repository, under Settings > Secrets and variables > Actions.
-2. Put this into `.github/workflows/knightsaber.yml` on the default branch. Replace `OPENROUTER_API_KEY` with the name of your key:
-
-```yaml
-name: knightsaber
-
-on:
-  pull_request:
-    types: [opened, reopened, ready_for_review, synchronize]
-  issue_comment:
-    types: [created]
-
-permissions:
-  contents: read
-  pull-requests: write
-
-# A new push stops the review of the last one.
-concurrency:
-  group: knightsaber-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
-
-jobs:
-  review:
-    if: >-
-      github.event_name != 'issue_comment' ||
-      (github.event.issue.pull_request && contains(github.event.comment.body, '/review'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: punk-raven/knightsaber@v0.1.1
-        env:
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-```
+[Set it up](../README.md#set-up-the-github-action) with a key of a [model provider](providers.md#model-providers) and one workflow file.
 
 It writes one summary comment, which later runs update, and comments on lines. Do not add a checkout step. The action reads everything from GitHub and never runs code of the pull request.
 

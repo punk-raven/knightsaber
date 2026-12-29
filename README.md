@@ -70,12 +70,7 @@ GitHub cannot reach `localhost`, so a server without a public address looks for 
 
 ### Upgrade
 
-```sh
-docker compose exec -T postgres pg_dump -U reviewer -Fc reviewer > reviewer.dump
-docker compose pull && docker compose up -d --wait
-```
-
-The first line makes a backup. Do not skip it, because an older version cannot read the tables of a newer one.
+[Back up the database first](docs/server.md#backup-and-upgrade), because an older version cannot read the tables of a newer one. Then run `docker compose pull && docker compose up -d --wait`.
 
 ## Set up the GitHub Action
 
@@ -247,21 +242,7 @@ knightsaber is one program written in Rust, with a Postgres database. The code i
 
 ## Develop
 
-You need Rust and Docker.
-
-```sh
-docker compose up -d --wait
-cp .env.example .env
-```
-
-Fill in `.env`, then start the server and open `http://localhost:8080`:
-
-```sh
-set -a; source .env; set +a
-cargo run --release -p knightsaber-server
-```
-
-`cargo test --workspace` runs the tests. They need the database from the first command, but no key of an AI provider.
+[Development](docs/development.md#develop) explains how to build, start and test it.
 
 Want to help? The [contribution guide](CONTRIBUTING.md) explains how to report a bug and how to send a change.
 

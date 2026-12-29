@@ -9,7 +9,6 @@ accepted = [
     "Unicode-DFS-2016",
     "Zlib",
     "CDLA-Permissive-2.0",
-    "OpenSSL",
 ]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 ignore-build-dependencies = true
