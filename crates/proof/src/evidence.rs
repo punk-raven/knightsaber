@@ -204,10 +204,9 @@ fn fits(attempt: &Attempt, item: &Item) -> bool {
                 && attempt.steps_ms.len() == stopped.step
                 && attempt.checks.is_empty()
         }
-        // An attempt whose page could not be read has no checks, and then nothing is shown.
+        // A page can break at any check. Without all of them nothing is shown.
         None => {
-            attempt.steps_ms.len() <= item.steps.len()
-                && (attempt.checks.is_empty() || attempt.checks.len() == item.checks.len())
+            attempt.steps_ms.len() <= item.steps.len() && attempt.checks.len() <= item.checks.len()
         }
     }
 }
