@@ -131,8 +131,9 @@ async fn main() -> Result<()> {
 
 /// The cases are about bugs and not about labels, and their results have to stay comparable with
 /// earlier ones.
-fn options(args: &RunArgs) -> ReviewOptions {
-    ReviewOptions {
+fn options(args: &RunArgs) -> Result<ReviewOptions> {
+    Ok(ReviewOptions {
+        instructions: knightsaber::read_instructions(args.instructions.as_deref())?,
         shows_callers: args.callers,
         looks_up: args.lookups,
         docs: DocChecks {
@@ -141,7 +142,7 @@ fn options(args: &RunArgs) -> ReviewOptions {
         },
         doubt_must_fix: false,
         ..ReviewOptions::default()
-    }
+    })
 }
 
 async fn print_preview(manifest: &Manifest, args: &RunArgs) -> Result<()> {
@@ -149,7 +150,7 @@ async fn print_preview(manifest: &Manifest, args: &RunArgs) -> Result<()> {
         repo: &args.repo,
         as_server: args.as_server,
     };
-    let previews = preview(source, manifest, &options(args), args.max_cases).await?;
+    let previews = preview(source, manifest, &options(args)?, args.max_cases).await?;
     for preview in &previews {
         println!("{preview}");
     }
@@ -168,10 +169,7 @@ async fn print_preview(manifest: &Manifest, args: &RunArgs) -> Result<()> {
 }
 
 async fn run_reviews(manifest: &Manifest, args: RunArgs) -> Result<Progress> {
-    let options = ReviewOptions {
-        instructions: knightsaber::read_instructions(args.instructions.as_deref())?,
-        ..options(&args)
-    };
+    let options = options(&args)?;
     let limits = Limits {
         parallel: args.parallel,
         max_cases: args.max_cases,

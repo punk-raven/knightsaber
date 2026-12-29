@@ -61,6 +61,8 @@ Put these into `.env`, then run `docker compose up -d`. [.env.example](../.env.e
 | `GITHUB_CLIENT_ID`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_PRIVATE_KEY_PATH` | [An App from the environment](#an-app-from-the-environment). Set all of them or none | None. The setup makes an App |
 | `ALLOWED_ACCOUNTS` | GitHub users and organizations to work for, with commas in between, besides those allowed in the panel. Change it when an account is renamed | None. Required with an App from the environment |
 | `OPENROUTER_API_KEY` and [others](providers.md#model-providers) | Keys of model providers, if you do not want to save them in the panel | None |
+| `OPENROUTER_URL` and others | Another address for a provider, such as that of a [proxy](providers.md#model-providers) | The address of the provider |
+| `GITHUB_API_URL`, `GITHUB_WEB_URL` | Where GitHub is, for programs and in a browser | `https://api.github.com`, `https://github.com` |
 | `PRICE_CATALOG_URL` | Prices for providers that do not tell theirs. Asked once a day, and again within minutes when it fails. Leave it empty to do without | `https://models.dev/api.json` |
 | `REVIEW_BOTS` | `true` also reviews pull requests of bots like Dependabot and Renovate without being asked | `false` |
 | `FIRST_START_REVIEWS` | How many open pull requests the first search of an account reviews, newest first. It finds only those that changed after the App was installed | `5` |

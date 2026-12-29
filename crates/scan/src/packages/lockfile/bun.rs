@@ -89,7 +89,7 @@ impl Lock {
         /// Real keys are far shorter. One that fills the file must not be copied for every name.
         const MAX_KEY_BYTES: usize = 1_000;
         let key = (key.len() <= MAX_KEY_BYTES).then_some(key);
-        let mut folders = std::iter::successors(key, |key| Some(key.rsplit_once('/')?.0));
+        let mut folders = std::iter::successors(key, |key| folder_above(key));
         let nested =
             folders.find_map(|folder| self.packages.get_key_value(&format!("{folder}/{name}")));
         nested
@@ -139,4 +139,16 @@ fn without_last_commas(text: &str) -> Vec<u8> {
         }
     }
     bytes
+}
+
+/// The scope of a name belongs to it and is no folder.
+fn folder_above(key: &str) -> Option<&str> {
+    let (above, _) = key.rsplit_once('/')?;
+    let (folders, name) = above.rsplit_once('/').unwrap_or(("", above));
+    let folder = if name.starts_with('@') {
+        folders
+    } else {
+        above
+    };
+    (!folder.is_empty()).then_some(folder)
 }

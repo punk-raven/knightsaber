@@ -225,12 +225,15 @@ impl Item {
     }
 }
 
+/// Of an address on the page, without its host.
+pub(crate) const MAX_PATH_BYTES: usize = 500;
+
 pub(crate) fn is_path(path: &str) -> bool {
     path.starts_with('/')
         && !path.starts_with("//")
         && !path.contains(['\\', ' '])
         && !path.contains(char::is_control)
-        && path.len() <= 500
+        && path.len() <= MAX_PATH_BYTES
 }
 
 fn is_name(text: &str) -> bool {

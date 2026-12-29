@@ -32,6 +32,11 @@ pub struct PullRequestInfo {
     pub head_ref: String,
     /// The branch it is to be merged into.
     pub base_ref: String,
+    pub base_sha: String,
+    /// It comes from another repository, or from one that was deleted. Such code must never run.
+    pub is_fork: bool,
+    /// Of the repository that it is to be merged into.
+    pub default_branch: String,
     pub is_open: bool,
     pub is_merged: bool,
     /// Missing until it is merged.
@@ -146,20 +151,42 @@ impl RepoClient {
         struct Head {
             sha: String,
             r#ref: String,
+            /// Missing when it was deleted.
+            repo: Option<Repo>,
         }
         #[derive(Deserialize)]
         struct Base {
+            #[serde(default)]
+            sha: String,
             r#ref: String,
+            repo: Option<Repo>,
+        }
+        #[derive(Deserialize)]
+        struct Repo {
+            id: i64,
+            default_branch: String,
         }
         let request = self.request(Method::GET, &format!("/pulls/{number}"));
         let response = self.send("reading the pull request", request).await?;
         let pull: Pull = response.json().await?;
+        // A repository that is missing never counts as the same one.
+        let is_same = match (&pull.head.repo, &pull.base.repo) {
+            (Some(head), Some(base)) => head.id == base.id,
+            _ => false,
+        };
         Ok(PullRequestInfo {
             title: pull.title,
             description: pull.body.unwrap_or_default(),
             head_sha: pull.head.sha,
             head_ref: pull.head.r#ref,
             base_ref: pull.base.r#ref,
+            base_sha: pull.base.sha,
+            is_fork: !is_same,
+            default_branch: pull
+                .base
+                .repo
+                .map(|repo| repo.default_branch)
+                .unwrap_or_default(),
             is_open: pull.state == "open",
             is_merged: pull.merged,
             // The commit alone proves nothing: before the merge, it is one that GitHub tries out.
@@ -279,10 +306,20 @@ impl RepoClient {
 
     /// Lists what is directly in a folder of the default branch, and nothing for a missing one.
     pub async fn folder(&self, folder: &str) -> Result<Vec<FolderEntry>, GitHubError> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Listing {
+            Folder(Vec<FolderEntry>),
+            /// A file, a link or a submodule, so there is no such folder.
+            Other {},
+        }
         let request = self.request(Method::GET, &format!("/contents/{}", in_address(folder)));
         match self.send("listing a folder", request).await {
             Err(error) if error.is_not_found() => Ok(Vec::new()),
-            response => Ok(response?.json().await?),
+            response => match response?.json().await? {
+                Listing::Folder(entries) => Ok(entries),
+                Listing::Other {} => Ok(Vec::new()),
+            },
         }
     }
 

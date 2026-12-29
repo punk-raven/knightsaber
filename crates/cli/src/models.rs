@@ -8,8 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use knightsaber_engine::Crew;
 use knightsaber_llm::{
-    Budget, Connection, GatewayConfig, GatewayKind, HttpClient, ModelClient, Price, Retention,
-    own_address,
+    Budget, EnvKeys, GatewayConfig, GatewayKind, HttpClient, ModelClient, Price, Retention,
 };
 
 /// A model at one provider, written as `provider:model`.
@@ -79,7 +78,7 @@ pub struct VerifierArgs {
 
 impl VerifierArgs {
     pub fn connect(&self) -> Result<ModelClient> {
-        client(&HttpClient::new()?, "verifier", &self.verifier)
+        client(&HttpClient::new()?, &keys()?, "verifier", &self.verifier)
     }
 }
 
@@ -95,64 +94,61 @@ impl ModelArgs {
     }
 
     fn crew(&self, prepare: impl Fn(ModelClient) -> ModelClient) -> Result<Crew> {
-        let http = HttpClient::new()?;
+        let (http, keys) = (HttpClient::new()?, keys()?);
         Ok(Crew::new(
-            prepare(client(&http, "finder", &self.finder)?),
-            prepare(client(&http, "verifier", &self.verifier)?),
-            prepare(client(&http, "summarizer", &self.summarizer)?),
+            prepare(client(&http, &keys, "finder", &self.finder)?),
+            prepare(client(&http, &keys, "verifier", &self.verifier)?),
+            prepare(client(&http, &keys, "summarizer", &self.summarizer)?),
         ))
     }
 
     /// Only the finder and the verifier, for checking earlier findings again.
     pub fn connect_without_summary(&self) -> Result<Crew> {
-        let http = HttpClient::new()?;
-        let verifier = client(&http, "verifier", &self.verifier)?;
+        let (http, keys) = (HttpClient::new()?, keys()?);
+        let verifier = client(&http, &keys, "verifier", &self.verifier)?;
         Ok(Crew::new(
-            client(&http, "finder", &self.finder)?,
+            client(&http, &keys, "finder", &self.finder)?,
             verifier.clone(),
             verifier,
         ))
     }
 }
 
-fn client(http: &HttpClient, step: &str, choices: &[ModelChoice]) -> Result<ModelClient> {
-    let gateways = gateways(choices, |name| std::env::var(name).ok())
-        .with_context(|| format!("the {step} model"))?;
+fn keys() -> Result<EnvKeys> {
+    Ok(EnvKeys::read(|name| std::env::var(name).ok())?)
+}
+
+fn client(
+    http: &HttpClient,
+    keys: &EnvKeys,
+    step: &str,
+    choices: &[ModelChoice],
+) -> Result<ModelClient> {
+    let gateways = gateways(choices, keys).with_context(|| format!("the {step} model"))?;
     Ok(ModelClient::new(http.clone(), gateways))
 }
 
-fn gateways(
-    choices: &[ModelChoice],
-    read: impl Fn(&str) -> Option<String>,
-) -> Result<Vec<GatewayConfig>> {
+/// How the chosen models are called, with the keys and addresses from the environment.
+pub fn gateways(choices: &[ModelChoice], keys: &EnvKeys) -> Result<Vec<GatewayConfig>> {
     ensure!(!choices.is_empty(), "is not set");
-    choices
-        .iter()
-        .map(|choice| {
-            let read = |name: &str| read(name).filter(|value| !value.trim().is_empty());
-            let name = choice.provider.key_variable();
-            let api_key = read(name);
-            let base_url = if choice.provider == GatewayKind::OwnServer {
-                let address = read("OWN_SERVER_URL").context("set OWN_SERVER_URL")?;
-                own_address(&address).context("OWN_SERVER_URL")?
-            } else {
-                ensure!(api_key.is_some(), "set {name}");
-                choice.provider.default_base_url().to_owned()
+    let gateways = choices.iter().map(|ModelChoice { provider, model }| {
+        let connection = keys.connection(*provider).with_context(|| {
+            let missing = match provider {
+                GatewayKind::OwnServer => "OWN_SERVER_URL",
+                _ => provider.key_variable(),
             };
-            Ok(GatewayConfig {
-                connection: Connection {
-                    kind: choice.provider,
-                    base_url,
-                    api_key: api_key.map(Into::into),
-                },
-                model: choice.model.clone(),
-                price: Price::of(&choice.model),
-                max_output_tokens: None,
-                context: None,
-                retention: Retention::Any,
-            })
+            format!("set {missing}")
+        })?;
+        Ok(GatewayConfig {
+            connection,
+            model: model.clone(),
+            price: Price::of(model),
+            max_output_tokens: None,
+            context: None,
+            retention: Retention::Any,
         })
-        .collect()
+    });
+    gateways.collect()
 }
 
 #[cfg(test)]
@@ -180,25 +176,29 @@ mod tests {
             "openrouter:vendor/model".parse(),
         ]
         .map(Result::<ModelChoice>::unwrap);
-        let both = gateways(&choices, |_| Some("key".into())).unwrap();
+        let keys = EnvKeys::default()
+            .with(GatewayKind::Anthropic, "key", None)
+            .with(GatewayKind::OpenRouter, "key", None);
+        let both = gateways(&choices, &keys).unwrap();
         let kinds: Vec<_> = both.iter().map(|gateway| gateway.connection.kind).collect();
         assert_eq!(kinds, [GatewayKind::Anthropic, GatewayKind::OpenRouter]);
 
-        let one = |name: &str| (name == "ANTHROPIC_API_KEY").then(|| "key".to_owned());
-        let error = gateways(&choices, one).unwrap_err().to_string();
+        let one = EnvKeys::default().with(GatewayKind::Anthropic, "key", None);
+        let error = gateways(&choices, &one).unwrap_err().to_string();
         assert_eq!(error, "set OPENROUTER_API_KEY");
-        assert!(gateways(&[], one).is_err());
+        assert!(gateways(&[], &one).is_err());
     }
 
     #[test]
     fn an_own_server_needs_an_address_and_no_key() {
         let choices = ["ownserver:qwen".parse().unwrap()];
-        let read =
+        let url =
             |name: &str| (name == "OWN_SERVER_URL").then(|| "http://localhost:8000/v1".into());
-        let gateway = gateways(&choices, read).unwrap().remove(0).connection;
+        let keys = EnvKeys::read(url).unwrap();
+        let gateway = gateways(&choices, &keys).unwrap().remove(0).connection;
         assert_eq!(gateway.base_url, "http://localhost:8000/v1");
         assert!(gateway.api_key.is_none());
-        let error = gateways(&choices, |_| None).unwrap_err().to_string();
-        assert_eq!(error, "set OWN_SERVER_URL");
+        let error = gateways(&choices, &EnvKeys::default()).unwrap_err();
+        assert_eq!(error.to_string(), "set OWN_SERVER_URL");
     }
 }

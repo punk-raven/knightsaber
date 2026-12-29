@@ -18,6 +18,8 @@ const ANSWER_MS = 15_000;
 const STEP_PAUSE_MS = 700;
 const MAX_TEXT = 20_000;
 const MAX_LOG = 4_000;
+/// The server leaves out a larger one.
+const MAX_VIDEO_BYTES = 16 * 1024 * 1024;
 const MAX_VIDEOS_BYTES = 36 * 1024 * 1024;
 /// Kept free for what the job did before this program, for stopping the app and for uploading.
 const OTHER_MINUTES = 5;
@@ -365,7 +367,7 @@ function keepVideo(from, name) {
   const to = join(out, name);
   videoBytes -= statSync(to, { throwIfNoEntry: false })?.size ?? 0;
   rmSync(to, { force: true });
-  if (videoBytes + size > MAX_VIDEOS_BYTES) {
+  if (size > MAX_VIDEO_BYTES || videoBytes + size > MAX_VIDEOS_BYTES) {
     rmSync(from);
     return;
   }

@@ -36,6 +36,12 @@ pub trait FileTexts: Sync {
         path: &str,
         side: Side,
     ) -> impl Future<Output = Result<Option<String>, NoText>> + Send;
+
+    /// Lists the paths of what is directly in a folder at the newest commit. The top folder has no
+    /// name. Without a list, the scanners take the worst for true.
+    fn folder(&self, _folder: &str) -> impl Future<Output = Result<Vec<String>, NoText>> + Send {
+        async { Err(NoText::Failed) }
+    }
 }
 
 /// Gives a file the added lines that GitHub left out because its patch is too long.

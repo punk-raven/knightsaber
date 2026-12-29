@@ -247,7 +247,7 @@ impl Prover {
             );
             return Ok(Next::Forget);
         }
-        let change = repo.proposed_change(proof.number).await?;
+        let change = repo.pull_request(proof.number).await?;
         proof.title = knightsaber_proof::clean_line(&change.title, 300);
         if proof.is_automatic && !self.may_start_alone(proof, &repo, &change).await? {
             return Ok(Next::Forget);
@@ -718,7 +718,7 @@ impl Prover {
                 .await?;
         }
         let repo = self.repo(proof).await?;
-        let change = repo.proposed_change(proof.number).await?;
+        let change = repo.pull_request(proof.number).await?;
         if change.is_open && change.head_sha != proof.head_sha && !change.is_fork {
             // The event about the push did not arrive. What was seen is about an old commit.
             self.store

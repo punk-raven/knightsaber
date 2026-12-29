@@ -559,6 +559,13 @@ fn a_small_archive_cannot_fill_the_memory() {
     assert!(archive.len() < 1 << 20);
     let read = Evidence::read(archive, expected(&items()));
     assert!(matches!(read, Err(Refused::TooLarge)));
+    // A recording that is too large only takes itself away.
+    let mut files = only_report(&good());
+    let long = [webm(), vec![0; 16 << 20]].concat();
+    files.insert(0, ("c1-new.webm".to_owned(), long));
+    files.insert(1, ("c1-old.webm".to_owned(), webm()));
+    let kept = self::read(&files).unwrap().files;
+    assert_eq!(kept.keys().collect::<Vec<_>>(), ["c1-old.webm"]);
     let huge = Evidence::read(vec![0; (48 << 20) + 1], expected(&items()));
     assert!(matches!(huge, Err(Refused::TooLarge)));
 }
@@ -604,6 +611,8 @@ fn only_real_pictures_and_videos_are_kept() {
 fn text_from_a_page_is_cleaned() {
     let mut noisy = good();
     noisy["items"]["f1"]["new"][0]["server_errors"] = json!(vec!["a\u{202e}\n\u{1b}[2Jb"; 50]);
+    let address = format!("/{}", "a".repeat(499));
+    noisy["items"]["f1"]["new"][0]["address"] = json!(address);
     noisy["items"]["f1"]["new"][0]["target"] = json!([-5, 99999]);
     noisy["items"]["f1"]["new"][0]["text"] = json!("x".repeat(90_000));
     noisy["new"]["log"] = json!("line\r\n\u{7}next");
@@ -611,6 +620,7 @@ fn text_from_a_page_is_cleaned() {
     let shown = evidence.shown("f1", Side::New).unwrap();
     assert_eq!(shown.server_errors, ["a [2Jb"; 5]);
     assert_eq!(shown.target, None);
+    assert_eq!(shown.address, address, "as long as a check can name it");
     assert_eq!(shown.text.len(), 20_000);
     assert_eq!(evidence.report.new.unwrap().log, "line\nnext");
 }

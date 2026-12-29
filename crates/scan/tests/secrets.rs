@@ -327,6 +327,8 @@ fn a_real_host_can_end_a_label_in_host_or_server() {
         "sqlserver.acme-prod.net",
         "dbhost.acme-prod.net",
         "db.acmedomain.com",
+        "172.104.20.5",
+        "172.32.0.1",
     ] {
         assert_eq!(scanned(real), 1, "{real}");
     }
@@ -342,6 +344,9 @@ fn a_real_host_can_end_a_label_in_host_or_server() {
         "your-domain.com",
         "db.yourdomain.net",
         "db.mydomain.net",
+        "172.16.0.1",
+        "172.31.255.1",
+        "172.x.x.x",
     ] {
         assert_eq!(scanned(harmless), 0, "{harmless}");
     }
@@ -501,8 +506,21 @@ fn an_ignore_comment_and_a_sample_make_a_match_quiet_but_not_invisible() {
     assert_eq!(why("src/a.py", &above), QuietReason::IgnoreComment);
     assert_eq!(why("tests/a.py", &line), QuietReason::Sample);
     assert_eq!(why("tests/key", &private_key("")), QuietReason::Sample);
-    let example = format!("placeholder: \"{line}\"");
-    assert_eq!(why("src/a.ts", &example), QuietReason::Sample);
+    for word in [
+        "placeholder",
+        "fake",
+        "FAKE_KEY",
+        "mockKey",
+        "mocked",
+        "mock2",
+    ] {
+        let example = format!("{word}: \"{line}\"");
+        assert_eq!(why("src/a.ts", &example), QuietReason::Sample, "{word}");
+    }
+    for name in ["MOCKUPS_API_KEY", "mockupsKey", "mockingbirdKey"] {
+        let real = scan("src/a.ts", &format!("{name}: \"{line}\""));
+        assert_eq!(real.findings.len(), 1, "{name}");
+    }
 }
 
 #[test]

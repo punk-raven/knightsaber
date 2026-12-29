@@ -315,11 +315,18 @@ fn a_run_from_before_callers_could_be_shown_can_go_on() {
 #[tokio::test]
 async fn preview_counts_every_call() {
     let shop = Shop::new("preview");
-    let options = options();
-    let previews = preview(whole(&shop.repo()), &shop.manifest(2), &options, usize::MAX)
-        .await
-        .unwrap();
-    assert_eq!(previews.iter().map(|p| p.calls).collect::<Vec<_>>(), [4, 4]);
+    // With lookups, the verifier can be asked twice more.
+    for (looks_up, calls) in [(false, 4), (true, 6)] {
+        let options = ReviewOptions {
+            looks_up,
+            ..options()
+        };
+        let previews = preview(whole(&shop.repo()), &shop.manifest(2), &options, usize::MAX)
+            .await
+            .unwrap();
+        let counted: Vec<_> = previews.iter().map(|preview| preview.calls).collect();
+        assert_eq!(counted, [calls; 2]);
+    }
 }
 
 #[tokio::test]
@@ -430,6 +437,31 @@ async fn a_case_that_cannot_be_loaded_loses_no_review_that_is_under_way() {
     );
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), asked, "nothing is paid for twice");
+}
+
+#[tokio::test]
+async fn a_run_that_is_stopped_still_counts_what_was_under_way() {
+    let shop = Shop::new("stopped");
+    let (server, models) = fake_models().await;
+    let slow = completion(&json!({"findings": [], "missing_tests": []}));
+    Mock::given(body_partial_json(json!({"model": "reviewer"})))
+        .respond_with(slow.set_delay(Duration::from_secs(600)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let (manifest, results) = (shop.manifest(2), shop.results());
+    let asks = async {
+        while server.received_requests().await.unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        ended = attempt(&shop, &manifest, &models, 9.0, &results) => panic!("{ended:?}"),
+        () = asks => {}
+    }
+    // Four calls at 1.00 for each case, so there is no room for another review.
+    let later = attempt(&shop, &manifest, &models, 9.0, &results).await;
+    assert_eq!((later.not_started, later.charged_usd), (2, 8.0));
 }
 
 #[tokio::test]

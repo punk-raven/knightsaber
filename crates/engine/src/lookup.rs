@@ -19,7 +19,7 @@ use crate::verify::{Shown, Verdict, Verdicts, verify};
 /// Most lookups for the findings of one call.
 pub(crate) const MAX_LOOKUPS: usize = 5;
 /// How often the verifier is asked again.
-const MAX_ROUNDS: usize = 2;
+pub const MAX_ROUNDS: usize = 2;
 /// For everything that is looked up for one call.
 const MAX_CHARS: usize = 8_000;
 /// Leaves room for the other lookups.

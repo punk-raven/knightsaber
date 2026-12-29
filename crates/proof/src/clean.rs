@@ -22,7 +22,9 @@ pub fn clean_line(text: &str, max_chars: usize) -> String {
 
 /// The same for text of several lines, such as the end of a log.
 pub(crate) fn clean_text(text: &str, max_chars: usize) -> String {
-    let shown = text.chars().filter(|c| *c == '\n' || !is_hidden(*c));
+    // Browsers put a tab between the cells of a table.
+    let spaced = text.chars().map(|c| if c == '\t' { ' ' } else { c });
+    let shown = spaced.filter(|c| *c == '\n' || !is_hidden(*c));
     shown.take(max_chars).collect()
 }
 
@@ -120,7 +122,7 @@ mod tests {
         );
         assert_eq!(clean_line("abcdefghij", 8), "abcd ...");
         assert_eq!(clean_line(&"x ".repeat(1_000_000), 9).chars().count(), 9);
-        assert_eq!(clean_text("one\r\ntwo\u{7}", 99), "one\ntwo");
+        assert_eq!(clean_text("one\r\ntwo\u{7}\t450", 99), "one\ntwo 450");
     }
 
     #[test]

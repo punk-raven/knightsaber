@@ -17,10 +17,15 @@ waited="$(($(date +%s) - written))"
 echo "It ended $waited seconds after the result was written."
 [ "$waited" -lt 30 ]
 node -e '
+// Those that proof.mjs gives it, and what sudo and the shell add.
+const known = ["CI", "HOME", "LANG", "OLDPWD", "PATH", "PWD", "SHLVL", "_"];
 const result = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
 for (const side of ["old", "new"]) {
   const [seen] = result.items.c1[side];
   console.log(`${side}: ${seen?.text.replaceAll("\n", " ") ?? JSON.stringify(result[side])}`);
-  if (!seen?.checks[0] || seen.text.includes("one-time-value")) process.exitCode = 1;
+  const names = seen?.text.match(/variables (.*)/)?.[1].split(" ") ?? [];
+  const foreign = names.filter((name) => !known.includes(name));
+  if (foreign.length) console.log(`${side}: it also sees ${foreign.join(", ")}`);
+  if (!seen?.checks[0] || !names.includes("PATH") || foreign.length) process.exitCode = 1;
 }
 ' "$work/out/result.json"

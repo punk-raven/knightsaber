@@ -136,6 +136,12 @@ pub fn printable(text: &str) -> String {
     text.replace(|c: char| c.is_control() && c != '\n', " ")
 }
 
+/// A path for a line of output. A line break in it would begin a line that looks like our own.
+#[must_use]
+pub fn one_line(path: &str) -> String {
+    path.replace(char::is_control, " ")
+}
+
 fn describe(text: &mut String, claims: &[CheckedClaim], left_out: &[LeftOut]) {
     let with = |outcomes: &[Outcome]| -> Vec<(&Claim, &Evidence)> {
         let checked = claims
@@ -177,7 +183,7 @@ fn describe(text: &mut String, claims: &[CheckedClaim], left_out: &[LeftOut]) {
         let _ = writeln!(text, "\nNot read: {}", left_out.len());
     }
     for LeftOut { path, reason } in left_out {
-        let _ = writeln!(text, "- {path}: {reason}");
+        let _ = writeln!(text, "- {}: {reason}", one_line(path));
     }
 }
 
@@ -219,11 +225,11 @@ fn describe_evidence(text: &mut String, claim: &Claim, evidence: &Evidence) {
 fn describe_places(text: &mut String, label: &str, places: &[Place]) {
     if !places.is_empty() {
         let places = places.iter();
-        let places = places.map(|Place { path, line }| format!("{path}:{line}"));
+        let places = places.map(|Place { path, line }| format!("{}:{line}", one_line(path)));
         let _ = writeln!(text, "  {label}: {}", places.collect::<Vec<_>>().join(", "));
     }
 }
 
 fn source(claim: &Claim) -> String {
-    format!("{}:{}", claim.path, claim.lines.0)
+    format!("{}:{}", one_line(&claim.path), claim.lines.0)
 }

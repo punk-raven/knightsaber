@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes the .env next to compose.yaml with random passwords, for a first start.
-# https://github.com/punk-raven/knightsaber#run-your-own-server
+# https://github.com/punk-raven/knightsaber#set-up-your-own-server
 # Values that are already there stay as they are.
 set -eu
 umask 077
