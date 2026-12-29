@@ -25,6 +25,7 @@ use super::pages::proofs::{
     self as page, LastRun, OwnDetail, OwnForm, ProofDetail, ProofPage, ResultDetail,
 };
 use super::pages::{Nav, Page};
+use super::proof_setup::SETUP;
 use super::settings::done;
 use super::{Admin, MAX_LIST_BYTES, PageError};
 use crate::draft::{Invalid, Refused};
@@ -53,6 +54,7 @@ pub(super) fn routes() -> Router<Admin> {
         .route("/agent-setup/proofs/results/{id}/full", get(show))
         // Comments on GitHub show pictures and link to them under this address.
         .route("/proofs/{id}/files/{name}", get(file))
+        .merge(super::proof_setup::routes())
         .merge(forms)
 }
 
@@ -264,7 +266,7 @@ async fn show_result(
 }
 
 /// What the list shows.
-enum Listed {
+pub(super) enum Listed {
     Own {
         own: Vec<StoredOwn>,
         current: Option<i64>,
@@ -276,6 +278,8 @@ enum Listed {
         current: Option<i64>,
         is_running: bool,
     },
+    /// The repositories that can be set up.
+    Setup { current: Option<i64> },
 }
 
 impl Admin {
@@ -399,7 +403,7 @@ impl Admin {
         self.proofs_page(shown, detail, repos, None, told).await
     }
 
-    async fn proofs_page(
+    pub(super) async fn proofs_page(
         &self,
         shown: Listed,
         detail: ProofDetail,
@@ -415,6 +419,7 @@ impl Admin {
         let stay = match &shown {
             Listed::Own { .. } => PROOFS.to_owned(),
             Listed::Results { .. } => RESULTS.to_owned(),
+            Listed::Setup { .. } => SETUP.to_owned(),
         };
         let own = match &shown {
             Listed::Own { own, .. } => own.len(),
@@ -439,6 +444,7 @@ impl Admin {
                 RESULTS,
                 matches!(shown, Listed::Results { .. }),
             ),
+            filter("Set up", None, SETUP, matches!(shown, Listed::Setup { .. })),
         ];
         let prompts = PromptSpot {
             repo: place.repo,
@@ -446,6 +452,20 @@ impl Admin {
         };
         let mut refresh_seconds = None;
         let mut list = match shown {
+            Listed::Setup { current } => {
+                let known = repos.known.iter();
+                let known = known.filter(|repo| place.repo.is_none_or(|id| id == repo.repo_id));
+                List {
+                    groups: vec![Group {
+                        rows: known
+                            .map(|repo| page::setup_row(repo, current, place))
+                            .collect(),
+                        ..Group::default()
+                    }],
+                    empty: "The GitHub App is not installed on a repository yet.",
+                    ..List::default()
+                }
+            }
             Listed::Own { own, current } => {
                 let rows = own.iter();
                 let rows = rows.map(|own| page::own_row(own, current, &repos));

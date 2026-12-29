@@ -8,13 +8,13 @@ Comment `/prove` or `prove it` on a line of its own to see whether a pull reques
 
 A program decides from the recorded evidence. A claim counts as proven only when it was missing in the old version twice and there in the new one, and when a second model, which sees only the claim and the evidence, has no doubt. A result only informs and never blocks a merge.
 
-A new push stops the running proof and starts over. A proof ends at its time limit, 30 minutes at first, or at its spending limit, $2 at first, which counts for the day and for the provider too. Both are under Settings > Proofs and rules. The time limit can be 10 to 120 minutes, is the same for all repositories, and applies to the next proof, not to one that has started. 5 minutes of it are kept for preparing and uploading, and both versions are built and tried in the rest, so a slow build needs a higher limit. Time spent waiting for a runner does not count. Files that were copied into a repository earlier follow the setting as well. Copy `.knightsaber/runner/proof.mjs` again so that a new version that was not ready in time counts as not checked, and not as broken, and so that a page that hangs only spoils its own test. A recording over 16 MB is left out, and its test then counts as not checked. Recordings are deleted after 30 days, or earlier when all of them together take more than 2 GB.
+A new push stops the running proof and starts over. A proof ends at its time limit, 30 minutes at first, or at its spending limit, $2 at first, which counts for the day and for the provider too. Both are under Settings > Proofs and rules. The time limit can be 10 to 120 minutes, is the same for all repositories, and applies to the next proof, not to one that has started. 5 minutes of it are kept for preparing and uploading, and both versions are built and tried in the rest, so a slow build needs a higher limit. Time spent waiting for a runner does not count. Files that were copied into a repository earlier follow the setting as well. [Update the files](#the-setup-pull-request) so that a new version that was not ready in time counts as not checked, and not as broken, and so that a page that hangs only spoils its own test. A recording over 16 MB is left out, and its test then counts as not checked. Recordings are deleted after 30 days, or earlier when all of them together take more than 2 GB.
 
 ## Set it up
 
 1. Give the App the repository permission "Actions: Read and write", and approve it for the account that installed it. No further event is needed.
-2. Copy [`proof-runner/.github`](../proof-runner/.github) and [`proof-runner/.knightsaber`](../proof-runner/.knightsaber) into the repository, both on the default branch.
-3. Fill in `.knightsaber/PROOF.md`: what the app does, and how it starts. Use test data only.
+2. Let a pull request bring the files, in one of the two ways [below](#the-setup-pull-request). You can also copy [`proof-runner/.github`](../proof-runner/.github) and [`proof-runner/.knightsaber`](../proof-runner/.knightsaber) into the repository yourself, both on the default branch.
+3. Fill in `.knightsaber/PROOF.md` there: what the app does, and how it starts. Use test data only. Then merge.
 
 | Field | Meaning |
 |---|---|
@@ -32,6 +32,15 @@ These files always come from the default branch, so a pull request cannot change
 The workflow runs on Blacksmith where a workflow of the repository already does, and on GitHub's runners elsewhere. When no Blacksmith runner takes the job within 3 minutes, it moves to GitHub. The panel can fix one of them.
 
 In Silent mode nothing is posted, and results are only in the panel. In Live mode, comments show pictures of the proof only when "Show previews in comments" is on under Settings > Proofs and rules and the server knows its public address, from the setup or from `PUBLIC_URL`. Whoever has the secret link of a preview can then see it. Videos always need the sign-in.
+
+## The setup pull request
+
+It adds the workflow and the program that it runs. A repository without `PROOF.md` also gets a first version, with commands and an address guessed from `package.json`, so check them. Without a `package.json` that says how the app starts, `start` is empty, and no proof runs until you fill it in. Later, the same way brings only what is out of date, and leaves your `PROOF.md` alone. An open setup pull request is never changed, and nothing is merged for you.
+
+- **With a command.** `knightsaber setup-proofs acme/web` uses your own access: `GITHUB_TOKEN` if it is set, or your sign-in in the GitHub CLI. That needs the scope for workflows, which `gh auth refresh -s workflow` adds. Install the command with `cargo install --locked --path crates/cli` in a copy of this repository. For GitHub Enterprise Server, set `GITHUB_API_URL`.
+- **With a button.** In the panel, open Proofs > Set up and choose the repository. The App needs two more permissions for it, "Contents: Read and write" and "Workflows: Read and write", which you accept for the account that installed it.
+
+Reviews and proofs never use these two permissions. The server asks GitHub for that access only when someone presses the button, for the one repository, and ends it right after. Still, whoever takes over your server or the key of the App could then change code in every repository that the App is installed on. The command avoids that.
 
 ## Proofs that start by themselves
 

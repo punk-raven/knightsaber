@@ -13,6 +13,7 @@ mod logs;
 mod notice;
 mod pages;
 mod prompts;
+mod proof_setup;
 mod proofs;
 mod providers;
 mod reviews;
