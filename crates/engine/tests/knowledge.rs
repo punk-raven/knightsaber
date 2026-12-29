@@ -545,7 +545,8 @@ fn what_older_versions_stored_still_loads() {
     let claim: Claim = serde_json::from_value(claim).unwrap();
     assert_eq!(claim.kind, Kind::Review);
     let evidence = json!({
-        "outcome": "disagrees", "tally": {"follow": 41, "against": 1, "files": 9}, "follow": [],
+        "outcome": "disagrees", "follow": [], "tally": {"follow": 41, "against": 1, "files": 9,
+        "found": 0, "looked_at": 0, "unclear": 0},
         "against": [{"path": "a.py", "line": 1}], "is_outdated": false, "note": "",
     });
     let evidence: Evidence = serde_json::from_value(evidence).unwrap();

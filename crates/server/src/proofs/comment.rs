@@ -374,7 +374,7 @@ mod tests {
                 "item": {"id": id, "kind": kind, "title": title, "checks": [],
                          "steps": [{"do": "open", "path": "/"}]},
                 "verdict": verdict, "reason": text, "before": text, "after": text,
-                "old_times": times, "new_times": times,
+                "old_times": times, "new_times": times, "can_be_repaired": false,
             })
         };
         let claims = (1..=5).map(|number| item(format!("c{number}"), "claim"));

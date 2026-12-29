@@ -125,7 +125,8 @@ async fn a_review_from_before_calls_were_recorded_is_continued(pool: PgPool) {
         VALUES (5, 9, 'acme/web', 7, 'old', 'main', 'posted',
                 '[{"fingerprint": "f", "kind": "minor", "uncertain": false, "path": "gone.py",
                    "start_line": 1, "end_line": 1, "severity": "suggestion",
-                   "category": "design", "title": "Old", "explanation": "e"}]', '{}', now())"#;
+                   "category": "design", "title": "Old", "explanation": "e", "example": "",
+                   "carried": false, "calls": {}, "advisories": []}]', '{}', now())"#;
     sqlx::query(old).execute(&pool).await.unwrap();
     MIGRATIONS.run(&pool).await.unwrap();
 

@@ -103,7 +103,8 @@ fn finding(path: &str, line: u32, title: &str) -> Value {
     json!({
         "fingerprint": title, "kind": "bug", "uncertain": false, "path": path, "start_line": line, "end_line": line,
         "severity": "must_fix", "category": "security", "title": title,
-        "explanation": "What it does.", "example": "someone does this.",
+        "explanation": "What it does.", "example": "someone does this.", "carried": false,
+        "calls": {}, "advisories": [],
     })
 }
 
@@ -526,7 +527,7 @@ async fn text_of_others_stays_text(pool: PgPool) {
     for field in ["explanation", "example", "fingerprint"] {
         bad[field] = json!(HOSTILE);
     }
-    bad["rule"] = json!({"text": HOSTILE, "source": HOSTILE});
+    bad["rule"] = json!({"text": HOSTILE, "source": HOSTILE, "is_own": false});
     let id = panel.review("aaa", &json!([bad])).await;
     sqlx::query(
         "UPDATE reviews SET title = $1, author = $1, head_ref = $1, base_ref = 'main',
@@ -540,7 +541,7 @@ async fn text_of_others_stays_text(pool: PgPool) {
     }))
     .bind(
         json!([{"path": HOSTILE, "start_line": 1, "title": HOSTILE, "reason": HOSTILE,
-                  "cause": "verifier"}]),
+                  "cause": "verifier", "calls": {}}]),
     )
     .execute(&panel.pool)
     .await

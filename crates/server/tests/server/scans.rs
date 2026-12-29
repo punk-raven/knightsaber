@@ -682,7 +682,7 @@ async fn a_server_with_data_is_upgraded_and_goes_on(pool: PgPool) {
     let finding = json!([{
         "fingerprint": "f1", "kind": "bug", "uncertain": false, "path": "a.py", "start_line": 1,
         "end_line": 1, "severity": "must_fix", "category": "security", "title": "Old finding",
-        "explanation": "It fails.",
+        "explanation": "It fails.", "example": "", "carried": false, "calls": {}, "advisories": [],
     }]);
     sqlx::query(
         "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, status,

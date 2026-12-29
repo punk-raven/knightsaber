@@ -39,13 +39,10 @@ pub struct Tally {
     /// Files the rule is about, whether or not anything was found in them.
     pub files: u32,
     /// Places that the searches found, and how many of them were looked at. Some turn out to have
-    /// nothing to do with the rule. Both are zero in what older versions stored.
-    #[serde(default)]
+    /// nothing to do with the rule.
     pub found: u32,
-    #[serde(default)]
     pub looked_at: u32,
     /// Places it applies to, but where other code decides whether they keep to it.
-    #[serde(default)]
     pub unclear: u32,
 }
 
@@ -343,13 +340,6 @@ mod tests {
         assert!(shown.contains("src/old.py") && !shown.contains("src/tests/test_a.py"));
         assert!(!shown.contains("src/a.py"), "an import shows nothing");
         assert_eq!(found.sample(&code, 99).len(), 23);
-    }
-
-    #[test]
-    fn numbers_of_older_versions_still_load() {
-        let old = r#"{"follow": 3, "against": 1, "files": 9}"#;
-        let tally: Tally = serde_json::from_str(old).unwrap();
-        assert_eq!((tally.places(), tally.is_sample()), (4, false));
     }
 
     proptest! {

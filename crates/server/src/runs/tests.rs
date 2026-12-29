@@ -367,8 +367,9 @@ async fn old_rows_stay_and_say_that_they_know_nothing_about_calls(pool: PgPool) 
            VALUES (5, 9, 'acme/web', 7, 'aaa', 'main', 'posted',
                    '[{"fingerprint": "f", "kind": "bug", "uncertain": false, "path": "a.py",
                       "start_line": 1, "end_line": 1, "severity": "must_fix",
-                      "category": "security", "title": "t", "explanation": "e"}]',
-                   '[{"path": "a.py", "start_line": 1, "title": "x", "reason": "y"}]',
+                      "category": "security", "title": "t", "explanation": "e", "example": "",
+                      "carried": false, "calls": {}, "advisories": []}]',
+                   '[{"path": "a.py", "start_line": 1, "title": "x", "reason": "y", "calls": {}}]',
                    '{"overview": "Old.", "walkthrough": ["Totals"], "focus": []}',
                    700, 70, 0.5, now())"#,
         "INSERT INTO rule_readings (installation_id, repo_id, repo, status, limit_usd, finished_at)

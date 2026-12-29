@@ -44,7 +44,6 @@ pub struct Judged {
     pub old_times: Option<Times>,
     pub new_times: Option<Times>,
     /// Another script for the steps might reach what this one did not.
-    #[serde(default)]
     pub can_be_repaired: bool,
 }
 

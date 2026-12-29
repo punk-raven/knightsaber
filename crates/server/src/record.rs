@@ -35,19 +35,15 @@ pub(crate) struct StoredFinding {
     pub category: Category,
     pub title: String,
     pub explanation: String,
-    /// Empty in reviews from before it was asked for.
-    #[serde(default)]
     pub example: String,
     /// The confirmed rule it breaks.
     pub rule: Option<StoredRule>,
     /// Finds the lines of the finding again after a later push.
     pub code: Option<String>,
     /// Comes from an earlier review, which also shows it in the panel.
-    #[serde(default)]
     pub carried: bool,
     pub mark: Option<Mark>,
     /// The calls that led to it. One that comes from an earlier review keeps the calls of that review.
-    #[serde(default)]
     pub calls: FindingCalls,
     /// The name of the custom prompt that found it.
     pub prompt: Option<String>,
@@ -56,7 +52,6 @@ pub(crate) struct StoredFinding {
     /// The scanner that found it. The findings of models have none.
     pub scanner: Option<Scanner>,
     /// The public reports about a package.
-    #[serde(default)]
     pub advisories: Vec<AdvisoryLink>,
 }
 
@@ -99,7 +94,6 @@ pub(crate) struct StoredRule {
     /// The file and line it comes from, or the title that an admin gave it.
     pub source: String,
     /// An admin wrote it in the panel.
-    #[serde(default)]
     pub is_own: bool,
     /// The id of a rule that came with a pack, like `go/ignored-error`. `source` is the name of the
     /// pack then.
@@ -148,7 +142,6 @@ pub(crate) struct StoredDrop {
     /// The same goes for this.
     pub impact: Option<Impact>,
     pub mark: Option<Mark>,
-    #[serde(default)]
     pub calls: FindingCalls,
     /// The scanner that found it. Without a cause, it was excused.
     pub scanner: Option<Scanner>,
@@ -315,19 +308,12 @@ mod tests {
             let saved = json!({
                 "fingerprint": "f1", "kind": "remark", "uncertain": false, "path": "a.py",
                 "start_line": 1, "end_line": 1, "severity": "should_fix", "category": old,
-                "title": "", "explanation": "",
+                "title": "", "explanation": "", "example": "", "carried": false, "calls": {},
+                "advisories": [],
             });
             let finding: StoredFinding = serde_json::from_value(saved).unwrap();
             assert_eq!(finding.category.to_string(), new);
-            assert_eq!(finding.example, "");
-            assert_eq!(finding.calls, FindingCalls::default());
-            assert_eq!(finding.label_reason, None);
-            assert!(finding.scanner.is_none() && finding.advisories.is_empty());
         }
-        let dropped = json!({"path": "a.py", "start_line": 1, "title": "", "reason": ""});
-        let dropped: StoredDrop = serde_json::from_value(dropped).unwrap();
-        assert_eq!((dropped.severity, dropped.category), (None, None));
-        assert_eq!((dropped.ruling, dropped.impact), (None, None));
     }
 
     #[test]
@@ -345,7 +331,7 @@ mod tests {
         let told = of_pack.as_finding().explanation;
         assert!(told.ends_with(" It breaks this rule of the rule pack Go: Handle errors."));
         // Saved before there were packs.
-        let saved = json!({"text": "Handle errors.", "source": "AGENTS.md:3"});
+        let saved = json!({"text": "Handle errors.", "source": "AGENTS.md:3", "is_own": false});
         let rule: StoredRule = serde_json::from_value(saved).unwrap();
         assert_eq!((&rule.pack_rule, &rule.team_rule), (&None, &None));
         let saved = serde_json::to_value(rule).unwrap();

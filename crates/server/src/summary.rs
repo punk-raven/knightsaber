@@ -55,18 +55,14 @@ pub(crate) struct Report {
     #[serde(default)]
     unread_code: UnreadCode,
     /// Files whose rules or comments were not compared with the code.
-    #[serde(default)]
     unchecked: Vec<LeftOut>,
     /// What custom prompts did not look at, one sentence each.
-    #[serde(default)]
     prompt_gaps: Vec<String>,
     /// What the review went without because a step gave no usable answer, one text each.
-    #[serde(default)]
     unanswered: Vec<String>,
     /// How the scanners ended. Missing in summaries from before there were any.
     scans: Option<Scans>,
     /// How the change compares with the issues that it closes.
-    #[serde(default)]
     tickets: Vec<CheckedTicket>,
     /// What the change makes harder to read. It costs no points.
     #[serde(default)]
@@ -592,13 +588,16 @@ fn change_name(change: ChangeType) -> &'static str {
 #[cfg(test)]
 mod tests {
     use knightsaber_core::finding::Severity;
+    use knightsaber_engine::knowledge::Tally;
     use knightsaber_engine::{OneMoreCopy, Place, SkippedFile, SwitchedOff};
+    use knightsaber_proof::Judged;
     use proptest::prelude::*;
     use serde_json::json;
 
     use super::*;
     use crate::look::test_util::with_address;
     use crate::markdown::test_util::{Shown, hostile_text, read};
+    use crate::record::StoredDrop;
     use crate::record::test_util::stored;
 
     const URL: &str = "https://github.com/acme/web/pull/7#discussion_r1";
@@ -658,7 +657,6 @@ mod tests {
         assert!(unchecked.is_complete());
 
         let mut stored = serde_json::to_value(report()).unwrap();
-        stored.as_object_mut().unwrap().remove("unchecked");
         stored.as_object_mut().unwrap().remove("unread_code");
         assert!(serde_json::from_value::<Report>(stored).is_ok());
     }
@@ -771,12 +769,13 @@ mod tests {
     fn the_scanners_say_how_they_ended_and_their_notes_cannot_leave_their_place() {
         let quiet = report().render(&[], &Decisions::default(), &Links::new(), &Look::default());
         assert!(!quiet.contains("Security checks"), "it is from before");
+        let off =
+            json!({"state": "off", "found": 0, "offset_ms": 0, "duration_ms": 0, "notes": []});
         let scans = json!({
             "claim": 1,
             "secrets": {"state": "partial", "found": 0, "offset_ms": 0, "duration_ms": 1,
                         "notes": ["@all [x](https://evil.example)\n\n# <b>a.py was not searched."]},
-            "packages": {"state": "off", "found": 0, "offset_ms": 0, "duration_ms": 0,
-                         "notes": []},
+            "packages": off, "patterns": off, "setup": off,
         });
         let scans: Scans = serde_json::from_value(scans).unwrap();
         let report = report().with_scans(scans, 2);
@@ -984,6 +983,77 @@ mod tests {
         assert!(body.contains("\n- One &#124; part\n- Two\n"), "{body}");
         assert!(body.contains("<sub>Reviewed commit"));
         assert_eq!(read_whole(&body).table_rows, 0);
+    }
+
+    /// Every field that v0.1.0 and v0.1.1 write, in the shape of their structs.
+    #[test]
+    fn what_the_first_releases_stored_still_loads() {
+        let scan = json!({
+            "state": "complete", "found": 1, "notes": [], "offset_ms": 2, "duration_ms": 30,
+        });
+        let requirement = json!({
+            "text": "Sales open the till.", "standing": "done", "reason": "It calls open.",
+            "place": {"path": "src/till.py", "line": 4},
+        });
+        let report: Report = serde_json::from_value(json!({
+            "summary": {
+                "overview": "Sales now open the till.", "change_type": "bug_fix",
+                "walkthrough": [{
+                    "label": "Till", "files": ["src/till.py"], "summary": "Adds a lock.",
+                }],
+                "focus": ["The lock"],
+            },
+            "head_sha": "8f475d9aaaa", "files": 3, "unread_files": 1,
+            "not_reviewed": [{"path": "a.py", "reason": "it is too large"}],
+            "unchecked": [], "prompt_gaps": [], "unanswered": [],
+            "scans": {
+                "claim": 1, "secrets": scan, "packages": scan, "patterns": scan, "setup": scan,
+            },
+            "tickets": [{"number": 12, "title": "Open the till", "requirements": [requirement]}],
+            "is_cut_short": false, "over_limit": 0,
+        }))
+        .unwrap();
+        let finding: StoredFinding = serde_json::from_value(json!({
+            "fingerprint": "f1", "kind": "bug", "uncertain": false, "path": "src/till.py",
+            "start_line": 4, "end_line": 4, "severity": "must_fix",
+            "category": "functional_correctness", "title": "Wrong total",
+            "explanation": "Drops tax.", "example": "A sale with tax.",
+            "rule": {"text": "Add tax.", "source": "AGENTS.md:3", "is_own": false},
+            "code": null, "carried": false, "mark": null,
+            "calls": {
+                "found_by": 1, "verified_by": 2, "sorted_by": null, "doubted_by": null,
+            },
+            "prompt": null, "label_reason": null, "scanner": null, "advisories": [],
+        }))
+        .unwrap();
+        let body = written(&report, &[finding]);
+        assert!(
+            body.contains("Wrong total") && body.contains("Adds a lock."),
+            "{body}"
+        );
+
+        let dropped: StoredDrop = serde_json::from_value(json!({
+            "path": "a.py", "start_line": 1, "severity": "suggestion", "category": "tests",
+            "title": "x", "reason": "y", "cause": "verifier", "ruling": "unclear",
+            "impact": "high", "mark": null, "calls": {
+                "found_by": 1, "verified_by": null, "sorted_by": null, "doubted_by": null,
+            },
+            "scanner": null,
+        }))
+        .unwrap();
+        assert_eq!(dropped.title, "x");
+        let judged: Judged = serde_json::from_value(json!({
+            "item": {"id": "c1", "kind": "claim", "title": "The total", "steps": [], "checks": []},
+            "verdict": "proven", "reason": "It is there.", "before": "No total",
+            "after": "A total", "old_times": null, "new_times": null, "can_be_repaired": false,
+        }))
+        .unwrap();
+        assert!(!judged.can_be_repaired);
+        let tally: Tally = serde_json::from_value(json!({
+            "follow": 3, "against": 1, "files": 9, "found": 6, "looked_at": 5, "unclear": 1,
+        }))
+        .unwrap();
+        assert_eq!(tally.found, 6);
     }
 
     #[test]
