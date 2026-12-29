@@ -140,7 +140,10 @@ impl Codebase {
 
     /// Looks something up without holding up the threads that serve requests. A thread cannot be
     /// stopped from outside, so the work asks by itself whether the review still waits for it.
-    async fn aside<T: Send + 'static>(&self, look: impl FnOnce(&Self) -> T + Send + 'static) -> T {
+    pub(crate) async fn aside<T: Send + 'static>(
+        &self,
+        look: impl FnOnce(&Self) -> T + Send + 'static,
+    ) -> T {
         let asker = Arc::new(());
         let own = Self {
             asker: Some(Arc::downgrade(&asker)),
@@ -151,7 +154,7 @@ impl Codebase {
         found
     }
 
-    fn is_wanted(&self) -> bool {
+    pub(crate) fn is_wanted(&self) -> bool {
         let asker = self.asker.as_ref();
         asker.is_none_or(|asker| asker.strong_count() > 0)
     }
