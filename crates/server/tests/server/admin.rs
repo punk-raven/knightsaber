@@ -87,6 +87,35 @@ async fn the_panel_needs_a_valid_session(pool: PgPool) {
     assert_eq!(after.status(), StatusCode::SEE_OTHER);
 }
 
+/// Without https, browsers do not say where a request comes from.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_sign_in_says_that_it_needs_https(pool: PgPool) {
+    let server = TestServer::start(pool, Mode::Silent).await;
+    let explained = "This page needs https";
+    let shown = server.send(page_at("/sign-in", "")).await;
+    assert_eq!(shown.status(), StatusCode::OK);
+    let shown = text(shown).await;
+    assert!(
+        shown.contains(explained) && !shown.contains("<form"),
+        "{shown}"
+    );
+
+    let mut sent = form("/sign-in", "", "", "password=guess");
+    sent.headers_mut().remove("sec-fetch-site");
+    let refused = server.send(sent).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(text(refused).await.contains(explained));
+
+    let mut safe = page_at("/sign-in", "");
+    let site = "none".parse().unwrap();
+    safe.headers_mut().insert("sec-fetch-site", site);
+    let form = text(server.send(safe).await).await;
+    assert!(
+        form.contains("<form") && !form.contains(explained),
+        "{form}"
+    );
+}
+
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn settings_in_an_older_shape_fall_back_to_the_defaults(pool: PgPool) {
     let store = SettingsStore::new(pool.clone());
