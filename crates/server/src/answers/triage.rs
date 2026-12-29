@@ -18,12 +18,11 @@ impl Command {
     pub fn read(comment: &str) -> Option<Self> {
         let words = own_words(comment).replace('\u{2019}', "'").to_lowercase();
         let first = words.lines().find(|line| !line.trim().is_empty())?;
-        let end = first.find(['.', '!', '?']).unwrap_or(first.len());
-        if first[end..].starts_with('?') {
+        let (sentence, is_question) = first_sentence(first);
+        if is_question {
             return None;
         }
-        let sentence =
-            first[..end].trim_matches(|c: char| c.is_whitespace() || "*_`\"".contains(c));
+        let sentence = sentence.trim_matches(is_around);
         let starts = |start: &str| {
             let rest = sentence.strip_prefix(start);
             rest.is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
@@ -47,6 +46,30 @@ impl Command {
         let says_fixed = ["fixed", "done", "fixed now", "fixed it", "resolved"];
         says_fixed.contains(&sentence).then_some(Self::SaysFixed)
     }
+}
+
+/// Whether a character only stands around words, such as the marks for bold text.
+fn is_around(c: char) -> bool {
+    c.is_whitespace() || "*_`\"".contains(c)
+}
+
+/// Returns the first sentence without its end, and whether it is a question. A dot inside a word is
+/// not an end, as in `2.0` or `guard.py`, and neither is anything inside a link.
+fn first_sentence(line: &str) -> (&str, bool) {
+    let mut start = 0;
+    for word in line.split_inclusive(char::is_whitespace) {
+        let bare = word.trim_end_matches(|c: char| is_around(c) || c == ')');
+        let without_end = bare.trim_end_matches(['.', '!', '?']).len();
+        let end = match bare.find(['!', '?']) {
+            Some(mark) if !bare.contains("://") => mark.min(without_end),
+            _ => without_end,
+        };
+        if end < bare.len() {
+            return (&line[..start + end], bare[end..].contains('?'));
+        }
+        start += word.len();
+    }
+    (line, false)
 }
 
 /// The slug of our own App, by which its comments are recognized.
