@@ -196,8 +196,10 @@ impl Answerer {
     async fn fail(&self, job: &Job, error: &anyhow::Error) -> sqlx::Result<()> {
         let message = format!("{error:#}");
         tracing::warn!(error = message, "a reply could not be answered");
-        match retry_wait(error, job.attempts) {
-            Some(wait) if job.attempts < MAX_ATTEMPTS => self.store.release(job, wait, true).await,
+        // The job may still count what the answer needed. Posting it has attempts of its own.
+        let attempts = self.store.attempts(job).await?;
+        match retry_wait(error, attempts) {
+            Some(wait) if attempts < MAX_ATTEMPTS => self.store.release(job, wait, true).await,
             _ => self.store.fail(job, &message).await,
         }
     }
