@@ -382,6 +382,88 @@ fn tests_and_examples_inside_other_files_are_samples_too() {
     assert_eq!(scan("api/v1.yaml", &after).findings.len(), 1);
 }
 
+/// Whether the line of a Rust file with `TOKEN` in it is reported, and not only listed as a sample.
+/// Each part of the patch is given with the line that Git shows beside its position.
+#[track_caller]
+fn is_reported(parts: &[(&str, &str)]) -> bool {
+    let token = format!("ghp_{}", random(36));
+    let mut patch = String::new();
+    for (section, lines) in parts {
+        let on = |side: char| {
+            let own = lines.lines().filter(|line| line.starts_with([side, ' ']));
+            own.count()
+        };
+        patch += &format!("@@ -1,{} +1,{} @@ {section}\n{lines}\n", on('-'), on('+'));
+    }
+    let patch = patch.replace("TOKEN", &token);
+    let path = || "src/pay.rs".to_owned();
+    let file = FileDiff::from_hunks(path(), path(), FileStatus::Modified, &patch).unwrap();
+    let report = find_secrets([&file], []);
+    let found = report.findings.len() + report.quiet.len();
+    assert_eq!(found, 1, "{patch}{report:?}");
+    report.quiet.is_empty()
+}
+
+#[test]
+fn code_below_an_item_for_tests_is_no_test() {
+    for item in [
+        "+use std::fs;",
+        "+pub mod fake;",
+        "+mod tests;",
+        "+fn b() {}",
+        "+fn b() {\n+    c();\n+}",
+        "+#[expect(\n+    dead_code,\n+)]\n+/// Why.\n+pub fn b(\n+    c: u8,\n+) -> u8 {\n+    c\n+}",
+        "+impl A {\n+    fn b() {}\n+}",
+        "+use a::{\n+    b,\n+    c,\n+};",
+        "+const B: &str = \"https://b.test\"; // Why.",
+        "+const B: &str = r#\"{\n+}\"#;",
+        "+mod tests {\n+    fn b() {}\n+}",
+        "+mod tests {\n+    fn b() {}\n+} // the end",
+        "+mod tests {\n+    fn b() {}\n+  }",
+    ] {
+        let patch = format!("+#[cfg(test)]\n{item}\n+\n+fn d() {{ f(\"TOKEN\"); }}");
+        assert!(is_reported(&[("", &patch)]), "{patch}");
+    }
+    let field = "+    #[cfg(test)]\n+    a: 1,\n+    b: \"TOKEN\",";
+    assert!(is_reported(&[("", field)]));
+    // Only the old version had tests here.
+    let removed = "-#[cfg(test)]\n-mod tests {\n-    fn b() {}\n-}\n+fn a() { f(\"TOKEN\"); }";
+    assert!(is_reported(&[("", removed)]));
+}
+
+#[test]
+fn a_part_that_may_be_outside_of_the_tests_is_reported() {
+    let begin = ("", "+#[cfg(test)]\n+mod proofs {\n+    use super::*;");
+    for section in ["", "fn real() {", "impl Shop {", "mod other {"] {
+        let later = (section, "+    f(\"TOKEN\");");
+        assert!(is_reported(&[begin, later]), "{section}");
+    }
+    let ended = "     }\n }\n fn a() {\n+    f(\"TOKEN\");";
+    assert!(is_reported(&[("mod tests {", ended)]));
+}
+
+#[test]
+fn everything_in_an_item_for_tests_is_a_sample() {
+    let line = "f(\"TOKEN\");";
+    for patch in [
+        format!("+#[cfg(test)]\n+fn a() {{\n+    {line}\n+}}"),
+        format!("+#[cfg(test)]\n+fn a() {{ {line} }}"),
+        format!("+#[cfg(test)] fn a() {{ {line} }}"),
+        format!(" #[cfg(test)]\n mod tests {{\n     fn a() {{\n     }}\n+    {line}"),
+        // The text in a test can look like the end of the module.
+        format!(
+            " #[cfg(test)]\n mod tests {{\n     const A: &str = r#\"{{\n   \"a\": 1\n }}\n \"#;\n     \
+             const B: &str = \"\\\n import os\n \";\n+    fn b() {{ {line} }}"
+        ),
+    ] {
+        assert!(!is_reported(&[("", &patch)]), "{patch}");
+    }
+    let inner = format!("+    {line}");
+    assert!(!is_reported(&[("mod tests {", &inner)]));
+    let begin = "+#[cfg(test)]\n+mod proofs {\n+    use super::*;";
+    assert!(!is_reported(&[("", begin), ("mod proofs {", &inner)]));
+}
+
 #[test]
 fn a_secret_in_many_files_is_one_finding() {
     let text = format!("f('ghp_{}')", random(36));
