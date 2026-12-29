@@ -768,7 +768,6 @@ impl Admin {
             stay: step.map_or_else(|| PROMPTS.to_owned(), step_page),
             show: (spot.show != Show::All).then(|| spot.show.value()),
             repos,
-            mode: settings.mode,
             starts: self.starts(&settings).await?,
             refresh_seconds: None,
             alerts: self.missing_models(&settings).await?,

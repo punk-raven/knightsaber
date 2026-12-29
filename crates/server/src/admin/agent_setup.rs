@@ -19,7 +19,6 @@ use super::settings::{done, done_query};
 use super::{Admin, MAX_PROMPT_BYTES, PageError};
 use crate::draft::{Refused, Thing};
 use crate::repos::{ChosenRepos, KnownRepo};
-use crate::settings::Mode;
 
 pub(super) const PROMPTS: &str = "/agent-setup/prompts";
 pub(super) const PROOFS: &str = "/agent-setup/proofs";
@@ -308,7 +307,6 @@ impl<A: WebRenderSync, D: WebRenderSync> SetupPage<A, D> {
     pub(super) fn respond(self) -> Result<Response, PageError> {
         Page {
             nav: self.nav,
-            is_live: self.mode == Mode::Live,
             refresh_seconds: self.refresh_seconds,
             starts: self.starts,
             content: self,

@@ -1,22 +1,21 @@
 //! The list of reviews.
 
-use knightsaber_ui::components::{
-    Button, ButtonColor, ButtonSize, ButtonType, ButtonVariant, TableCell, TableRow,
-};
+use knightsaber_ui::components::{ButtonColor, ButtonSize, ButtonVariant, TableCell, TableRow};
 use knightsaber_ui::parts::{
     ButtonLink, CodeText, Column, EmptyState, Fold, FoldLook, FramedTable, FullRow, PhoneLabel,
-    TextField, ValueGroup, ValueOption, ValueSelect,
+    TextField,
 };
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use time::OffsetDateTime;
 
 use super::list::{
-    DAYS, FilterSelect, ListQuery, Notice, Pager, RESULTS, ResultBadge, RunAssets, WEIGHTS,
-    WeightTag,
+    DAYS, FilterSelect, ListQuery, Pager, RESULTS, ResultBadge, RunAssets, WEIGHTS, WeightTag,
 };
+use super::logs::run_cost;
 use super::review::{ApplyButton, Asked, Tab, weights};
+use super::settings::PageAlert;
 use super::words::{self, Record, name};
-use super::{age, dollars};
+use super::{age, main_button};
 use crate::calls::Work;
 use crate::queue::MarkTotal;
 use crate::repos::KnownRepo;
@@ -64,7 +63,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewsPage {
                 <h1 class="pb-title">"Reviews"</h1>
                 <p class="pb-lead">"Every pull request knightsaber has looked at."</p>
             </div>
-            {asked.map(|asked| Notice { text: asked.text(), is_error: asked.is_error() })}
+            {asked.map(|asked| PageAlert { text: asked.text(), is_error: asked.is_error() })}
             {(!known.is_empty()).then(|| StartReview { known: &known })}
             {if has_any {
                 html_sync! {
@@ -127,21 +126,16 @@ impl<L: DataLoader> WebRenderSync<L> for StartReview<'_> {
             .collect();
         let options: Vec<_> = repos
             .iter()
-            .map(|(value, label)| ValueOption {
-                value,
-                label,
-                disabled: false,
-            })
+            .map(|(value, label)| (value.as_str(), &**label))
             .collect();
         html_sync! {
             <form class="rv-start pb-cut" method="post" action="/reviews/start" aria-label="Start a review">
                 <b>"Review a pull request"</b>
-                {ValueSelect {
-                    name: Some("repo"),
-                    value: options.first().map(|option| option.value),
-                    aria_label: Some("Repository"),
-                    groups: &[ValueGroup { label: None, options: &options }],
-                    ..ValueSelect::default()
+                {FilterSelect {
+                    name: "repo",
+                    label: "Repository",
+                    value: options.first().map_or("", |(value, _)| value),
+                    options: &options,
                 }}
                 {TextField {
                     name: Some("number"),
@@ -151,11 +145,7 @@ impl<L: DataLoader> WebRenderSync<L> for StartReview<'_> {
                     required: true,
                     ..TextField::default()
                 }}
-                {Button {
-                    button_type: ButtonType::Submit,
-                    children: Some("Start review"),
-                    ..Button::default()
-                }}
+                {main_button("Start review")}
             </form>
         }
         .render(cx)
@@ -351,14 +341,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewRow<'_> {
                     }}
                     {TableCell {
                         class: Some("is-number"),
-                        children: Some(html_sync! {
-                            {PhoneLabel("Cost")}
-                            {if Record::of(&run.spent) == Record::Nothing {
-                                "-".to_owned()
-                            } else {
-                                dollars(run.spent.cost_usd)
-                            }}
-                        }),
+                        children: Some(html_sync! { {PhoneLabel("Cost")} {run_cost(run)} }),
                     }}
                     {TableCell {
                         class: Some("is-number"),

@@ -740,7 +740,6 @@ impl Admin {
         };
         Page {
             nav: Nav::Settings,
-            is_live: mode == Mode::Live,
             refresh_seconds: None,
             starts,
             content: SettingsPage {

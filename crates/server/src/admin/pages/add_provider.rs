@@ -1,17 +1,15 @@
 //! The dialogs above the settings: four steps to add a provider, and the questions before one goes.
 
 use knightsaber_llm::{GatewayGroup, GatewayKind};
-use knightsaber_ui::components::{Button, ButtonColor, ButtonType, ButtonVariant};
-use knightsaber_ui::parts::{
-    AmountStepper, AmountUnit, ButtonLink, Overlay, TextField, TextKind, TileTone,
-};
+use knightsaber_ui::components::{Button, ButtonColor, ButtonVariant};
+use knightsaber_ui::parts::{AmountStepper, AmountUnit, Overlay, TextField, TextKind, TileTone};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::provider::HIGHEST_MONTH_USD;
 use super::provider_parts::{KeepsDataTag, PriceText, tile};
 use super::replace::Replace;
 use super::settings::{Labeled, PageAlert};
-use super::{amount, counted};
+use super::{amount, counted, main_button, quiet_link};
 use crate::admin::notice::{NO_SECRET, Refusal};
 use crate::admin::settings::Section;
 use crate::providers::{Model, Promise, ProviderLimits};
@@ -21,39 +19,11 @@ const STEPS: [&str; 4] = ["Provider", "Key", "Models", "Limits"];
 pub(super) const TITLE: &str = "dialog-title";
 
 pub(in crate::admin) enum Dialog {
-    Choose {
-        /// Those that are not connected yet and match what was typed.
-        offered: Vec<GatewayKind>,
-        q: String,
-    },
-    Key {
-        kind: GatewayKind,
-        address: String,
-        can_save_keys: bool,
-        refusal: Option<Refusal>,
-    },
-    Models {
-        kind: GatewayKind,
-        models: Vec<Model>,
-        /// The ids of those that the steps already use, which stay on.
-        used: Vec<String>,
-        /// Marks those that cannot be called while zero data retention is on.
-        promise: Promise,
-        /// Whether all prompts still wait for a model and get theirs from here.
-        is_first: bool,
-    },
-    Limits {
-        kind: GatewayKind,
-        limits: ProviderLimits,
-        refusal: Option<Refusal>,
-    },
-    Remove {
-        kind: GatewayKind,
-        /// Whether the key in the environment takes over.
-        is_in_env: bool,
-        /// The page to come back to.
-        back: String,
-    },
+    Choose(Choose),
+    Key(Key),
+    Models(Models),
+    Limits(LimitsForm),
+    Remove(Remove),
     /// Before something goes that prompts use.
     Replace(Box<Replace>),
 }
@@ -61,7 +31,7 @@ pub(in crate::admin) enum Dialog {
 impl<L: DataLoader> WebRenderSync<L> for Dialog {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let is_danger = match &self {
-            Self::Remove { .. } => true,
+            Self::Remove(_) => true,
             Self::Replace(replace) => replace.is_danger(),
             _ => false,
         };
@@ -79,53 +49,11 @@ struct Content(Dialog);
 impl<L: DataLoader> WebRenderSync<L> for Content {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         match self.0 {
-            Dialog::Choose { offered, q } => Choose { offered, q }.render(cx),
-            Dialog::Key {
-                kind,
-                address,
-                can_save_keys,
-                refusal,
-            } => Key {
-                kind,
-                address,
-                can_save_keys,
-                refusal,
-            }
-            .render(cx),
-            Dialog::Models {
-                kind,
-                models,
-                used,
-                promise,
-                is_first,
-            } => Models {
-                kind,
-                models,
-                used,
-                promise,
-                is_first,
-            }
-            .render(cx),
-            Dialog::Limits {
-                kind,
-                limits,
-                refusal,
-            } => LimitsForm {
-                kind,
-                limits,
-                refusal,
-            }
-            .render(cx),
-            Dialog::Remove {
-                kind,
-                is_in_env,
-                back,
-            } => Remove {
-                kind,
-                is_in_env,
-                back,
-            }
-            .render(cx),
+            Dialog::Choose(choose) => choose.render(cx),
+            Dialog::Key(key) => key.render(cx),
+            Dialog::Models(models) => models.render(cx),
+            Dialog::Limits(limits) => limits.render(cx),
+            Dialog::Remove(remove) => remove.render(cx),
             Dialog::Replace(replace) => replace.as_ref().render(cx),
         }
     }
@@ -174,24 +102,6 @@ impl<L: DataLoader> WebRenderSync<L> for ErrorText<'_> {
     }
 }
 
-pub(super) fn quiet_link<'a>(href: &'a str, text: &'a str) -> ButtonLink<'a, &'a str> {
-    ButtonLink {
-        href,
-        color: Some(ButtonColor::Secondary),
-        variant: Some(ButtonVariant::Outline),
-        children: text,
-        ..ButtonLink::default()
-    }
-}
-
-pub(super) fn main_button<C: Default>(text: C) -> Button<C> {
-    Button {
-        button_type: ButtonType::Submit,
-        children: Some(text),
-        ..Button::default()
-    }
-}
-
 pub(super) fn danger_button<C: Default>(text: C) -> Button<C> {
     Button {
         color: Some(ButtonColor::Destructive),
@@ -214,9 +124,10 @@ impl<L: DataLoader> WebRenderSync<L> for Cancel<'_> {
     }
 }
 
-struct Choose {
-    offered: Vec<GatewayKind>,
-    q: String,
+pub(in crate::admin) struct Choose {
+    /// Those that are not connected yet and match what was typed.
+    pub offered: Vec<GatewayKind>,
+    pub q: String,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for Choose {
@@ -295,11 +206,11 @@ impl<L: DataLoader> WebRenderSync<L> for Group {
     }
 }
 
-struct Key {
-    kind: GatewayKind,
-    address: String,
-    can_save_keys: bool,
-    refusal: Option<Refusal>,
+pub(in crate::admin) struct Key {
+    pub kind: GatewayKind,
+    pub address: String,
+    pub can_save_keys: bool,
+    pub refusal: Option<Refusal>,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for Key {
@@ -373,18 +284,21 @@ impl<L: DataLoader> WebRenderSync<L> for Key {
     }
 }
 
-struct Models {
-    kind: GatewayKind,
-    models: Vec<Model>,
-    used: Vec<String>,
-    promise: Promise,
-    is_first: bool,
+pub(in crate::admin) struct Models {
+    pub kind: GatewayKind,
+    pub models: Vec<Model>,
+    /// The ids of those that the steps already use, which stay on.
+    pub used: Vec<String>,
+    /// Marks those that cannot be called while zero data retention is on.
+    pub promise: Promise,
+    /// Whether all prompts still wait for a model and get theirs from here.
+    pub is_first: bool,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for Models {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let action = format!("/settings/add/{}/models", self.kind.id());
-        let count = i64::try_from(self.models.len()).unwrap_or(i64::MAX);
+        let count = self.models.len();
         let accepted = if self.kind == GatewayKind::OwnServer {
             "Server answered."
         } else {
@@ -476,10 +390,10 @@ impl<L: DataLoader> WebRenderSync<L> for Pick<'_> {
     }
 }
 
-struct LimitsForm {
-    kind: GatewayKind,
-    limits: ProviderLimits,
-    refusal: Option<Refusal>,
+pub(in crate::admin) struct LimitsForm {
+    pub kind: GatewayKind,
+    pub limits: ProviderLimits,
+    pub refusal: Option<Refusal>,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for LimitsForm {
@@ -554,10 +468,12 @@ pub(super) fn within_text(kind: GatewayKind) -> &'static str {
     }
 }
 
-struct Remove {
-    kind: GatewayKind,
-    is_in_env: bool,
-    back: String,
+pub(in crate::admin) struct Remove {
+    pub kind: GatewayKind,
+    /// Whether the key in the environment takes over.
+    pub is_in_env: bool,
+    /// The page to come back to.
+    pub back: String,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for Remove {

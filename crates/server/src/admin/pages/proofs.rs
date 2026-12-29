@@ -14,6 +14,7 @@ use super::agent_setup::{
     entry_switch, guard, mark,
 };
 use super::columns::{DetailHead, Question, Row, SmallBox, tag_of};
+use super::knowledge::files;
 use super::on_github::OnGitHub;
 use super::settings::PageAlert;
 use super::{age, dollars, link_button, words};
@@ -40,16 +41,11 @@ pub(in crate::admin) fn result_page(id: i64) -> String {
 
 pub(in crate::admin) fn own_row(own: &StoredOwn, current: Option<i64>, repos: &Repos) -> Row {
     let page = own_page(own.id);
-    let files = if own.patterns.is_empty() {
-        "All files".to_owned()
-    } else {
-        own.patterns.join(", ")
-    };
     let verdict = own.last_result.as_ref().map(|Json(last)| last.verdict);
     Row {
         name: words::name(&own.name).into_owned(),
         mark: mark(&own.repos, repos),
-        about: files,
+        about: files(&own.patterns),
         tag: Some(last_tag(verdict)),
         switch: Some(entry_switch(&page, own.is_on, &own.repos, repos.place)),
         is_current: current == Some(own.id),
@@ -96,11 +92,7 @@ pub(in crate::admin) fn result_row(
         } else {
             format!("{} · {ago}", proof.repo)
         },
-        tag: Some(if proof.never_ran {
-            NOT_STARTED
-        } else {
-            state(proof.status, result)
-        }),
+        tag: Some(state(proof.never_ran, proof.status, result)),
         is_current: current == Some(proof.id),
         ..Row::default()
     }
@@ -317,11 +309,7 @@ impl<L: DataLoader> WebRenderSync<L> for ResultDetail {
         let Self { proof, files } = &self;
         let result = proof.result.as_ref().map(|Json(result)| result);
         let never_ran = proof.never_ran();
-        let (variant, status) = if never_ran {
-            NOT_STARTED
-        } else {
-            state(proof.status, result)
-        };
+        let (variant, status) = state(never_ran, proof.status, result);
         let title = format!("#{} {}", proof.number, CodeText(&proof.title).plain());
         let full = format!("{}/full", result_page(proof.id));
         let ago = age(OffsetDateTime::now_utc() - proof.created_at);
@@ -352,7 +340,6 @@ impl<L: DataLoader> WebRenderSync<L> for ResultDetail {
     }
 }
 
-const NOT_STARTED: (BadgeVariant, &str) = (BadgeVariant::Secondary, "Not started");
 const SOON: &str = "This page shows the result as soon as there is one.";
 
 struct Summary<'a> {
@@ -438,8 +425,15 @@ fn counts(result: &ProofResult) -> String {
     .join(", ")
 }
 
-fn state(status: ProofStatus, result: Option<&ProofResult>) -> (BadgeVariant, &'static str) {
+fn state(
+    never_ran: bool,
+    status: ProofStatus,
+    result: Option<&ProofResult>,
+) -> (BadgeVariant, &'static str) {
     const ACTIVE: BadgeVariant = BadgeVariant::Default;
+    if never_ran {
+        return (BadgeVariant::Secondary, "Not started");
+    }
     match status {
         ProofStatus::Queued => (ACTIVE, "Planning"),
         ProofStatus::Starting => (ACTIVE, "Starting"),
@@ -475,11 +469,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProofPage {
         let nothing = ProofResult::default();
         let result = proof.result.as_ref().map(|Json(result)| result);
         let never_ran = proof.never_ran();
-        let (variant, status) = if never_ran {
-            NOT_STARTED
-        } else {
-            state(proof.status, result)
-        };
+        let (variant, status) = state(never_ran, proof.status, result);
         let is_done = result.is_some() && !never_ran;
         let result = result.unwrap_or(&nothing);
         let pull = on_github.pull(&proof.repo, proof.number);

@@ -2,10 +2,8 @@
 //! small parts.
 
 use knightsaber_ui::assets::Asset;
-use knightsaber_ui::components::{Alert, AlertDescription, AlertVariant, Badge, BadgeVariant};
-use knightsaber_ui::icons;
+use knightsaber_ui::components::{Badge, BadgeVariant};
 use knightsaber_ui::parts::{Dot, ValueGroup, ValueOption, ValueSelect};
-use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::words;
@@ -242,7 +240,7 @@ pub(crate) fn encode_path(path: &str) -> String {
     url
 }
 
-/// One dropdown of a filter form.
+/// A dropdown with one group of options.
 pub(super) struct FilterSelect<'a> {
     pub name: &'a str,
     pub label: &'a str,
@@ -361,31 +359,6 @@ impl<L: DataLoader> WebRenderSync<L> for WeightTag<'_> {
             },
             class: Some("is-small"),
             children: Some(self.text),
-        }
-        .render(cx)
-    }
-}
-
-/// A line that explains what is missing.
-pub(super) struct Notice<'a> {
-    pub text: &'a str,
-    pub is_error: bool,
-}
-
-impl<L: DataLoader> WebRenderSync<L> for Notice<'_> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let Self { text, is_error } = self;
-        Alert {
-            variant: if is_error {
-                AlertVariant::Destructive
-            } else {
-                AlertVariant::Default
-            },
-            class: (!is_error).then_some("is-warning"),
-            children: Some(html_sync! {
-                {StaticRaw(icons::WARNING)}
-                {AlertDescription { children: Some(text), ..AlertDescription::default() }}
-            }),
         }
         .render(cx)
     }

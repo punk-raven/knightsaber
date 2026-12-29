@@ -69,11 +69,6 @@ pub(super) fn about_dollars(usd: f64) -> String {
     }
 }
 
-/// `1 finding`, `2 findings`.
-pub(super) fn count(number: i64, one: &str, many: &str) -> String {
-    format!("{number} {}", if number == 1 { one } else { many })
-}
-
 /// Characters that change the order of the text around them or cannot be seen. Someone can use them
 /// to make code or a title look like something else.
 pub(super) fn is_deceptive(c: char) -> bool {

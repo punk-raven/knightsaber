@@ -51,7 +51,6 @@ impl Starts {
             ProofStart::Manual => "comment".to_owned(),
             ProofStart::Automatic { repos: 0 } => "starts after the review, or comment".to_owned(),
             ProofStart::Automatic { repos } => {
-                let repos = i64::try_from(repos).unwrap_or(i64::MAX);
                 let repos = counted(repos, "repository", "repositories");
                 format!("starts after the review in {repos}, or comment")
             }

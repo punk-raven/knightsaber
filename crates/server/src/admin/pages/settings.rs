@@ -15,16 +15,14 @@ use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::agent_setup::ReposField;
-use super::columns::{
-    Columns, DetailHead, Group, List, Row, Setting, Told, quiet_link, save_button,
-};
+use super::columns::{Columns, DetailHead, Group, List, Row, Setting, Told};
 use super::finding::tag;
 use super::github::GitHubSection;
 use super::model_fields::value_of;
 use super::provider_parts::{
     ConfirmData, DataPromise, KeepsDataTag, Meter, PriceText, SaveWithoutScript, UsedBy, tile,
 };
-use super::{amount, dollars, link_button};
+use super::{amount, dollars, link_button, main_button, quiet_link};
 use crate::admin::agent_setup::PROMPTS;
 use crate::admin::notice::NO_SECRET;
 use crate::admin::settings::{HIGHEST_PROOF_USD, LOWEST_PROOF_USD, Section};
@@ -413,7 +411,7 @@ impl<L: DataLoader> WebRenderSync<L> for LineList<'_> {
                     described_by: Some(self.about_id),
                     ..TextArea::default()
                 }}
-                {save_button()}
+                {main_button("Save")}
             </form>
         }
         .render(cx)
@@ -917,7 +915,7 @@ impl<L: DataLoader> WebRenderSync<L> for MemoryPage {
                                         described_by: Some("other-model-about"),
                                         ..TextField::default()
                                     }}
-                                    {save_button()}
+                                    {main_button("Save")}
                                 </div>
                             </form>
                         })}

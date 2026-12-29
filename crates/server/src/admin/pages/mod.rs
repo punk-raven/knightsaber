@@ -40,7 +40,7 @@ use std::borrow::Cow;
 
 use axum::response::{Html, IntoResponse, Response};
 use knightsaber_ui::assets::Asset;
-use knightsaber_ui::components::{ButtonColor, ButtonSize, ButtonVariant};
+use knightsaber_ui::components::{Button, ButtonColor, ButtonSize, ButtonType, ButtonVariant};
 use knightsaber_ui::icons;
 use knightsaber_ui::layouts::{Document, NavLink, Shell};
 use knightsaber_ui::parts::ButtonLink;
@@ -117,7 +117,6 @@ impl Nav {
 /// One page for someone who is signed in.
 pub(super) struct Page<C> {
     pub nav: Nav,
-    pub is_live: bool,
     pub refresh_seconds: Option<u8>,
     pub starts: Starts,
     pub content: C,
@@ -132,13 +131,46 @@ impl<C: WebRenderSync> Page<C> {
             script: &SCRIPT,
             content: Shell {
                 links: &links,
-                is_live: self.is_live,
+                is_live: self.starts.is_live,
                 sign_out: "/sign-out",
                 strip: self.starts,
                 content: self.content,
             },
         };
         Ok(Html(document.into_html()?).into_response())
+    }
+}
+
+/// The button that sends a form.
+pub(super) fn main_button<C: Default>(text: C) -> Button<C> {
+    Button {
+        button_type: ButtonType::Submit,
+        children: Some(text),
+        ..Button::default()
+    }
+}
+
+/// A link that stands back beside the button of a form.
+pub(super) fn quiet_link<'a>(href: &'a str, text: &'a str) -> ButtonLink<'a, &'a str> {
+    ButtonLink {
+        href,
+        color: Some(ButtonColor::Secondary),
+        variant: Some(ButtonVariant::Outline),
+        children: text,
+        ..ButtonLink::default()
+    }
+}
+
+/// The same for a line of a list.
+pub(super) fn small_link<'a>(
+    href: &'a str,
+    text: &'a str,
+    aria_label: Option<&'a str>,
+) -> ButtonLink<'a, &'a str> {
+    ButtonLink {
+        size: Some(ButtonSize::Sm),
+        aria_label,
+        ..quiet_link(href, text)
     }
 }
 
@@ -198,7 +230,9 @@ pub(super) fn duration(ms: i64) -> String {
     }
 }
 
-pub(super) fn counted(count: i64, one: &str, many: &str) -> String {
+/// `1 finding`, `2 findings`.
+pub(super) fn counted(count: impl TryInto<i64>, one: &str, many: &str) -> String {
+    let count = count.try_into().unwrap_or(i64::MAX);
     format!("{count} {}", if count == 1 { one } else { many })
 }
 

@@ -1,19 +1,15 @@
 //! What Settings shows about GitHub.
 
-use knightsaber_ui::components::{
-    Button, ButtonColor, ButtonSize, ButtonType, ButtonVariant, Card,
-};
-use knightsaber_ui::icons::{CHECK, CLOCK};
+use knightsaber_ui::components::{ButtonSize, Card};
 use knightsaber_ui::parts::{ActionButton, ButtonLink, Fold, FoldLook, TextField, TextKind};
-use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::app_look::{DescriptionToCopy, LogoSteps};
 use super::columns::DetailHead;
 use super::connection::app_gone;
 use super::settings::{Labeled, MISSES_REPLIES, PageAlert};
-use super::setup::{SEARCHES, SETUP_CSS};
-use super::{age, counted, link_button};
+use super::setup::{SEARCHES, SETUP_CSS, good, wait};
+use super::{age, counted, link_button, main_button, small_link};
 use crate::github_app::WEBHOOK_PATH;
 
 pub(in crate::admin) struct GitHubSection {
@@ -64,10 +60,7 @@ pub(in crate::admin) enum AccountState {
 impl AccountState {
     pub(super) fn text(self) -> String {
         match self {
-            Self::Repos(count) => {
-                let count = i64::try_from(count).unwrap_or(i64::MAX);
-                counted(count, "repository", "repositories")
-            }
+            Self::Repos(count) => counted(count, "repository", "repositories"),
             Self::NotAllowed => "Not allowed yet".to_owned(),
             Self::Suspended => "Suspended on GitHub".to_owned(),
             Self::NotInstalled => "App not installed yet".to_owned(),
@@ -168,10 +161,10 @@ impl<L: DataLoader> WebRenderSync<L> for AppRow {
                 }}
                 <div class="pb-answers">
                     {self.url.as_deref().map(|url| {
-                        quiet_link(url, "Open on GitHub", Some(&label))
+                        small_link(url, "Open on GitHub", Some(&label))
                     })}
                     {(!self.is_from_env).then(|| {
-                        quiet_link("/setup/github?replace=ask", "Use another App", None)
+                        small_link("/setup/github?replace=ask", "Use another App", None)
                     })}
                 </div>
             </div>
@@ -206,16 +199,10 @@ struct LastEvent(Option<time::Duration>);
 
 impl<L: DataLoader> WebRenderSync<L> for LastEvent {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let (tone, icon, text) = match self.0 {
-            Some(elapsed) => ("good", CHECK, age(elapsed)),
-            None => ("wait", CLOCK, "None yet".to_owned()),
-        };
+        let text = self.0.map(age);
         html_sync! {
             <span class="tc-quiet">"Last event"</span>
-            <span class="ob-mark" data-tone={tone}>
-                {StaticRaw(icon)}
-                <span>{text}</span>
-            </span>
+            {text.as_deref().map_or_else(|| wait("None yet"), good)}
         }
         .render(cx)
     }
@@ -272,12 +259,7 @@ impl<L: DataLoader> WebRenderSync<L> for AccountRow {
                     {if is_quiet {
                         text.render(cx)?;
                     } else {
-                        html_sync! {
-                            <span class="ob-mark" data-tone="wait">
-                                {StaticRaw(CLOCK)}
-                                <span>{text}</span>
-                            </span>
-                        }.render(cx)?;
+                        wait(&text).render(cx)?;
                     }}
                 </td>
                 <td class="tc-end">
@@ -286,7 +268,7 @@ impl<L: DataLoader> WebRenderSync<L> for AccountRow {
                             account_form("allow", "Allow", name).render(cx)?;
                         } else {
                             manage_url.as_deref()
-                                .map(|url| quiet_link(url, verb, Some(&label)))
+                                .map(|url| small_link(url, verb, Some(&label)))
                                 .render(cx)?;
                             can_stop.then(|| account_form("stop", "Stop", name)).render(cx)?;
                         }}
@@ -339,22 +321,6 @@ impl<L: DataLoader> WebRenderSync<L> for AccountForm<'_> {
             </form>
         }
         .render(cx)
-    }
-}
-
-fn quiet_link<'a>(
-    href: &'a str,
-    text: &'a str,
-    aria_label: Option<&'a str>,
-) -> ButtonLink<'a, &'a str> {
-    ButtonLink {
-        id: None,
-        href,
-        size: Some(ButtonSize::Sm),
-        color: Some(ButtonColor::Secondary),
-        variant: Some(ButtonVariant::Outline),
-        aria_label,
-        children: text,
     }
 }
 
@@ -416,11 +382,7 @@ impl<L: DataLoader> WebRenderSync<L> for AddAccountPage {
                                 },
                             }}
                             <div>
-                                {Button {
-                                    button_type: ButtonType::Submit,
-                                    children: Some("Allow"),
-                                    ..Button::default()
-                                }}
+                                {main_button("Allow")}
                             </div>
                         </form>
                     }),
@@ -436,7 +398,7 @@ impl<L: DataLoader> WebRenderSync<L> for AddAccountPage {
                              private again while other accounts have it."
                         </p>
                         {settings_url.as_deref().map(|url| html_sync! {
-                            <div>{quiet_link(url, "Open on GitHub", None)}</div>
+                            <div>{small_link(url, "Open on GitHub", None)}</div>
                         })}
                     }),
                     ..Card::default()

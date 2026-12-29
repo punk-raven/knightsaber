@@ -205,6 +205,10 @@ struct Cell<'a> {
 
 impl<L: DataLoader> WebRenderSync<L> for Cell<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        // An empty one has no name on a phone either.
+        if self.text.is_empty() {
+            return html_sync! { <td></td> }.render(cx);
+        }
         let class = (self.label == "Thinking").then_some("rv-thinking");
         html_sync! { <td data-label={self.label} class={class}>{self.text}</td> }.render(cx)
     }
@@ -267,11 +271,7 @@ impl<L: DataLoader> WebRenderSync<L> for CallsTable<'_> {
                                 <tr>
                                     <td>{sum.title}</td>
                                     {for (label, text) in COLUMNS.iter().zip(values) {
-                                        if text.is_empty() {
-                                            html_sync! { <td></td> }.render(cx)?;
-                                        } else {
-                                            Cell { label, text }.render(cx)?;
-                                        }
+                                        Cell { label, text }.render(cx)?;
                                     }}
                                 </tr>
                             </tfoot>
@@ -313,11 +313,7 @@ impl<L: DataLoader> WebRenderSync<L> for ShareRow<'_> {
                     })}
                 </td>
                 {for (label, text) in columns.iter().zip(&values) {
-                    if text.is_empty() {
-                        html_sync! { <td></td> }.render(cx)?;
-                    } else {
-                        Cell { label, text }.render(cx)?;
-                    }
+                    Cell { label, text }.render(cx)?;
                 }}
             </tr>
         }

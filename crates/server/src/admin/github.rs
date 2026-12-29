@@ -15,7 +15,6 @@ use super::settings::{Section, done};
 use super::{Admin, PageError};
 use crate::accounts::is_account_name;
 use crate::github_app::WEBHOOK_PATH;
-use crate::settings::Mode;
 
 /// How old an answer of GitHub may be before it is asked again.
 const RECENT: Duration = Duration::from_secs(60);
@@ -108,7 +107,6 @@ impl Admin {
         let settings = self.settings.load().await?;
         Page {
             nav: Nav::Settings,
-            is_live: settings.mode == Mode::Live,
             refresh_seconds: None,
             starts: self.starts(&settings).await?,
             content: AddAccountPage {

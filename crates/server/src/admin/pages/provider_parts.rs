@@ -8,29 +8,8 @@ use knightsaber_ui::parts::{ActionButton, Dot, LetterTile, TileTone};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::price;
-use crate::admin::notice::{Done, Refusal};
 use crate::providers::{KeySource, Model, Promise, Provider};
 use crate::settings::Settings;
-
-/// Tells what came of a form, and stays where the reader is looking.
-pub(super) struct Note<'a> {
-    pub done: Option<Done>,
-    pub refusal: Option<&'a Refusal>,
-}
-
-impl<L: DataLoader> WebRenderSync<L> for Note<'_> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        if let Some(refusal) = self.refusal {
-            let text = refusal.to_string();
-            return html_sync! { <p class="pb-note is-error" role="alert">{text}</p> }.render(cx);
-        }
-        let Some(done) = self.done else {
-            return Ok(());
-        };
-        let text = done.to_string();
-        html_sync! { <p class="pb-note" role="status">{text}</p> }.render(cx)
-    }
-}
 
 pub(super) fn tile(kind: GatewayKind, tone: TileTone) -> LetterTile<'static> {
     LetterTile {

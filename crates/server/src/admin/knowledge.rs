@@ -997,7 +997,6 @@ impl Admin {
         };
         SetupPage {
             nav: Nav::Knowledge,
-            mode: settings.mode,
             starts: self.starts(&settings).await?,
             refresh_seconds: reloads.then_some(10),
             alerts: view

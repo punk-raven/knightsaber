@@ -3,7 +3,7 @@
 use axum::response::{Html, IntoResponse, Response};
 use knightsaber_llm::GatewayKind;
 use knightsaber_ui::assets::Asset;
-use knightsaber_ui::components::{Button, ButtonColor, ButtonSize, ButtonType, ButtonVariant};
+use knightsaber_ui::components::{Button, ButtonColor, ButtonVariant};
 use knightsaber_ui::icons::{CHECK, CLOCK, CROSS};
 use knightsaber_ui::layouts::{Brand, Document};
 use knightsaber_ui::parts::{AmountStepper, AmountUnit, ButtonLink, TextField, TextKind, TileTone};
@@ -12,7 +12,7 @@ use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::app_look::{AppPreview, LogoBox};
 use super::provider_parts::tile;
-use super::{SCRIPT, counted};
+use super::{SCRIPT, counted, main_button, quiet_link, small_link};
 use crate::admin::PageError;
 use crate::admin::notice::Refusal;
 use crate::admin::setup::{APP, OWN, Owner, PROVIDER, REPOS, START};
@@ -234,16 +234,16 @@ impl<L: DataLoader> WebRenderSync<L> for Head<'_> {
 }
 
 /// A short state behind a sign in the same color.
-struct Mark<'a> {
+pub(super) struct Mark<'a> {
     tone: &'static str,
     text: &'a str,
 }
 
-fn good(text: &str) -> Mark<'_> {
+pub(super) fn good(text: &str) -> Mark<'_> {
     Mark { tone: "good", text }
 }
 
-fn wait(text: &str) -> Mark<'_> {
+pub(super) fn wait(text: &str) -> Mark<'_> {
     Mark { tone: "wait", text }
 }
 
@@ -298,32 +298,6 @@ fn go<'a>(href: &'a str, text: &'a str) -> ButtonLink<'a, &'a str> {
         variant: Some(ButtonVariant::Solid),
         children: text,
         ..ButtonLink::default()
-    }
-}
-
-fn quiet<'a>(href: &'a str, text: &'a str) -> ButtonLink<'a, &'a str> {
-    ButtonLink {
-        href,
-        color: Some(ButtonColor::Secondary),
-        variant: Some(ButtonVariant::Outline),
-        children: text,
-        ..ButtonLink::default()
-    }
-}
-
-fn small<'a>(href: &'a str, text: &'a str, aria_label: Option<&'a str>) -> ButtonLink<'a, &'a str> {
-    ButtonLink {
-        size: Some(ButtonSize::Sm),
-        aria_label,
-        ..quiet(href, text)
-    }
-}
-
-fn send(text: &str) -> Button<&str> {
-    Button {
-        button_type: ButtonType::Submit,
-        children: Some(text),
-        ..Button::default()
     }
 }
 
@@ -518,7 +492,7 @@ impl<L: DataLoader> WebRenderSync<L> for NoSecretKey<'_> {
             </ol>
             <div class="ob-act">
                 {go(APP, "Check again")}
-                {quiet(REPOS, "Skip for now")}
+                {quiet_link(REPOS, "Skip for now")}
             </div>
         }
         .render(cx)
@@ -634,7 +608,7 @@ impl<L: DataLoader> WebRenderSync<L> for CreateForm {
                 </section>
                 <p class="ob-hint">{AFTER_CONFIRMING}</p>
                 <div class="ob-act">
-                    {send("Create GitHub App")}
+                    {main_button("Create GitHub App")}
                     {Link { href: &own, text: "I already have an App" }}
                 </div>
             </form>
@@ -695,7 +669,7 @@ impl<L: DataLoader> WebRenderSync<L> for SendPage {
                 <input type="hidden" name="manifest" value={self.manifest} />
                 <p class="ob-hint">{AFTER_CONFIRMING}</p>
                 <div class="ob-act">
-                    {send("Open GitHub")}
+                    {main_button("Open GitHub")}
                     {Link { href: APP, text: "Cancel" }}
                 </div>
             </form>
@@ -768,7 +742,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReplacePage {
             </ul>
             <div class="ob-act">
                 {go("/setup/github?replace=yes", "Use another App")}
-                {quiet(APP, "Cancel")}
+                {quiet_link(APP, "Cancel")}
             </div>
         }
         .render(cx)
@@ -924,7 +898,7 @@ impl<L: DataLoader> WebRenderSync<L> for OwnPage {
                     },
                 }}
                 <div class="ob-act">
-                    {send("Check and save")}
+                    {main_button("Check and save")}
                     {Link { href: back, text: "Create a new App instead" }}
                 </div>
             </form>
@@ -1005,7 +979,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                 }}
                 <div class="ob-act">
                     {go(APP, "Create the GitHub App")}
-                    {quiet(PROVIDER, "Skip for now")}
+                    {quiet_link(PROVIDER, "Skip for now")}
                 </div>
             }
             .render(cx),
@@ -1019,7 +993,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                 }}
                 <div class="ob-act">
                     {go(REPOS, "Check again")}
-                    {quiet(PROVIDER, "Skip for now")}
+                    {quiet_link(PROVIDER, "Skip for now")}
                 </div>
             }
             .render(cx),
@@ -1048,7 +1022,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                     {LogoBox { settings_url: &settings_url }}
                     <div class="ob-act">
                         {go(&install_url, "Install on GitHub")}
-                        {quiet(PROVIDER, "Skip for now")}
+                        {quiet_link(PROVIDER, "Skip for now")}
                     </div>
                 }
                 .render(cx)
@@ -1080,7 +1054,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                                 ..Button::default()
                             }}
                         </span>
-                        {quiet(PROVIDER, "Skip for now")}
+                        {quiet_link(PROVIDER, "Skip for now")}
                     </div>
                 }
                 .render(cx)
@@ -1130,7 +1104,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                             go(PROVIDER, "Continue").render(cx)?;
                         } else {
                             html_sync! {
-                                {quiet(PROVIDER, "Continue anyway")}
+                                {quiet_link(PROVIDER, "Continue anyway")}
                                 {Link { href: REPOS, text: "Check again" }}
                             }.render(cx)?;
                         }}
@@ -1155,15 +1129,17 @@ impl<L: DataLoader> WebRenderSync<L> for AccountRows<'_> {
             manage_url,
             repos,
         } = self.account;
-        let count = i64::try_from(repos.len()).unwrap_or(i64::MAX);
-        let title = format!("{name}, {}", counted(count, "repository", "repositories"));
+        let title = format!(
+            "{name}, {}",
+            counted(repos.len(), "repository", "repositories")
+        );
         let label = format!("Change the repositories of {name} on GitHub");
         let url = manage_url.as_deref().unwrap_or(self.install_url);
         let hidden = repos.len().saturating_sub(MAX_REPOS);
         html_sync! {
             <div>
                 <b>{title}</b>
-                {small(url, "Change on GitHub", Some(&label))}
+                {small_link(url, "Change on GitHub", Some(&label))}
             </div>
             {for repo in repos.iter().take(MAX_REPOS) {
                 html_sync! {
@@ -1319,9 +1295,9 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
                 {self.models.map(|models| ModelRows { models, is_own })}
                 <div class="ob-act">
                     {(!needs_secret).then(|| {
-                        send(if is_connected { "Continue" } else { "Test key" })
+                        main_button(if is_connected { "Continue" } else { "Test key" })
                     })}
-                    {(!is_connected).then(|| quiet(START, "Skip for now"))}
+                    {(!is_connected).then(|| quiet_link(START, "Skip for now"))}
                 </div>
             </form>
         }
@@ -1436,14 +1412,14 @@ impl<L: DataLoader> WebRenderSync<L> for StartPage {
                                 {if let Some(result) = progress.result(step) {
                                     good(&result).render(cx)?;
                                 } else {
-                                    small(step.path(), "Set up", Some(&label)).render(cx)?;
+                                    small_link(step.path(), "Set up", Some(&label)).render(cx)?;
                                 }}
                             </li>
                         }.render(cx)?;
                     }}
                 </ul>
                 <div class="ob-act">
-                    {send("Open the dashboard")}
+                    {main_button("Open the dashboard")}
                     {is_ready.then(|| html_sync! {
                         <span class="ob-hint">
                             {if page.has_no_address {

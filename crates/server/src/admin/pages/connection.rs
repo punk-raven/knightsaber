@@ -1,13 +1,13 @@
 //! The button at the top of Home that connects GitHub, or chooses one of its repositories.
 
 use knightsaber_ui::assets::Asset;
-use knightsaber_ui::components::{ButtonColor, ButtonSize, ButtonVariant};
 use knightsaber_ui::icons::{CHECK, CHEVRON, GITHUB, PLUS};
 use knightsaber_ui::parts::{ButtonLink, TextField, TextKind};
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::github::{AccountState, allow_on_home};
+use super::small_link;
 use crate::admin::agent_setup::Place;
 use crate::admin::setup::APP;
 
@@ -394,15 +394,8 @@ impl<L: DataLoader> WebRenderSync<L> for OtherAccount<'_> {
                 {if state == AccountState::NotAllowed {
                     allow_on_home(name).render(cx)?;
                 } else {
-                    ButtonLink {
-                        id: None,
-                        href: &manage(name),
-                        size: Some(ButtonSize::Sm),
-                        color: Some(ButtonColor::Secondary),
-                        variant: Some(ButtonVariant::Outline),
-                        aria_label: Some(&format!("Open {name} on GitHub")),
-                        children: "Open",
-                    }.render(cx)?;
+                    let label = format!("Open {name} on GitHub");
+                    small_link(&manage(name), "Open", Some(&label)).render(cx)?;
                 }}
             </div>
         }

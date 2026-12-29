@@ -94,7 +94,6 @@ pub(super) async fn show_list(
     let settings = admin.settings.load().await?;
     Page {
         nav: Nav::Reviews,
-        is_live: settings.mode == Mode::Live,
         refresh_seconds: None,
         starts: admin.starts(&settings).await?,
         content: ReviewsPage {
@@ -156,7 +155,6 @@ impl Admin {
             matches!(&shows, Shows::Files(files) if matches!(files.state, DiffState::Loading));
         Page {
             nav: Nav::Reviews,
-            is_live: settings.mode == Mode::Live,
             refresh_seconds: is_loading.then_some(RETRY_SECONDS),
             starts: self.starts(&settings).await?,
             content: ReviewDetail {

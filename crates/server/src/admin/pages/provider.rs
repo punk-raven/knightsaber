@@ -1,20 +1,21 @@
 use knightsaber_llm::GatewayKind;
-use knightsaber_ui::components::{Button, ButtonSize, ButtonType, Card, TableCell, TableRow};
+use knightsaber_ui::components::{Button, ButtonSize, Card, TableCell, TableRow};
 use knightsaber_ui::parts::{
-    ActionButton, AmountStepper, AmountUnit, ButtonLink, Checkbox, Column, EmptyState, FramedTable,
-    PhoneLabel, SwitchButton, TextField, TextKind,
+    ActionButton, AmountStepper, AmountUnit, Checkbox, Column, EmptyState, FramedTable, PhoneLabel,
+    SwitchButton, TextField, TextKind,
 };
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use super::add_provider::Dialog;
+use super::columns::Told;
 use super::provider_parts::{
-    ConfirmData, DataPromise, KeepsDataTag, Meter, Note, PriceText, SaveWithoutScript, State,
-    UsedBy, quiet_button, tile, tokens,
+    ConfirmData, DataPromise, KeepsDataTag, Meter, PriceText, SaveWithoutScript, State, UsedBy,
+    quiet_button, tile, tokens,
 };
 use super::settings::{Labeled, PageAlert, RefusedTag, SwitchAndRemove};
-use super::{age, amount, dollars};
+use super::{age, amount, dollars, main_button, quiet_link};
 use crate::admin::notice::{Done, NO_SECRET, Refusal};
 use crate::admin::settings::Section;
 use crate::providers::{KeySource, Model, Provider};
@@ -73,9 +74,9 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
         let base = format!("/settings/{}", kind.id());
         let dialog = self.dialog.take();
         let is_covered = dialog.is_some();
-        let note = Note {
+        let told = Told {
             done: self.done,
-            refusal: self.refusal.as_ref(),
+            refusal: self.refusal.take(),
         };
         html_sync! {
             <div class="pb-stack" inert={is_covered}>
@@ -100,7 +101,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
                 {ModelsSection { page: &self, base: &base }}
             </div>
             {dialog}
-            {note}
+            {told}
         }
         .render(cx)
     }
@@ -158,11 +159,8 @@ impl<L: DataLoader> WebRenderSync<L> for KeyCard<'_> {
                         </p>
                         <div class="pb-grid-2 pb-pair">
                             {if shows_form {
-                                ButtonLink {
-                                    href: &edit,
-                                    children: if is_own_server { "Change" } else { "Replace key" },
-                                    ..quiet_link()
-                                }.render(cx)?;
+                                let text = if is_own_server { "Change" } else { "Replace key" };
+                                quiet_link(&edit, text).render(cx)?;
                             }}
                             <form method="post" action={test} data-inplace>
                                 {quiet_button(if is_own_server { "Test server" } else { "Test key" })}
@@ -180,15 +178,6 @@ impl<L: DataLoader> WebRenderSync<L> for KeyCard<'_> {
             ..Card::default()
         }
         .render(cx)
-    }
-}
-
-fn quiet_link<'a>() -> ButtonLink<'a, &'static str> {
-    use knightsaber_ui::components::{ButtonColor, ButtonVariant};
-    ButtonLink {
-        color: Some(ButtonColor::Secondary),
-        variant: Some(ButtonVariant::Outline),
-        ..ButtonLink::default()
     }
 }
 
@@ -230,11 +219,7 @@ impl<L: DataLoader> WebRenderSync<L> for KeyForm<'_> {
                     aria_label: Some("New API key"),
                     ..TextField::default()
                 }}
-                {Button {
-                    button_type: ButtonType::Submit,
-                    children: Some(if is_own_server { "Save server" } else { "Save key" }),
-                    ..Button::default()
-                }}
+                {main_button(if is_own_server { "Save server" } else { "Save key" })}
             </form>
         }
         .render(cx)
