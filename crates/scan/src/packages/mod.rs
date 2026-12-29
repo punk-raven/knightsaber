@@ -32,6 +32,8 @@ const PARALLEL_FILES: usize = 4;
 const MAX_LOCKFILES: usize = 50;
 /// Ten batches of OSV. A new project has a few thousand packages.
 const MAX_PACKAGES: usize = 10_000;
+/// Files that one file for pip can include, also through others.
+const MAX_INCLUDED_FILES: usize = 20;
 
 /// Where packages come from, in the way that OSV groups them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -302,7 +304,68 @@ async fn read_both(
             }
         }
     }
+    if has_other_source(&file.path, &versions.new, texts).await {
+        // Every package can come from any of the sources.
+        for package in &mut versions.new.packages {
+            package.origin = Origin::Elsewhere;
+        }
+    }
     Ok(Some(versions))
+}
+
+/// Whether a file for pip, or one that it includes, names a source other than PyPI. That is also
+/// assumed when an included file cannot be read.
+async fn has_other_source(path: &str, contents: &Contents, texts: &impl FileTexts) -> bool {
+    if contents.has_other_source {
+        return true;
+    }
+    let mut known = HashSet::from([path.to_owned()]);
+    let mut waiting = included(path, contents);
+    while let Some(path) = waiting.pop() {
+        let Some(path) = path else {
+            return true;
+        };
+        if !known.insert(path.clone()) {
+            continue;
+        }
+        if known.len() > MAX_INCLUDED_FILES {
+            return true;
+        }
+        let Ok(Some(text)) = texts.text(&path, Side::New).await else {
+            return true;
+        };
+        match LockfileKind::Requirements.read(&text) {
+            Ok(contents) if !contents.has_other_source => {
+                waiting.extend(included(&path, &contents));
+            }
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// Where the files are that this one includes, with `None` for each outside of the repository.
+fn included(path: &str, contents: &Contents) -> Vec<Option<String>> {
+    let includes = contents.includes.iter();
+    includes.map(|include| path_beside(path, include)).collect()
+}
+
+fn path_beside(path: &str, include: &str) -> Option<String> {
+    if include.is_empty() || include.starts_with('/') || include.contains([':', '$', '\\']) {
+        return None;
+    }
+    let mut parts: Vec<&str> = path.split('/').collect();
+    parts.pop();
+    for part in include.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            name => parts.push(name),
+        }
+    }
+    Some(parts.join("/"))
 }
 
 fn compare<'a>(

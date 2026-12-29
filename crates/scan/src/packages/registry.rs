@@ -92,6 +92,10 @@ impl NpmRegistries {
         // The scope that the lines below it are about, in `.yarnrc.yml`.
         let mut scope = None;
         for line in text.lines() {
+            let line = without_comment(line);
+            if line.trim().is_empty() {
+                continue;
+            }
             if !line.starts_with([' ', '\t']) {
                 scope = None;
             }
@@ -124,6 +128,13 @@ impl NpmRegistries {
             }
         }
     }
+}
+
+/// A comment begins at the start or after a space. Anywhere else the sign is part of a value.
+fn without_comment(line: &str) -> &str {
+    let mut signs = line.match_indices('#').map(|(at, _)| at);
+    let begins = signs.find(|at| *at == 0 || line[..*at].ends_with([' ', '\t']));
+    begins.map_or(line, |at| &line[..at])
 }
 
 fn unquote(text: &str) -> &str {

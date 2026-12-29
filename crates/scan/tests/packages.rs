@@ -773,7 +773,10 @@ async fn every_lock_file_is_understood() {
             ),
         )])
         .await;
-        let report = Repo::changing(path, "", case.text).check(&fake.osv).await;
+        let report = Repo::changing(path, "", case.text)
+            .with("requirements/base.txt", "# empty", "# empty")
+            .check(&fake.osv)
+            .await;
         assert_eq!(fake.names().await, case.asked, "{path}");
         assert_eq!(report.left_out, case.left_out, "{path}");
         assert_eq!(report.checked, case.asked.len(), "{path}");
@@ -1018,6 +1021,92 @@ async fn private_names_never_leave_the_server() {
         .check(&fake.osv)
         .await;
     assert_eq!((fake.names().await.len(), report.left_out), (0, 4));
+}
+
+#[tokio::test]
+async fn a_scope_stays_private_after_an_empty_line_or_a_comment() {
+    let scope = "  '@acme': https://npm.acme.test/\n";
+    for settings in [
+        format!("registries:\n  default: https://registry.npmjs.org/\n\n{scope}"),
+        format!("registries:\n  default: https://registry.npmjs.org/\n  # ours\n{scope}"),
+        format!("registries:\n  default: https://registry.npmjs.org/\n# ours\n{scope}"),
+        format!("registries: # all of them\n{scope}"),
+    ] {
+        let fake = osv_with_hole("npm", "left-pad").await;
+        let repo = Repo::changing("pnpm-lock.yaml", "", PNPM);
+        let repo = repo.with("pnpm-workspace.yaml", &settings, &settings);
+        repo.check(&fake.osv).await;
+        let names = fake.names().await;
+        assert!(!names.is_empty(), "{settings}");
+        let is_private = |name: &String| name.starts_with("@acme/");
+        assert!(!names.iter().any(is_private), "{settings}: {names:?}");
+    }
+}
+
+/// Checks `requirements/prod.txt` beside other files, and returns which packages OSV was asked for.
+async fn asked_beside(prod: &str, others: &[(&str, &str)]) -> Vec<String> {
+    let fake = osv_with_hole("PyPI", "left-pad").await;
+    let text = format!("{prod}\nacme-billing==1.2.0\n");
+    let mut repo = Repo::changing("requirements/prod.txt", "", &text);
+    for (path, text) in others {
+        repo = repo.with(path, text, text);
+    }
+    // An unreadable file is named like this.
+    repo.broken.push("requirements/broken.txt");
+    let report = repo.check(&fake.osv).await;
+    let names = fake.names().await;
+    let own = usize::from(names.iter().any(|name| name.starts_with("acme-billing")));
+    assert_eq!(own + report.left_out, 1, "{prod}");
+    names
+}
+
+#[tokio::test]
+async fn an_included_file_can_name_a_private_source_for_all_packages() {
+    let private = "--extra-index-url https://pypi.acme.test/simple\n";
+    for include in [
+        "-r base.txt",
+        "-rbase.txt",
+        "-c base.txt",
+        "--requirement base.txt",
+        "--requirement=./base.txt",
+        "--constraint ../requirements/base.txt",
+        "-r base.txt  # the rest",
+    ] {
+        let names = asked_beside(include, &[("requirements/base.txt", private)]).await;
+        assert!(names.is_empty(), "{include}: {names:?}");
+    }
+    let nested = [
+        ("requirements/base.txt", "-r ../common/all.txt\n"),
+        ("common/all.txt", "-c limits.txt\n"),
+        ("common/limits.txt", "-ihttps://pypi.acme.test/simple\n"),
+    ];
+    assert_eq!(asked_beside("-r base.txt", &nested).await.len(), 0);
+}
+
+#[tokio::test]
+async fn no_name_is_sent_when_an_included_file_cannot_be_read() {
+    for include in [
+        "-r missing.txt",
+        "-r broken.txt",
+        "-r ../../outside.txt",
+        "-r /etc/requirements.txt",
+        "-r https://acme.test/base.txt",
+        "-r ${FOLDER}/base.txt",
+        "-r",
+    ] {
+        let names = asked_beside(include, &[]).await;
+        assert!(names.is_empty(), "{include}: {names:?}");
+    }
+}
+
+#[tokio::test]
+async fn harmless_included_files_hold_nothing_back() {
+    let files = [
+        ("requirements/base.txt", "-r prod.txt\n-r base.txt\n"),
+        ("limits.txt", "--index-url https://pypi.org/simple\n"),
+    ];
+    let names = asked_beside("-r base.txt\n-c ../limits.txt", &files).await;
+    assert_eq!(names, ["acme-billing 1.2.0"]);
 }
 
 #[tokio::test]
