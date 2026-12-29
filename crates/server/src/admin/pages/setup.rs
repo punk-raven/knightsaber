@@ -950,6 +950,10 @@ pub(in crate::admin) enum ReposPage {
         settings_url: String,
         /// Accounts that have the App, but are not allowed.
         strangers: Vec<String>,
+        /// Allowed accounts that have switched the App off on GitHub.
+        suspended: Vec<String>,
+        /// Allowed accounts whose repositories GitHub did not list.
+        unlisted: Vec<String>,
     },
     AskedOwner {
         app_name: String,
@@ -1001,14 +1005,34 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                 install_url,
                 settings_url,
                 strangers,
+                suspended,
+                unlisted,
             } => {
                 let strangers = (!strangers.is_empty())
                     .then(|| format!("{} installed it, but not allowed yet", names(&strangers)));
+                let suspended = (!suspended.is_empty())
+                    .then(|| format!("The App is suspended for {}", names(&suspended)));
+                let unlisted = (!unlisted.is_empty())
+                    .then(|| format!("The repositories of {} could not be listed", names(&unlisted)));
                 html_sync! {
                     {AppIsReady(&app_name)}
                     {Head {
                         title: "Choose repositories",
                         lead: "You choose them on GitHub and come back here.",
+                    }}
+                    {if let Some(title) = &suspended {
+                        Notice {
+                            tone: "warn",
+                            title,
+                            text: "Turn it on again on GitHub.",
+                        }.render(cx)?;
+                    }}
+                    {if let Some(title) = &unlisted {
+                        Notice {
+                            tone: "bad",
+                            title,
+                            text: "This page asks GitHub again by itself.",
+                        }.render(cx)?;
                     }}
                     {if let Some(title) = &strangers {
                         Notice {
