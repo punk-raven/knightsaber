@@ -188,11 +188,42 @@ pub(super) fn search(code: &[Arc<SourceFile>], scope: &Matcher, patterns: &[Stri
         }
     }
     let start = Instant::now();
+    loop {
+        found.files = look_through(code, scope, &mut searches, start);
+        let is_broad = |own: &Search<'_>| own.spots.len() > MAX_MATCHES;
+        let Some(broad) = searches.iter().position(is_broad) else {
+            break;
+        };
+        // It took places from the others, so they look again without it.
+        let pattern = searches.remove(broad).pattern.to_owned();
+        found.failed.push((pattern, SearchError::TooBroad));
+        for search in &mut searches {
+            search.spots.clear();
+        }
+    }
+    for search in searches {
+        match search.error {
+            Some(error) => found.failed.push((search.pattern.to_owned(), error)),
+            None => found.spots.push(search.spots),
+        }
+    }
+    found
+}
+
+/// Gives each place to the first pattern that finds it, and returns the number of files. Ends early
+/// when a pattern finds too much.
+fn look_through(
+    code: &[Arc<SourceFile>],
+    scope: &Matcher,
+    searches: &mut [Search<'_>],
+    start: Instant,
+) -> u32 {
+    let mut files = 0;
     for (file, source) in code.iter().enumerate() {
         if !scope.matches(&source.path) {
             continue;
         }
-        found.files += 1;
+        files += 1;
         let lines: Vec<&str> = source.content.lines().collect();
         // Shared by the patterns, so that no place is shown twice.
         let mut shown = vec![false; lines.len()];
@@ -200,8 +231,8 @@ pub(super) fn search(code: &[Arc<SourceFile>], scope: &Matcher, patterns: &[Stri
             if shown[line] || text.len() > MAX_LINE_CHARS {
                 continue;
             }
-            let open = searches.iter_mut().filter(|own| own.error.is_none());
-            let Some(search) = { open }.find(|own| own.regex.is_match(text)) else {
+            let mut all = searches.iter_mut();
+            let Some(search) = all.find(|own| own.regex.is_match(text)) else {
                 continue;
             };
             let excerpt = around(&lines, line);
@@ -212,23 +243,17 @@ pub(super) fn search(code: &[Arc<SourceFile>], scope: &Matcher, patterns: &[Stri
                 excerpt,
             });
             if search.spots.len() > MAX_MATCHES {
-                search.error = Some(SearchError::TooBroad);
+                return files;
             }
         }
         if start.elapsed() > MAX_TIME {
-            for search in &mut searches {
-                search.error.get_or_insert(SearchError::TooSlow);
+            for search in searches {
+                search.error = Some(SearchError::TooSlow);
             }
             break;
         }
     }
-    for search in searches {
-        match search.error {
-            Some(error) => found.failed.push((search.pattern.to_owned(), error)),
-            None => found.spots.push(search.spots),
-        }
-    }
-    found
+    files
 }
 
 struct Search<'a> {
