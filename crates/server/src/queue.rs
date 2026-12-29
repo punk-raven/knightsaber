@@ -10,7 +10,7 @@ use sqlx::types::Json;
 use time::OffsetDateTime;
 use tokio::sync::Notify;
 
-use crate::publish::Draft;
+use crate::publish::{Draft, remove_nul_in};
 use crate::record::{FindingKind, Mark, StoredDrop, StoredFinding, StoredList};
 use crate::reviewer::MAX_ATTEMPTS;
 use crate::scans::{Placed, Scanner, Scans};
@@ -584,6 +584,9 @@ impl Queue {
 
     /// Keeps what the finder answered, for the next attempt.
     pub(crate) async fn keep_found(&self, job: &Job, found: &FinderMemory) -> sqlx::Result<()> {
+        let mut found =
+            serde_json::to_value(found).map_err(|error| sqlx::Error::Encode(error.into()))?;
+        remove_nul_in(&mut found);
         sqlx::query(
             "UPDATE reviews SET found = $3
              WHERE id = $1 AND claim = $2 AND status IN ('queued', 'running')",
