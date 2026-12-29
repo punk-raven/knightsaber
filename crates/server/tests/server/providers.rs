@@ -33,8 +33,17 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// Returns when the first update of the lists can no longer touch a provider that a test adds.
+    /// The update knows all its providers before it asks one, and MeshAPI answers it with nothing
+    /// to store.
     pub async fn open(pool: PgPool) -> Self {
-        Self::open_with(pool, |_, _| {}).await
+        let panel = Self::open_with(pool, |_, _| {}).await;
+        wait_until(async || {
+            let asked = panel.outside.received_requests().await.unwrap();
+            asked.iter().any(|request| request.url.path() == "/balance")
+        })
+        .await;
+        panel
     }
 
     pub async fn open_with(pool: PgPool, change: impl FnOnce(&mut App, &str)) -> Self {
