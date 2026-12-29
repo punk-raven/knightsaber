@@ -336,6 +336,31 @@ async fn searches_that_do_not_work_are_asked_for_once_more() {
 }
 
 #[tokio::test]
+async fn a_pattern_that_matches_everywhere_hides_nothing_from_the_others() {
+    let mut files = vec![
+        ("AGENTS.md".to_owned(), "- Never use eval.\n".to_owned()),
+        ("src/a.py".into(), "value = read()\neval(value)\n".into()),
+    ];
+    let many = (0..2_000).map(|number| (format!("src/m{number}.py"), "value = 1\n".to_owned()));
+    files.extend(many);
+    let search = json!([ban(1, &["value", r"eval\("])]);
+    let mut answers = Answers::new(
+        json!([rule("Never use eval.")]),
+        search.clone(),
+        json!([judged(1, &["breaks"])]),
+    );
+    answers.searches[1] = search;
+    let (server, client) = model(answers).await;
+    let part = read(&repository(&files), &client).await;
+    let evidence = evidence(&part.claims[0]);
+    assert_eq!(evidence.outcome, Outcome::Disagrees);
+    let tally = evidence.tally;
+    assert_eq!((tally.found, tally.against, tally.files), (1, 1, 2_001));
+    // The rules, one search, the places and a second look at them.
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}
+
+#[tokio::test]
 async fn a_count_is_claimed_only_from_what_was_looked_at() {
     let files: Vec<String> = (0..40).map(|number| format!("src/m{number}.py")).collect();
     let mut code: Vec<(&str, &str)> = files
