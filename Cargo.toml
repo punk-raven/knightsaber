@@ -42,7 +42,7 @@ proa = { version = "0.4.4", default-features = false, features = ["actions"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
-reqwest = { version = "0.13.5", features = ["json", "query"] }
+reqwest = { version = "0.13.5", features = ["gzip", "json", "query"] }
 rmcp = { version = "3.16.0", default-features = false, features = ["macros", "server", "transport-io"] }
 rustix = { version = "1.1.6", features = ["process"] }
 schemars = "1.2.3"
