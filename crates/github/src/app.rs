@@ -32,7 +32,8 @@ const MAX_WAIT_IN_PLACE: Duration = Duration::from_secs(60);
 /// GitHub installation tokens last an hour; renewing early keeps one valid for a whole review.
 const TOKEN_LIFETIME: Duration = Duration::from_secs(40 * 60);
 pub(crate) const PAGE_SIZE: usize = 100;
-const MAX_PAGES: usize = 30;
+/// Far more than any list should have. One that goes on is an error, never a list that is cut off.
+const MAX_PAGES: usize = 1_000;
 /// Background work leaves one part in this many of the hourly quota to the reviews.
 const QUOTA_SHARE_FOR_REVIEWS: u64 = 4;
 
@@ -109,6 +110,8 @@ pub enum GitHubError {
         status: StatusCode,
         message: String,
     },
+    #[error("there were still more entries after {} when {action}", MAX_PAGES * PAGE_SIZE)]
+    TooLong { action: &'static str },
 }
 
 impl GitHubError {
@@ -118,7 +121,7 @@ impl GitHubError {
         match self {
             Self::Transport(_) | Self::RateLimited { .. } => true,
             Self::Rejected { status, .. } => status.is_server_error(),
-            Self::PrivateKey(_) | Self::Address => false,
+            Self::PrivateKey(_) | Self::Address | Self::TooLong { .. } => false,
         }
     }
 
@@ -139,7 +142,10 @@ impl GitHubError {
     #[must_use]
     pub fn is_refusal(&self) -> bool {
         match self {
-            Self::RateLimited { .. } | Self::PrivateKey(_) | Self::Address => true,
+            Self::RateLimited { .. }
+            | Self::PrivateKey(_)
+            | Self::Address
+            | Self::TooLong { .. } => true,
             Self::Rejected { status, .. } => status.is_client_error(),
             Self::Transport(_) => false,
         }
@@ -468,6 +474,17 @@ impl RepoClient {
         self.client.list(action, &self.full_path(path)).await
     }
 
+    /// For a list that GitHub itself ends after `most` entries.
+    pub(crate) async fn list_up_to<T: DeserializeOwned>(
+        &self,
+        most: usize,
+        action: &'static str,
+        path: &str,
+    ) -> Result<Vec<T>, GitHubError> {
+        let path = self.full_path(path);
+        self.client.list_up_to(most, action, &path).await
+    }
+
     /// Asks the GraphQL API, which knows a few things that the other one does not.
     pub(crate) async fn query(
         &self,
@@ -516,17 +533,27 @@ impl Client {
         action: &'static str,
         path: &str,
     ) -> Result<Vec<T>, GitHubError> {
+        self.list_up_to(usize::MAX, action, path).await
+    }
+
+    async fn list_up_to<T: DeserializeOwned>(
+        &self,
+        most: usize,
+        action: &'static str,
+        path: &str,
+    ) -> Result<Vec<T>, GitHubError> {
         let mut items = Vec::new();
         self.pages(action, path, &[], |mut page: Vec<T>| {
             let is_full = page.len() == PAGE_SIZE;
             items.append(&mut page);
-            is_full
+            is_full && items.len() < most
         })
         .await?;
         Ok(items)
     }
 
-    /// Reads page after page for as long as `take` asks for another.
+    /// Reads page after page for as long as `take` asks for another. Fails when that never ends, so
+    /// that nobody takes a part of a list for all of it.
     pub(crate) async fn pages<P: DeserializeOwned>(
         &self,
         action: &'static str,
@@ -542,7 +569,7 @@ impl Client {
             let response = self.send(action, request).await?;
             let quota_wait = background_wait(response.headers());
             if !take(response.json().await?) {
-                break;
+                return Ok(());
             }
             if self.access.is_background()
                 && let Some(wait) = quota_wait
@@ -550,7 +577,7 @@ impl Client {
                 return Err(GitHubError::RateLimited { wait });
             }
         }
-        Ok(())
+        Err(GitHubError::TooLong { action })
     }
 
     /// Repeats a request only when that cannot carry it out twice.

@@ -95,6 +95,15 @@ async fn a_list_that_is_cut_off_is_an_error() {
 }
 
 #[tokio::test]
+async fn files_are_only_asked_for_as_far_as_github_lists_them() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    let names = (0..100).map(|index| format!("{index}.py"));
+    answer(&server, "/repos/acme/web/pulls/7/files", changed(names)).await;
+    assert_eq!(repo.changed_files(7).await.unwrap().len(), 3_000);
+}
+
+#[tokio::test]
 async fn reads_every_page_of_files_and_flags_missing_patches() {
     let server = MockServer::start().await;
     let repo = repo(&server).await;
