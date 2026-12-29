@@ -586,8 +586,8 @@ async fn a_call_that_a_backup_answered_names_both_providers(pool: PgPool) {
     );
     sqlx::query(
         "INSERT INTO model_call_shares VALUES
-             ($1, 0, 'gemini', 'gemini-x', 1200, 0, 0, 50, 20, 2, 0.05, 0, 'model_unavailable'),
-             ($1, 1, 'open_router', 'vendor/model', 1800, 0, 0, 550, NULL, 1, 0.2, 0, NULL)",
+             ($1, 0, 'gemini', 'gemini-x', 1200, 50, 20, 2, 0.05, 0, 'model_unavailable'),
+             ($1, 1, 'open_router', 'vendor/model', 1800, 550, NULL, 1, 0.2, 0, NULL)",
     )
     .bind(call)
     .execute(&panel.pool)

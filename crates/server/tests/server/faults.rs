@@ -455,12 +455,16 @@ async fn nothing_is_reviewed_while_the_settings_cannot_be_read(pool: PgPool) {
             .await
             .unwrap()
     };
-    wait_until(async || state().await.2.is_some()).await;
+    // Longer than the pause between two looks at the queue. Only a review that began before anybody
+    // had seen the damage uses up an attempt.
+    let pause = Duration::from_secs(6);
+    tokio::time::sleep(pause).await;
     let first = state().await;
-    assert!(first.2.as_ref().unwrap().contains("cannot be read"));
-    // It is due, and longer than the pause between two looks at the queue.
+    assert!(first.0 == "queued" && first.1 <= 1, "{first:?}");
+    let is_explained = |error: &String| error.contains("cannot be read");
+    assert!(first.2.as_ref().is_none_or(is_explained), "{first:?}");
     run("UPDATE reviews SET available_at = now()").await;
-    tokio::time::sleep(Duration::from_secs(6)).await;
+    tokio::time::sleep(pause).await;
     assert_eq!(state().await, first, "waiting uses up no attempts");
     assert!(site.fake.world().prompts.is_empty());
 
