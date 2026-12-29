@@ -611,13 +611,14 @@ impl Answerer {
         let Some(wait) = limit_wait(&error) else {
             return Err(error);
         };
-        if self.store.hold(job).await?
-            && settings.answers_live()
+        if settings.answers_live()
             && let Some(first) = job.thread_id
+            && self.store.is_first_to_wait(job).await?
         {
             let body = text::with_marker(text::WAITS, None);
             self.say(repo, job.number, CommentId(first), &body).await?;
         }
+        self.store.hold(job).await?;
         Ok(Err(Next::After(wait)))
     }
 

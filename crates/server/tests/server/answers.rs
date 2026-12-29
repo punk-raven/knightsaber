@@ -1072,19 +1072,45 @@ async fn an_answer_waits_for_the_limit_of_the_day(pool: PgPool) {
         .execute(&stage.site.pool)
         .await
         .unwrap();
-    let waits = "SELECT count(*) FROM answers WHERE over_limit AND status = 'queued'";
+    let waits = "SELECT count(*) FROM answers
+                 WHERE over_limit AND status = 'queued' AND leased_until IS NULL";
+    let mut asked = Vec::new();
     for login in ["dana", "kim"] {
-        stage
-            .write(login, "@knightsaber-acme when would this happen?")
-            .await;
+        let question = "@knightsaber-acme when would this happen?";
+        asked.push(stage.write(login, question).await);
         wait_until(async || {
             stage.hurry().await;
-            stage.number(waits).await == 1
+            stage.number(waits).await == asked.len() as i64
         })
         .await;
     }
     assert_eq!(stage.answers().len(), 1);
     assert!(stage.answers()[0].contains("reached its spending limit"));
+
+    // Another look at the same answers says nothing more.
+    let looks = "SELECT sum(claim)::int8 FROM answers";
+    let before = stage.number(looks).await;
+    sqlx::query("UPDATE answers SET available_at = now()")
+        .execute(&stage.site.pool)
+        .await
+        .unwrap();
+    wait_until(async || stage.number(looks).await == before + 2 && stage.number(waits).await == 2)
+        .await;
+    assert_eq!(stage.answers().len(), 1);
+
+    // Nobody waits any more, so whoever comes next is told again.
+    for comment in &asked {
+        stage.delete(comment).await;
+    }
+    stage
+        .write("dana", "@knightsaber-acme is this still true?")
+        .await;
+    wait_until(async || {
+        stage.hurry().await;
+        stage.number(waits).await == 1
+    })
+    .await;
+    assert_eq!(stage.answers().len(), 2);
     assert_eq!(stage.asked_model(), 0);
 
     let body = "daily_usd=1000&review_usd=100&answers_usd=0.5";

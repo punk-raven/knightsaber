@@ -361,23 +361,31 @@ impl Answers {
         Ok(())
     }
 
-    /// Notes that the answer waits for money. Returns whether this is the first one of its pull
-    /// request, so that people are told only once.
-    pub(super) async fn hold(&self, job: &Job) -> sqlx::Result<bool> {
+    /// Whether no answer of the pull request waits for money yet, this one included, so that people
+    /// are told only once. False when this worker no longer holds the answer.
+    pub(super) async fn is_first_to_wait(&self, job: &Job) -> sqlx::Result<bool> {
         sqlx::query_scalar(
-            "UPDATE answers AS own SET over_limit = true WHERE id = $1 AND claim = $2
-             RETURNING NOT EXISTS (
-                 SELECT FROM answers AS other
-                 WHERE other.repo_id = own.repo_id AND other.number = own.number
-                   AND other.over_limit AND (other.id <> own.id OR other.claim < $2)
-                   AND other.comment_id IS NOT NULL
+            "SELECT EXISTS (SELECT FROM answers WHERE id = $1 AND claim = $2) AND NOT EXISTS (
+                 SELECT FROM answers WHERE repo_id = $3 AND number = $4
+                    AND over_limit AND finished_at IS NULL AND comment_id IS NOT NULL
              )",
         )
         .bind(job.id)
         .bind(job.claim)
-        .fetch_optional(&self.pool)
+        .bind(job.repo_id)
+        .bind(job.number)
+        .fetch_one(&self.pool)
         .await
-        .map(Option::unwrap_or_default)
+    }
+
+    /// Notes that the answer waits for money.
+    pub(super) async fn hold(&self, job: &Job) -> sqlx::Result<()> {
+        sqlx::query("UPDATE answers SET over_limit = true WHERE id = $1 AND claim = $2")
+            .bind(job.id)
+            .bind(job.claim)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Leaves a comment without an answer. Its text is not kept.
