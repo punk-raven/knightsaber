@@ -59,6 +59,33 @@
     });
   }
 
+  // Counting all marks takes a while, so they load when their box is opened for the first time.
+  const marks = document.querySelector('#marks');
+  if (marks) {
+    let isLoading = false;
+    const load = async () => {
+      const totals = marks.querySelector('#mark-totals');
+      const link = totals.querySelector('a');
+      if (!marks.open || !link || isLoading) {
+        return;
+      }
+      isLoading = true;
+      totals.setAttribute('aria-busy', 'true');
+      try {
+        const page = await read(link.href);
+        totals.replaceWith(page.getElementById('mark-totals'));
+      } catch {
+        // The link stays, and opening the box again tries again.
+        totals.removeAttribute('aria-busy');
+      } finally {
+        isLoading = false;
+      }
+    };
+    marks.addEventListener('toggle', load);
+    // It may have been opened before this ran.
+    load();
+  }
+
   // Shows another step of a run without moving the page.
   document.addEventListener('click', async (event) => {
     const step = event.target.closest('[data-pick]');

@@ -22,6 +22,8 @@ use crate::repos::KnownRepo;
 use crate::runs::{RepoRuns, Run, RunResult};
 
 const PATH: &str = "/reviews";
+const MARKS_PATH: &str = "/reviews/marks";
+const MARKS_TITLE: &str = "Marks for each finder model and security check";
 
 /// What the database holds for the page.
 pub(in crate::admin) struct ReviewsPage {
@@ -33,7 +35,6 @@ pub(in crate::admin) struct ReviewsPage {
     pub authors: Vec<String>,
     /// False on a server that has not reviewed anything yet.
     pub has_any: bool,
-    pub totals: Vec<MarkTotal>,
     /// Where a review can be started.
     pub known: Vec<KnownRepo>,
     /// Why none was started.
@@ -50,7 +51,6 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewsPage {
             repos,
             authors,
             has_any,
-            totals,
             known,
             asked,
             has_no_address,
@@ -82,7 +82,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewsPage {
                             older,
                         }}
                     </div>
-                    {MarkTotals { totals: &totals }}
+                    {MarksFold}
                 }.render(cx)?;
             } else {
                 NoReviews { has_no_address }.render(cx)?;
@@ -405,12 +405,45 @@ pub(super) fn still_open(findings: i64) -> String {
     format!("{findings} still open")
 }
 
-/// What people thought of the findings of each model.
-struct MarkTotals<'a> {
-    totals: &'a [MarkTotal],
+/// Counting the marks reads every stored review, so a script loads them when the box is opened.
+struct MarksFold;
+
+impl<L: DataLoader> WebRenderSync<L> for MarksFold {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        Fold {
+            id: Some("marks"),
+            look: FoldLook::Box,
+            title: MARKS_TITLE,
+            children: html_sync! {
+                {MarksLead}
+                <div id="mark-totals">
+                    <a class="pb-link" href={MARKS_PATH}>"Show the marks"</a>
+                </div>
+            },
+        }
+        .render(cx)
+    }
 }
 
-impl<L: DataLoader> WebRenderSync<L> for MarkTotals<'_> {
+struct MarksLead;
+
+impl<L: DataLoader> WebRenderSync<L> for MarksLead {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        html_sync! {
+            <p class="pb-lead">
+                "What you think of the findings. Marks stay on this server and are deleted with their review."
+            </p>
+        }
+        .render(cx)
+    }
+}
+
+/// What people thought of the findings of each model.
+pub(in crate::admin) struct MarksPage {
+    pub totals: Vec<MarkTotal>,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for MarksPage {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let text = |label| Column {
             label,
@@ -420,28 +453,26 @@ impl<L: DataLoader> WebRenderSync<L> for MarkTotals<'_> {
             label,
             at_end: true,
         };
-        Fold {
-            id: Some("marks"),
-            look: FoldLook::Box,
-            title: "Marks for each finder model and security check",
-            children: html_sync! {
-                <p class="pb-lead">
-                    "What you think of the findings. Marks stay on this server and are deleted with their review."
-                </p>
-                <div id="mark-totals">
-                    {FramedTable {
-                        columns: &[
-                            text("Found by"),
-                            text("Findings"),
-                            number("Useful"),
-                            number("Trivial"),
-                            number("Wrong"),
-                            number("Not marked"),
-                        ],
-                        rows: TotalRows { totals: self.totals },
-                    }}
-                </div>
-            },
+        html_sync! {
+            {RunAssets}
+            <a class="rv-back" href={PATH}>"Back to reviews"</a>
+            <div class="pb-stack">
+                <h1 class="pb-title">{MARKS_TITLE}</h1>
+                {MarksLead}
+            </div>
+            <div id="mark-totals">
+                {FramedTable {
+                    columns: &[
+                        text("Found by"),
+                        text("Findings"),
+                        number("Useful"),
+                        number("Trivial"),
+                        number("Wrong"),
+                        number("Not marked"),
+                    ],
+                    rows: TotalRows { totals: &self.totals },
+                }}
+            </div>
         }
         .render(cx)
     }

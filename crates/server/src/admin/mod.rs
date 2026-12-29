@@ -216,6 +216,7 @@ pub(crate) fn router(
         .merge(knowledge::routes())
         .merge(guides::routes())
         .route("/reviews", get(reviews::show_list))
+        .route("/reviews/marks", get(reviews::show_mark_totals))
         .route("/reviews/open", get(reviews::open))
         .route("/reviews/start", post(reviews::start))
         .route("/reviews/{id}", get(reviews::show_overview))
