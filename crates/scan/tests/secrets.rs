@@ -203,6 +203,151 @@ fn unknown_secrets_are_found_by_their_name_and_their_randomness() {
 }
 
 #[test]
+fn a_harmless_word_inside_the_name_of_a_secret_hides_nothing() {
+    let long = random(40);
+    for name in [
+        // Another word begins, ends or goes on like a harmless one.
+        "CANONICAL_API_KEY",
+        "REPUBLIC_API_KEY",
+        "HASHICORP_SECRET",
+        "LATEST_API_KEY",
+        "latestApiKey",
+        "CONTEST_PASSWORD",
+        "TESTRAIL_API_KEY",
+        "MOCKUPS_API_KEY",
+        "RESAMPLER_API_KEY",
+        "UNENCRYPTED_PASSWORD",
+        "UNSEALED_SECRET",
+        "MESSAGEBIRD_API_KEY",
+        "LABELBOX_API_KEY",
+        "MEMCACHED_PASSWORD",
+        "ASYNC_KEY",
+        "WEBPAGE_TOKEN",
+        "WEBSITE_KEY",
+        "RESORT_KEY",
+        "OVERWRITE_KEY",
+        // The word only says what the secret is for.
+        "REDIS_CACHE_PASSWORD",
+        "MESSAGE_SERVICE_SECRET",
+        "messageServiceSecret",
+        "TEMPLATE_STORE_PASSWORD",
+        "TRANSLATION_API_KEY",
+        "ANALYTICS_DB_PASSWORD",
+        "TELEMETRY_SIGNING_SECRET",
+        "CHALLENGE_SERVICE_SECRET",
+        "EMAIL_VERIFICATION_SECRET",
+    ] {
+        let report = scan("deploy/prod.env", &format!("{name}={long}"));
+        assert_eq!(report.findings.len(), 1, "{name}");
+    }
+}
+
+#[test]
+fn harmless_names_are_no_findings_however_they_are_written() {
+    let long = random(40);
+    for name in [
+        "NEXT_PUBLIC_API_KEY",
+        "publicApiKey",
+        "publicapikey",
+        "PUBLISHABLE_KEY",
+        "SUPABASE_ANON_KEY",
+        "supabaseAnonKey",
+        "ANONYMOUS_TOKEN",
+        "HASH_KEY",
+        "hashedPassword",
+        "DIGEST_AUTH",
+        "checksumToken",
+        "csrf_token",
+        "csrfmiddlewaretoken",
+        "XSRFToken",
+        "FINGERPRINT_KEY",
+        "INTEGRITY_TOKEN",
+        "ETAG_KEY",
+        "CACHE_KEY",
+        "CACHE_KEY_2",
+        "IDEMPOTENCY_KEY",
+        "idempotencyToken",
+        "nextPageToken",
+        "NEXT_TOKEN",
+        "page_token",
+        "SYNC_TOKEN",
+        "continuationToken",
+        "CURSOR_KEY",
+        "RECAPTCHA_SITE_KEY",
+        "TEST_API_KEY",
+        "STRIPE_TEST_SECRET",
+        "testPassword",
+        "testpassword",
+        "TEST2_PASSWORD",
+        "TESTUSER_PASSWORD",
+        "TESTNET_PRIVATE_KEY",
+        "TESTING_PASSWORD",
+        "TESTS_PASSWORD",
+        "unittest_password",
+        "EXAMPLE_PASSWORD",
+        "FAKE_SECRET",
+        "DUMMY_PASSWORD",
+        "SAMPLE_API_KEY",
+        "MOCK_PASSWORD",
+        "mockUserPassword",
+        "placeholderSecret",
+        "ENCRYPTED_PASSWORD",
+        "SEALED_SECRET",
+        "CIPHER_KEY",
+        "TEMPLATE_KEY",
+        "LABEL_KEY",
+        "MESSAGE_KEY",
+        "I18N_KEY",
+        "TRANSLATION_KEY",
+        "SORT_KEY",
+        "PRIMARY_KEY",
+        "FOREIGN_KEY",
+        "PARTITION_KEY",
+        "SEGMENT_WRITE_KEY",
+        "TELEMETRY_KEY",
+        "ANALYTICS_API_KEY",
+        "CHALLENGE_TOKEN",
+        "__RequestVerificationToken",
+        "requestverificationtoken",
+    ] {
+        assert_nothing("deploy/prod.env", &format!("{name}={long}"));
+    }
+}
+
+#[test]
+fn a_real_host_can_end_a_label_in_host_or_server() {
+    let password = "v8Kq2LxW9rTz";
+    let scanned = |host: &str| {
+        let address = format!("DATABASE_URL=sqlserver://app:{password}@{host}/app");
+        scan("deploy/prod.env", &address).findings.len()
+    };
+    for real in [
+        "prodserver.database.windows.net",
+        "db.bluehost.com",
+        "sqlserver.acme-prod.net",
+        "dbhost.acme-prod.net",
+        "db.acmedomain.com",
+    ] {
+        assert_eq!(scanned(real), 1, "{real}");
+    }
+    for harmless in [
+        "db.host.com",
+        "host.docker.com",
+        "smtp.server.com",
+        "server.acme-prod.net",
+        "localhost.localdomain",
+        "myserver.database.windows.net",
+        "your-host.com",
+        "db.domain.com",
+        "your-domain.com",
+        "db.yourdomain.net",
+        "db.mydomain.net",
+    ] {
+        assert_eq!(scanned(harmless), 0, "{harmless}");
+    }
+}
+
+#[test]
 fn addresses_with_a_password_are_found_for_real_hosts_only() {
     let password = "v8Kq2LxW9rTz";
     let address = |host: &str, password: &str| {
