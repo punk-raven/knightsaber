@@ -259,13 +259,7 @@ fn crate_name(manifest: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn file(path: &str, content: &str) -> SourceFile {
-        SourceFile {
-            path: path.into(),
-            content: content.into(),
-        }
-    }
+    use crate::fixtures::source as file;
 
     fn packages(files: &[SourceFile]) -> Packages {
         let code: Vec<&SourceFile> = files.iter().collect();

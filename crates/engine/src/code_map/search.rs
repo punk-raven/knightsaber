@@ -755,13 +755,10 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::fixtures::source;
 
     #[test]
     fn uses_are_no_longer_looked_for_when_the_time_is_over() {
-        let source = |path: &str, content: &str| SourceFile {
-            path: path.to_owned(),
-            content: content.to_owned(),
-        };
         let cart = source("cart.py", "def total(price):\n    return price\n");
         let user = source("user.py", "from cart import total\ntotal(1)\n");
         let files = [&cart, &user];

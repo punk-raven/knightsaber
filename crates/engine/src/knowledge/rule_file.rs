@@ -743,10 +743,7 @@ mod tests {
     use super::*;
 
     fn file(path: &str, content: &str) -> Arc<SourceFile> {
-        Arc::new(SourceFile {
-            path: path.into(),
-            content: content.into(),
-        })
+        Arc::new(crate::fixtures::source(path, content))
     }
 
     fn read(content: &str) -> RuleFile {

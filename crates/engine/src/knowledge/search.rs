@@ -265,15 +265,13 @@ mod tests {
 
     use super::super::scope::Scope;
     use super::*;
+    use crate::fixtures::source;
 
     fn code(files: &[(&str, &str)]) -> Vec<Arc<SourceFile>> {
-        let file = |(path, content): &(&str, &str)| {
-            Arc::new(SourceFile {
-                path: (*path).into(),
-                content: (*content).into(),
-            })
-        };
-        files.iter().map(file).collect()
+        files
+            .iter()
+            .map(|(path, content)| Arc::new(source(path, content)))
+            .collect()
     }
 
     fn run(code: &[Arc<SourceFile>], patterns: &[&str]) -> Found {

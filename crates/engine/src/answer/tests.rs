@@ -1,12 +1,11 @@
 use knightsaber_core::diff::{FileDiff, FileStatus};
-use knightsaber_core::finding::{Category, Severity};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
 use super::shown::ShownCode;
 use super::*;
+use crate::fixtures::{self, source};
 use crate::redact::hide_tokens;
-use crate::related::SourceFile;
 
 const APP: &str = "\
 import os
@@ -27,25 +26,13 @@ struct Case {
 }
 
 fn case(comment: &str) -> Case {
-    let source = |path: &str, content: &str| SourceFile {
-        path: path.into(),
-        content: content.into(),
-    };
     let path = || "src/app.py".to_owned();
     let patch = "@@ -7 +7 @@\n-    return 0\n+    return sum(rows) / len(rows)\n";
     Case {
         finding: Finding {
-            path: path(),
-            start_line: 7,
-            end_line: 7,
-            severity: Severity::MustFix,
-            category: Category::FunctionalCorrectness,
             title: "Divides by zero".into(),
             explanation: "An empty list stops the report.".into(),
-            example: String::new(),
-            evidence: String::new(),
-            replacement: None,
-            rule: None,
+            ..fixtures::finding("src/app.py", 7, "")
         },
         file: ChangedFile {
             diff: FileDiff::from_hunks(path(), path(), FileStatus::Modified, patch).unwrap(),

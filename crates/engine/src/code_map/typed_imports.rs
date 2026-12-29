@@ -338,10 +338,10 @@ fn used_paths(tree: &str) -> Vec<Vec<&str>> {
 mod tests {
     use super::*;
 
-    fn found(paths: &[&str], text: &str) -> Vec<usize> {
-        let family = Family::of(paths[0]).unwrap();
+    fn found(paths: &[&str], from: &str, text: &str) -> Vec<usize> {
+        let family = Family::of(from).unwrap();
         let files = TypedFiles::new(paths.iter().copied());
-        let mut found = files.imported(family, paths[0], text);
+        let mut found = files.imported(family, from, text);
         found.sort_unstable();
         found.dedup();
         found
@@ -359,6 +359,7 @@ mod tests {
                     "old/tax/rate.go",
                     "json/read.go",
                 ],
+                "shop/till.go",
                 text,
             )
         };
@@ -382,6 +383,7 @@ mod tests {
                     "src/main/java/com/acme/cart/Item.java",
                     "src/main/java/com/other/Cart.java",
                 ],
+                "src/main/java/com/acme/Till.java",
                 text,
             )
         };
@@ -408,13 +410,7 @@ mod tests {
             "crates/shop/tests/common/mod.rs",
             "crates/shop/src/main.rs",
         ];
-        let from = |path: &str, text: &str| {
-            let files = TypedFiles::new(paths);
-            let mut found = files.imported(Family::Rust, path, text);
-            found.sort_unstable();
-            found.dedup();
-            found
-        };
+        let from = |path, text| found(&paths, path, text);
         let lib = |text| from(paths[0], text);
         assert_eq!(lib("mod cart;\npub(crate) mod tax;"), [1, 3]);
         assert_eq!(lib("mod tests {}\npub use cart::Cart;"), [1]);

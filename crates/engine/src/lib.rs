@@ -5,6 +5,8 @@ mod code_map;
 mod crew;
 mod custom;
 mod docs;
+#[cfg(test)]
+mod fixtures;
 mod guides;
 pub mod knowledge;
 pub mod learn;

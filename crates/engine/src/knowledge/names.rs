@@ -116,15 +116,11 @@ pub(super) fn words(rule: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::source;
 
     #[test]
     fn a_rule_leads_to_the_names_that_the_code_has() {
-        let file = |path: &str, content: &str| {
-            Arc::new(SourceFile {
-                path: path.into(),
-                content: content.into(),
-            })
-        };
+        let file = |path, content| Arc::new(source(path, content));
         let code = [
             file(
                 "a.py",

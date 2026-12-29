@@ -571,8 +571,8 @@ fn definition_end(lines: &[&str], start: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{self, source as file};
     use knightsaber_core::diff::parse;
-    use knightsaber_core::finding::{Category, Severity};
 
     #[tokio::test]
     async fn a_lookup_leaves_the_thread_that_asks_and_finds_the_same() {
@@ -605,10 +605,6 @@ mod tests {
     }
 
     fn codebase() -> Codebase {
-        let file = |path: &str, content: &str| SourceFile {
-            path: path.into(),
-            content: content.into(),
-        };
         Codebase::new([
             file(
                 "tests/test_shop.py",
@@ -631,19 +627,7 @@ mod tests {
     }
 
     fn finding(line: u32, evidence: &str) -> Finding {
-        Finding {
-            path: "shop.py".into(),
-            start_line: line,
-            end_line: line,
-            severity: Severity::MustFix,
-            category: Category::FunctionalCorrectness,
-            title: String::new(),
-            explanation: String::new(),
-            example: String::new(),
-            evidence: evidence.into(),
-            replacement: None,
-            rule: None,
-        }
+        fixtures::finding("shop.py", line, evidence)
     }
 
     #[test]
@@ -659,10 +643,6 @@ mod tests {
 
     #[test]
     fn a_missing_test_in_go_is_still_reported() {
-        let file = |path: &str, content: &str| SourceFile {
-            path: path.into(),
-            content: content.into(),
-        };
         let codebase = Codebase::new([
             file("go.mod", "module shop\n"),
             file(

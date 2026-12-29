@@ -348,11 +348,7 @@ mod tests {
             file("e", 300),
         ];
         let plan = plan(&files, 800, 2);
-        let batches: Vec<Vec<&str>> = plan
-            .batches
-            .iter()
-            .map(|batch| batch.files.iter().map(|f| f.diff.path.as_str()).collect())
-            .collect();
+        let batches = paths_of(&plan);
         assert_eq!(batches, [["a", "b"], ["c", "d"]]);
         let left_out: Vec<_> = plan.not_reviewed.iter().map(|n| n.path.as_str()).collect();
         assert_eq!(left_out, ["huge", "e"]);
