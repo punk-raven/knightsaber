@@ -14,6 +14,7 @@ use knightsaber_llm::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
+use tokio::sync::Semaphore;
 
 use crate::again::Earlier;
 use crate::batch::{Batch, BatchPlan, NotReviewed, TOO_LARGE, plan};
@@ -616,21 +617,34 @@ async fn review_batches(
     } else {
         Callers::default()
     };
-    let compared = Compared::look_up(pull_request, options.finds_copies).await;
+    let mut compared = Compared::look_up(pull_request, options.finds_copies).await;
+    let copies = compared.copies_aside(pull_request);
+    let first_parts = plan.batches.len().min(PARALLEL_BATCHES);
+    let has_context = Semaphore::new(0);
     let task = Task {
         options,
         pull_request,
         callers: &callers,
         compared: &compared,
+        has_context: &has_context,
     };
     let calls: Vec<_> = (1..)
         .zip(plan.batches)
         .map(|(part, batch)| review_batch(finder, crew, task, part, batch))
         .collect();
-    let reviews = stream::iter(calls)
-        .buffered(PARALLEL_BATCHES)
-        .try_collect::<Vec<_>>()
-        .await?;
+    let reviews = async {
+        let reviews = stream::iter(calls).buffered(PARALLEL_BATCHES);
+        let reviews = reviews.try_collect::<Vec<_>>().await;
+        has_context.close();
+        reviews
+    };
+    let copies = async {
+        // Looking up the code for a finder has a time limit, and the search would slow it down. An
+        // error only says that all parts are done, with or without a finder.
+        let _ = has_context.acquire_many(first_parts as u32).await;
+        Ok(copies.await)
+    };
+    let (reviews, copies) = futures_util::try_join!(reviews, copies)?;
     let mut merged = BatchReview {
         not_reviewed: plan.not_reviewed,
         ..BatchReview::default()
@@ -638,7 +652,7 @@ async fn review_batches(
     for review in reviews {
         merged.add(review);
     }
-    merged.clarity = compared.clarity;
+    merged.clarity = compared.clarity.and(copies);
     Ok(merged)
 }
 
@@ -1008,6 +1022,8 @@ struct Task<'a> {
     /// Empty unless the options ask for them.
     callers: &'a Callers,
     compared: &'a Compared,
+    /// Gets a permit whenever the code for a finder was looked up.
+    has_context: &'a Semaphore,
 }
 
 /// A part of the change that is still to be asked about.
@@ -1201,6 +1217,7 @@ pub fn finder_requests(
         pull_request,
         callers: &callers,
         compared: &compared,
+        has_context: &Semaphore::new(0),
     };
     let changed_files = file_list(pull_request);
     let plan = plan_new_files(options, pull_request).unwrap_or_default();
@@ -1297,6 +1314,7 @@ impl Searcher<'_> {
             let related = codebase.look_used_by(diffs, &batch.text, room).await;
             Elsewhere { related, callers }
         };
+        task.has_context.add_permits(1);
         let FinderRequest { system, user } =
             finder_request(&crew.prompts, task, batch, rules, changed_files, &elsewhere);
         if let Some(answer) = memory.recall(&system, &user) {

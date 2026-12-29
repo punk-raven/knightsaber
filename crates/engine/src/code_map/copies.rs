@@ -332,6 +332,11 @@ impl Changed {
         }
     }
 
+    /// Whether the change adds functions that others can be compared with.
+    pub fn has_added(&self) -> bool {
+        !self.added.is_empty()
+    }
+
     /// Finds functions that were not touched although they are built as an altered one was, when
     /// they are wanted, and functions that are written for at least the third time.
     pub fn search(

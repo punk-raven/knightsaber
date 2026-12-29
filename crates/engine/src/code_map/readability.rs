@@ -211,7 +211,8 @@ pub(crate) struct Compared {
 }
 
 impl Compared {
-    /// Like [`Compared::of`] with [`Compared::search`], but does not hold up other work.
+    /// Like [`Compared::of`], but does not hold up other work. The search for copies is only part of
+    /// it when they are wanted as hints. If not, [`Compared::copies_aside`] finds the others.
     pub async fn look_up(pull_request: &PullRequest, wants_copies: bool) -> Self {
         // The text of the other files is not needed.
         let files = pull_request.files.iter().map(|file| ChangedFile {
@@ -224,8 +225,42 @@ impl Compared {
             return Self::default();
         }
         let skipped = pull_request.skipped.clone();
-        let code = pull_request.codebase.code().to_vec();
-        blocking(move || Self::of(&files, &skipped).search(&files, &code, wants_copies)).await
+        let code = wants_copies.then(|| pull_request.codebase.code().to_vec());
+        blocking(move || {
+            let found = Self::of(&files, &skipped);
+            match code {
+                Some(code) => found.search(&files, &code, true),
+                None => found,
+            }
+        })
+        .await
+    }
+
+    /// Looks for the copies that [`Compared::look_up`] left out. Reading the repository for them can
+    /// take seconds, and no model is told about them.
+    pub fn copies_aside(
+        &mut self,
+        pull_request: &PullRequest,
+    ) -> impl Future<Output = Clarity> + use<> {
+        let functions = std::mem::take(&mut self.functions);
+        let search = functions.has_added().then(|| {
+            let files = pull_request.files.iter().filter(|file| is_measured(file));
+            let changed: Vec<String> = files.map(|file| file.diff.path.clone()).collect();
+            (changed, pull_request.codebase.code().to_vec())
+        });
+        async move {
+            let Some((changed, code)) = search else {
+                return Clarity::default();
+            };
+            let copies = blocking(move || {
+                let changed = changed.iter().map(String::as_str).collect();
+                functions.search(&code, &changed, false).1
+            });
+            Clarity {
+                copies: copies.await,
+                ..Clarity::default()
+            }
+        }
     }
 
     /// Looks for functions that are built like those of the change. Copies that were not changed are
