@@ -442,9 +442,13 @@ pub(super) async fn finish(
     Form(form): Form<LimitsForm>,
 ) -> Result<Response, PageError> {
     let Some(limits) = form.read() else {
-        let page = admin.limits_dialog(kind, Some(Refusal::Amount)).await?;
-        return Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response());
+        return Ok(refused(
+            admin.limits_dialog(kind, Some(Refusal::Amount)).await?,
+        ));
     };
+    if admin.providers.find(kind).await?.is_none() {
+        return Ok(Redirect::to("/settings/add").into_response());
+    }
     admin.set_limits(kind, limits).await?;
     Ok(done(Section::Providers.page(), Done::Added))
 }
@@ -630,10 +634,7 @@ impl Admin {
         let page = self
             .provider_page(kind, query, filter, Some(refusal), None)
             .await?;
-        if page.status().is_redirection() {
-            return Ok(page);
-        }
-        Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
+        Ok(refused(page))
     }
 
     pub(super) async fn provider_page(

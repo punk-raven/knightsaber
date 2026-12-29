@@ -348,6 +348,62 @@ async fn models_need_a_price_and_stay_on_while_a_step_uses_them(pool: PgPool) {
     let gone = panel.send(&format!("{page}/remove"), "").await;
     assert_eq!(gone, "/settings/providers?done=removed");
     assert_eq!(panel.leads(page).await, "/settings/providers");
+    // Another tab may still show the last step of adding it.
+    for limits in ["day=5&month=50", "day=x&month=50"] {
+        let next = panel.send("/settings/add/open_router/limits", limits).await;
+        assert_eq!(next, "/settings/add", "{limits}");
+    }
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_backup_that_cannot_be_used_now_stays_until_someone_takes_another(pool: PgPool) {
+    let panel = Panel::open(pool).await;
+    panel.add_open_router().await;
+    sqlx::query(
+        "INSERT INTO provider_models (provider, id, name, is_on)
+         VALUES ('mesh_api', 'reviewer', 'Reviewer', true) ON CONFLICT DO NOTHING",
+    )
+    .execute(&panel.pool)
+    .await
+    .unwrap();
+    let find = "/agent-setup/prompts/steps/find";
+    let both = "model=mesh_api+reviewer&backup=open_router+acme%2Fcoder";
+    let form = panel.step_form("find", both).await;
+    panel.send(find, &form).await;
+    let models = async || {
+        let settings = panel.settings().load().await.unwrap();
+        settings.models(CallStep::Find).clone()
+    };
+    let before = models().await;
+    assert!(before.backup().is_some());
+    sqlx::query(
+        "UPDATE providers SET is_on = false, problem = 'key_refused' WHERE id = 'open_router'",
+    )
+    .execute(&panel.pool)
+    .await
+    .unwrap();
+    // What the provider said last still counts when it is off.
+    let provider = panel.page("/settings/open_router").await;
+    assert!(provider.contains("OpenRouter did not accept this key."));
+    assert!(!provider.contains("Key accepted"));
+
+    let lost = "acme/coder at OpenRouter (not available)";
+    assert!(panel.page(find).await.contains(lost));
+    let form = panel.step_form("find", both).await;
+    panel.send(find, &form).await;
+    assert_eq!(models().await, before);
+    // Nobody can choose it anew.
+    assert!(!panel.page("/agent-setup/prompts/new").await.contains(lost));
+    let verify = "/agent-setup/prompts/steps/verify";
+    let form = panel.step_form("verify", both).await;
+    let refused = panel.refused(verify, &form).await;
+    assert!(refused.contains("Choose a model."));
+
+    let form = panel
+        .step_form("find", "model=mesh_api+reviewer&backup=none")
+        .await;
+    panel.send(find, &form).await;
+    assert_eq!(models().await.backup(), None);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
