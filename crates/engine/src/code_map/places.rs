@@ -273,7 +273,6 @@ impl<'a> Look<'a> {
                 | "const_spec"
                 | "const_item"
                 | "static_item" => return true,
-                "enum_body" if inner.kind() != "enum_body_declarations" => return true,
                 "field_declaration" | "public_field_definition" => return true,
                 "function_definition"
                 | "function_declaration"

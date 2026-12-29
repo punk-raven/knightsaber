@@ -123,7 +123,6 @@ fn password_in_address<'a>(captures: &Captures<'a>) -> Option<Found<'a>> {
         "mariadb",
         "mongodb",
         "redis",
-        "rediss",
         "amqp",
         "mssql",
         "sqlserver",
@@ -161,7 +160,6 @@ fn is_real_host(host: &str) -> bool {
         ".localhost",
         ".internal",
         ".invalid",
-        ".example",
         ".lan",
     ]
     .iter()

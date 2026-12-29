@@ -95,12 +95,9 @@ pub struct SavedFinding {
 #[serde(deny_unknown_fields)]
 pub struct SavedDropped {
     pub finding: Finding,
-    #[serde(default)]
     pub cause: Option<DropCause>,
     pub reason: String,
-    #[serde(default)]
     pub ruling: Option<Ruling>,
-    #[serde(default)]
     pub impact: Option<Impact>,
 }
 

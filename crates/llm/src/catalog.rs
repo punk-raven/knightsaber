@@ -217,7 +217,8 @@ mod tests {
         );
         assert_eq!(price(GatewayKind::Together, "good"), None);
         assert_eq!(price(GatewayKind::Groq, "no-price"), None);
-        assert!(price(GatewayKind::Groq, "free").unwrap().is_free());
+        let free = Some(Price::flat(0.0, 0.0));
+        assert_eq!(price(GatewayKind::Groq, "free"), free);
         assert_eq!(
             price(GatewayKind::DeepSeek, "good").unwrap().at_peak,
             Some(2.0)

@@ -152,7 +152,6 @@ struct Extra {
 struct Problem {
     #[serde(default)]
     level: String,
-    #[serde(default)]
     path: Option<String>,
 }
 

@@ -62,7 +62,7 @@ struct Need {
 }
 
 pub(super) fn read_uv(text: &str) -> Result<Contents, Unreadable> {
-    let lock: UvLock = toml::from_str(text).map_err(|_| Unreadable::Format)?;
+    let lock: UvLock = toml::from_str(text).map_err(|_| Unreadable)?;
     let lines = LineIndex::of(text);
     let mut graph = Graph::default();
     let key = |need: &Need| one_spelling(&need.name);
@@ -129,7 +129,7 @@ struct PoetrySource {
 }
 
 pub(super) fn read_poetry(text: &str) -> Result<Contents, Unreadable> {
-    let lock: PoetryLock = toml::from_str(text).map_err(|_| Unreadable::Format)?;
+    let lock: PoetryLock = toml::from_str(text).map_err(|_| Unreadable)?;
     let lines = LineIndex::of(text);
     let packages = lock.package.iter().map(|package| {
         let origin = match &package.source {
@@ -189,7 +189,7 @@ struct PipfileEntry {
 }
 
 pub(super) fn read_pipfile(text: &str) -> Result<Contents, Unreadable> {
-    let lock: Pipfile = serde_json::from_str(text).map_err(|_| Unreadable::Format)?;
+    let lock: Pipfile = serde_json::from_str(text).map_err(|_| Unreadable)?;
     let lines = VersionLines::of(text);
     let sources = &lock.meta.sources;
     let is_public = |source: &PipfileSource| pypi_origin(&source.url) == Origin::Registry;

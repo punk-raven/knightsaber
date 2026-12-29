@@ -51,7 +51,7 @@ struct OldEntry {
 const FOLDER: &str = "node_modules/";
 
 pub(super) fn read(text: &str) -> Result<Contents, Unreadable> {
-    let lock: Lock = serde_json::from_str(text).map_err(|_| Unreadable::Format)?;
+    let lock: Lock = serde_json::from_str(text).map_err(|_| Unreadable)?;
     let lines = VersionLines::of(text);
     if lock.packages.is_empty() {
         let mut packages = Vec::new();

@@ -32,7 +32,7 @@ use crate::crew::Crew;
 use crate::redact::{Syntax, show_line};
 use crate::related::SourceFile;
 pub(crate) use book::{Claimed, RulesInUse};
-pub(crate) use call::{Asker, PARALLEL_CALLS, Step, is_limit};
+pub(crate) use call::{Asker, PARALLEL_CALLS, is_limit};
 pub(crate) use changes::{BrokenRule, EarlierFile};
 pub(crate) use check::blocking;
 use check::{Checked, Rule, check};

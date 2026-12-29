@@ -280,7 +280,7 @@ impl<'a> Typed<'a> {
 
     /// The type of a field, also one that a parent has.
     fn field(&self, owner: &Address, name: &str, step: usize) -> Option<Address> {
-        self.in_parents(owner, step, |owner| {
+        self.family_tree(owner, step).iter().find_map(|owner| {
             let found = self.only(owner, step)?;
             let (file, _) = found.first()?;
             let outline = self.outline(*file)?;
@@ -297,21 +297,11 @@ impl<'a> Typed<'a> {
             owner: Some(owner.name.clone()),
             name: name.to_owned(),
         };
-        let found = self.in_parents(owner, step, |owner| {
+        let found = self.family_tree(owner, step).iter().find_map(|owner| {
             let own = own(owner);
             (!self.defined(&own, step).is_empty()).then_some(own)
         });
         Some(found.unwrap_or_else(|| own(owner)))
-    }
-
-    /// Asks a type, then those that it takes methods and fields from.
-    fn in_parents<T>(
-        &self,
-        owner: &Address,
-        step: usize,
-        ask: impl Fn(&Address) -> Option<T>,
-    ) -> Option<T> {
-        self.family_tree(owner, step).iter().find_map(ask)
     }
 
     /// The type itself and all types that it takes methods from, the closest first.

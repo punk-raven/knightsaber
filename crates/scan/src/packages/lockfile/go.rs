@@ -61,7 +61,7 @@ pub(super) fn read_mod(text: &str) -> Result<Contents, Unreadable> {
         }
     }
     if !has_module {
-        return Err(Unreadable::Format);
+        return Err(Unreadable);
     }
     let replaced: HashMap<_, _> = replaced.into_iter().collect();
     for package in &mut packages {

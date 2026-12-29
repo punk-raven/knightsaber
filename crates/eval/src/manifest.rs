@@ -22,10 +22,8 @@ pub struct Case {
     #[serde(default)]
     pub repo: PathBuf,
     /// Where the change can be read, when it is public.
-    #[serde(default)]
     pub url: Option<String>,
     /// When the change was made, to tell whether a model can know it.
-    #[serde(default)]
     pub date: Option<String>,
     pub base: String,
     pub head: String,
@@ -48,7 +46,6 @@ pub struct Bug {
     pub category: BugCategory,
     pub confidence: Confidence,
     /// Set when the bug cannot be seen without code outside the change.
-    #[serde(default)]
     pub outside: Option<Outside>,
 }
 

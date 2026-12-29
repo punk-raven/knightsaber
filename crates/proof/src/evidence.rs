@@ -8,7 +8,6 @@ use std::io::{Cursor, Read};
 
 use thiserror::Error;
 use zip::ZipArchive;
-use zip::result::ZipError;
 
 use crate::clean::{clean_line, clean_text};
 use crate::script::Item;
@@ -82,7 +81,9 @@ impl Evidence {
             return Err(Refused::TooLarge);
         }
         let mut wanted = wanted_names(expected.items);
-        let mut archive = ZipArchive::new(Cursor::new(archive)).map_err(explain)?;
+        // The words of a `ZipError` can quote the archive.
+        let unreadable = |_| Refused::Unreadable;
+        let mut archive = ZipArchive::new(Cursor::new(archive)).map_err(unreadable)?;
         if archive.len() > wanted.len() {
             return Err(Refused::UnexpectedFile);
         }
@@ -90,8 +91,8 @@ impl Evidence {
         let mut report = None;
         let mut files = BTreeMap::new();
         for index in 0..archive.len() {
-            let entry = archive.by_index(index).map_err(explain)?;
-            let name = entry.name().map_err(explain)?.into_owned();
+            let entry = archive.by_index(index).map_err(unreadable)?;
+            let name = entry.name().map_err(unreadable)?.into_owned();
             // Each name counts once, so a second file cannot replace the first.
             if !entry.is_file() || entry.is_symlink() || !wanted.remove(&name) {
                 return Err(Refused::UnexpectedFile);
@@ -147,12 +148,6 @@ fn wanted_names(items: &[Item]) -> HashSet<String> {
         }
     }
     names
-}
-
-fn explain(error: ZipError) -> Refused {
-    // Its own words can quote the archive.
-    drop(error);
-    Refused::Unreadable
 }
 
 /// Does not trust the size that the archive names.

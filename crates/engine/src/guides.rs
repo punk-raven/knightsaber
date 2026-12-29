@@ -259,7 +259,7 @@ impl Look<'_> {
             found.extend(own.candidates);
         }
         // For checking them again with another verifier.
-        review.keep_candidates(&found);
+        review.candidates.extend(found.clone());
         let suspects = Suspects {
             findings: found.findings,
             part,

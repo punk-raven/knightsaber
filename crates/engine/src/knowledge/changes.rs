@@ -7,10 +7,11 @@ use knightsaber_llm::{CallId, CallStep, GatewayKind, LlmError, Usage};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::call::{Asker, Step, is_limit};
+use super::call::{Asker, is_limit};
 use super::check::{Checked, Rule, check, origin};
 use super::claim::{Claim, Evidence, Kind, Outcome};
 use super::extract::{Extracted, Section, chunks, extract, tidy};
+use super::prompt::WEIGH;
 use super::rule_file::{RuleFile, folder_of};
 use super::search::Place;
 use super::{Repository, blocking};
@@ -242,7 +243,7 @@ impl Repository {
                 let _ = writeln!(user, "\nSaid to break it: {path}, line {line}\n{text}");
             }
         }
-        let answer = match asker.ask::<Weights>(Step::Weigh, &user).await {
+        let answer = match asker.ask::<Weights>(&WEIGH, &user).await {
             Ok(answer) => answer,
             Err(error) if is_limit(&error) => {
                 let paths = broken.into_iter().map(|own| own.claim.path);

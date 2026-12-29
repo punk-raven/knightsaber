@@ -237,7 +237,7 @@ impl Answers {
         let mentions = self.holes.get(package)?.iter();
         let advisories = mentions.map(|mention| self.advisories.get(&mention.id).cloned());
         let mut advisories = advisories.collect::<Option<Vec<_>>>()?;
-        advisories.retain(|advisory| !advisory.is_withdrawn());
+        advisories.retain(|advisory| !advisory.is_withdrawn);
         Some(advisories)
     }
 }

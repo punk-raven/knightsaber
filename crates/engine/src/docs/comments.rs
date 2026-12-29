@@ -16,10 +16,11 @@ use tokio::sync::Semaphore;
 use super::before::{after, before};
 use super::language::Language;
 use super::notes::{Note, worth_asking};
+use super::prompt::{CHECK_COMMENTS, DOUBT_COMMENTS};
 use super::{Drop, EDITED_PROMPT, Found, TOO_MANY};
 use crate::batch::in_requests;
 use crate::crew::Crew;
-use crate::knowledge::{Asker, PARALLEL_CALLS, Step, blocking, tidy};
+use crate::knowledge::{Asker, PARALLEL_CALLS, blocking, tidy};
 use crate::redact::show_line;
 use crate::related::{Codebase, is_test};
 use crate::render::{ShownFile, ShownLine, write_part};
@@ -130,11 +131,11 @@ pub(super) async fn check(crew: &Crew, files: &[&ChangedFile], codebase: &Codeba
     let mut found = Found::default();
     let mut parts: Vec<Part> = Vec::new();
     for file in files {
-        if language_of(file).is_none() {
+        let Some(language) = language_of(file) else {
             continue;
-        }
+        };
         let own = (*file).clone();
-        match blocking(move || parts_of(&own)).await {
+        match blocking(move || parts_of(&own, language)).await {
             Ok(own) => parts.extend(own),
             Err(reason) => found.leave_out(&file.diff.path, reason),
         }
@@ -145,9 +146,6 @@ pub(super) async fn check(crew: &Crew, files: &[&ChangedFile], codebase: &Codeba
     let mut groups = in_requests(parts, limits, |part| [part.text.len(), part.notes.len()]);
     for part in groups.drain(MAX_CALLS.min(groups.len())..).flatten() {
         found.leave_out(&part.path, TOO_MANY);
-    }
-    if groups.is_empty() {
-        return found;
     }
 
     let room = Semaphore::new(PARALLEL_CALLS as usize);
@@ -199,11 +197,8 @@ fn language_of(file: &ChangedFile) -> Option<&'static Language> {
 }
 
 /// Tells the parts of a file to ask about, or why it cannot be looked at.
-fn parts_of(file: &ChangedFile) -> Result<Vec<Part>, &'static str> {
+fn parts_of(file: &ChangedFile, language: &'static Language) -> Result<Vec<Part>, &'static str> {
     let path = file.diff.path.as_str();
-    let Some(language) = language_of(file) else {
-        return Ok(Vec::new());
-    };
     let Some(content) = after(file) else {
         // Without any comment near the change, nothing was missed.
         return if language.comments(&file.diff.new_text()).is_empty() {
@@ -322,7 +317,7 @@ async fn ask(
         user.push_str(&part.text);
         user.push('\n');
     }
-    asker.ask(Step::CheckComments, &user).await
+    asker.ask(&CHECK_COMMENTS, &user).await
 }
 
 fn lines_named(lines: &Range<usize>) -> String {
@@ -439,7 +434,7 @@ async fn doubt(
     let findings: Vec<Finding> = claims.iter().map(|claim| claim.finding.clone()).collect();
     let related = codebase.look_around(&findings, &code, RELATED_CHARS).await;
     let _ = write!(user, "\nCode:\n{code}\nRelated code:\n{related}");
-    let answer = match asker.ask::<Doubts>(Step::DoubtComments, &user).await {
+    let answer = match asker.ask::<Doubts>(&DOUBT_COMMENTS, &user).await {
         Ok(answer) => answer,
         Err(error) => {
             let paths = claims.iter().map(|claim| claim.part.path.as_str());

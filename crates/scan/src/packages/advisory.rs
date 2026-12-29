@@ -67,7 +67,8 @@ pub(super) struct Advisory {
     pub danger: Danger,
     /// The package was made to do harm, or this version of it was.
     pub is_malware: bool,
-    is_withdrawn: bool,
+    /// OSV leaves these out of its answers, but one can be withdrawn while the answer is cached.
+    pub is_withdrawn: bool,
     affected: Vec<Affected>,
 }
 
@@ -195,11 +196,6 @@ impl From<Record> for Advisory {
 }
 
 impl Advisory {
-    /// OSV leaves these out of its answers, but one can be withdrawn while the answer is cached.
-    pub fn is_withdrawn(&self) -> bool {
-        self.is_withdrawn
-    }
-
     pub fn is_same_as(&self, other: &Self) -> bool {
         let names = |a: &Self, b: &Self| {
             a.aliases

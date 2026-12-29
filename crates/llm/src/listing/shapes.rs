@@ -166,7 +166,6 @@ impl Shape {
             .into_iter()
             .find_map(|field| entry[field].as_str())
             .filter(|name| !name.is_empty())
-            && !matches!(self, Self::Fireworks if entry["displayName"].is_null())
         {
             model.name = name.to_owned();
         }
@@ -501,7 +500,7 @@ mod tests {
     fn a_missing_price_is_unknown_and_a_price_of_zero_is_free() {
         let price =
             |prompt: Value| open_router_price(&json!({"prompt": prompt, "completion": "0"}));
-        assert!(price(json!("0")).unwrap().is_free());
+        assert_eq!(price(json!("0")), Some(Price::flat(0.0, 0.0)));
         for unknown in [json!("-1"), json!(null), json!("free"), json!("NaN")] {
             assert_eq!(price(unknown.clone()), None, "{unknown}");
         }

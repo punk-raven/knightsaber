@@ -30,7 +30,7 @@ const CRATES_IO: [&str; 2] = [
 ];
 
 pub(super) fn read(text: &str) -> Result<Contents, Unreadable> {
-    let lock: Lock = toml::from_str(text).map_err(|_| Unreadable::Format)?;
+    let lock: Lock = toml::from_str(text).map_err(|_| Unreadable)?;
     let lines = LineIndex::of(text);
     // "name", or "name version" where the file has several versions. Old files add the source.
     let direct: HashSet<&str> = lock

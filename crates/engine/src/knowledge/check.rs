@@ -10,10 +10,11 @@ use knightsaber_llm::{CallProblem, LlmError, Usage};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::call::{Asker, Step, is_limit};
+use super::call::{Asker, is_limit};
 use super::claim::{Claim, Evidence, Outcome};
 use super::extract::tidy;
 use super::look::{Code, Look};
+use super::prompt::{DOUBT, JUDGE, SEARCH};
 use super::search::{Place, Tally};
 use crate::batch::in_requests;
 use crate::redact::show_line;
@@ -261,7 +262,7 @@ async fn search<'a>(
             let _ = writeln!(user, "Tried before: {problem}");
         }
     }
-    let (answer, usage) = asker.ask_leniently::<Searches>(Step::Search, &user).await?;
+    let (answer, usage) = asker.ask_leniently::<Searches>(&SEARCH, &user).await?;
 
     let mut searches = Vec::new();
     for (number, open) in (1..).zip(&mut rules) {
@@ -354,7 +355,7 @@ async fn judge(asker: Asker<'_>, rules: &[Open<'_>]) -> Result<Judged, LlmError>
     if claims.is_empty() {
         return Ok(judged);
     }
-    let answer = asker.ask_leniently::<Doubts>(Step::Doubt, &user).await;
+    let answer = asker.ask_leniently::<Doubts>(&DOUBT, &user).await;
     let doubts = match answer {
         Ok((doubts, usage)) => {
             judged.usage += usage;
@@ -403,7 +404,7 @@ async fn label(asker: Asker<'_>, rules: &[Open<'_>]) -> Result<(Judgements, Usag
             );
         }
     }
-    asker.ask_leniently(Step::Judge, &user).await
+    asker.ask_leniently(&JUDGE, &user).await
 }
 
 /// A ban is kept when nobody does what it forbids.

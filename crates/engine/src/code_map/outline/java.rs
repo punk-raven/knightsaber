@@ -79,7 +79,7 @@ impl<'a> Reader<'a> {
                 }
             }
             "spread_parameter" | "catch_formal_parameter" | "type_pattern" => {
-                self.java_unknown(node, node, above);
+                self.java_unknown(node, above);
             }
             "instanceof_expression" => {
                 if let Some(name) = node.child_by_field_name("name") {
@@ -89,12 +89,12 @@ impl<'a> Reader<'a> {
                     self.declare(name, source, node, above, &SCOPES);
                 }
             }
-            "record_pattern_component" => self.java_unknown(node, node, above),
+            "record_pattern_component" => self.java_unknown(node, above),
             "lambda_expression" => {
                 if let Some(list) = node.child_by_field_name("parameters")
                     && list.kind() != "formal_parameters"
                 {
-                    self.java_unknown(list, list, &[node]);
+                    self.java_unknown(list, &[node]);
                 }
             }
             "type_parameter" => {
@@ -232,9 +232,9 @@ impl<'a> Reader<'a> {
     }
 
     /// Declares every name inside of `node`.
-    fn java_unknown(&mut self, node: Node<'_>, declaration: Node<'_>, above: &[Node<'_>]) {
+    fn java_unknown(&mut self, node: Node<'_>, above: &[Node<'_>]) {
         if node.kind() == "identifier" {
-            self.declare(node, Source::Unknown, declaration, above, &SCOPES);
+            self.declare(node, Source::Unknown, node, above, &SCOPES);
             return;
         }
         let mut waiting = vec![node];
@@ -242,9 +242,7 @@ impl<'a> Reader<'a> {
             let mut cursor = part.walk();
             for own in part.named_children(&mut cursor) {
                 match own.kind() {
-                    "identifier" => {
-                        self.declare(own, Source::Unknown, declaration, above, &SCOPES);
-                    }
+                    "identifier" => self.declare(own, Source::Unknown, node, above, &SCOPES),
                     "variable_declarator" => waiting.push(own),
                     _ => {}
                 }
@@ -269,10 +267,7 @@ impl<'a> Reader<'a> {
     fn java_receiver(&self, object: Option<Node<'_>>) -> Receiver<'a> {
         let Some(object) = object else {
             // Inside of a class without a name it can be one of its own methods.
-            let is_hidden = self.frames.iter().any(|frame| {
-                let own = frame.definition.map(|at| &self.outline.definitions[at]);
-                own.is_none()
-            });
+            let is_hidden = self.frames.iter().any(|frame| frame.definition.is_none());
             return if is_hidden {
                 Receiver::Unknown
             } else {

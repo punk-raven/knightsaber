@@ -139,7 +139,6 @@ async fn scan(programs: &Programs, room: &Room) -> Result<Answer, WhyUnseen> {
         "--skip-check-update",
         "--skip-version-check",
         "--disable-telemetry",
-        "--timeout=5m",
         KINDS,
         "--cache-dir",
     ]

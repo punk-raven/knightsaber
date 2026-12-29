@@ -275,8 +275,7 @@ impl RepoClient {
         // A check that was skipped has looked at nothing.
         let has_looked =
             |check: &Check| !matches!(check.conclusion.as_deref(), Some("skipped" | "neutral"));
-        // Earlier versions wrote the name with a capital letter.
-        let is_other = |check: &Check| !check.name.eq_ignore_ascii_case(CHECK_NAME);
+        let is_other = |check: &Check| check.name != CHECK_NAME;
         checks
             .check_runs
             .retain(|check| is_other(check) && has_looked(check));

@@ -39,9 +39,6 @@ pub(super) fn around(lines: &[&str], at: usize) -> Excerpt {
         if wider.len() > MAX_LINES {
             headers.push(parent);
         }
-        if wider.start >= block.start {
-            break;
-        }
         block = wider.start..wider.end.max(block.end);
     }
     let lines = chosen.unwrap_or_else(|| {

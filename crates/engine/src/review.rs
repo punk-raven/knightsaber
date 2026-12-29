@@ -356,12 +356,6 @@ pub(crate) struct RuleBreak {
     rule: RuleId,
 }
 
-impl From<RuledCandidates> for Candidates {
-    fn from(answer: RuledCandidates) -> Self {
-        Self::with_rules(answer.findings, answer.missing_tests, answer.rule_breaks)
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MissingTest {
@@ -753,7 +747,7 @@ async fn label_again(
             merged.gateways.insert(answer.gateway);
             for (checked, label) in candidates.iter_mut().zip(answer.output) {
                 checked.calls.doubted_by = answer.call;
-                let Some((_, label)) = label else {
+                let Some(label) = label else {
                     merged.go_without(CallStep::DoubtMustFix);
                     continue;
                 };
@@ -869,7 +863,7 @@ async fn conclude(
 
 #[derive(Default)]
 pub(crate) struct BatchReview {
-    candidates: Candidates,
+    pub(crate) candidates: Candidates,
     /// The missing tests among them, with the calls that named them.
     untested: Vec<(MissingTest, Option<CallId>)>,
     pub(crate) findings: Vec<Checked>,
@@ -915,10 +909,6 @@ impl BatchReview {
         self.usage += other.usage;
         self.gateways.extend(other.gateways);
         self.finder_models.extend(other.finder_models);
-    }
-
-    pub(crate) fn keep_candidates(&mut self, candidates: &Candidates) {
-        self.candidates.extend(candidates.clone());
     }
 
     /// Adds what a call of the verifier used.
@@ -1313,7 +1303,15 @@ impl Searcher<'_> {
             model.complete::<Candidates>(&prompt).await?
         } else {
             let answer = model.complete::<RuledCandidates>(&prompt).await?;
-            answer.map(Candidates::from)
+            answer.map(
+                |RuledCandidates {
+                     findings,
+                     missing_tests,
+                     rule_breaks,
+                 }| {
+                    Candidates::with_rules(findings, missing_tests, rule_breaks)
+                },
+            )
         };
         memory.keep(&system, &user, &answer);
         Ok(answer)

@@ -9,8 +9,9 @@ use knightsaber_llm::{CallId, GatewayKind, LlmError, Usage};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::call::{Asker, Step};
+use super::call::Asker;
 use super::claim::{Claim, Kind, Topic};
+use super::prompt::EXTRACT;
 use super::rationale::{MAX_EXAMPLE_CHARS, MAX_REASON_CHARS, Rationale};
 use super::rule_file::{RuleFile, line_numbers};
 use super::scope::is_valid;
@@ -153,7 +154,7 @@ pub(super) async fn extract(
         above.iter().cloned().for_each(&mut show);
         show(section.file.lines_of(&section.blocks));
     }
-    let answer = asker.ask::<Rules>(Step::Extract, &user).await?;
+    let answer = asker.ask::<Rules>(&EXTRACT, &user).await?;
     let mut claims: Vec<Claim> = Vec::new();
     for proposal in answer.output.rules.into_iter().take(MAX_CLAIMS) {
         let section = proposal.file.checked_sub(1).and_then(|at| sections.get(at));

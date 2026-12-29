@@ -20,10 +20,11 @@ use serde::{Deserialize, Serialize};
 use self::code::sample;
 use self::count::{Count, count, names_in};
 use super::Repository;
-use super::call::{Asker, Step, is_limit};
+use super::call::{Asker, is_limit};
 use super::check::{Label, Verdict, blocking};
 use super::extract::tidy;
 use super::look::Shown;
+use super::prompt::{CHECK_UNWRITTEN, FIND_UNWRITTEN};
 use super::rule_file::RuleFiles;
 use super::scope::{Matcher, Scope, is_valid};
 use super::search::{Found, Place, Spot};
@@ -253,7 +254,7 @@ impl Repository {
         let user = format!(
             "Overview of the repository:\n{overview}\nKnown rules:\n{known_texts}\nCode:\n{sample}"
         );
-        let answer = asker(1).ask::<Proposals>(Step::FindUnwritten, &user);
+        let answer = asker(1).ask::<Proposals>(&FIND_UNWRITTEN, &user);
         let proposals = match answer.await {
             Ok(answer) => {
                 found.usage += answer.usage;
@@ -274,7 +275,7 @@ impl Repository {
             async move {
                 let asker = asker(part);
                 asker
-                    .ask_leniently::<SecondLooks>(Step::CheckUnwritten, &user)
+                    .ask_leniently::<SecondLooks>(&CHECK_UNWRITTEN, &user)
                     .await
             }
         });
