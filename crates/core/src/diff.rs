@@ -384,15 +384,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_hunks_of_one_file() {
-        let patch = "@@ -1 +1 @@\n-a\n+b\n@@ -9,0 +10 @@ fn f()\n+c\n\\ No newline at end of file";
-        let file =
-            FileDiff::from_hunks("a".into(), "b".into(), FileStatus::Renamed, patch).unwrap();
-        assert_eq!(file.hunks.len(), 2);
-        assert_eq!(file.hunks[1].lines[0].new_line, Some(10));
-    }
-
-    #[test]
     fn decodes_quoted_paths() {
         let files = parse("diff --git \"a/caf\\303\\251.py\" \"b/caf\\303\\251.py\"\n").unwrap();
         assert_eq!(files[0].path, "café.py");

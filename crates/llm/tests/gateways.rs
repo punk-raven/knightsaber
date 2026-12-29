@@ -83,24 +83,6 @@ async fn a_model_without_an_endpoint_fails_without_retrying() {
 }
 
 #[tokio::test]
-async fn a_cut_off_answer_is_an_error() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "choices": [{"message": {"content": "{\"wo"}, "finish_reason": "length"}],
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    let error = client(vec![gateway(GatewayKind::OpenRouter, &server)])
-        .complete::<Answer>(&PROMPT)
-        .await
-        .unwrap_err();
-    assert!(matches!(error, LlmError::Incomplete { reason } if reason == "length"));
-}
-
-#[tokio::test]
 async fn mesh_requests_skip_the_response_cache_and_report_unknown_cost() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

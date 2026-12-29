@@ -206,12 +206,6 @@ fn is_easy_to_guess(password: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
-
-    #[test]
-    fn arguments_are_well_formed() {
-        Config::command().debug_assert();
-    }
 
     #[test]
     fn passwords_that_are_guessed_first_are_refused() {

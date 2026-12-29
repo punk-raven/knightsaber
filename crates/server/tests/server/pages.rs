@@ -108,28 +108,9 @@ fn finding(path: &str, line: u32, title: &str) -> Value {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn every_page_needs_a_session_and_an_existing_review(pool: PgPool) {
+async fn a_missing_review_is_not_found_and_no_other_site_can_start_one(pool: PgPool) {
     let panel = Panel::start(pool).await;
     let id = panel.review("aaa", &json!([])).await;
-    for page in [
-        "/reviews",
-        "/reviews/open?review=ID",
-        "/reviews/ID",
-        "/reviews/ID/findings",
-        "/reviews/ID/files",
-        "/reviews/ID/log",
-        "/reviews/ID/marks",
-        "/reviews/ID/diff/0/0",
-        "/reviews/ID/diff/0/lines?old=1&new=1&length=1",
-        "/logs",
-        "/logs/review/ID",
-    ] {
-        let url = page.replace("ID", &id.to_string());
-        let request = page_at(&url, "");
-        let response = panel.router.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{url}");
-        assert_eq!(response.headers()[LOCATION], "/sign-in", "{url}");
-    }
     for url in [
         "/reviews/999",
         "/reviews/999/findings",

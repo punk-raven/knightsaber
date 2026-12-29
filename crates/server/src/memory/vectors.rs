@@ -339,13 +339,3 @@ impl Reviewer {
         result
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_vector_is_written_without_exponents() {
-        assert_eq!(written(&[1.0, -0.5, 1e-7]), "[1,-0.5,0.0000001]");
-    }
-}

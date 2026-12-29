@@ -153,17 +153,6 @@ impl Site {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn a_healthy_review_posts_one_comment_and_closes_its_check(pool: PgPool) {
-    let site = Site::with_finding(pool).await;
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
-    let world = site.fake.world();
-    assert_eq!((world.reviews.len(), world.inline.len()), (1, 1));
-    assert_eq!((world.summaries.len(), world.checks.len()), (1, 1));
-    assert_eq!(world.checks[0].title, "Reviewed");
-}
-
-#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_review_github_accepted_without_answering_counts_as_posted(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     site.fake

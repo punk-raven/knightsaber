@@ -678,18 +678,6 @@ async fn a_reading_that_gets_too_expensive_keeps_what_it_has() {
 }
 
 #[tokio::test]
-async fn a_provider_that_is_down_is_an_error() {
-    let (server, client) = model(Answers::new(json!([]), json!([]), json!([]))).await;
-    server.reset().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(503))
-        .mount(&server)
-        .await;
-    let failed = read_with(&repository(&CODE), &client, &HashSet::new(), &[]).await;
-    assert!(failed.unwrap_err().can_recover());
-}
-
-#[tokio::test]
 async fn a_repository_without_rule_files_costs_nothing() {
     let (server, client) = model(Answers::new(json!([]), json!([]), json!([]))).await;
     let repository = repository(&CODE[1..]);

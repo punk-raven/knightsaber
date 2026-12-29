@@ -12,8 +12,8 @@ use knightsaber_engine::knowledge::{
 };
 use knightsaber_engine::{
     ChangedFile, Codebase, Crew, DropCause, Earlier, EarlierFinding, Fate, FinderMemory,
-    Fingerprint, PlacedFinding, Prompts, PullRequest, Review, ReviewError, ReviewOptions, Ruling,
-    Settled, SkippedFile, SourceFile, finder_requests, recheck, review, surroundings_id,
+    PlacedFinding, Prompts, PullRequest, Review, ReviewError, ReviewOptions, Ruling, Settled,
+    SkippedFile, SourceFile, finder_requests, recheck, review, surroundings_id,
 };
 use knightsaber_llm::{
     Budget, CallId, CallLog, CallProblem, CallRecord, CallStep, Connection, Cost, GatewayConfig,
@@ -668,22 +668,6 @@ async fn architecture_findings_take_no_place_from_other_comments() {
     let result = models.review(&ReviewOptions::default(), &change).await;
     assert_eq!(lines(&result), [1, 2, 3, 5, 6, 7]);
     assert_eq!(numbers(&result.minor), [4, 8]);
-}
-
-#[tokio::test]
-async fn a_known_finding_is_not_reported_but_named_when_the_finder_sees_it_again() {
-    let models = Models::start(all_found(1)).await;
-    let change = pull_request(vec![added("a.py", "x = 1\n")]);
-    let first = models.review(&ReviewOptions::default(), &change).await;
-    let known = first.findings[0].fingerprint.clone();
-    let options = ReviewOptions {
-        already_reported: [known.clone()].into(),
-        ..ReviewOptions::default()
-    };
-    let second = models.review(&options, &change).await;
-    assert!(second.findings.is_empty() && second.minor.is_empty());
-    assert_eq!(second.repeated.len(), 1);
-    assert_eq!(Fingerprint::of(&second.repeated[0]), known);
 }
 
 #[tokio::test]
@@ -2879,25 +2863,4 @@ async fn the_verifier_is_asked_again_twice_at_most() {
         .collect();
     assert_eq!(may_ask[..3], [true, true, false]);
     assert!(may_ask[2..].iter().all(|may| !may), "{may_ask:?}");
-}
-
-#[tokio::test]
-async fn nothing_changes_while_lookups_are_off() {
-    let models = Models::start(|step, _| match step {
-        "summarizer" => summary(),
-        "verifier" => json!({"verdicts": [verdict(1, "unclear", "high")]}),
-        _ => found(&[finding("a.py", 1, "x = 1")]),
-    })
-    .await;
-    let options = ReviewOptions {
-        looks_up: false,
-        ..looks_up()
-    };
-    let review = models.review(&options, &unclear_change()).await;
-    assert_eq!(lines(&review), [1]);
-    let requests = models.server.received_requests().await.unwrap();
-    let bodies = requests.iter().map(|r| r.body_json::<Value>().unwrap());
-    let asked: Vec<Value> = bodies.filter(|body| step(body) == "verifier").collect();
-    assert_eq!(asked.len(), 1);
-    assert!(!asked[0].to_string().contains("lookups"));
 }

@@ -184,9 +184,10 @@ async fn a_proof_goes_on_when_the_own_ones_cannot_be_planned(pool: PgPool) {
         comment.contains("- ") && comment.contains("Search · _Not"),
         "{comment}"
     );
+    let (kept, proof) = last(&pool, search).await;
     assert_eq!(
-        last(&pool, search).await.1.is_some(),
-        last(&pool, search).await.0.is_some()
+        (&kept.unwrap()["verdict"], proof),
+        (&json!("not_checked"), Some(1))
     );
 }
 
