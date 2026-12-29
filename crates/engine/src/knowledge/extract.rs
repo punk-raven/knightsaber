@@ -23,7 +23,8 @@ const MAX_CHUNK_CHARS: usize = 6_000;
 /// Beyond this, a code example that never ends no longer keeps a part from being cut.
 const MAX_UNCUT_CHARS: usize = 4 * MAX_CHUNK_CHARS;
 const MAX_CLAIMS: usize = 60;
-const MIN_QUOTE_CHARS: usize = 8;
+/// In bytes, because a few characters say more in a script such as Chinese.
+const MIN_QUOTE_BYTES: usize = 8;
 const MAX_QUOTE_CHARS: usize = 600;
 const MAX_TEXT_CHARS: usize = 240;
 const MAX_NAME_CHARS: usize = 60;
@@ -287,7 +288,7 @@ impl Section<'_> {
     /// it, the new places count first. `None` when this one was read before.
     fn find(&self, quote: &str, turn: Turn) -> Option<(Range<usize>, Range<usize>)> {
         let quote = words(quote);
-        if quote.len() > MAX_QUOTE_CHARS {
+        if quote.chars().count() > MAX_QUOTE_CHARS {
             return None;
         }
         let places = self.places_of(&quote).into_iter().filter_map(|lines| {
@@ -308,7 +309,7 @@ impl Section<'_> {
     /// The lines of each place that has these words, however they are wrapped. They come with single
     /// spaces between them.
     fn places_of(&self, quote: &str) -> Vec<Range<usize>> {
-        if quote.len() < MIN_QUOTE_CHARS {
+        if quote.len() < MIN_QUOTE_BYTES {
             return Vec::new();
         }
         let mut text = String::new();
@@ -468,6 +469,18 @@ mod tests {
         };
         assert_eq!(with(long.clone()), Some(long.clone()));
         assert_eq!(with(long + "é"), None);
+    }
+
+    #[test]
+    fn a_long_rule_counts_in_every_script() {
+        for letter in ["e", "\u{e9}", "\u{8a9e}"] {
+            let longest = letter.repeat(MAX_QUOTE_CHARS);
+            let file = file(&format!("- {longest}{letter}\n"));
+            let section = only_section(&file, &HashSet::new());
+            assert!(claim_of(&section, proposal(&longest)).is_some(), "{letter}");
+            let longer = longest + letter;
+            assert!(claim_of(&section, proposal(&longer)).is_none(), "{letter}");
+        }
     }
 
     #[test]
