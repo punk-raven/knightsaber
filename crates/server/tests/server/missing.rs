@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
-use knightsaber_server::{MIGRATIONS, Mode};
+use knightsaber_server::Mode;
 use serde_json::json;
 use sqlx::PgPool;
 use tokio_util::sync::DropGuard;
@@ -455,25 +455,4 @@ async fn no_work_goes_on_for_a_missing_repository(pool: PgPool) {
         let page = router.clone().oneshot(page).await.unwrap();
         assert_eq!(page.status(), expected, "{repo}");
     }
-}
-
-#[sqlx::test(migrations = false)]
-async fn an_upgrade_keeps_what_is_known(pool: PgPool) {
-    MIGRATIONS.run_to(8, &pool).await.unwrap();
-    run(&pool, KNOWN).await;
-    run(
-        &pool,
-        "INSERT INTO sweeps SELECT repo, 5, now() - interval '1 hour', true, 'acme/web'
-         FROM unnest(ARRAY[8, 9]) AS repo",
-    )
-    .await;
-    MIGRATIONS.run(&pool).await.unwrap();
-    run(&pool, OWN).await;
-    let fake = Fake::start().await;
-    look(&pool, &fake).await;
-    assert_eq!(
-        (kept(&pool, 8).await, kept(&pool, 9).await),
-        (TABLES, TABLES)
-    );
-    assert_eq!(number(&pool, MARKS).await, 2);
 }

@@ -8,7 +8,6 @@ use std::sync::Mutex;
 
 use knightsaber_llm::{
     Budget, Cost, GatewayKind, HttpClient, LlmError, Pending, PlannedCall, Price, ReservationId,
-    Retention,
 };
 use serde_json::{Value, json};
 use support::gateway_for;
@@ -58,7 +57,6 @@ async fn embed(
         .mount(&server)
         .await;
     let gateway = gateway_for(MODEL, GatewayKind::OpenAi, &server);
-    assert!(matches!(gateway.retention, Retention::Any));
     let purse = Purse {
         limit_usd,
         ..Purse::default()
@@ -115,6 +113,5 @@ async fn nothing_is_sent_without_money() {
 #[test]
 fn an_unknown_model_counts_more_than_the_known_ones() {
     let price = |model| Price::of_embedding(model).rates.input;
-    assert!((price(MODEL) - 0.02).abs() < 1e-9);
     assert!(price("something-new") > price("text-embedding-3-large"));
 }

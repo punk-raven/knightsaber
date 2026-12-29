@@ -392,7 +392,8 @@ fn first_line(old: &str, new: &str, rest: &str) -> PullRequest {
 async fn the_finder_is_told_what_calls_can_mix_up_only_when_a_signature_allows_more() {
     let models = Models::start(|step, _| match step {
         "summarizer" => summary(),
-        _ => found(&[]),
+        "verifier" => json!({"verdicts": [verdict(1, "confirmed", "high")]}),
+        _ => found(&[finding("cart.py", 1, "def move")]),
     })
     .await;
     let old = "def move(source: str, amount: int):";
@@ -400,7 +401,7 @@ async fn the_finder_is_told_what_calls_can_mix_up_only_when_a_signature_allows_m
     let changed = first_line(old, new, "    send(source)");
     let options = ReviewOptions::default();
     let result = models.review(&options, &changed).await;
-    assert!(result.findings.is_empty() && result.minor.is_empty());
+    assert_eq!(lines(&result), [1]);
     assert!(!result.is_cut_short);
 
     let sent = models.sent_to("finder").await.remove(0);
@@ -410,6 +411,7 @@ async fn the_finder_is_told_what_calls_can_mix_up_only_when_a_signature_allows_m
     assert_eq!(asked.user, sent);
     for step in ["verifier", "summarizer", "triage"] {
         let others = models.sent_to(step).await;
+        assert!(!others.is_empty(), "{step}");
         assert!(others.iter().all(|text| !text.contains("so a call can")));
     }
 
@@ -1391,12 +1393,9 @@ async fn only_the_same_mistake_is_a_repeat() {
 
 #[tokio::test]
 async fn candidates_can_be_checked_again_without_a_finder() {
-    let models = Models::start(|step, user| match step {
+    let models = Models::start(|step, _| match step {
         "summarizer" => summary(),
-        "verifier" if user.contains("a.py") => {
-            json!({"verdicts": [verdict(1, "confirmed", "none")]})
-        }
-        "verifier" => json!({"verdicts": []}),
+        "verifier" => json!({"verdicts": [verdict(1, "confirmed", "none")]}),
         _ => found(&[finding("a.py", 1, "x = 1"), finding("a.py", 1, "not there")]),
     })
     .await;
@@ -1519,7 +1518,7 @@ async fn remarks_are_only_suggestions_unless_they_do_harm() {
 
 #[tokio::test]
 async fn a_cut_off_answer_is_asked_for_again_in_smaller_parts() {
-    let models = Models::start(|step, user| match step {
+    let mut models = Models::start(|step, user| match step {
         "summarizer" if user.contains("Code from the first files") => CUT_OFF,
         "summarizer" => summary(),
         "verifier" => CUT_OFF,
@@ -1530,6 +1529,10 @@ async fn a_cut_off_answer_is_asked_for_again_in_smaller_parts() {
         ]),
     })
     .await;
+    let log = Arc::new(Log::default());
+    models.finder = models.finder.with_log(log.clone());
+    models.verifier = models.verifier.with_log(log.clone());
+    models.summarizer = models.summarizer.with_log(log.clone());
     let change = pull_request(vec![
         added("a_long.py", "in_long = 1\n"),
         added("b.py", "in_b = 1\nalso = 1\n"),
@@ -1545,6 +1548,22 @@ async fn a_cut_off_answer_is_asked_for_again_in_smaller_parts() {
     // The summarizer with the code.
     assert_eq!(result.cut_off, 6);
     assert_eq!(result.summary.overview, "Changes totals.");
+
+    let cut_off = Some(CallProblem::CutOff);
+    let first = (Some(1), None, cut_off);
+    let again = |problem| (Some(1), cut_off, problem);
+    assert_eq!(log.of(CallStep::Find), [first, again(cut_off), again(None)]);
+    assert_eq!(
+        log.of(CallStep::Verify),
+        [first, again(cut_off), again(cut_off)]
+    );
+    assert_eq!(
+        log.of(CallStep::Summarize),
+        [(None, None, cut_off), (None, cut_off, None)]
+    );
+    // No verifier gave an answer about it.
+    assert_eq!(result.findings[0].calls.verified_by, None);
+    assert!(result.findings[0].calls.found_by.is_some());
 }
 
 #[tokio::test]
@@ -1730,47 +1749,6 @@ async fn every_finding_names_the_calls_that_found_checked_and_sorted_it() {
     let calls = again.findings[0].calls;
     assert_eq!(calls.found_by, in_a.calls.found_by);
     assert_ne!(calls.verified_by, in_a.calls.verified_by);
-}
-
-#[tokio::test]
-async fn what_was_cut_off_is_recorded_and_said_when_it_is_asked_again() {
-    let mut models = Models::start(|step, user| match step {
-        "summarizer" if user.contains("Code from the first files") => CUT_OFF,
-        "summarizer" => summary(),
-        "verifier" => CUT_OFF,
-        _ if user.contains("in_long") => CUT_OFF,
-        _ => found(&[
-            finding("b.py", 1, "in_b = 1"),
-            finding("b.py", 2, "also = 1"),
-        ]),
-    })
-    .await;
-    let log = Arc::new(Log::default());
-    models.finder = models.finder.with_log(log.clone());
-    models.verifier = models.verifier.with_log(log.clone());
-    models.summarizer = models.summarizer.with_log(log.clone());
-    let change = pull_request(vec![
-        added("a_long.py", "in_long = 1\n"),
-        added("b.py", "in_b = 1\nalso = 1\n"),
-    ]);
-
-    let result = models.review(&ReviewOptions::default(), &change).await;
-
-    let cut_off = Some(CallProblem::CutOff);
-    let first = (Some(1), None, cut_off);
-    let again = |problem| (Some(1), cut_off, problem);
-    assert_eq!(log.of(CallStep::Find), [first, again(cut_off), again(None)]);
-    assert_eq!(
-        log.of(CallStep::Verify),
-        [first, again(cut_off), again(cut_off)]
-    );
-    assert_eq!(
-        log.of(CallStep::Summarize),
-        [(None, None, cut_off), (None, cut_off, None)]
-    );
-    // No verifier gave an answer about it.
-    assert_eq!(result.findings[0].calls.verified_by, None);
-    assert!(result.findings[0].calls.found_by.is_some());
 }
 
 /// Pays for a number of requests.

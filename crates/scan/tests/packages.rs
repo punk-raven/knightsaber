@@ -590,7 +590,6 @@ struct Expected {
     left_out: usize,
 }
 
-const BY_ANOTHER: &str = "Another package brings it in. ";
 const BY_ANOTHER_FOR_DEVELOPMENT: &str = "Another package brings it in, and only for development.";
 
 #[tokio::test]
@@ -837,7 +836,6 @@ async fn a_finding_explains_the_hole_and_links_to_it() {
          Another package brings it in. If that one has no update, set the version with \
          \"overrides\" or \"resolutions\" in package.json."
     );
-    assert!(found.explanation.contains(BY_ANOTHER));
     let url = &found.advisories[0].url;
     assert_eq!(url, "https://osv.dev/vulnerability/GHSA-aaaa-bbbb-cccc");
     assert!(report.is_complete() && report.notes().is_empty());

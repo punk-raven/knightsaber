@@ -345,13 +345,6 @@ mod tests {
         assert_eq!(found.sample(&code, 99).len(), 23);
     }
 
-    #[test]
-    fn numbers_of_older_versions_still_load() {
-        let old = r#"{"follow": 3, "against": 1, "files": 9}"#;
-        let tally: Tally = serde_json::from_str(old).unwrap();
-        assert_eq!((tally.places(), tally.is_sample()), (4, false));
-    }
-
     proptest! {
         #[test]
         fn a_sample_repeats_nothing_and_shows_every_match(

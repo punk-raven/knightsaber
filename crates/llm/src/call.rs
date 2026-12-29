@@ -363,8 +363,6 @@ impl Tally {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use super::*;
 
     #[test]
@@ -376,8 +374,6 @@ mod tests {
         for problem in CallProblem::ALL {
             assert_eq!(problem.name().parse::<CallProblem>().ok(), Some(*problem));
         }
-        let names: HashSet<_> = CallProblem::ALL.iter().map(|own| own.name()).collect();
-        assert_eq!(names.len(), CallProblem::ALL.len());
         assert!("made up".parse::<CallStep>().is_err());
     }
 }

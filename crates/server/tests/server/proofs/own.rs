@@ -130,13 +130,7 @@ async fn an_own_proof_that_fails_is_shown_and_blocks_nothing(pool: PgPool) {
     assert!(comment.contains("never blocks a merge"), "{comment}");
     let hub = site.hub();
     let is_harmless = |write: &String| write.ends_with("/dispatches") || write.contains("comments");
-    // The review of the same push has tests of its own.
-    let is_review = |write: &String| write.ends_with("/check-runs");
-    assert!(
-        hub.writes
-            .iter()
-            .all(|write| is_harmless(write) || is_review(write))
-    );
+    assert!(hub.writes.iter().all(is_harmless), "{:?}", hub.writes);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

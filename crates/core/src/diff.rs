@@ -387,6 +387,8 @@ mod tests {
     fn decodes_quoted_paths() {
         let files = parse("diff --git \"a/caf\\303\\251.py\" \"b/caf\\303\\251.py\"\n").unwrap();
         assert_eq!(files[0].path, "café.py");
+        let files = parse("diff --git \"a/bell\\a\\v.py\" \"b/bell\\a\\v.py\"\n").unwrap();
+        assert_eq!(files[0].path, "bell\u{7}\u{b}.py");
     }
 
     #[test]

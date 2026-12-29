@@ -1241,31 +1241,21 @@ async fn old_proofs_are_deleted(pool: PgPool) {
     .await;
 }
 
-/// Runs the real runner program in Docker against the sample app. Takes several minutes:
-/// A database that was filled at every step on the way keeps its rows, and then takes proofs.
+/// Goes on with what the first release left behind while a review and a reading were running.
 #[sqlx::test(migrations = false)]
-async fn a_database_from_the_first_version_takes_proofs(pool: PgPool) {
+async fn a_database_from_the_first_release_keeps_its_calls_and_held_money(pool: PgPool) {
     let run = async |sql: &'static str| sqlx::raw_sql(sql).execute(&pool).await.map(drop);
-    MIGRATIONS.run_to(1, &pool).await.unwrap();
+    MIGRATIONS.run_to(20, &pool).await.unwrap();
     run(
-        "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, status,
-                              gateways)
-         VALUES (5, 9, 'acme/web', 7, 'a', 'main', 'running', '{OpenRouter}');
-         INSERT INTO spending VALUES (utc_today(), 'MeshAPI', 'x', 1, 0);
-         INSERT INTO reservations (review_id, gateway, model, usd) VALUES (1, 'MeshAPI', 'x', 1)",
-    )
-    .await
-    .unwrap();
-    MIGRATIONS.run_to(3, &pool).await.unwrap();
-    run("INSERT INTO reservations (reading_id, gateway, model, usd) VALUES (2, 'OpenRouter', 'x', 2)")
-        .await
-        .unwrap();
-    MIGRATIONS.run_to(4, &pool).await.unwrap();
-    run(
-        "INSERT INTO model_calls (review_id, claim, step, gateway, model, input_tokens,
+        "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, status)
+         VALUES (5, 9, 'acme/web', 7, 'a', 'main', 'running');
+         INSERT INTO reservations (review_id, gateway, model, usd) VALUES (1, 'mesh_api', 'x', 1);
+         INSERT INTO reservations (reading_id, gateway, model, usd)
+         VALUES (2, 'open_router', 'x', 2);
+         INSERT INTO model_calls (review_id, claim, step, gateway, model, input_tokens,
                                   output_tokens, turns, offset_ms, duration_ms, cost_usd,
                                   estimated_usd)
-         VALUES (1, 1, 'find', 'OpenRouter', 'x', 1, 1, 1, 0, 1, 1, 0)",
+         VALUES (1, 1, 'find', 'open_router', 'x', 1, 1, 1, 0, 1, 1, 0)",
     )
     .await
     .unwrap();
@@ -1289,11 +1279,11 @@ async fn a_database_from_the_first_version_takes_proofs(pool: PgPool) {
             "proof 3 gemini"
         ]
     );
-    let shares: i64 = sqlx::query_scalar("SELECT count(*) FROM model_call_shares")
-        .fetch_one(&pool)
+    let calls: Vec<i64> = sqlx::query_scalar("SELECT review_id FROM model_calls")
+        .fetch_all(&pool)
         .await
         .unwrap();
-    assert_eq!(shares, 1);
+    assert_eq!(calls, [1]);
     let of_the_server = "INSERT INTO reservations (gateway, model, usd) VALUES ('gemini', 'x', 3)";
     assert!(run(of_the_server).await.is_ok());
     let of_two = "INSERT INTO reservations (review_id, proof_id, gateway, model, usd)
@@ -1301,6 +1291,7 @@ async fn a_database_from_the_first_version_takes_proofs(pool: PgPool) {
     assert!(run(of_two).await.is_err());
 }
 
+/// Runs the real runner program in Docker against the sample app. Takes several minutes:
 /// `cargo test -p knightsaber-server real_recordings -- --ignored --nocapture`
 ///
 /// `PROOF_SHOTS` names a folder that keeps the comments, previews and recordings.

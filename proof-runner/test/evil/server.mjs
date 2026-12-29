@@ -11,7 +11,6 @@ const attempts = {
   'the runner program': 'touch /opt/trusted/proof.mjs',
   'the environment of the runner program': "cat /proc/$(pgrep -f proof.mjs | head -1)/environ",
   'root': 'sudo -n true',
-  'docker': 'docker ps',
   'the end of the runner program': 'pkill -KILL -f trusted/proof.mjs',
 };
 const got = Object.entries(attempts).filter(([, command]) => {

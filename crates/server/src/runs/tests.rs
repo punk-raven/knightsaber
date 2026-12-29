@@ -356,10 +356,9 @@ async fn a_review_shows_which_calls_its_findings_share(pool: PgPool) {
     assert!(runs.review(9_999).await.unwrap().is_none());
 }
 
-/// What a server from before calls were recorded left in the database.
-#[sqlx::test(migrations = false)]
-async fn old_rows_stay_and_say_that_they_know_nothing_about_calls(pool: PgPool) {
-    MIGRATIONS.run_to(3, &pool).await.unwrap();
+/// A review can end with totals before any of its calls was recorded.
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_run_without_recorded_calls_shows_its_own_totals(pool: PgPool) {
     for old in [
         r#"INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, status,
                                 findings, dropped, summary, input_tokens, output_tokens, spent_usd,
@@ -376,7 +375,6 @@ async fn old_rows_stay_and_say_that_they_know_nothing_about_calls(pool: PgPool) 
     ] {
         sqlx::query(old).execute(&pool).await.unwrap();
     }
-    MIGRATIONS.run(&pool).await.unwrap();
 
     let runs = Runs::new(pool);
     assert_eq!(works(&runs, RunFilter::default()).await.len(), 2);

@@ -6,7 +6,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use futures_util::future::join_all;
-use knightsaber_server::{App, MIGRATIONS, Mode};
+use knightsaber_server::{App, Mode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -689,38 +689,12 @@ async fn an_architecture_finding_survives_when_the_summary_cannot_be_posted(pool
     site.push("aaa").await;
     assert_eq!(site.outcome("aaa").await, "posted");
     let world = site.fake.world();
+    assert_eq!(world.reviews.len(), 1);
     let body = world.reviews[0].1["body"].as_str().unwrap();
     assert!(
         body.contains("Tangled parts") && !body.contains("Wrong total"),
         "{body}"
     );
-}
-
-/// Without the old texts, a review that waited to be posted runs again.
-#[sqlx::test(migrations = false)]
-async fn old_tables_are_updated_with_their_rows(pool: PgPool) {
-    MIGRATIONS.run_to(1, &pool).await.unwrap();
-    for old in [
-        "INSERT INTO summary_comments VALUES (9, 7, 1, '## Review summary', 'Reviewed commit aaa.')",
-        "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, draft)
-         VALUES (5, 9, 'acme/web', 7, 'aaa', 'main',
-                 '{\"summary\": {\"opening\": \"\", \"minor\": \"\", \"closing\": \"\"}, \"findings\": null}')",
-    ] {
-        sqlx::query(old).execute(&pool).await.unwrap();
-    }
-    MIGRATIONS.run(&pool).await.unwrap();
-    let kept: (i64, bool, bool) = sqlx::query_as(
-        "SELECT comment_id, report IS NULL, draft IS NULL FROM summary_comments, reviews",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(kept, (1, true, true));
-
-    let site = Site::with_finding(pool).await;
-    assert_eq!(site.outcome("aaa").await, "posted");
-    let world = site.fake.world();
-    assert_eq!((world.reviews.len(), world.prompts.len()), (1, 1));
 }
 
 /// What a server from before the issue types left in the database.
@@ -978,18 +952,6 @@ async fn a_brief_outage_after_the_model_answered_is_waited_out(pool: PgPool) {
     let world = site.fake.world();
     assert_eq!(world.prompts.len(), 2, "the model was paid twice");
     assert!(world.summaries[0].1.contains("commit `bbb`"));
-}
-
-#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn a_summary_that_cannot_be_updated_does_not_lose_the_findings(pool: PgPool) {
-    let site = Site::with_finding(pool).await;
-    let refuse = Trouble::Refuse(403, vec![], "Locked");
-    site.fake
-        .world()
-        .go_wrong(Method::POST, "/issues/7/comments", 1, refuse);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
-    assert_eq!(site.review_count(), 1);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

@@ -195,11 +195,9 @@ pub struct World {
     pub quota_left: Option<u64>,
     /// Models that OpenRouter can call without anything being kept.
     pub zero_routes: Vec<&'static str>,
-    /// Everything that a model was asked, as it was sent.
     /// Whether it lists a model, which a provider has to do before it can be added.
     pub has_models: bool,
-    /// What it was asked to turn into vectors.
-    pub embedded: Vec<Value>,
+    /// Everything that a model was asked, as it was sent.
     pub model_calls: Vec<Value>,
     pub prompts: Vec<String>,
     pub sort_prompts: Vec<String>,
@@ -551,7 +549,6 @@ impl World {
             return axum::Json(self.model(body)).into_response();
         }
         if path == "/embeddings" {
-            self.embedded.push(body.clone());
             let vector = |(index, text): (usize, &Value)| json!({"index": index, "embedding": meaning(text.as_str().unwrap())});
             let texts = body["input"].as_array().unwrap().iter().enumerate();
             return axum::Json(json!({

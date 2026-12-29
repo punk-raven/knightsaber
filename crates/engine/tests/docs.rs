@@ -348,12 +348,8 @@ async fn a_changed_rule_that_the_code_breaks_is_one_finding_on_its_line() {
         asked.contains("- - Handlers may call the database."),
         "{asked}"
     );
-    // Only the changed rule is read.
     let (_, read) = &models.sent_to("rules").await[0];
-    assert!(
-        !read.contains("Log every error") || read.contains("Handlers call"),
-        "{read}"
-    );
+    assert!(read.contains("Handlers call a service."), "{read}");
     assert_eq!(review.unchecked, []);
 }
 

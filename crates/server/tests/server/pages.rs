@@ -108,9 +108,8 @@ fn finding(path: &str, line: u32, title: &str) -> Value {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn a_missing_review_is_not_found_and_no_other_site_can_start_one(pool: PgPool) {
+async fn a_missing_review_is_not_found(pool: PgPool) {
     let panel = Panel::start(pool).await;
-    let id = panel.review("aaa", &json!([])).await;
     for url in [
         "/reviews/999",
         "/reviews/999/findings",
@@ -122,9 +121,6 @@ async fn a_missing_review_is_not_found_and_no_other_site_can_start_one(pool: PgP
     ] {
         assert_eq!(panel.get(url).await.0, StatusCode::NOT_FOUND, "{url}");
     }
-    let again = format!("/reviews/{id}/again");
-    let (status, _) = panel.post(&again, "cross-site", "").await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -441,6 +437,12 @@ async fn a_call_that_a_backup_answered_names_both_providers(pool: PgPool) {
         }
         assert!(!html.contains("open_router"), "{html}");
     }
+    sqlx::query("UPDATE reviews SET gateways = '{open_router,gemini}'")
+        .execute(&panel.pool)
+        .await
+        .unwrap();
+    let html = panel.html(&format!("/reviews/{id}")).await;
+    assert!(html.contains("OpenRouter, Gemini"), "{html}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

@@ -314,7 +314,6 @@ async fn an_outage_of_the_model_is_tried_again_a_few_times_and_then_dropped(pool
     stage.settle().await;
     let attempts = "SELECT attempts::int8 FROM merged_comments WHERE number = 21";
     assert_eq!(stage.number(attempts).await, 5);
-    stage.panel.world().recover();
     let sources = "SELECT count(*) FROM lesson_sources";
     assert_eq!(stage.number(sources).await, 1);
     let held = "SELECT count(*) FROM reservations";

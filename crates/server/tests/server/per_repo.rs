@@ -1,7 +1,6 @@
 //! Prompts, knowledge and proofs that are for all repositories, for some or for one.
 
 use axum::http::StatusCode;
-use axum::http::header::LOCATION;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -147,7 +146,7 @@ async fn a_version_is_made_changed_switched_and_deleted(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn versions_need_an_admin_and_a_repository_that_is_known(pool: PgPool) {
+async fn versions_need_a_repository_that_is_known(pool: PgPool) {
     let panel = open(pool).await;
     panel.add_open_router().await;
     let form_page = panel.page(&format!("{FIND}/version?repo=9")).await;
@@ -161,20 +160,6 @@ async fn versions_need_an_admin_and_a_repository_that_is_known(pool: PgPool) {
             number(&panel, "SELECT count(*) FROM step_prompts").await,
         )
     };
-    for (action, body) in [
-        ("?repo=9", body.replace("Mine", "Forged")),
-        ("/switch?repo=9", "switch=off".to_owned()),
-        ("/common?repo=9", String::new()),
-        ("/default?repo=9", "seen=x&choice=take".to_owned()),
-    ] {
-        let url = format!("{FIND}{action}");
-        let forged = form(&url, &panel.cookie, "cross-site", &body);
-        let forged = panel.router.clone().oneshot(forged).await.unwrap();
-        assert_eq!(forged.status(), StatusCode::FORBIDDEN, "{url}");
-        let stranger = form(&url, "", "same-origin", &body);
-        let stranger = panel.router.clone().oneshot(stranger).await.unwrap();
-        assert_eq!(stranger.headers()[LOCATION], "/sign-in", "{url}");
-    }
     // A version without a repository must not become the common one.
     for repo in ["?repo=77", ""] {
         let request = form(

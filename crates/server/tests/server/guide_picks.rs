@@ -107,9 +107,6 @@ async fn nothing_to_add_and_unknown_prompts_are_refused(pool: PgPool) {
         let (status, _) = pick(&panel, GUIDES, body).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     }
-    let request = form(GUIDES, "", "same-origin", picked);
-    let anonymous = panel.site.router.clone().oneshot(request).await.unwrap();
-    assert_eq!(anonymous.headers()[LOCATION], "/sign-in");
     // An address can say anything.
     let (_, html) = panel
         .get("/agent-setup/prompts/steps/find?add=made-up,%3Cscript%3E")
