@@ -14,8 +14,8 @@ use crate::custom::CustomPrompt;
 use crate::prompts::{DefaultPrompt, Prompts};
 use crate::redact::hide_tokens;
 
-/// The part of what a review may cost after which guides and custom prompts begin no more work,
-/// because the search for bugs comes first.
+/// The part of what a review may cost after which guides, custom prompts and the comparison of rules
+/// and comments with the code begin no more work, because the search for bugs comes first.
 pub const SHARE_FOR_LOOKS: f64 = 0.5;
 /// Longer than any review.
 const NO_TIME_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
@@ -100,12 +100,16 @@ impl Crew {
         self
     }
 
-    /// Leaves enough of what a review may cost for its search for bugs, which the guides run beside.
+    /// Leaves enough of what a review may cost for its search for bugs, which the others run beside.
     #[must_use]
-    pub fn sparing(self, review_usd: f64) -> Self {
-        let model = self.model(CallStep::CheckGuides);
-        let (model, _) = model.sharing(review_usd * SHARE_FOR_LOOKS, NO_TIME_LIMIT);
-        self.with_model(CallStep::CheckGuides, model)
+    pub fn sparing(mut self, review_usd: f64) -> Self {
+        // The budget of the second one is that of all steps in [`Self::sharing`].
+        for step in [CallStep::CheckGuides, CallStep::CheckComments] {
+            let model = self.model(step);
+            let (model, _) = model.sharing(review_usd * SHARE_FOR_LOOKS, NO_TIME_LIMIT);
+            self = self.with_model(step, model);
+        }
+        self
     }
 
     #[must_use]
@@ -164,13 +168,14 @@ impl Crew {
         steps.filter_map(|step| self.model(step).window()).min()
     }
 
-    /// The same crew for work that may use only a part of the money and time, whoever does it.
+    /// The same crew for the comparison of rules and comments with the code. All its steps together
+    /// may use only a part of the money and time, within what the first of them may use.
     pub(crate) fn sharing(&self, max_usd: f64, time: Duration) -> (Self, Arc<Share>) {
-        let (verifier, share) = self.verifier.sharing(max_usd, time);
+        let (_, share) = self.model(CallStep::CheckComments).sharing(max_usd, time);
         let own = self.own.iter();
         let crew = Self {
             finder: self.finder.within(&share),
-            verifier,
+            verifier: self.verifier.within(&share),
             summarizer: self.summarizer.within(&share),
             own: own
                 .map(|(step, model)| (*step, model.within(&share)))
