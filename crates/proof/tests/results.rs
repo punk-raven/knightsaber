@@ -243,6 +243,84 @@ fn a_claim_needs_an_old_version_without_it() {
     }
 }
 
+/// The outlines are as Playwright writes them.
+#[test]
+fn a_field_check_looks_at_its_own_field() {
+    const USD: &str = "- combobox \"Currency\":\n  - option \"USD\" [selected]\n  - option \"EUR\"";
+    const EUR: &str = "- combobox \"Currency\":\n  - option \"USD\"\n  - option \"EUR\" [selected]";
+    let claim = |label: &str, value: &str, old: &str, new: (bool, &str)| {
+        let seen = |held: bool, outline: &str| {
+            let mut seen = seen(held, "Prices in EUR", 1);
+            seen["outline"] = json!(outline);
+            seen
+        };
+        let mut items = items();
+        items[0].checks = vec![Check::Field {
+            label: label.into(),
+            value: value.into(),
+        }];
+        let tries = if new.0 { 1 } else { 3 };
+        let c1 = (vec![seen(false, old); 2], vec![seen(new.0, new.1); tries]);
+        let mut files = files(&report(c1, works()));
+        files.retain(|(name, _)| !name.contains("start") && !name.starts_with("f1"));
+        let evidence = Evidence::read(pack(&files), expected(&items)).unwrap();
+        judge(&items, &evidence)[0].verdict
+    };
+    // The value also stands among the options and elsewhere on the page.
+    assert_eq!(claim("Currency", "EUR", USD, (true, EUR)), Verdict::Proven);
+    assert_eq!(claim("Currency", "EUR", USD, (false, USD)), Verdict::Failed);
+
+    let named = "- textbox \"Name *\" [disabled]: Ann";
+    let empty = "- textbox \"Name *\"\n- text: Ann";
+    let hinted = "- textbox \"Name\":\n  - /placeholder: Bob\n  - text: Ann";
+    assert_eq!(claim("Name", "", named, (true, empty)), Verdict::Proven);
+    assert_eq!(claim("Name", "", named, (false, named)), Verdict::Failed);
+    assert_eq!(claim("Name", "", named, (false, hinted)), Verdict::Failed);
+    assert_eq!(
+        claim("name", "Bob", named, (false, hinted)),
+        Verdict::Failed
+    );
+    let odd = "- 'textbox \"Say: \\\"hi\\\"\"': Ann\n- text: Bob";
+    assert_eq!(
+        claim("Say: \"hi\"", "Bob", odd, (false, odd)),
+        Verdict::Failed
+    );
+
+    for (label, value, unclear) in [
+        // The runner denies what the page shows.
+        ("Currency", "EUR", EUR),
+        ("Name", "Ann", hinted),
+        ("Name", "", empty),
+        // One of two fields holds it, and nobody can say which one was meant.
+        (
+            "Name",
+            "Ann",
+            "- textbox \"Name\": Bob\n- textbox \"Last name\": Ann",
+        ),
+        // The outline does not say what the field holds, or does not name the field.
+        (
+            "Currency",
+            "EUR",
+            "- combobox \"Currency\": Euro\n- text: EUR",
+        ),
+        (
+            "Currency",
+            "EUR",
+            "- combobox \"Currency\":\n  - option \"Euro\" [selected]\n- text: EUR",
+        ),
+        (
+            "Currency",
+            "EUR",
+            "- combobox \"Currency\":\n  - option \"USD\"\n  - option \"EUR\"",
+        ),
+        ("Colour", "EUR", USD),
+        ("Colour", "", USD),
+    ] {
+        let verdict = claim(label, value, unclear, (false, unclear));
+        assert_eq!(verdict, Verdict::NotChecked, "{label} {value} {unclear}");
+    }
+}
+
 #[test]
 fn an_own_proof_has_to_hold_in_the_new_version_whatever_the_old_one_did() {
     let holds = seen(true, "Northwind", 2);
