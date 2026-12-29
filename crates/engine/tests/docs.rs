@@ -5,6 +5,7 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use knightsaber_core::diff::{FileDiff, FileStatus};
 use knightsaber_core::finding::{Category, Severity};
@@ -21,6 +22,9 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 /// What each step answers. A step that is not named here answers with an empty list, and the
 /// second looks confirm everything that they are shown.
 type Answers = BTreeMap<&'static str, Value>;
+
+/// A step whose answer does not come while a test runs.
+const NEVER: Value = Value::Bool(true);
 
 /// The server and the steps that it was asked for.
 struct Models {
@@ -121,8 +125,9 @@ impl Models {
                 if answer == Some(Value::Null) {
                     return ResponseTemplate::new(400).set_body_string("no");
                 }
+                let delay = Duration::from_secs(if answer == Some(NEVER) { 3600 } else { 0 });
                 let content = answer.unwrap_or_else(|| usual_answer(step, user));
-                reply(&content, cost)
+                reply(&content, cost).set_delay(delay)
             })
             .mount(&server)
             .await;
@@ -762,6 +767,39 @@ async fn the_checks_stop_at_their_own_part_of_the_money() {
         [("AGENTS.md", "the spending limit was reached")]
     );
     assert!(!review.is_cut_short);
+}
+
+#[tokio::test]
+async fn the_checks_leave_half_of_a_small_limit_to_the_search_for_bugs() {
+    let models = Models::start_priced(broken_rule("architecture"), 0.3).await;
+    let crew = Crew::from(models.client.clone()).sparing(0.5);
+    let change = rules_change(OLD_RULES, NEW_RULES);
+    let options = ReviewOptions::default();
+    let review = review(&crew, &options, &change, &FinderMemory::default()).await;
+    assert_eq!(models.sent_to("rules").await.len(), 1);
+    assert!(models.sent_to("searches").await.is_empty());
+    assert_eq!(
+        unchecked(&review.unwrap()),
+        [("AGENTS.md", "the spending limit was reached")]
+    );
+}
+
+#[tokio::test]
+async fn texts_are_compared_while_the_search_for_bugs_runs() {
+    let models = Models::start([("finder", NEVER)].into()).await;
+    let file = changed("src/fetch.py", FETCH, &FETCH.replace("=30", "=60"));
+    let change = change(vec![file], &[]);
+    let is_asked = async {
+        while models.sent_to("comments").await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        _ = models.review(&change) => panic!("the search never ends"),
+        asked = tokio::time::timeout(Duration::from_secs(20), is_asked) => {
+            assert!(asked.is_ok(), "the comments wait for the search");
+        }
+    }
 }
 
 #[tokio::test]

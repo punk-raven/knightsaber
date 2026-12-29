@@ -93,7 +93,15 @@ impl Spending {
     pub fn budget(&self, review_id: i64, limits: Limits, step: CallStep) -> Arc<dyn Budget> {
         let share = match step {
             CallStep::Find | CallStep::Sort => SHARE_FOR_FINDING,
-            CallStep::CheckGuides | CallStep::Custom => SHARE_FOR_LOOKS,
+            CallStep::CheckGuides
+            | CallStep::Custom
+            | CallStep::CheckComments
+            | CallStep::DoubtComments
+            | CallStep::ExtractRules
+            | CallStep::SearchRules
+            | CallStep::JudgeRules
+            | CallStep::DoubtBreaks
+            | CallStep::WeighRules => SHARE_FOR_LOOKS,
             _ => 1.0,
         };
         Arc::new(Allowance {

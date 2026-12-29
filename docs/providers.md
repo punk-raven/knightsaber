@@ -89,7 +89,7 @@ What it does not promise:
 The panel holds these limits in US dollars. Settings > Spending has those for a day, a review and answers, and shows what each model cost today. Settings > Proofs and rules has those for a reading and a [proof](proofs.md).
 
 - For a day, $10 at first. When it is reached, the check says so, and reviews wait until midnight UTC or until you raise the limit.
-- For one review, $3 at first. The rest of a larger change is listed as not reviewed. Comparing rules and comments with the code takes at most about $0.50 of it.
+- For one review, $3 at first. The rest of a larger change is listed as not reviewed. Comparing rules and comments with the code runs beside the search for bugs. It takes at most about $0.50 of the limit, and begins nothing new once the review has cost half of it.
 - For all answers in one pull request, $0.50 a day at first. They count for the day too. When the limit for the day or of a provider is reached, knightsaber says so once in the pull request and answers later.
 - For reading the rules of one repository, $1 at first. What was read until then is kept, and the next reading goes on from there. It counts for the day too. A search for unwritten rules has the same limit.
 

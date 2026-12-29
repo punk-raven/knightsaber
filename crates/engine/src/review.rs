@@ -645,9 +645,17 @@ async fn find_and_sort(
             Finder::Earlier(_) => BatchReview::default(),
         })
     };
-    let (mut merged, looks) = futures_util::try_join!(
+    let docs = async {
+        Ok(match source {
+            Finder::Model(_) => docs::check(crew, options.docs, pull_request).await,
+            Finder::Earlier(_) => docs::Found::default(),
+        })
+    };
+    // The search for bugs goes first, so that it has the first claim on the money.
+    let (mut merged, looks, docs) = futures_util::try_join!(
         review_batches(plan, source, crew, options, pull_request),
         looks,
+        docs,
     )?;
     if let Some(limit_usd) = merged.over_limit_usd
         && merged.reviewed.is_empty()
@@ -662,11 +670,7 @@ async fn find_and_sort(
     for finding in &mut merged.repeated {
         take_quoted_lines(finding, &pull_request.files);
     }
-    // Only now, so that the search for bugs has the first claim on the money.
-    if matches!(source, Finder::Model(_)) {
-        let found = docs::check(crew, options.docs, pull_request).await;
-        merged.add_docs(found, options);
-    }
+    merged.add_docs(docs, options);
     merged
         .untested
         .retain(|(missing, _)| options.earlier.may_want_test(&missing.finding));
