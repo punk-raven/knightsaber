@@ -1,0 +1,4 @@
+# Only for the checks on GitHub: their database is thrown away, so nothing has to survive a crash.
+services:
+  postgres:
+    command: ["postgres", "-c", "fsync=off", "-c", "max_connections=500"]

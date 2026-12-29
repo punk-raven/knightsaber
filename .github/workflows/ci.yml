@@ -51,13 +51,17 @@ jobs:
       - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: nextest@0.9.154
-      # The same database as on a machine for development. .cargo/config.toml has its address.
+      # The database for development, except that it does not wait for the disk and takes more
+      # connections. .cargo/config.toml has its address.
       - name: Build the tests while the database starts
         run: |
-          docker compose up -d --wait &
+          docker compose -f compose.yaml -f compose.ci.yaml up -d --wait &
           cargo nextest run --workspace --locked --no-run
           wait $!
-      - run: cargo nextest run --workspace --locked --no-fail-fast --partition slice:${{ matrix.part }}/4
+      # Most tests of the server wait for something, so a machine can run many more than it has cores.
+      - run: >-
+          cargo nextest run --workspace --locked --no-fail-fast --test-threads 16
+          --partition slice:${{ matrix.part }}/4
       - if: matrix.part == 1
         run: cargo test --workspace --locked --doc
 
