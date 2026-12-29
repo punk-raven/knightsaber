@@ -237,9 +237,12 @@ pub(super) async fn create_app(
         owner: form.owner,
         organization: form.organization.trim().to_owned(),
         user: form.user.trim().to_owned(),
-        address: form.address.trim().to_owned(),
         ..admin.empty_form(&headers)
     };
+    // The browser does not send the one from the environment.
+    if !shown.is_fixed {
+        shown.address = form.address.trim().to_owned();
+    }
     shown.has_bad_name = match form.owner {
         Owner::Organization => !is_account_name(&shown.organization),
         Owner::Me => !shown.user.is_empty() && !is_account_name(&shown.user),

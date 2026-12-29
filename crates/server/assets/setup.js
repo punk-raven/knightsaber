@@ -80,25 +80,4 @@
   window.addEventListener('pageshow', () => {
     for (const form of document.querySelectorAll('form[aria-busy]')) form.ariaBusy = null;
   });
-
-  // The link for the owner ----------------------------------------------------------------------
-
-  for (const place of document.querySelectorAll('span[data-copy]')) {
-    if (!navigator.clipboard) break;
-    place.hidden = false;
-    const button = place.querySelector('button');
-    const label = button.textContent;
-    button.addEventListener('click', async () => {
-      const text = document.getElementById(place.dataset.copy).textContent;
-      try {
-        await navigator.clipboard.writeText(text);
-        button.textContent = 'Link copied';
-      } catch {
-        button.textContent = 'Select the link and copy it';
-      }
-      setTimeout(() => {
-        button.textContent = label;
-      }, 3000);
-    });
-  }
 })();

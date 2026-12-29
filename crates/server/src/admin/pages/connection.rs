@@ -194,7 +194,7 @@ impl<L: DataLoader> WebRenderSync<L> for ConnectionButton {
 }
 
 /// Where the repositories of an account are changed.
-fn manage(account: &str) -> String {
+pub(super) fn manage(account: &str) -> String {
     let query = serde_urlencoded::to_string([("account", account)]).unwrap_or_default();
     format!("{OPEN}?{query}")
 }
