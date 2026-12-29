@@ -131,8 +131,9 @@ async fn open(repo: &Path) -> Result<(Repository, String)> {
     Ok((repository, commit))
 }
 
-/// Paths can contain codes that control the terminal.
-fn printable(text: &str) -> String {
+/// Paths, and what a model says about the code, can contain codes that control the terminal.
+#[must_use]
+pub fn printable(text: &str) -> String {
     text.replace(|c: char| c.is_control() && c != '\n', " ")
 }
 

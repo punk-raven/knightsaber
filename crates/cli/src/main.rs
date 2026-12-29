@@ -1,3 +1,4 @@
+use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -6,6 +7,7 @@ use clap::{Args, Parser, Subcommand};
 use knightsaber::budget::{RunBudget, dollars};
 use knightsaber::mcp::{self, McpArgs};
 use knightsaber::models::{ModelArgs, VerifierArgs};
+use knightsaber::rules::printable;
 use knightsaber::{ReviewSettings, git, rules};
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_core::placement::Placement;
@@ -115,14 +117,15 @@ async fn run_review(args: ReviewArgs) -> Result<()> {
     let options = args.settings.options()?;
     let crew = args.models.connect()?;
     let result = review(&crew, &options, &pull_request, &FinderMemory::default()).await?;
-    print_review(&result);
+    print!("{}", printable(&describe_review(&result)));
     Ok(())
 }
 
-fn print_review(review: &Review) {
-    println!("{}\n", review.summary.overview);
+fn describe_review(review: &Review) -> String {
+    let mut text = String::new();
+    let _ = writeln!(text, "{}\n", review.summary.overview);
     for group in &review.summary.walkthrough {
-        println!("- {}: {}", group.label, group.summary);
+        let _ = writeln!(text, "- {}: {}", group.label, group.summary);
     }
     let comments = review.findings.iter().map(|placed| (placed, ""));
     let minor = review.minor.iter().map(|placed| (placed, "minor, "));
@@ -132,7 +135,8 @@ fn print_review(review: &Review) {
             Placement::Inline { .. } => "inline",
             Placement::Summary => "summary",
         };
-        println!(
+        let _ = writeln!(
+            text,
             "\n[{}, {}{}] {}:{}-{} ({note}{place})\n{}\n{}\n{}",
             finding.severity,
             finding.category,
@@ -150,15 +154,23 @@ fn print_review(review: &Review) {
         );
     }
     for skipped in &review.not_reviewed {
-        println!("\nNot reviewed: {} ({})", skipped.path, skipped.reason);
+        let _ = writeln!(
+            text,
+            "\nNot reviewed: {} ({})",
+            skipped.path, skipped.reason
+        );
     }
     for NotReviewed { path, reason } in &review.unchecked {
-        println!("\nNot compared with the code: {path} ({reason})");
+        let _ = writeln!(text, "\nNot compared with the code: {path} ({reason})");
     }
     for GuideGap { files, reason } in &review.guide_gaps {
-        println!("\nNot compared with the guides: {files} files ({reason})");
+        let _ = writeln!(
+            text,
+            "\nNot compared with the guides: {files} files ({reason})"
+        );
     }
-    println!(
+    let _ = writeln!(
+        text,
         "\nfindings={} minor={} dropped={} ungrounded={} over_limit={} cost_usd={:.4} unpriced_calls={}",
         review.findings.len(),
         review.minor.len(),
@@ -168,4 +180,5 @@ fn print_review(review: &Review) {
         review.usage.cost_usd,
         review.usage.unpriced_calls
     );
+    text
 }
