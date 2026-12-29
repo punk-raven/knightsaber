@@ -926,11 +926,6 @@ async fn several_findings_can_be_tried_at_once(pool: PgPool) {
 #[sqlx::test(migrator = "MIGRATIONS")]
 async fn an_admin_brings_a_finding_back(pool: PgPool) {
     let stage = Stage::set(pool, AnswersMode::Live).await;
-    // A summary from before there were answers did not note what it lists.
-    sqlx::query("UPDATE summary_comments SET open = NULL")
-        .execute(&stage.site.pool)
-        .await
-        .unwrap();
     stage.say("kim", "won't fix").await;
     assert!(stage.summary().contains("Set aside"));
     let page = stage.findings_page("aaa").await;
@@ -1005,6 +1000,7 @@ async fn a_server_with_data_is_upgraded_and_answers_old_findings(pool: PgPool) {
         "fingerprint": "f1", "kind": "bug", "uncertain": false, "path": "a.py",
         "start_line": 2, "end_line": 2, "severity": "must_fix",
         "category": "functional_correctness", "title": "Old finding", "explanation": "It fails.",
+        "example": "", "carried": false, "calls": {}, "advisories": [],
     }]);
     sqlx::query(
         "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, status,

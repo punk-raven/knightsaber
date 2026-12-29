@@ -395,14 +395,15 @@ async fn rules_that_the_code_does_not_show_are_decided_together(pool: PgPool) {
     assert!(html.contains("just now, from 10.0.0.1"), "{html}");
 }
 
-/// Rules that an older version could not check, with what it stored about them.
+/// Rules that could not be checked, with what is stored about them then.
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_new_reading_checks_open_rules_again_although_their_text_is_the_same(pool: PgPool) {
     let panel = Panel::start(pool).await;
     panel.read().await;
     sqlx::query(
         r#"UPDATE rules SET claim = claim || '{"follow": "", "against": ""}', evidence = '{
-             "outcome": "unchecked", "tally": {"follow": 0, "against": 0, "files": 0},
+             "outcome": "unchecked", "tally": {"follow": 0, "against": 0, "files": 0, "found": 0,
+             "looked_at": 0, "unclear": 0},
              "follow": [], "against": [], "is_outdated": false, "note": "Old."
          }' WHERE evidence IS NOT NULL"#,
     )

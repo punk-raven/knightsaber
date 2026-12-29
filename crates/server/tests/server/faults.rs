@@ -694,42 +694,6 @@ async fn an_architecture_finding_survives_when_the_summary_cannot_be_posted(pool
     );
 }
 
-/// What a server from before the issue types left in the database.
-#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn an_upgrade_keeps_what_was_posted_and_repeats_nothing(pool: PgPool) {
-    let site = Site::with_finding(pool).await;
-    assert_eq!(site.review("aaa").await, "posted");
-    for old in [
-        "UPDATE reviews SET
-             findings = jsonb_set(findings, '{0}', findings -> 0
-                 || '{\"category\": \"correctness\", \"code\": null}'),
-             summary = '{\"overview\": \"Old.\", \"walkthrough\": [\"Totals\"], \"focus\": []}'",
-        "UPDATE summary_comments SET report = NULL",
-    ] {
-        sqlx::query(old).execute(&site.pool).await.unwrap();
-    }
-    // Nothing new to review, and too little is known to write the old comment again.
-    let before = site.fake.world().summaries[0].1.clone();
-    site.fake
-        .world()
-        .open(7, "bbb", vec![file("a.py", "wrong()")]);
-    assert_eq!(site.review("bbb").await, "skipped");
-    assert_eq!(site.fake.world().summaries[0].1, before);
-
-    let mut touched = file("a.py", "wrong()");
-    touched["sha"] = json!("a2");
-    site.fake.world().open(7, "ccc", vec![touched]);
-    assert_eq!(site.review("ccc").await, "posted");
-    assert_eq!(site.review_count(), 1, "the finding was posted twice");
-    let world = site.fake.world();
-    assert_eq!(world.summaries.len(), 1);
-    let summary = &world.summaries[0].1;
-    assert!(
-        summary.contains("**Functional correctness** · [Wrong total]"),
-        "{summary}"
-    );
-}
-
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn findings_survive_when_github_refuses_the_inline_comments(pool: PgPool) {
     let site = Site::with_finding(pool).await;

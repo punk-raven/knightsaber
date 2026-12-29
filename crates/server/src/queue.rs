@@ -72,10 +72,10 @@ pub(crate) struct PullId {
 #[derive(Debug, sqlx::FromRow)]
 pub(crate) struct SummaryComment {
     pub comment_id: i64,
-    /// What it says apart from the findings. Missing in old ones.
-    pub report: Option<Json<Report>>,
-    /// The findings that it is about, with those that were decided. Missing in old ones.
-    pub open: Option<Json<Vec<StoredFinding>>>,
+    /// What it says apart from the findings.
+    pub report: Json<Report>,
+    /// The findings that it is about, with those that were decided.
+    pub open: Json<Vec<StoredFinding>>,
     /// Changes with everything that the comment has to say.
     pub version: i32,
 }

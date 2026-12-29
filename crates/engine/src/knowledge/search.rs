@@ -39,13 +39,10 @@ pub struct Tally {
     /// Files the rule is about, whether or not anything was found in them.
     pub files: u32,
     /// Places that the searches found, and how many of them were looked at. Some turn out to have
-    /// nothing to do with the rule. Both are zero in what older versions stored.
-    #[serde(default)]
+    /// nothing to do with the rule.
     pub found: u32,
-    #[serde(default)]
     pub looked_at: u32,
     /// Places it applies to, but where other code decides whether they keep to it.
-    #[serde(default)]
     pub unclear: u32,
 }
 

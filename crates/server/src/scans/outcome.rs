@@ -65,10 +65,7 @@ pub(crate) struct Scans {
     pub claim: i32,
     pub secrets: Scan,
     pub packages: Scan,
-    /// Missing in reviews from before there was this check, like the one below.
-    #[serde(default)]
     pub patterns: Scan,
-    #[serde(default)]
     pub setup: Scan,
 }
 
@@ -286,15 +283,7 @@ mod tests {
             Scans::off(1).to_string(),
             "Secret check: off. Package check: off."
         );
-        let mut stored = serde_json::to_value(&scans).unwrap();
-        assert_eq!(
-            serde_json::from_value::<Scans>(stored.clone()).unwrap(),
-            scans
-        );
-        // Reviews from before the checks with programs.
-        let fields = stored.as_object_mut().unwrap();
-        fields.remove("patterns");
-        fields.remove("setup");
+        let stored = serde_json::to_value(&scans).unwrap();
         assert_eq!(serde_json::from_value::<Scans>(stored).unwrap(), scans);
     }
 }

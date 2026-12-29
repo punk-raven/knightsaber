@@ -394,6 +394,7 @@ async fn a_server_with_old_findings_is_upgraded_and_counts_only_new_ones(pool: P
         "end_line": 1, "severity": "must_fix", "category": "functional_correctness",
         "title": "Old finding", "explanation": "It fails.", "mark": "wrong",
         "rule": {"text": OWN, "source": "Refunds", "is_own": true},
+        "example": "", "carried": false, "calls": {}, "advisories": [],
     }]);
     sqlx::query(
         "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, status,

@@ -12,7 +12,7 @@ use knightsaber_llm::{
     PromptId, Purpose, Usage,
 };
 use schemars::JsonSchema;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::again::Earlier;
@@ -223,7 +223,6 @@ pub struct Summary {
     /// Missing in summaries from before it was asked for.
     pub change_type: Option<ChangeType>,
     /// One entry per group of related files.
-    #[serde(deserialize_with = "read_walkthrough")]
     pub walkthrough: Vec<WalkthroughGroup>,
     /// What a human reviewer should look at first, most important first.
     pub focus: Vec<String>,
@@ -255,27 +254,6 @@ pub struct WalkthroughGroup {
     pub files: Vec<String>,
     /// One sentence on what changed there.
     pub summary: String,
-}
-
-/// Also reads summaries from before the files were grouped, which have one line of text per group.
-fn read_walkthrough<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<WalkthroughGroup>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Saved {
-        Line(String),
-        Group(WalkthroughGroup),
-    }
-    let saved = Vec::<Saved>::deserialize(deserializer)?;
-    let groups = saved.into_iter().map(|saved| match saved {
-        Saved::Line(summary) => WalkthroughGroup {
-            summary,
-            ..WalkthroughGroup::default()
-        },
-        Saved::Group(group) => group,
-    });
-    Ok(groups.collect())
 }
 
 impl Summary {
