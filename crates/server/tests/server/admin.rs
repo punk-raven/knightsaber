@@ -478,7 +478,7 @@ async fn unreadable_settings_are_never_replaced_by_the_defaults(pool: PgPool) {
         ("/settings/zero-retention", "is_on=false"),
         (
             "/settings/proofs-and-rules",
-            "proof_usd=9&proof_minutes=30&reading_usd=1&runner=github",
+            "proof_usd=9&proof_minutes=30&reading_usd=1&runner=auto",
         ),
         ("/agent-setup/prompts/steps/summarize/switch", "switch=off"),
         ("/settings/open_router/model", "on=acme%2Ffree"),
