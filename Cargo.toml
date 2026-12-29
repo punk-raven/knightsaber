@@ -63,6 +63,7 @@ tokio = { version = "1.55.0", features = ["io-util", "macros", "net", "process",
 tokio-util = "0.7"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6.11", default-features = false, features = ["compression-gzip"] }
 tracing = "0.1.45"
 tree-sitter = "0.27.3"
 tree-sitter-go = "0.25.0"

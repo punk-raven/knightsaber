@@ -1,9 +1,15 @@
 //! The pages of reviews and logs, with GitHub in every state.
 
+use std::io::Read;
 use std::time::{Duration, Instant};
 
-use axum::http::StatusCode;
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, LOCATION};
+use axum::body::to_bytes;
+use axum::http::header::{
+    ACCEPT_ENCODING, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_RANGE,
+    CONTENT_SECURITY_POLICY, CONTENT_TYPE, LOCATION, RANGE, VARY,
+};
+use axum::http::{HeaderMap, StatusCode};
+use flate2::read::GzDecoder;
 use knightsaber_server::Mode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -96,6 +102,91 @@ impl Panel {
         .fetch_one(&self.pool)
         .await
         .unwrap()
+    }
+}
+
+/// The status, the headers and the bytes that a browser gets, which can unpack gzip.
+async fn load(panel: &Panel, url: &str, range: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let mut request = page_at(url, &panel.cookie);
+    let headers = request.headers_mut();
+    headers.insert(ACCEPT_ENCODING, "gzip, deflate, br, zstd".parse().unwrap());
+    if let Some(range) = range {
+        headers.insert(RANGE, range.parse().unwrap());
+    }
+    let response = panel.router.clone().oneshot(request).await.unwrap();
+    let (parts, body) = response.into_parts();
+    let bytes = to_bytes(body, usize::MAX).await.unwrap();
+    (parts.status, parts.headers, bytes.into())
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn pages_and_styles_are_sent_compressed(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    for url in ["/reviews", "/assets/cyberpunk.css", "/assets/proa-free.js"] {
+        let raw = panel.router.clone().oneshot(page_at(url, &panel.cookie));
+        let raw = raw.await.unwrap();
+        assert!(!raw.headers().contains_key(CONTENT_ENCODING), "{url}");
+        assert_eq!(raw.headers()[VARY], "accept-encoding", "{url}");
+        let raw = text(raw).await;
+
+        let (status, headers, packed) = load(&panel, url, None).await;
+        assert_eq!(status, StatusCode::OK, "{url}");
+        assert_eq!(headers[CONTENT_ENCODING], "gzip", "{url}");
+        assert_eq!(headers[VARY], "accept-encoding", "{url}");
+        assert_eq!(headers["x-robots-tag"], "noindex, nofollow", "{url}");
+        assert!(packed.len() * 2 < raw.len(), "{url}: {}", packed.len());
+        let mut unpacked = String::new();
+        GzDecoder::new(&packed[..])
+            .read_to_string(&mut unpacked)
+            .unwrap();
+        assert!(unpacked == raw, "{url}");
+    }
+    let (_, headers, _) = load(&panel, "/reviews", None).await;
+    assert_eq!(headers[CACHE_CONTROL], "no-store");
+    assert!(headers.contains_key(CONTENT_SECURITY_POLICY));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn recordings_pictures_and_fonts_are_sent_as_they_are(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    // This would shrink a lot.
+    let video = vec![7; 5000];
+    let proof: i64 = sqlx::query_scalar(
+        "INSERT INTO proofs (installation_id, repo_id, repo, number, commenter, preview_token,
+                             status, finished_at)
+         VALUES (5, 9, 'acme/web', 7, 'dev', 'token', 'done', now())
+         RETURNING id",
+    )
+    .fetch_one(&panel.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO proof_files VALUES ($1, 'c1-new.webm', $2)")
+        .bind(proof)
+        .bind(&video)
+        .execute(&panel.pool)
+        .await
+        .unwrap();
+    let url = format!("/proofs/{proof}/files/c1-new.webm");
+    let (status, headers, bytes) = load(&panel, &url, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!headers.contains_key(CONTENT_ENCODING));
+    assert_eq!(headers[ACCEPT_RANGES], "bytes");
+    assert!(bytes == video);
+
+    let (status, headers, bytes) = load(&panel, &url, Some("bytes=1000-3999")).await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert!(!headers.contains_key(CONTENT_ENCODING));
+    assert_eq!(headers[CONTENT_RANGE], "bytes 1000-3999/5000");
+    assert_eq!(bytes.len(), 3000);
+
+    for url in [
+        "/assets/fonts/inter-latin.woff2",
+        "/art/v1/finding-must-fix-security.svg",
+    ] {
+        let (status, headers, bytes) = load(&panel, url, None).await;
+        assert_eq!(status, StatusCode::OK, "{url}");
+        assert!(bytes.len() > 1024, "{url}");
+        assert!(!headers.contains_key(CONTENT_ENCODING), "{url}");
     }
 }
 
