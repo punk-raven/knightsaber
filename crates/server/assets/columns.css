@@ -431,8 +431,6 @@
 .tc-setting > :last-child {
   flex: none;
 }
-.tc-setting > [data-scope='value-select'],
-.tc-setting > :has(> [data-select]),
 .tc-setting > [data-select] {
   width: 200px;
 }

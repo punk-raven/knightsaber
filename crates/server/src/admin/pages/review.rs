@@ -322,7 +322,7 @@ impl<L: DataLoader> WebRenderSync<L> for Head<'_> {
                         {CodeText(&title)} " " <em>"#" {pull}</em> " " {ResultBadge(run.result)}
                     </h1>
                     <div class="rv-acts">
-                        <form method="get" action="/reviews/open" data-auto-submit>
+                        <form method="get" action="/reviews/open" data-auto>
                             <input type="hidden" name="tab" value={tab.value()} />
                             {FilterSelect {
                                 name: "review",
