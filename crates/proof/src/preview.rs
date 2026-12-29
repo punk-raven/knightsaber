@@ -37,6 +37,9 @@ const ZOOM_IN: Range<usize> = 24..27;
 const ZOOM: f32 = 1.8;
 const SEGMENTS: usize = 48;
 const MAX_CAPTION_CHARS: usize = 70;
+/// The same number of wide letters can take twice the room of usual ones.
+const MAX_CAPTION_WIDTH: f32 = 900.0;
+const CAPTION_SIZE: f32 = 20.0;
 
 type Color = [u8; 3];
 
@@ -105,6 +108,8 @@ pub fn preview(clip: &Clip<'_>) -> Option<Vec<u8>> {
         clip,
         page: None,
     };
+    painter.start_caption = painter.shorten(&painter.start_caption);
+    painter.end_caption = painter.shorten(&painter.end_caption);
     let samples = [0, ZOOM_IN.start, ZOOM_IN.end].map(|frame| painter.paint(frame));
     let palette = Palette::of(&samples);
     encode(&palette, |frame| painter.paint(frame)).ok()
@@ -175,7 +180,7 @@ impl Painter<'_> {
         let color = self.clip.tone.color();
         draw_corners(&mut canvas, color);
         if !caption.is_empty() {
-            let width = self.text_width(caption, 20.0) as usize + 52;
+            let width = self.text_width(caption, CAPTION_SIZE) as usize + 52;
             let area = Area {
                 x: (WIDTH - width) / 2,
                 y: PAGE.y + PAGE.height - 46,
@@ -199,7 +204,14 @@ impl Painter<'_> {
                 },
                 color,
             );
-            self.write(&mut canvas, caption, area.x + 28, area.y + 25, 20.0, INK);
+            self.write(
+                &mut canvas,
+                caption,
+                area.x + 28,
+                area.y + 25,
+                CAPTION_SIZE,
+                INK,
+            );
         }
         canvas
     }
@@ -273,6 +285,19 @@ impl Painter<'_> {
             x += font.h_advance(id);
         }
         (glyphs, x)
+    }
+
+    /// Cuts a caption that would not fit into the page.
+    fn shorten(&self, caption: &str) -> String {
+        let mut shown = caption.to_owned();
+        let mut kept = caption.trim_end_matches(" ...");
+        while self.text_width(&shown, CAPTION_SIZE) > MAX_CAPTION_WIDTH {
+            let mut letters = kept.chars();
+            letters.next_back();
+            kept = letters.as_str().trim_end();
+            shown = format!("{kept} ...");
+        }
+        shown
     }
 
     fn text_width(&self, text: &str, size: f32) -> f32 {
