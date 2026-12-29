@@ -442,3 +442,79 @@ async fn settings_from_before_the_limits_keep_their_models(pool: PgPool) {
     assert_eq!(after.mode, Mode::Live);
     assert_eq!(after.limits, Limits::default());
 }
+
+/// One field that this version cannot read is no reason to lose all others.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn unreadable_settings_are_never_replaced_by_the_defaults(pool: PgPool) {
+    let panel = crate::providers::Panel::open(pool.clone()).await;
+    panel.add_open_router().await;
+    let store = SettingsStore::new(pool.clone());
+    let mut settings = store.load().await.unwrap();
+    settings.mode = Mode::Live;
+    settings.zero_retention.is_on = true;
+    settings.ignored_paths = vec!["legal/**".into()];
+    store.save(&settings).await.unwrap();
+    assert!(!panel.page("/settings").await.contains("cannot be read"));
+
+    let damage = r#"UPDATE settings
+                    SET data = jsonb_set(data, '{finder}', '[["a_newer_provider", "x"], null]')"#;
+    sqlx::query(damage).execute(&pool).await.unwrap();
+    // Everything that a refused form could have changed.
+    let stored = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT data::text FROM settings
+             UNION ALL SELECT data::text FROM proof_settings
+             UNION ALL SELECT concat_ws(' ', provider, id, is_on) FROM provider_models
+             UNION ALL SELECT concat_ws(' ', step, text) FROM step_prompts
+             UNION ALL SELECT id FROM providers ORDER BY 1",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let before = stored().await;
+    for (url, body) in [
+        ("/settings/checks", "callers=true"),
+        ("/settings/zero-retention", "is_on=false"),
+        (
+            "/settings/proofs-and-rules",
+            "proof_usd=9&proof_minutes=30&reading_usd=1&runner=github",
+        ),
+        ("/agent-setup/prompts/steps/summarize/switch", "switch=off"),
+        ("/settings/open_router/model", "on=acme%2Ffree"),
+        ("/settings/add/open_router/models", "model=acme%2Ffree"),
+        ("/settings/open_router/remove", ""),
+    ] {
+        let request = form(url, &panel.cookie, "same-origin", body);
+        let answer = panel.router.clone().oneshot(request).await.unwrap();
+        let status = answer.status();
+        let said = text(answer).await;
+        assert_eq!(stored().await, before, "{url} answered {status}: {said}");
+        assert_eq!(status, StatusCode::CONFLICT, "{url}: {said}");
+        assert!(said.starts_with("Nothing was saved"), "{url}: {said}");
+    }
+    for page in [
+        "/",
+        "/settings",
+        "/settings/spending",
+        "/agent-setup/prompts",
+    ] {
+        let html = panel.page(page).await;
+        assert!(
+            html.contains("The stored settings cannot be read"),
+            "{page}"
+        );
+    }
+
+    // Once the row is repaired, everything is as it was, and changes are saved again.
+    let repair = "UPDATE settings SET data = jsonb_set(data, '{finder}', $1)";
+    let finder = serde_json::to_value(&settings.finder).unwrap();
+    sqlx::query(repair)
+        .bind(finder)
+        .execute(&pool)
+        .await
+        .unwrap();
+    panel.send("/settings/checks", "callers=true").await;
+    settings.shows_callers = true;
+    assert_eq!(store.load().await.unwrap(), settings);
+}
