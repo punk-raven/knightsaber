@@ -7,6 +7,7 @@ mod assigned;
 mod judge;
 mod path;
 mod private_key;
+mod test_code;
 mod token;
 
 use std::collections::{HashMap, HashSet};
@@ -26,6 +27,7 @@ use crate::finding::{FindingKind, ScanFinding};
 use crate::scan::History;
 use crate::texts::{FileTexts, with_added_lines};
 use crate::words::{count, list};
+use test_code::TestCode;
 
 pub(crate) use path::{FileKind, is_test_or_example};
 
@@ -315,7 +317,7 @@ struct Spot<'a> {
     kind: &'a FileKind,
     hunk: &'a Hunk,
     index: usize,
-    /// Among the tests at the end of a file.
+    /// In code that only the tests of a Rust file see.
     is_in_tests: bool,
     /// Whether the pull request as a whole still adds it.
     is_current: bool,
@@ -331,11 +333,10 @@ impl Search {
             self.skip(&file.path, is_current);
             return;
         }
-        let mut is_in_tests = false;
+        let mut test_code = TestCode::default();
         for hunk in &file.hunks {
-            is_in_tests |= begins_tests(&hunk.section);
+            let is_test = test_code.lines_of(hunk);
             for (index, line) in hunk.lines.iter().enumerate() {
-                is_in_tests |= begins_tests(&line.text);
                 if line.kind == LineKind::Added {
                     if self.deadline.is_some_and(|end| Instant::now() >= end) {
                         self.skip(&file.path, is_current);
@@ -346,7 +347,7 @@ impl Search {
                         kind,
                         hunk,
                         index,
-                        is_in_tests,
+                        is_in_tests: is_test[index],
                         is_current,
                     });
                 }
@@ -488,12 +489,6 @@ impl Spot<'_> {
             .any(|name| self.file.path.ends_with(name))
             || lines[near].iter().any(|line| FIREBASE.is_match(&line.text))
     }
-}
-
-/// Whether the rest of the file are its tests, as in Rust.
-fn begins_tests(line: &str) -> bool {
-    let line = line.trim_start();
-    line.starts_with("#[cfg(test)]") || line.starts_with("mod tests ")
 }
 
 /// How the explanation begins for a secret that the newest commit has.
