@@ -3,7 +3,6 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use aws_lc_rs::rand;
 use knightsaber_github::{CreatedApp, GitHubApp, GitHubError, fetch_created_app};
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
@@ -12,7 +11,7 @@ use sqlx::PgConnection;
 use super::{GitHubLink, Identity, WEBHOOK_PATH, public_address};
 use crate::look::PublicUrl;
 use crate::panics::without_message;
-use crate::vault::AppSecret;
+use crate::vault::{AppSecret, random_secret};
 
 /// GitHub hands out the keys of a new App for one hour.
 const CREATION_MINUTES: i32 = 60;
@@ -99,9 +98,7 @@ impl GitHubLink {
     /// Remembers that this session wants an App, and returns the state that has to come back with
     /// it. Only its hash is kept.
     pub async fn begin_creation(&self, new: NewCreation<'_>) -> Result<String> {
-        let mut state = [0_u8; 32];
-        rand::fill(&mut state)?;
-        let state = hex::encode(state);
+        let state = random_secret()?;
         let pool = &self.0.pool;
         sqlx::query("DELETE FROM github_app_creations WHERE expires_at < now() - interval '1 day'")
             .execute(pool)
@@ -260,9 +257,8 @@ impl GitHubLink {
         let webhook_secret = match given {
             Some(secret) => secret,
             None => {
-                let mut secret = [0_u8; 32];
-                rand::fill(&mut secret).expect("the system has random numbers");
-                let secret = SecretString::from(hex::encode(secret));
+                let secret = random_secret().expect("the system has random numbers");
+                let secret = SecretString::from(secret);
                 let url = address
                     .as_ref()
                     .map(|address| format!("{}{WEBHOOK_PATH}", address.as_str()));

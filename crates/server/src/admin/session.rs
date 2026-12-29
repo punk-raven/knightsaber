@@ -1,7 +1,6 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
-use aws_lc_rs::rand;
 use axum::extract::{Request, State};
 use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -15,6 +14,7 @@ use subtle::ConstantTimeEq;
 use super::guard::Guard;
 use super::proofs::ProofLink;
 use super::setup;
+use crate::vault::random_secret;
 
 const COOKIE_NAME: &str = "__Host-session";
 const LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
@@ -57,9 +57,7 @@ impl Sessions {
             return Ok(SignIn::WrongPassword);
         }
         self.guard.succeeded(client);
-        let mut bytes = [0_u8; 32];
-        rand::fill(&mut bytes)?;
-        let token = hex::encode(bytes);
+        let token = random_secret()?;
         sqlx::query("DELETE FROM admin_sessions WHERE expires_at < now()")
             .execute(&self.pool)
             .await?;

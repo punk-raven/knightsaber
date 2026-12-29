@@ -12,11 +12,11 @@ use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use time::OffsetDateTime;
 
-use super::secret;
 use super::store::{Proof, ProofStore};
 use super::worker::{Prover, unprovable};
 use crate::repos::ChosenRepos;
 
+use crate::vault::random_secret;
 /// How long nobody may have pushed.
 const QUIET: Duration = Duration::from_secs(5 * 60);
 const MOST_PER_PULL_REQUEST: i64 = 3;
@@ -129,7 +129,7 @@ impl ProofStore {
         .bind(LONGEST_AGO.as_secs_f64())
         .bind(QUIET.as_secs_f64())
         .bind(Json(&settings.repos))
-        .bind(secret()?)
+        .bind(random_secret()?)
         .execute(self.pool())
         .await?;
         Ok(queued.rows_affected() > 0)

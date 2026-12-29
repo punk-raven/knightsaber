@@ -24,12 +24,12 @@ use tokio_util::sync::CancellationToken;
 use super::budget::ProofBudget;
 use super::comment::{MARKER, Report, running, write};
 use super::runner::{fallback, pick};
-use super::secret;
 use super::store::{Proof, ProofStatus, ProofStore};
 use crate::panics::without_message;
 use crate::prompts::{EditedPrompts, explained};
 use crate::reviewer::{LEASE, Reviewer, lose_lease, retry_wait};
 use crate::settings::{MissingModel, Mode};
+use crate::vault::random_secret;
 
 const GUIDE: &str = ".knightsaber/PROOF.md";
 const WORKFLOW: &str = "knightsaber-proof.yml";
@@ -386,8 +386,8 @@ impl Prover {
             }
         }
         // Every run gets values of its own, so that no result fits another run.
-        proof.run_name = secret()?.chars().take(16).collect();
-        proof.nonce = secret()?;
+        proof.run_name = random_secret()?.chars().take(16).collect();
+        proof.nonce = random_secret()?;
         proof.run_id = None;
         proof.dispatching = true;
         proof.dispatched_at = Some(now);
