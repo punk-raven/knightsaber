@@ -682,6 +682,57 @@ async fn open_ai_stores_nothing_and_is_not_paid_for_a_cache_that_nobody_reads() 
 }
 
 #[tokio::test]
+async fn open_router_only_caches_the_instructions_for_models_that_bill_it() {
+    let marked = json!([
+        {"type": "text", "text": "system", "prompt_cache_breakpoint": {"mode": "explicit"}},
+    ]);
+    for (model, is_marked) in [
+        ("openai/gpt-6.2-sol", true),
+        ("openai/gpt-6-luna", true),
+        ("openai/gpt-5.6", true),
+        ("openai/gpt-5.5", false),
+        ("openai/gpt-4o", false),
+        ("openai/gpt-oss-120b", false),
+        ("vendor/model", false),
+        ("vendor/gpt-6.2-sol", false),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(good(OpenRouter)))
+            .mount(&server)
+            .await;
+        let client = client(vec![gateway_for(model, OpenRouter, &server)]);
+        client.complete::<Answer>(&PROMPT).await.unwrap();
+        let mut sent: Value = server.received_requests().await.unwrap()[0]
+            .body_json()
+            .unwrap();
+        let format = sent["response_format"].take();
+        assert_eq!(format["json_schema"]["strict"], true, "{model}");
+
+        let system = if is_marked {
+            marked.clone()
+        } else {
+            json!("system")
+        };
+        let mut expected = json!({
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": "user"},
+            ],
+            "max_tokens": 100,
+            "response_format": null,
+            "provider": {"data_collection": "deny", "require_parameters": true},
+        });
+        if is_marked {
+            expected["prompt_cache_options"] = json!({"mode": "explicit"});
+        }
+        assert_eq!(sent, expected, "{model}");
+    }
+}
+
+#[tokio::test]
 async fn each_platform_gets_the_fields_that_it_needs() {
     for (kind, fields) in [
         (Groq, json!({"max_completion_tokens": 50})),

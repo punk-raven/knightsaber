@@ -10,10 +10,14 @@ use crate::error::LlmError;
 pub(crate) struct Style {
     /// Whether it keeps answers unless told not to.
     pub stores: bool,
-    /// The first version of the models that bill what they write to their cache, which nothing here
-    /// ever reads again. Older ones do not know the setting.
+    /// The first version of the models that bill what they write to their cache. A whole prompt is
+    /// hardly ever read again, only the instructions at its start. Older ones do not know the
+    /// setting.
     pub bills_cache_writes_from: Option<(u32, u32)>,
 }
+
+/// The first GPT that bills what it writes to its cache.
+pub(super) const GPT_BILLS_CACHE_WRITES_FROM: (u32, u32) = (5, 6);
 
 pub(super) fn body(style: &Style, model: &str, prompt: &Prompt<'_>, schema: Value) -> Value {
     let mut body = json!({
@@ -33,14 +37,15 @@ pub(super) fn body(style: &Style, model: &str, prompt: &Prompt<'_>, schema: Valu
         .bills_cache_writes_from
         .is_some_and(|first| version >= Some(first))
     {
-        // Without any marked place, this mode neither writes nor reads.
+        // Without any marked place, this mode neither writes nor reads. `instructions` cannot be
+        // marked.
         body["prompt_cache_options"] = json!({"mode": "explicit"});
     }
     body
 }
 
 /// Reads the version in a name such as `gpt-6.2-sol`.
-fn gpt_version(model: &str) -> Option<(u32, u32)> {
+pub(super) fn gpt_version(model: &str) -> Option<(u32, u32)> {
     let version = model.strip_prefix("gpt-")?.split('-').next()?;
     let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
     Some((major.parse().ok()?, minor.parse().ok()?))
