@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -162,6 +163,8 @@ pub struct World {
     /// Files by branch or commit and path, for the archive and for reading one file. The default
     /// branch of `acme/web` is `main`, and that of another repository has the name of the latter.
     pub tree: HashMap<(String, String), String>,
+    /// Sent as the archive of every commit in place of the files in `tree`.
+    pub archive: Option<Vec<u8>>,
     /// When the App was installed on repository 9. Without it there is no installation.
     pub installed_at: Option<String>,
     /// The number of the installation, which is another one for every App.
@@ -659,7 +662,9 @@ impl World {
                 page(pulls.collect())
             }
             ("GET", ["tarball", commit]) => {
-                archive(self.files_at(commit)).into_response()
+                let packed = self.archive.clone();
+                let packed = packed.unwrap_or_else(|| archive(self.files_at(commit)));
+                packed.into_response()
             }
             ("GET", ["commits"]) if self.files_at(default_branch).next().is_none() => {
                 refusal(409, "Git Repository is empty.")
@@ -910,6 +915,19 @@ fn archive<'a>(files: impl Iterator<Item = (&'a String, &'a String)>) -> Vec<u8>
             .append_data(&mut header, path, text.as_bytes())
             .unwrap();
     }
+    archive.into_inner().unwrap().finish().unwrap()
+}
+
+/// An archive with one file of zeros, which takes up far less room than it unpacks to.
+pub fn archive_of_zeros(size: u64) -> Vec<u8> {
+    let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    let mut header = tar::Header::new_gnu();
+    header.set_size(size);
+    header.set_cksum();
+    let zeros = std::io::repeat(0).take(size);
+    archive
+        .append_data(&mut header, "acme-web-1/zeros.bin", zeros)
+        .unwrap();
     archive.into_inner().unwrap().finish().unwrap()
 }
 

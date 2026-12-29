@@ -8,7 +8,7 @@ use tower::ServiceExt;
 
 use crate::admin::{form, sign_in};
 use crate::calls::StoredCall;
-use crate::fake::{file, findings};
+use crate::fake::{archive_of_zeros, file, findings};
 use crate::faults::Site;
 
 const RULE: &str = "- Handlers call a service.";
@@ -179,6 +179,41 @@ async fn callers_are_found_in_a_repository_over_the_size_limit(pool: PgPool) {
         .map(|number| (format!("big/{number}.py"), text.clone()))
         .collect();
     review_with_callers(&site, &cookie, true, &more).await;
+    assert_eq!(downloads(&site), 2);
+}
+
+/// How often the archive of the repository was downloaded.
+fn downloads(site: &Site) -> usize {
+    let world = site.fake.world();
+    let asked = world.asked.iter();
+    asked.filter(|path| path.contains("/tarball/")).count()
+}
+
+/// No choice of files makes the archive itself smaller, so asking for it again is of no use.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn an_archive_over_the_size_limit_is_downloaded_once(pool: PgPool) {
+    let site = Site::with_finding(pool).await;
+    let cookie = sign_in(&site.router).await;
+    site.fake.world().archive = Some(archive_of_zeros(513 << 20));
+    let go = ("till.go", "package till\n");
+    for (switch, head, change) in [
+        ("", "aaa", go),
+        ("", "bbb", ("README.md", "# Till\n")),
+        ("callers=true", "ccc", go),
+        ("lookups=true", "ddd", go),
+    ] {
+        if !switch.is_empty() {
+            let switch = form("/settings/checks", &cookie, "same-origin", switch);
+            let response = site.router.clone().oneshot(switch).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        }
+        site.fake.world().asked.clear();
+        seen_for(&site, head, &[change], &[]).await;
+        assert_eq!(downloads(&site), 1, "{head}");
+        let note = "Reviewed without the rest of the repository: the repository is over the size \
+                    limit.";
+        assert_eq!(site.notes(head).await, [note]);
+    }
 }
 
 /// A fix in one of two equal functions, once with the search for copies and once without.
