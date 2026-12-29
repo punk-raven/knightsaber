@@ -85,23 +85,41 @@ impl Home {
         assert_eq!(answer.status(), StatusCode::NO_CONTENT);
     }
 
-    async fn review(&self, repo_id: i64, repo: &str, head: &str, mark: Option<&str>) {
+    async fn review(&self, repo_id: i64, repo: &str, head: &str, mark: Option<&str>) -> i64 {
         let finding = json!([{
             "path": "a.py", "start_line": 1, "end_line": 1, "severity": "must_fix",
             "category": "functional_correctness", "title": format!("Bug in {head}"),
             "explanation": "", "example": "", "evidence": "", "replacement": "",
             "outcome": "comment", "mark": mark,
         }]);
-        sqlx::query(
+        sqlx::query_scalar(
             "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, status,
                                   finished_at, title, findings)
-             VALUES (5, $1, $2, 7, $3, 'main', 'saved', now(), $4, $5)",
+             VALUES (5, $1, $2, 7, $3, 'main', 'saved', now(), $4, $5)
+             RETURNING id",
         )
         .bind(repo_id)
         .bind(repo)
         .bind(head)
         .bind(format!("Change {head}"))
         .bind(finding)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// A model call of a review that began and took so many seconds.
+    async fn call(&self, review: i64, claim: i32, began: i64, took: i64) {
+        sqlx::query(
+            "INSERT INTO model_calls (review_id, claim, step, gateway, model, input_tokens,
+                                      output_tokens, turns, offset_ms, duration_ms, cost_usd,
+                                      estimated_usd)
+             VALUES ($1, $2, 'find_problems', 'gemini', 'x', 1, 1, 1, $3 * 1000, $4 * 1000, 0, 0)",
+        )
+        .bind(review)
+        .bind(claim)
+        .bind(began)
+        .bind(took)
         .execute(&self.pool)
         .await
         .unwrap();
@@ -278,6 +296,47 @@ async fn home_is_about_the_chosen_repository(pool: PgPool) {
         assert!(html.contains("Change three") && html.contains("hm-menu"));
         assert!(!html.contains("<b>\""), "{unknown}");
     }
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_time_per_review_is_about_the_finished_reviews_of_this_week(pool: PgPool) {
+    let home = Home::installed(pool).await;
+    home.fake.world().repos = vec![(9, "acme/web"), (10, "acme/api")];
+    // Two attempts: 60 s until the last answer of the first one, then 30 s.
+    let twice = home.review(9, "acme/web", "twice", None).await;
+    home.call(twice, 1, 10, 50).await;
+    home.call(twice, 1, 0, 20).await;
+    home.call(twice, 2, 0, 30).await;
+    let once = home.review(9, "acme/web", "once", None).await;
+    home.call(once, 1, 5, 25).await;
+    let other = home.review(10, "acme/api", "other", None).await;
+    home.call(other, 1, 0, 180).await;
+    // None of these count.
+    home.review(9, "acme/web", "without calls", None).await;
+    let failed = home.review(9, "acme/web", "failed", None).await;
+    home.call(failed, 1, 0, 1000).await;
+    let old = home.review(9, "acme/web", "old", None).await;
+    home.call(old, 1, 0, 2000).await;
+    sqlx::raw_sql(
+        "UPDATE reviews SET status = 'failed' WHERE head_sha = 'failed';
+         UPDATE reviews SET created_at = now() - interval '8 days' WHERE head_sha = 'old';
+         INSERT INTO rule_readings (installation_id, repo_id, repo, status, limit_usd, finished_at)
+         VALUES (5, 9, 'acme/web', 'done', 1, now());
+         INSERT INTO model_calls (reading_id, claim, step, gateway, model, input_tokens,
+                                  output_tokens, turns, offset_ms, duration_ms, cost_usd,
+                                  estimated_usd)
+         SELECT id, 1, 'extract_rules', 'gemini', 'x', 1, 1, 1, 0, 4000000, 0, 0 FROM rule_readings",
+    )
+    .execute(&home.pool)
+    .await
+    .unwrap();
+
+    let all = home.page("/").await;
+    assert_eq!(tile(&all, "Reviews this week"), "5");
+    assert_eq!(tile(&all, "Time per review"), "1 min 40 s");
+    let web = home.page("/?repo=9").await;
+    assert_eq!(tile(&web, "Reviews this week"), "4");
+    assert_eq!(tile(&web, "Time per review"), "1 min");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

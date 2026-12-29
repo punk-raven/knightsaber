@@ -508,9 +508,10 @@ impl Runs {
                    AND ($1::bigint IS NULL OR repo_id = $1)
              ), worked AS (
                  SELECT sum(ended_ms) AS ms
-                 FROM (SELECT review_id, max(offset_ms + duration_ms) AS ended_ms
-                       FROM model_calls GROUP BY review_id, claim) AS attempt
-                 JOIN recent ON recent.id = attempt.review_id AND recent.status <> 'failed'
+                 FROM (SELECT call.review_id, max(call.offset_ms + call.duration_ms) AS ended_ms
+                       FROM recent JOIN model_calls AS call ON call.review_id = recent.id
+                       WHERE recent.status <> 'failed'
+                       GROUP BY call.review_id, call.claim) AS attempt
                  GROUP BY review_id
              ), found AS (
                  SELECT item ->> 'mark' AS mark
