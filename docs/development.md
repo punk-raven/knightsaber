@@ -39,6 +39,8 @@ cargo test -p knightsaber-server -- --ignored --nocapture real_recordings
 
 Server tests need the Postgres from [Develop](#develop). The next three measure a burst of webhooks, a minute of reviews with a GitHub that keeps failing, and the memory of eight large reviews at once. The last two need Docker: a hostile app looks for something to steal, and the sample app is recorded with a good change, a broken one and a regression.
 
+`proof-runner/test/videos.sh` needs Docker too. It tries a page with large recordings several times and looks at which recording is kept.
+
 ## Make a release
 
 The version in `Cargo.toml` and the tag have to be the same, because [the action](action.md) finds its program through that version.
