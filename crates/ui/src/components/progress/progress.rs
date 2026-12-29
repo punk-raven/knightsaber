@@ -8,7 +8,7 @@
 //! Pure CSS component with no JS hydration needed.
 use super::recipe::{ProgressRecipeProps, PROGRESS_RECIPE};
 use crate::components::_proa::Anatomy;
-use proa::{html_sync, text};
+use proa::html_sync;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 
 /// Stable DOM contract of the progress bar.
@@ -62,7 +62,6 @@ impl<L: DataLoader> WebRenderSync<L> for Progress {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let style = PROGRESS_RECIPE.resolve(ProgressRecipeProps);
         let value = self.value.min(100);
-        let translate = 100u8.saturating_sub(value);
         html_sync! {
             <div
                 _a11y_ok
@@ -84,7 +83,6 @@ impl<L: DataLoader> WebRenderSync<L> for Progress {
                     data-part="indicator"
                     data-slot="progress-indicator"
                     class={PROGRESS_RECIPE.indicator}
-                    style={proa::style_ok(text!("transform: translateX(-{}%)", translate))}
                 ></div>
             </div>
         }

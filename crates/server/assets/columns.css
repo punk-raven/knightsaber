@@ -562,10 +562,6 @@
   .tc-list,
   .tc-detail {
     overflow-y: auto;
-  }
-  .pb-shell:has(.tc-page) .pb-side,
-  .tc-list,
-  .tc-detail {
     scrollbar-color: var(--line-strong) transparent;
     scrollbar-width: thin;
   }

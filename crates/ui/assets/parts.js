@@ -29,7 +29,6 @@
     input.setAttribute('aria-autocomplete', 'list');
     input.setAttribute('aria-controls', list.id);
     input.setAttribute('aria-expanded', 'false');
-    if (input.disabled) return;
 
     const picked = () => [...chips.querySelectorAll('input')].map((chip) => chip.value);
     const isOpen = () => !popup.hidden;
@@ -385,16 +384,6 @@
     text.addEventListener('invalid', () => modes.querySelector('[data-mode="write"]').click());
   }
 
-  // Message after saving --------------------------------------------------------------------
-
-  // The server writes the message into the page. With a script it becomes a toast.
-  function flash(message) {
-    const show = window.Proa?.Sonner?.[message.dataset.flash];
-    if (!show) return;
-    show(message.textContent.trim());
-    message.remove();
-  }
-
   function enhance() {
     roots('folder-search').forEach(folderSearch);
     roots('combobox').forEach(combobox);
@@ -403,5 +392,4 @@
   // A page can take over the content of another one without being loaded again.
   document.addEventListener('contentchange', enhance);
   roots('prompt-editor').forEach(promptEditor);
-  document.querySelectorAll('[data-flash]').forEach(flash);
 })();
