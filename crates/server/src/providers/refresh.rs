@@ -6,6 +6,7 @@ use anyhow::Result;
 use futures_util::future;
 use knightsaber_llm::{Catalog, Connection, GatewayKind, LlmError};
 use sqlx::types::Json;
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 use super::Providers;
 
@@ -44,11 +45,13 @@ impl Round {
 }
 
 impl Refresher {
-    /// Runs until it is dropped, and begins at once.
+    /// Runs until it is dropped, and begins at once. What still fails after a day is tried again in
+    /// the next round, so that it never keeps the rest from being updated.
     pub async fn run(&self) {
         loop {
-            self.finish_round(FIRST_RETRY).await;
-            tokio::time::sleep(REFRESH_EVERY).await;
+            let next = Instant::now() + REFRESH_EVERY;
+            let _ = timeout_at(next, self.finish_round(FIRST_RETRY)).await;
+            sleep_until(next).await;
         }
     }
 
