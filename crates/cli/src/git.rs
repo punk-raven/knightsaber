@@ -72,12 +72,14 @@ pub async fn load(
             "--dst-prefix=b/",
             "--end-of-options",
             &range,
+            // Or a name with a bracket that leads to no commit counts as a pattern for files.
+            "--",
         ],
     )
     .await?;
     let message = run(
         repo,
-        &["log", "-1", "--format=%B", "--end-of-options", head],
+        &["log", "-1", "--format=%B", "--end-of-options", head, "--"],
     )
     .await?;
     let message = String::from_utf8_lossy(&message);

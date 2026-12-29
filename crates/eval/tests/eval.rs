@@ -450,8 +450,11 @@ async fn a_run_that_is_stopped_still_counts_what_was_under_way() {
         .mount(&server)
         .await;
     let (manifest, results) = (shop.manifest(2), shop.results());
+    let is_saved = |case| results.result(case).unwrap().is_some();
     let asks = async {
-        while server.received_requests().await.unwrap().len() < 2 {
+        while server.received_requests().await.unwrap().is_empty()
+            || !manifest.cases.iter().all(is_saved)
+        {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };

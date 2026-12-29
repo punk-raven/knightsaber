@@ -451,7 +451,10 @@ async fn a_server_that_github_cannot_reach_gets_an_app_and_waits_for_no_event(po
 
     // The browser does not send the field with the address from the environment.
     let answer = later
-        .post("/setup/github", "owner=organization&organization=a%2Fb")
+        .post(
+            "/setup/github",
+            "owner=organization&organization=a%2Fb&replaces=Iv1.new",
+        )
         .await;
     assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(address_field(&text(answer).await), ADDRESS);
