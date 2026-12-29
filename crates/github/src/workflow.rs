@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::app::{GitHubError, RepoClient};
-use crate::pull_request::{Account, Author, CHECK_NAME};
+use crate::pull_request::{Account, Author, CHECK_NAME, in_address};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
@@ -155,6 +155,8 @@ impl WorkflowClient {
             size_in_bytes: usize,
             expired: bool,
         }
+        // The name of a branch can hold signs that mean something else in an address.
+        let (base, head) = (in_address(base), in_address(head));
         let request = self
             .0
             .request(Method::GET, &format!("/actions/runs/{}/artifacts", run.0))

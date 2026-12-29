@@ -157,6 +157,13 @@ async fn notes_only_its_own_outdated_comments() {
         .expect(1)
         .mount(&server)
         .await;
+    // A refusal is ignored, so an attempt at another comment would not show otherwise.
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(200))
+        .with_priority(9)
+        .expect(0)
+        .mount(&server)
+        .await;
 
     let comments = repo.marked_line_comments(7, "<mark>").await.unwrap();
     repo.note_outdated_comments(&comments, "<mark>", "Changed.")
@@ -185,6 +192,7 @@ async fn an_outdated_comment_is_noted_despite_odd_neighbors() {
             .respond_with(ResponseTemplate::new(status))
             .expect(times)
     };
+    edit(1, 200, 0).mount(&server).await;
     edit(2, 403, 1).mount(&server).await;
     edit(3, 200, 1).mount(&server).await;
 
@@ -358,6 +366,12 @@ async fn the_default_branch_is_read_without_knowing_its_name() {
         .mount(&server)
         .await;
     assert!(repo.folder("gone").await.unwrap().is_empty());
+    let file = json!({"path": "now-a-file", "sha": "s2", "type": "file", "content": ""});
+    get("/repos/acme/web/contents/now-a-file")
+        .respond_with(ResponseTemplate::new(200).set_body_json(file))
+        .mount(&server)
+        .await;
+    assert!(repo.folder("now-a-file").await.unwrap().is_empty());
 }
 
 fn pull(head: &str, base: &str, files: usize) -> Value {

@@ -185,6 +185,21 @@ async fn code_from_another_repository_is_a_fork() {
 }
 
 #[tokio::test]
+async fn a_branch_with_odd_signs_in_its_name_can_be_compared() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    let comparison = json!({"merge_base_commit": {"sha": "def"}});
+    get(
+        &server,
+        "/repos/acme/web/compare/abc...release%231/100%25",
+        comparison,
+    )
+    .await;
+    let shared = repo.merge_base("abc", "release#1/100%").await.unwrap();
+    assert_eq!(shared, "def");
+}
+
+#[tokio::test]
 async fn sums_up_what_other_checks_say() {
     let server = MockServer::start().await;
     let repo = repo(&server).await;

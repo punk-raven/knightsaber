@@ -279,10 +279,20 @@ impl RepoClient {
 
     /// Lists what is directly in a folder of the default branch, and nothing for a missing one.
     pub async fn folder(&self, folder: &str) -> Result<Vec<FolderEntry>, GitHubError> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Listing {
+            Folder(Vec<FolderEntry>),
+            /// A file, a link or a submodule, so there is no such folder.
+            Other {},
+        }
         let request = self.request(Method::GET, &format!("/contents/{}", in_address(folder)));
         match self.send("listing a folder", request).await {
             Err(error) if error.is_not_found() => Ok(Vec::new()),
-            response => Ok(response?.json().await?),
+            response => match response?.json().await? {
+                Listing::Folder(entries) => Ok(entries),
+                Listing::Other {} => Ok(Vec::new()),
+            },
         }
     }
 
