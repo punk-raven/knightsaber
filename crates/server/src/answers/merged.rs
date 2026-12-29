@@ -11,12 +11,12 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use knightsaber_engine::learn::{MAX_REMARKS, Remark, can_teach, learn};
 use knightsaber_engine::{Crew, ReviewError};
-use knightsaber_github::{CodeComment, CommentId, InstallationId, RepoClient, RepoName};
+use knightsaber_github::{CodeComment, CommentId, RepoClient, RepoName};
 use knightsaber_llm::{CallStep, LlmError, ModelClient};
 
 use super::Answers;
 use super::lessons::{Lessons, Place};
-use crate::calls::{AttemptLog, Payer};
+use crate::calls::Payer;
 use crate::memory::Merge;
 use crate::publish::is_ours;
 use crate::queue::PullId;
@@ -195,8 +195,7 @@ impl CommentLearner {
         if !learning.is_on || !self.reviewer.accounts.allows_repo(&name) {
             return Ok(());
         }
-        let app = self.reviewer.github.client()?;
-        let client = app.repo(InstallationId(*installation_id), name).await?;
+        let client = self.reviewer.github.repo(*installation_id, name).await?;
         let comments = worth_reading(client.code_comments(*number).await?, learning);
         let remarks = of_writers(&client, comments).await?;
         if remarks.is_empty() {
@@ -221,20 +220,9 @@ impl CommentLearner {
     }
 
     async fn crew(&self, job: &Job, settings: &Settings) -> Result<Crew> {
-        let Reviewer {
-            pool,
-            providers,
-            http,
-            spending,
-            ..
-        } = &*self.reviewer;
-        let log = AttemptLog::start(
-            pool.clone(),
-            providers.clone(),
-            Payer::Comments(job.id),
-            job.attempts,
-            settings.prompts.used(),
-        );
+        let Reviewer { http, spending, .. } = &*self.reviewer;
+        let payer = Payer::Comments(job.id);
+        let log = self.reviewer.call_log(payer, job.attempts, settings);
         let repo_id = job.merge.repo_id;
         let (list, settings) = self.reviewer.current_models(settings, repo_id).await?;
         let gateways = settings.gateways(CallStep::LearnFromComments, &list)?;

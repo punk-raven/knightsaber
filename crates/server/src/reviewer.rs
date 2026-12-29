@@ -7,8 +7,8 @@ use futures_util::future::OptionFuture;
 use knightsaber_core::diff::FileDiff;
 use knightsaber_engine::{Clarity, FinderMemory, Review, ReviewError};
 use knightsaber_github::{
-    ArchiveLimits, Author, CheckConclusion, CheckRunId, CommentId, GitHubError, InstallationId,
-    PullRequestInfo, RepoClient, RepoName, ReviewComment,
+    ArchiveLimits, Author, CheckConclusion, CheckRunId, CommentId, GitHubError, PullRequestInfo,
+    RepoClient, RepoName, ReviewComment,
 };
 use knightsaber_llm::{CallStep, HttpClient, LimitPeriod, LlmError};
 use sqlx::PgPool;
@@ -67,6 +67,22 @@ pub(crate) const CODEBASE_LIMITS: ArchiveLimits = ArchiveLimits {
 /// share before it downloads anything, and gives back at once what it does not need.
 pub(crate) const REVIEW_MIB: u32 = ((CODEBASE_LIMITS.kept_bytes + DOWNLOADED_BYTES) >> 20) as u32;
 const SHARED_MIB: usize = 4 * REVIEW_MIB as usize;
+
+/// Resolves when the work was cancelled, replaced or taken over by another worker.
+pub(crate) async fn lose_lease<F>(every: Duration, renew: impl Fn() -> F)
+where
+    F: Future<Output = sqlx::Result<bool>>,
+{
+    let mut check = tokio::time::interval(every);
+    loop {
+        check.tick().await;
+        match renew().await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => tracing::warn!(%error, "could not renew the lease"),
+        }
+    }
+}
 
 /// Turns a queued job into a finished review.
 pub(crate) struct Reviewer {
@@ -160,11 +176,7 @@ impl Reviewer {
         found: &FinderMemory,
     ) -> Result<Option<ReviewStatus>> {
         let settings = self.settings.load_for(job.repo_id).await?;
-        let repo = self
-            .github
-            .client()?
-            .repo(InstallationId(job.installation_id), name)
-            .await?;
+        let repo = self.github.repo(job.installation_id, name).await?;
         if settings.mode == Mode::Silent {
             let work = self.review_silently(job, &repo, &settings, found);
             let result = self.while_leased(job, work).await;
@@ -302,11 +314,8 @@ impl Reviewer {
 
     async fn try_to_settle(&self, review: &Unsettled) -> Result<()> {
         let job = &review.job;
-        let repo = self
-            .github
-            .client()?
-            .repo(InstallationId(job.installation_id), job.repo.parse()?)
-            .await?;
+        let repo = self.github.repo(job.installation_id, job.repo.parse()?);
+        let repo = repo.await?;
         self.resolve_postings(job, &repo).await?;
         if !review.check_open {
             return Ok(());
@@ -459,24 +468,23 @@ impl Reviewer {
         };
         let changed_files = info.changed_files;
         let own_list = OwnList::new(&settings.ignored_paths);
-        let asked = settings.is_on(CallStep::CheckTicket).then(|| {
-            let (title, description) = (info.title.clone(), info.description.clone());
-            tickets::Subject {
-                title,
-                description,
-                files: &all_files,
-                is_cut_off: unlisted > 0,
-                own_list: &own_list,
-            }
-        });
         let change = Change::new(info, listed, unlisted, history, &own_list)?;
+        let asked = settings
+            .is_on(CallStep::CheckTicket)
+            .then(|| tickets::Subject {
+                title: change.info.title.clone(),
+                description: change.info.description.clone(),
+                files: change.files.iter().map(|file| file.diff.clone()).collect(),
+                skipped: change.skipped.clone(),
+                is_cut_off: unlisted > 0,
+            });
         let unread = Unread::of(&change.skipped);
         // The scanners never wait for a model, and what they found counts whatever the models say.
         let scan = async {
-            let scanned = self
+            let scan = self
                 .scanners
-                .run(subject, &settings.scans, &of_scanners.listed)
-                .await;
+                .run(subject, &settings.scans, &of_scanners.listed);
+            let scanned = Box::pin(scan).await;
             let scans = scanned.scans.clone();
             let placed = scanned.place(&of_scanners.told(), &all_files);
             if let Err(error) = self.queue.record_scans(job, &scans, &placed).await {

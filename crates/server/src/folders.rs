@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use futures_util::future::join_all;
-use knightsaber_github::InstallationId;
 
 use crate::github_app::GitHubLink;
 use crate::repos::KnownRepo;
@@ -56,12 +55,8 @@ impl Folders {
             return Ok(folders);
         }
         let load = async {
-            let installation = InstallationId(repo.installation_id);
-            let client = self
-                .github
-                .client()?
-                .repo(installation, repo.repo.parse()?)
-                .await?;
+            let client = self.github.repo(repo.installation_id, repo.repo.parse()?);
+            let client = client.await?;
             anyhow::Ok(client.all_folders().await?)
         };
         let folders = tokio::time::timeout(TIME_LIMIT, load).await;

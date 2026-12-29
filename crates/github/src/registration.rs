@@ -85,7 +85,7 @@ pub struct AppInfo {
     #[serde(default)]
     permissions: std::collections::BTreeMap<String, String>,
     #[serde(default)]
-    events: Vec<String>,
+    pub events: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

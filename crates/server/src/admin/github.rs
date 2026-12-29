@@ -99,11 +99,8 @@ impl Admin {
         let github = &self.github;
         let overview = github.last_overview(RECENT).await;
         let app = github.app();
-        let identity = match (&overview, &app) {
-            (Some(overview), _) => Some(&overview.identity),
-            (None, Some(app)) => app.identity.as_ref(),
-            (None, None) => None,
-        };
+        let identity = overview.as_ref().map(|overview| &overview.identity);
+        let identity = identity.or_else(|| app.as_ref()?.identity.as_ref());
         let settings = self.settings.load().await?;
         Page {
             nav: Nav::Settings,

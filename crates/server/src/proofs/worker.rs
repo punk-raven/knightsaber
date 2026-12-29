@@ -28,7 +28,7 @@ use super::secret;
 use super::store::{Proof, ProofStatus, ProofStore};
 use crate::panics::without_message;
 use crate::prompts::{EditedPrompts, explained};
-use crate::reviewer::{LEASE, Reviewer, retry_wait};
+use crate::reviewer::{LEASE, Reviewer, lose_lease, retry_wait};
 use crate::settings::{MissingModel, Mode};
 
 const GUIDE: &str = ".knightsaber/PROOF.md";
@@ -106,7 +106,7 @@ impl Prover {
         let claimed = proof.clone();
         let result = tokio::select! {
             result = self.step(&mut proof) => result,
-            () = self.lose_lease(&claimed) => {
+            () = lose_lease(LEASE_CHECK, || self.store.renew(&claimed, LEASE)) => {
                 tracing::info!("the proof was replaced");
                 return;
             }
@@ -142,19 +142,6 @@ impl Prover {
         }
     }
 
-    /// Resolves when the proof was replaced or taken over.
-    async fn lose_lease(&self, proof: &Proof) {
-        let mut check = tokio::time::interval(LEASE_CHECK);
-        loop {
-            check.tick().await;
-            match self.store.renew(proof, LEASE).await {
-                Ok(true) => {}
-                Ok(false) => return,
-                Err(error) => tracing::warn!(%error, "could not renew the lease of a proof"),
-            }
-        }
-    }
-
     async fn fail(&self, mut proof: Proof, error: &anyhow::Error) -> sqlx::Result<()> {
         proof.attempts += 1;
         let reason = error.downcast_ref::<Unprovable>();
@@ -178,16 +165,14 @@ impl Prover {
             ProofStatus::Posting => proof.status = ProofStatus::Done,
             _ => {
                 let problem = reason.map_or_else(|| explain(error), |reason| reason.0.clone());
-                let mut result = proof.result.take().map(|Json(result)| result);
                 // What the first run has shown is not lost with the second one.
-                if result.is_none() {
+                if proof.result.is_none() {
                     let gaps = std::mem::take(&mut proof.plan.gaps);
-                    result = Some(ProofResult {
+                    proof.result = Some(Json(ProofResult {
                         gaps,
                         ..ProofResult::failed(problem)
-                    });
+                    }));
                 }
-                proof.result = result.map(Json);
                 proof.status = if is_unasked {
                     ProofStatus::Done
                 } else {
@@ -200,9 +185,10 @@ impl Prover {
     }
 
     async fn repo(&self, proof: &Proof) -> Result<RepoClient> {
-        let installation = InstallationId(proof.installation_id);
-        let github = self.reviewer.github.client()?;
-        Ok(github.repo(installation, proof.repo.parse()?).await?)
+        let github = &self.reviewer.github;
+        github
+            .repo(proof.installation_id, proof.repo.parse()?)
+            .await
     }
 
     pub(super) async fn workflows(&self, proof: &Proof) -> Result<WorkflowClient> {
@@ -472,15 +458,15 @@ impl Prover {
         }
         proof.run_url = run.html_url.starts_with("https://").then_some(run.html_url);
         let now = OffsetDateTime::now_utc();
+        let waited = proof
+            .dispatched_at
+            .map_or(time::Duration::ZERO, |at| now - at);
         if run.status == RunStatus::Completed {
             proof.run_open = false;
             let was_given_up = run.conclusion.as_deref() == Some("cancelled");
             if std::mem::take(&mut proof.falling_back) && was_given_up {
                 proof.runner = fallback(&proof.runner).unwrap_or(&proof.runner).to_owned();
                 // Waiting for a runner does not count.
-                let waited = proof
-                    .dispatched_at
-                    .map_or(time::Duration::ZERO, |at| now - at);
                 proof.deadline = proof.deadline.map(|deadline| deadline + waited);
                 proof.status = ProofStatus::Starting;
             } else {
@@ -492,9 +478,6 @@ impl Prover {
             self.stop_run(proof, &workflows).await?;
             return Ok(Next::After(LOOK_AGAIN));
         }
-        let waited = proof
-            .dispatched_at
-            .map_or(time::Duration::ZERO, |at| now - at);
         if run.status == RunStatus::Waiting {
             if fallback(&proof.runner).is_some() {
                 if waited > BLACKSMITH_WAIT {

@@ -1,7 +1,7 @@
 //! What a comment asks for, as far as no model is needed to tell.
 
 use knightsaber_engine::answer::own_words;
-use knightsaber_github::{CommentId, ThreadComment};
+use knightsaber_github::{CodeComment, CommentId};
 
 use super::text::answered_by;
 
@@ -55,7 +55,7 @@ pub(super) struct Us<'a>(pub &'a str);
 
 impl Us<'_> {
     /// Another App can quote our markers, so the name counts too.
-    pub fn wrote(self, comment: &ThreadComment) -> bool {
+    pub fn wrote(self, comment: &CodeComment) -> bool {
         let name = comment.author.strip_suffix("[bot]");
         comment.is_bot && name.is_some_and(|name| name.eq_ignore_ascii_case(self.0))
     }
@@ -71,7 +71,7 @@ impl Us<'_> {
 
     /// Whether the comment talks to us: it follows a text of ours, or it names us. What the same
     /// person wrote in between does not count.
-    pub fn is_addressed(self, thread: &[ThreadComment], at: usize) -> bool {
+    pub fn is_addressed(self, thread: &[CodeComment], at: usize) -> bool {
         let Some(comment) = thread.get(at) else {
             return false;
         };
@@ -81,7 +81,7 @@ impl Us<'_> {
     }
 
     /// Whether one of our answers covers this comment already.
-    pub fn has_answered(self, thread: &[ThreadComment], comment: CommentId) -> bool {
+    pub fn has_answered(self, thread: &[CodeComment], comment: CommentId) -> bool {
         let own = thread.iter().filter(|other| self.wrote(other));
         own.filter_map(|own| answered_by(&own.body))
             .any(|newest| newest.0 >= comment.0)
@@ -90,16 +90,21 @@ impl Us<'_> {
 
 #[cfg(test)]
 mod tests {
+    use time::OffsetDateTime;
+
     use super::*;
 
     const US: Us<'_> = Us("knightsaber");
 
-    fn comment(id: i64, author: &str, body: &str) -> ThreadComment {
-        ThreadComment {
+    fn comment(id: i64, author: &str, body: &str) -> CodeComment {
+        CodeComment {
             id: CommentId(id),
+            first: CommentId(1),
+            path: "src/till.py".into(),
             author: author.into(),
             is_bot: author.ends_with("[bot]"),
             body: body.into(),
+            created_at: OffsetDateTime::UNIX_EPOCH,
         }
     }
 

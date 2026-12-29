@@ -212,10 +212,7 @@ impl KnowledgeStore {
     }
 
     pub async fn own_entry(&self, id: i64) -> sqlx::Result<Option<OwnKnowledge>> {
-        sqlx::query_as("SELECT * FROM own_knowledge WHERE id = $1")
-            .bind(id)
-            .fetch_optional(self.pool())
-            .await
+        stored(self.pool(), id).await
     }
 
     pub(super) async fn own_for_review(&self, repo_id: i64) -> sqlx::Result<ForReview> {
@@ -346,7 +343,7 @@ impl KnowledgeStore {
         draft: &KnowledgeDraft,
     ) -> sqlx::Result<Result<(), Refused>> {
         let mut transaction = self.lock_own().await?;
-        let stored = stored(&mut transaction, id).await?;
+        let stored = stored(&mut *transaction, id).await?;
         let Some(stored) = stored else {
             return Ok(Err(Refused::Gone));
         };
@@ -383,7 +380,7 @@ impl KnowledgeStore {
 
     pub async fn switch_own(&self, id: i64, is_on: bool) -> sqlx::Result<Result<(), Refused>> {
         let mut transaction = self.lock_own().await?;
-        let Some(stored) = stored(&mut transaction, id).await? else {
+        let Some(stored) = stored(&mut *transaction, id).await? else {
             return Ok(Err(Refused::Gone));
         };
         if is_on && stored.repos.are_gone() {
@@ -435,12 +432,12 @@ fn matching(
 }
 
 async fn stored(
-    transaction: &mut PgTransaction<'_>,
+    database: impl sqlx::PgExecutor<'_>,
     id: i64,
 ) -> sqlx::Result<Option<OwnKnowledge>> {
     sqlx::query_as("SELECT * FROM own_knowledge WHERE id = $1")
         .bind(id)
-        .fetch_optional(&mut **transaction)
+        .fetch_optional(database)
         .await
 }
 

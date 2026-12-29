@@ -17,7 +17,7 @@ use knightsaber_engine::{
 use knightsaber_github::{
     ArchiveError, ArchivedFile, BranchFile, GitHubError, PatchFile, PullRequestInfo, RepoClient,
 };
-use knightsaber_llm::{CallStep, GatewayConfig, ModelClient, PromptId};
+use knightsaber_llm::{CallLog, CallStep, GatewayConfig, ModelClient, PromptId};
 
 use super::{CODEBASE_LIMITS, DOWNLOADED_BYTES, REVIEW_MIB, Reviewer};
 use crate::answers::{Decisions, settled_elsewhere};
@@ -139,16 +139,21 @@ impl Reviewer {
         Ok((providers, settings.with_models_of(current)))
     }
 
+    /// Records what is asked for a piece of work, with the prompts of these settings.
+    pub(crate) fn call_log(
+        &self,
+        payer: Payer,
+        claim: i32,
+        settings: &Settings,
+    ) -> Arc<dyn CallLog> {
+        let (pool, providers) = (self.pool.clone(), self.providers.clone());
+        AttemptLog::start(pool, providers, payer, claim, settings.prompts.used())
+    }
+
     /// Finds the models of an attempt, which begins now.
     pub(super) async fn crew(&self, job: &Job, settings: &Settings) -> Result<(Crew, Instant)> {
         let start = Instant::now();
-        let log = AttemptLog::start(
-            self.pool.clone(),
-            self.providers.clone(),
-            Payer::Work(Work::Review(job.id)),
-            job.claim,
-            settings.prompts.used(),
-        );
+        let log = self.call_log(Payer::Work(Work::Review(job.id)), job.claim, settings);
         let (providers, settings) = self.current_models(settings, job.repo_id).await?;
         let client = |step, gateways| {
             let budget = self.spending.budget(job.id, settings.limits, step);

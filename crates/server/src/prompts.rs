@@ -364,7 +364,8 @@ pub(crate) struct StepEdit {
 }
 
 /// What becomes of the text of a step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum DefaultChoice {
     /// Drops the own text.
     Take,

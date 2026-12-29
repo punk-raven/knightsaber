@@ -197,7 +197,10 @@ impl Hub {
             return ok(json!({"repositories": []}));
         }
         if path == "/app" {
-            return ok(json!({"events": ["pull_request", "issue_comment"]}));
+            return ok(json!({
+                "client_id": "Iv1.proofs", "slug": "knightsaber", "name": "knightsaber",
+                "events": ["pull_request", "issue_comment"],
+            }));
         }
         // The provider says nothing about its models here.
         if ["/models", "/key", "/balance"]

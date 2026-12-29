@@ -174,26 +174,21 @@ impl ProofStore {
         items: &[Judged],
         gaps: &[Gap],
     ) -> sqlx::Result<()> {
+        let last = |verdict, reason: &str, item| LastResult {
+            repo: proof.repo.clone(),
+            number: proof.number,
+            verdict,
+            reason: reason.to_owned(),
+            item,
+        };
         let tried = items.iter().filter_map(|one| {
-            let result = LastResult {
-                repo: proof.repo.clone(),
-                number: proof.number,
-                verdict: one.verdict,
-                reason: one.reason.clone(),
-                item: Some(one.item.id.clone()),
-            };
-            Some((one.item.own.as_ref()?.id, result))
+            let item = Some(one.item.id.clone());
+            let own = one.item.own.as_ref()?;
+            Some((own.id, last(one.verdict, &one.reason, item)))
         });
-        let not_tried = gaps.iter().filter(|gap| !gap.waits).filter_map(|gap| {
-            let result = LastResult {
-                repo: proof.repo.clone(),
-                number: proof.number,
-                verdict: Verdict::NotChecked,
-                reason: gap.reason.clone(),
-                item: None,
-            };
-            Some((gap.own?, result))
-        });
+        let not_tried = gaps.iter().filter(|gap| !gap.waits);
+        let not_tried = not_tried
+            .filter_map(|gap| Some((gap.own?, last(Verdict::NotChecked, &gap.reason, None))));
         let results: HashMap<i64, LastResult> = not_tried.chain(tried).collect();
         if results.is_empty() {
             return Ok(());

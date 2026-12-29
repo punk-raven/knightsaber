@@ -63,10 +63,10 @@ impl Missed {
 impl CatchUp<'_> {
     /// Warns about events that the App does not get. Without them, the search still finds things.
     pub async fn check_events(&self) {
-        match self.github.events().await {
-            Ok(events) => {
+        match self.github.info().await {
+            Ok(app) => {
                 for needed in ["pull_request", "issue_comment", REPLY_EVENT] {
-                    if !events.iter().any(|event| event == needed) {
+                    if !app.events.iter().any(|event| event == needed) {
                         tracing::warn!(
                             event = needed,
                             "the GitHub App is not subscribed to this event, so what it reports \

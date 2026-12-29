@@ -44,27 +44,17 @@ pub(crate) struct Took {
     pub duration_ms: i64,
 }
 
-pub(super) struct Running {
-    attempt: Instant,
-    start: Instant,
-}
-
 impl Took {
-    pub(super) fn start(attempt: Instant) -> Running {
-        Running {
-            attempt,
-            start: Instant::now(),
-        }
-    }
-}
-
-impl Running {
-    pub fn end(self) -> Took {
+    /// Does a piece of work of an attempt and measures it.
+    pub(super) async fn of<T>(attempt: Instant, work: impl Future<Output = T>) -> (T, Self) {
         let millis = |time: Duration| i64::try_from(time.as_millis()).unwrap_or(i64::MAX);
-        Took {
-            offset_ms: millis(self.start - self.attempt),
-            duration_ms: millis(self.start.elapsed()),
-        }
+        let start = Instant::now();
+        let result = work.await;
+        let took = Self {
+            offset_ms: millis(start - attempt),
+            duration_ms: millis(start.elapsed()),
+        };
+        (result, took)
     }
 }
 

@@ -220,14 +220,7 @@ async fn save_step(
 #[derive(Deserialize)]
 struct DefaultForm {
     seen: String,
-    choice: TakeOrKeep,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum TakeOrKeep {
-    Take,
-    Keep,
+    choice: DefaultChoice,
 }
 
 /// Decides about the version that the page shows.
@@ -240,9 +233,9 @@ async fn choose_default(
     let Some(step) = read_step(&step) else {
         return Ok(not_found());
     };
-    let (choice, told) = match form.choice {
-        TakeOrKeep::Take => (DefaultChoice::Take, Done::Reset),
-        TakeOrKeep::Keep => (DefaultChoice::Keep, Done::Saved),
+    let told = match form.choice {
+        DefaultChoice::Take => Done::Reset,
+        DefaultChoice::Keep => Done::Saved,
     };
     let Some(repos) = admin.repos_at(spot.seen()).await? else {
         return Ok(unknown_repo());
@@ -252,7 +245,7 @@ async fn choose_default(
     let repo = repos.current().filter(|repo| has_version(repo.repo_id));
     let result = admin
         .settings
-        .choose_default(step, repo, &form.seen, choice)
+        .choose_default(step, repo, &form.seen, form.choice)
         .await?;
     if let Err(reason) = result {
         let view = StepView {
