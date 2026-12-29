@@ -419,6 +419,46 @@ async fn home_does_not_wait_for_a_slow_github(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_questions_to_github_do_not_wait_for_each_other(pool: PgPool) {
+    let home = Home::installed(pool).await;
+    let slow = Trouble::Slow(Duration::from_secs(30));
+    let asked = || {
+        let world = home.fake.world();
+        let asked = world.asked.iter();
+        asked.filter(|path| path.contains("requests")).count()
+    };
+    let before = asked();
+    let repos = "/installation/repositories";
+    home.fake.world().go_wrong(Method::GET, repos, 100, slow);
+    home.event("acme").await;
+    home.page("/").await;
+    let is_asked = wait_until(async || asked() > before);
+    let waited = tokio::time::timeout(Duration::from_secs(20), is_asked).await;
+    assert!(waited.is_ok(), "it waits for the repositories");
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_search_for_pull_requests_does_not_wait_for_who_asked_for_the_app(pool: PgPool) {
+    let home = Home::start(pool, None, |_| {}).await;
+    home.page("/").await;
+    {
+        let slow = Trouble::Slow(Duration::from_secs(30));
+        let mut world = home.fake.world();
+        world.installed_at = Some("2026-01-01T00:00:00Z".to_owned());
+        world.go_wrong(Method::GET, "/app/installation-requests", 100, slow);
+    }
+    home.target(FROM_GITHUB).await;
+    let found = wait_until(async || {
+        home.page("/").await;
+        let found = "SELECT EXISTS (SELECT FROM sweeps WHERE repo = 'acme/web')";
+        let found = sqlx::query_scalar(found).fetch_one(&home.pool);
+        found.await.unwrap()
+    });
+    let waited = tokio::time::timeout(Duration::from_secs(20), found).await;
+    assert!(waited.is_ok(), "nobody looks for pull requests");
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn an_unanswered_question_never_empties_the_list(pool: PgPool) {
     let home = Home::installed(pool).await;
     home.page("/").await;
