@@ -1,5 +1,7 @@
 //! What people write on the code of a pull request, and what is learned from it after the merge.
 
+use std::time::Duration;
+
 use axum::http::{Method, StatusCode};
 use knightsaber_server::{Limits, SettingsStore};
 use serde_json::{Value, json};
@@ -77,6 +79,11 @@ impl Stage {
         self.settle().await;
     }
 
+    /// Lets the server look for work at once, by a merge that it knows already.
+    async fn wake(&self) {
+        self.merge(20).await;
+    }
+
     async fn settle(&self) {
         wait_until(async || self.number(OPEN).await == 0).await;
     }
@@ -144,6 +151,19 @@ async fn the_same_point_in_two_merged_pull_requests_becomes_one_suggestion(pool:
     }
     assert_eq!(stage.number(LESSONS).await, 1);
     assert!(!stage.panel.page().await.contains("Suggested"));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_merge_wakes_the_learner_at_once(pool: PgPool) {
+    let stage = Stage::set(pool).await;
+    // One merge at most can meet a regular round by chance.
+    let learned = async {
+        for number in 20..23 {
+            stage.learn(number, &[("kim", SAID)]).await;
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(25), learned).await;
+    assert!(waited.is_ok(), "the comments wait for the next round");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -281,6 +301,7 @@ async fn an_outage_of_the_model_is_tried_again_a_few_times_and_then_dropped(pool
     stage
         .run("UPDATE merged_comments SET available_at = now()")
         .await;
+    stage.wake().await;
     stage.settle().await;
     assert_eq!(stage.number(LESSONS).await, 1);
 
@@ -295,6 +316,7 @@ async fn an_outage_of_the_model_is_tried_again_a_few_times_and_then_dropped(pool
     stage
         .run("UPDATE merged_comments SET attempts = 4, available_at = now() WHERE number = 21")
         .await;
+    stage.wake().await;
     stage.settle().await;
     let attempts = "SELECT attempts::int8 FROM merged_comments WHERE number = 21";
     assert_eq!(stage.number(attempts).await, 5);
@@ -372,6 +394,7 @@ async fn a_reached_daily_limit_is_waited_for_and_every_call_counts_for_it(pool: 
     stage
         .run("UPDATE merged_comments SET available_at = now()")
         .await;
+    stage.wake().await;
     stage.settle().await;
     assert_eq!(stage.asked(), 2);
     assert!(stage.panel.page().await.contains("Suggested"));
