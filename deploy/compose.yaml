@@ -1,5 +1,5 @@
 # The server and its database on one machine. setup.sh makes the .env next to this file.
-# https://github.com/punk-raven/knightsaber#run-your-own-server
+# https://github.com/punk-raven/knightsaber#set-up-your-own-server
 name: knightsaber
 
 services:
