@@ -942,7 +942,7 @@ impl Admin {
 
     /// Switches on and saves the models that the page has shown. What works already stays.
     pub(super) async fn take_models(&self, kind: GatewayKind) -> Result<(), PageError> {
-        let settings = self.settings.load().await?;
+        let settings = self.settings.load_to_change().await?;
         let providers = self.providers.list().await?;
         let models = self.models_for(kind, &settings, &providers).await?;
         let mut chosen = Vec::new();

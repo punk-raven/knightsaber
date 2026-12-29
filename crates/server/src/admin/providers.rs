@@ -280,6 +280,8 @@ pub(super) async fn switch_model(
         }
         _ => return Ok(StatusCode::BAD_REQUEST.into_response()),
     };
+    // Prompts may be given this model, so nothing is switched when that cannot be saved.
+    admin.settings.load_to_change().await?;
     let providers = &admin.providers;
     let database = providers.pool();
     match providers.switch_model(database, kind, &model, true).await? {
@@ -418,7 +420,7 @@ pub(super) async fn choose_models(
 ) -> Result<Response, PageError> {
     let fields = fields.into_iter().filter(|(name, _)| name == "model");
     let chosen: Vec<_> = fields.map(|(_, model)| model).collect();
-    let settings = admin.settings.load().await?;
+    let settings = admin.settings.load_to_change().await?;
     let used: Vec<_> = settings.used_models(kind).collect();
     admin.providers.choose_models(kind, &chosen, &used).await?;
     admin.start_with(kind).await?;
