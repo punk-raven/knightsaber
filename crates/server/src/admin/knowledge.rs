@@ -558,8 +558,7 @@ fn read_own(fields: &Fields) -> OwnForm {
         good_example: fields.one("good_example"),
         repos: fields.picked("repos"),
         patterns: fields.picked("folders"),
-        refusal: None,
-        theirs: None,
+        ..OwnForm::default()
     }
 }
 
@@ -1083,7 +1082,6 @@ fn stored_form(stored: &OwnKnowledge, known: &[KnownRepo]) -> OwnForm {
         text: stored.text.clone(),
         repos: stored.repos.names(known),
         patterns: stored.patterns.clone(),
-        refusal: None,
-        theirs: None,
+        ..OwnForm::default()
     }
 }

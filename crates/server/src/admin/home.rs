@@ -141,7 +141,7 @@ fn needs(settings: &Settings, providers: &[Provider]) -> Vec<Need> {
     }
     for provider in providers.iter().filter(|provider| provider.is_usable()) {
         for model in provider.models.iter().filter(|model| model.is_refused) {
-            let users = settings.users_of(provider.kind, Some(&model.id));
+            let users = settings.users_of(provider.kind, &model.id);
             if users.is_empty() {
                 continue;
             }

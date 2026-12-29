@@ -454,7 +454,6 @@ async fn switch_comments(
 struct EmbeddingForm {
     /// Either the provider and the model, or the provider alone with the model beside it.
     provider: String,
-    #[serde(default)]
     model: Option<String>,
 }
 

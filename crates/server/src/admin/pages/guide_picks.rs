@@ -233,17 +233,14 @@ impl<L: DataLoader> WebRenderSync<L> for AddTo<'_> {
         let mut custom = vec![ValueOption {
             value: "new",
             label: "New custom prompt",
-            disabled: false,
         }];
-        custom.extend(own.iter().map(|(value, label)| ValueOption {
-            value,
-            label,
-            disabled: false,
-        }));
+        custom.extend(
+            own.iter()
+                .map(|(value, label)| ValueOption { value, label }),
+        );
         let default = STEPS.map(|step| ValueOption {
             value: step.name(),
             label: steps::name(step),
-            disabled: false,
         });
         let groups = [
             ValueGroup {

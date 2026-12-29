@@ -64,7 +64,6 @@ pub(crate) struct Report {
     #[serde(default)]
     unanswered: Vec<String>,
     /// How the scanners ended. Missing in summaries from before there were any.
-    #[serde(default)]
     scans: Option<Scans>,
     /// How the change compares with the issues that it closes.
     #[serde(default)]
@@ -73,7 +72,6 @@ pub(crate) struct Report {
     #[serde(default)]
     pub(crate) clarity: Clarity,
     /// Where the files of this version are on GitHub, such as `https://github.com/a/b/blob/c1`.
-    #[serde(default)]
     code_at: Option<String>,
     is_cut_short: bool,
     /// Findings that were left out because there were too many, or because they came up late.

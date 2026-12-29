@@ -444,7 +444,6 @@ impl<L: DataLoader> WebRenderSync<L> for ModeButton {
     }
 }
 
-/// A check of text that a pull request can leave behind wrong.
 struct Check {
     name: &'static str,
     label: &'static str,
@@ -680,7 +679,6 @@ impl<L: DataLoader> WebRenderSync<L> for ProofAndRuleSettings {
         let options = options.map(|(choice, label)| ValueOption {
             value: runner_value(choice),
             label,
-            disabled: false,
         });
         let groups = [ValueGroup {
             label: None,
@@ -801,11 +799,7 @@ impl<L: DataLoader> WebRenderSync<L> for MemoryPage {
             let other = (current.clone(), choice.model());
             offered.push((choice.provider().name(), vec![other]));
         }
-        let option = |value, label| ValueOption {
-            value,
-            label,
-            disabled: false,
-        };
+        let option = |value, label| ValueOption { value, label };
         let none = [option(NO_MODEL, "Off")];
         let options = offered.iter().map(|(_, models)| {
             let models = models.iter();

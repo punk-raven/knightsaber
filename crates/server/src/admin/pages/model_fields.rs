@@ -83,11 +83,7 @@ impl<L: DataLoader> WebRenderSync<L> for ModelFields<'_> {
             .iter()
             .map(|offered| {
                 let models = offered.models.iter();
-                let options = models.map(|(value, label)| ValueOption {
-                    value,
-                    label,
-                    disabled: false,
-                });
+                let options = models.map(|(value, label)| ValueOption { value, label });
                 options.collect()
             })
             .collect();
@@ -100,7 +96,6 @@ impl<L: DataLoader> WebRenderSync<L> for ModelFields<'_> {
         let none = [ValueOption {
             value: "none",
             label: "None",
-            disabled: false,
         }];
         let mut backups = vec![ValueGroup {
             label: None,

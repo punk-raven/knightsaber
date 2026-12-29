@@ -39,27 +39,21 @@ pub(crate) struct StoredFinding {
     #[serde(default)]
     pub example: String,
     /// The confirmed rule it breaks.
-    #[serde(default)]
     pub rule: Option<StoredRule>,
     /// Finds the lines of the finding again after a later push.
-    #[serde(default)]
     pub code: Option<String>,
     /// Comes from an earlier review, which also shows it in the panel.
     #[serde(default)]
     pub carried: bool,
-    #[serde(default)]
     pub mark: Option<Mark>,
     /// The calls that led to it. One that comes from an earlier review keeps the calls of that review.
     #[serde(default)]
     pub calls: FindingCalls,
     /// The name of the custom prompt that found it.
-    #[serde(default)]
     pub prompt: Option<String>,
     /// Why it has its severity, in one short sentence. Only the panel shows it.
-    #[serde(default)]
     pub label_reason: Option<String>,
     /// The scanner that found it. The findings of models have none.
-    #[serde(default)]
     pub scanner: Option<Scanner>,
     /// The public reports about a package.
     #[serde(default)]
@@ -141,29 +135,22 @@ pub(crate) struct StoredDrop {
     pub path: String,
     pub start_line: u32,
     /// Reviews from before this was recorded have none.
-    #[serde(default)]
     pub severity: Option<Severity>,
     /// Reviews from before this was recorded have none.
-    #[serde(default)]
     pub category: Option<Category>,
     pub title: String,
     pub reason: String,
     /// Reviews from before this was recorded have none.
-    #[serde(default)]
     pub cause: Option<DropCause>,
     /// What the check against the code said. Without its call it is only a guess, and reviews from
     /// before this was recorded have none.
-    #[serde(default)]
     pub ruling: Option<Ruling>,
     /// The same goes for this.
-    #[serde(default)]
     pub impact: Option<Impact>,
-    #[serde(default)]
     pub mark: Option<Mark>,
     #[serde(default)]
     pub calls: FindingCalls,
     /// The scanner that found it. Without a cause, it was excused.
-    #[serde(default)]
     pub scanner: Option<Scanner>,
 }
 

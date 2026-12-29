@@ -236,7 +236,7 @@ impl Entries {
         self.readings.is_running() || self.searches.is_running()
     }
 
-    /// Whether nobody can be in the middle of deciding something.
+    /// Whether something waits for an answer.
     pub fn has_questions(&self) -> bool {
         !self.suggestions.is_empty()
             || !self.unwritten.is_empty()
@@ -248,7 +248,6 @@ impl Entries {
         complete.map_or(&[], |reading| &reading.left_out.0)
     }
 
-    /// The first entry of the list.
     pub fn first(&self, show: Show) -> Option<Chosen> {
         let own = || self.own.first().map(|own| Chosen::Own(own.id));
         let rule = |wanted: Standing| {
@@ -1402,7 +1401,6 @@ pub(in crate::admin) struct MergedDetail {
     pub place: Spot,
 }
 
-/// Before a merged pull request is forgotten.
 pub(in crate::admin) fn ask_forgetting(entry: &Entry, place: Spot) -> Question {
     let this = Chosen::Merged(entry.repo_id, entry.number);
     Question {
@@ -1579,7 +1577,6 @@ impl<L: DataLoader> WebRenderSync<L> for Counts {
     }
 }
 
-/// Before an own entry is deleted.
 pub(in crate::admin) fn ask_delete(own: &OwnKnowledge, place: Spot) -> Question {
     Question {
         title: format!("Delete {}?", words::name(&own.title)),

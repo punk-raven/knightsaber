@@ -93,11 +93,7 @@ impl<L: DataLoader> WebRenderSync<L> for RepoSelect {
         } = self;
         let options: Vec<ValueOption<'_>> = options
             .iter()
-            .map(|(value, label)| ValueOption {
-                value,
-                label,
-                disabled: false,
-            })
+            .map(|(value, label)| ValueOption { value, label })
             .collect();
         let groups = [ValueGroup {
             label: None,

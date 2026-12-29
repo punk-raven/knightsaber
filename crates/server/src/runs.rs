@@ -349,12 +349,6 @@ pub(crate) struct ReviewDetails {
     pub clarity: Option<Json<Clarity>>,
 }
 
-impl ReviewDetails {
-    pub fn scans(&self) -> Option<&Scans> {
-        self.scans.as_ref().map(|Json(scans)| scans)
-    }
-}
-
 /// One review with everything its page shows.
 #[derive(Debug)]
 pub(crate) struct ReviewPage {

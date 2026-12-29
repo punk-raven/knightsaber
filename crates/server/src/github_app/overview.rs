@@ -56,7 +56,6 @@ struct Kept {
     answer: Result<Arc<Overview>, Silence>,
 }
 
-/// What GitHub said last.
 #[derive(Default)]
 pub(super) struct LastAnswer {
     kept: Option<Kept>,

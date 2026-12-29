@@ -362,12 +362,7 @@ pub struct InvalidLimits;
 
 impl fmt::Display for InvalidLimits {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "Enter amounts between {} and {} dollars, and no more for one review or one reading than for a day.",
-            Limits::LOWEST_USD,
-            Limits::HIGHEST_USD
-        )
+        formatter.write_str("a limit is out of range, or higher for one review than for a day")
     }
 }
 
@@ -387,10 +382,7 @@ impl Limits {
             Err(InvalidLimits)
         }
     }
-}
 
-impl Limits {
-    /// What one review may cost.
     #[must_use]
     pub fn review_usd(&self) -> f64 {
         self.review_usd
@@ -492,7 +484,6 @@ pub struct MemorySettings {
     pub is_on: bool,
     /// Turns them into vectors, so that they are also found by what they mean. Without one, files and
     /// words have to be the same.
-    #[serde(default)]
     pub embedding: Option<ModelChoice>,
     #[serde(default)]
     pub comments: CommentLearning,
@@ -651,11 +642,9 @@ impl Settings {
         self.model_users().filter(|user| user.is_on)
     }
 
-    /// Names what uses a model of this provider, or this one of its models.
-    pub(crate) fn users_of(&self, provider: GatewayKind, model: Option<&str>) -> Vec<String> {
-        let uses = |choice: &ModelChoice| {
-            choice.provider == provider && model.is_none_or(|model| choice.model == model)
-        };
+    /// Names what uses this model of a provider.
+    pub(crate) fn users_of(&self, provider: GatewayKind, model: &str) -> Vec<String> {
+        let uses = |choice: &ModelChoice| choice.provider == provider && choice.model == model;
         let users = self.users().filter(|user| user.models.choices().any(uses));
         users.map(|user| user.name.into_owned()).collect()
     }
@@ -1151,7 +1140,7 @@ mod tests {
             [format!("Find, Check the guides and 15 more {reason}")]
         );
         let first = settings.finder.first();
-        let users = settings.users_of(first.provider(), Some(first.model()));
+        let users = settings.users_of(first.provider(), first.model());
         assert_eq!(names(&users[..3]), "Find, Sort and Plan the proof");
     }
 }

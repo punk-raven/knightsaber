@@ -317,7 +317,7 @@ impl<L: DataLoader> WebRenderSync<L> for DataCard<'_> {
         Card {
             children: Some(html_sync! {
                 <h2 class="pb-panel-title">"Zero data retention"</h2>
-                <div class="pb-data">{DataPromise(provider)}</div>
+                <div>{DataPromise(provider)}</div>
                 {ConfirmData { provider, back: None }}
             }),
             ..Card::default()

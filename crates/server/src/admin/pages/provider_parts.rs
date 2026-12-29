@@ -223,7 +223,7 @@ pub(super) struct UsedBy(pub Vec<String>);
 
 impl UsedBy {
     pub fn of(settings: &Settings, kind: GatewayKind, model: &Model) -> Self {
-        Self(settings.users_of(kind, Some(&model.id)))
+        Self(settings.users_of(kind, &model.id))
     }
 }
 

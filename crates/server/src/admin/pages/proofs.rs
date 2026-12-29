@@ -764,7 +764,6 @@ impl<L: DataLoader> WebRenderSync<L> for Recording<'_> {
 }
 
 /// A recording, or the last picture of it. Nothing when there is neither.
-#[derive(Clone, Copy)]
 struct Player<'a> {
     proof: i64,
     judged: &'a Judged,

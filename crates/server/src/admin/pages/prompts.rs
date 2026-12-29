@@ -542,7 +542,6 @@ impl<L: DataLoader> WebRenderSync<L> for SimilarPrompts<'_> {
     }
 }
 
-/// What stands below the editor of a prompt.
 struct BelowEditor<'a> {
     step: CallStep,
     text: &'a str,
@@ -645,9 +644,7 @@ impl CustomForm {
             repos: prompt.repos.names(known),
             patterns: prompt.patterns.clone(),
             chosen: Chosen::from(&prompt.models),
-            refusal: None,
-            theirs: None,
-            picked: None,
+            ..Self::default()
         }
     }
 }

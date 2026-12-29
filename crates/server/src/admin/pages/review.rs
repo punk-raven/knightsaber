@@ -140,7 +140,7 @@ impl ReviewView {
 
     /// Whether a scanner that is on left something out.
     fn missed_something(&self) -> bool {
-        let scans = self.page.review.scans();
+        let scans = self.page.review.scans.as_deref();
         scans.is_some_and(|scans| !scans.notes().is_empty())
     }
 
@@ -361,7 +361,7 @@ impl<L: DataLoader> WebRenderSync<L> for Head<'_> {
                     <a href={url} rel="noreferrer">"Open on GitHub"</a>
                 </div>
                 {reason.as_ref().map(|reason| html_sync! {
-                    <p class="pb-lead pb-reason">{CodeText(reason)}</p>
+                    <p class="pb-lead">{CodeText(reason)}</p>
                 })}
             </header>
         }
@@ -537,7 +537,7 @@ impl<L: DataLoader> WebRenderSync<L> for Overview<'_> {
                         </dl>
                     </section>
                     {ScanBox {
-                        scans: review.scans(),
+                        scans: review.scans.as_deref(),
                         is_running: run.result == RunResult::Running,
                     }}
                     {if let Some(text) = left_out(&view.page) {
@@ -956,11 +956,12 @@ impl<L: DataLoader> WebRenderSync<L> for Log<'_> {
                 {tile("Turns", &turns)}
                 {tile("Cost", &cost)}
             </dl>
-            {ScanSteps(page.review.scans())}
+            {ScanSteps(page.review.scans.as_deref())}
             {match record {
                 Record::Calls => html_sync! {
                     <div class="rv-log pb-cut">{CallsTable { rows, sum: Some(total(page)) }}</div>
-                    {missing_cost(page).map(|text| html_sync! { <p class="rv-hint">{text}</p> })}
+                    {unrecorded_cost(spent.cost_usd, page.own_calls())
+                        .map(|text| html_sync! { <p class="rv-hint">{text}</p> })}
                     <p class="rv-hint">
                         "Read, Thinking and Answer are tokens. A turn is one question to the model and its answer. The log never holds code or prompt text."
                     </p>
@@ -997,10 +998,6 @@ fn total(page: &ReviewPage) -> CallSum {
 }
 
 /// A call that was interrupted leaves no record, but may have to be paid.
-fn missing_cost(page: &ReviewPage) -> Option<String> {
-    unrecorded_cost(page.run.spent.cost_usd, page.own_calls())
-}
-
 pub(super) fn unrecorded_cost<'a>(
     total: f64,
     calls: impl Iterator<Item = &'a Call>,

@@ -259,8 +259,7 @@ impl<L: DataLoader> WebRenderSync<L> for Menu {
         let Self { picker, place } = self;
         let account = picker.account(place.repo);
         let others = picker.accounts.len() - 1;
-        let first = account.or(picker.accounts.first());
-        let title = first.map_or("GitHub", |account| account.name.as_str());
+        let title = account.unwrap_or(&picker.accounts[0]).name.as_str();
         let add = account.map_or_else(|| OPEN.to_owned(), |account| manage(&account.name));
         let has_groups = others > 0;
         let is_all = place.repo.is_none();

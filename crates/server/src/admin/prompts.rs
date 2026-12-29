@@ -171,9 +171,7 @@ async fn save_step(
         text: fields.one("text"),
         is_shared: !fields.one("shared").is_empty(),
         chosen: chosen.clone(),
-        refusal: None,
-        theirs: None,
-        picked: None,
+        ..StepForm::default()
     };
     let providers = admin.providers.list().await?;
     let edit = read_models(&chosen, &providers)
@@ -477,9 +475,7 @@ fn read_custom(fields: &Fields) -> CustomForm {
         repos: fields.picked("repos"),
         patterns: fields.picked("folders"),
         chosen: chosen(fields),
-        refusal: None,
-        theirs: None,
-        picked: None,
+        ..CustomForm::default()
     }
 }
 

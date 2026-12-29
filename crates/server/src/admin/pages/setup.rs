@@ -405,8 +405,7 @@ impl AddressState {
 
     pub fn text(self) -> String {
         match self {
-            Self::Unknown => String::new(),
-            Self::Works => "This address works".to_owned(),
+            Self::Unknown | Self::Works => String::new(),
             Self::Unreachable => {
                 "knightsaber could not reach itself there. Some networks do not allow \
                                   that. If the address is right, go on."
@@ -583,7 +582,7 @@ impl<L: DataLoader> WebRenderSync<L> for CreateForm {
                         ..TextField::default()
                     }}
                     <p id="address-state" role="status">
-                        {(self.state != AddressState::Works).then_some(state_text.as_str())}
+                        {state_text.as_str()}
                     </p>
                     <p class="ob-hint" id="address-about">{hint}</p>
                 </div>

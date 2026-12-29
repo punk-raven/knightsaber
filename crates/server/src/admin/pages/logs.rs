@@ -347,7 +347,7 @@ impl<L: DataLoader> WebRenderSync<L> for LogDetail {
                 <h1 class="pb-title rv-title">{heading(&run)} " " {ResultBadge(run.result)}</h1>
                 <p class="pb-lead">{CodeText(&subject)}</p>
                 {reason.as_ref().map(|reason| html_sync! {
-                    <p class="pb-lead pb-reason">{CodeText(reason)}</p>
+                    <p class="pb-lead">{CodeText(reason)}</p>
                 })}
             </div>
             <div class="rv-facts">
@@ -539,7 +539,7 @@ impl<L: DataLoader> WebRenderSync<L> for Trace<'_> {
         let total = entries.iter().map(|entry| entry.end_ms).max();
         let total = total.unwrap_or_default().max(1);
         html_sync! {
-            <div class="rv-trace" id="trace" data-trace>
+            <div class="rv-trace" id="trace">
                 <ol class="rv-steps-list pb-cut">
                     {for entry in &entries {
                         let is_picked = matches!(entry.step, Step::Call(call) if call.id == picked.id);

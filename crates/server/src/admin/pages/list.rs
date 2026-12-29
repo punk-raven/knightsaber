@@ -240,7 +240,6 @@ pub(crate) fn encode_path(path: &str) -> String {
     url
 }
 
-/// A dropdown with one group of options.
 pub(super) struct FilterSelect<'a> {
     pub name: &'a str,
     pub label: &'a str,
@@ -258,11 +257,7 @@ impl<L: DataLoader> WebRenderSync<L> for FilterSelect<'_> {
             .collect();
         let options: Vec<_> = shown
             .iter()
-            .map(|(value, label)| ValueOption {
-                value,
-                label,
-                disabled: false,
-            })
+            .map(|(value, label)| ValueOption { value, label })
             .collect();
         ValueSelect {
             name: Some(self.name),
