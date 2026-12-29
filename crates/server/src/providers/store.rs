@@ -278,7 +278,11 @@ impl Providers {
         kind: GatewayKind,
     ) -> sqlx::Result<()> {
         let query = if self.is_in_env(kind) {
-            "UPDATE providers
+            // What the saved key was not allowed to use may be open to the other one.
+            "WITH allowed AS (
+                 UPDATE provider_models SET is_refused = false WHERE provider = $1
+             )
+             UPDATE providers
              SET address = NULL, api_key = NULL, key_end = NULL, is_saved = false, problem = NULL,
                  accepted_at = NULL
              WHERE id = $1"

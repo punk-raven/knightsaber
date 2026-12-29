@@ -7,6 +7,7 @@ use knightsaber_core::placement::Placement;
 use knightsaber_engine::{Fingerprint, PlacedFinding, Review};
 use knightsaber_github::{LineComment, ReviewComment};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::finding_text::prompt_to_fix;
 use crate::look::Look;
@@ -179,6 +180,16 @@ pub(crate) fn remove_nul(review: &mut Review) {
     let texts = lines.chain([&mut summary.overview]).chain(findings);
     for text in texts.chain(dropped) {
         text.retain(|character| character != '\0');
+    }
+}
+
+/// The same for every text in an answer that is only kept.
+pub(crate) fn remove_nul_in(value: &mut Value) {
+    match value {
+        Value::String(text) => text.retain(|character| character != '\0'),
+        Value::Array(values) => values.iter_mut().for_each(remove_nul_in),
+        Value::Object(fields) => fields.values_mut().for_each(remove_nul_in),
+        _ => {}
     }
 }
 

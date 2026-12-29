@@ -12,12 +12,13 @@ use sqlx::{PgConnection, PgPool};
 use tokio::sync::Notify;
 
 use crate::calls::{Payer, Work};
+use crate::locks::begin_locked;
 use crate::settings::Limits;
 
 /// Taken by every reservation, so that two never both take the last dollar.
 pub(crate) const LOCK: i64 = 0x7370_656e_6469_6e67;
 /// Notices calls that another server has settled.
-const LOOK_AGAIN: Duration = Duration::from_secs(1);
+pub(crate) const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// What the finder leaves of the limit of one review, so that its findings can still be checked.
 pub(crate) const SHARE_FOR_FINDING: f64 = 0.8;
 
@@ -105,34 +106,27 @@ impl Spending {
     }
 
     pub fn reading_budget(&self, id: i64, limit_usd: f64, limits: Limits) -> Arc<dyn Budget> {
-        Arc::new(Allowance {
-            spending: self.clone(),
-            payer: Payer::Work(Work::Reading(id)),
-            daily_usd: limits.daily_usd,
-            own_usd: limit_usd,
-            step_usd: limit_usd,
-        })
+        self.allowance(Payer::Work(Work::Reading(id)), limit_usd, limits)
     }
 
     /// `limit_usd` is for all answers of the pull request together, since midnight UTC.
     pub fn answer_budget(&self, id: i64, limit_usd: f64, limits: Limits) -> Arc<dyn Budget> {
-        Arc::new(Allowance {
-            spending: self.clone(),
-            payer: Payer::Answer(id),
-            daily_usd: limits.daily_usd,
-            own_usd: limit_usd,
-            step_usd: limit_usd,
-        })
+        self.allowance(Payer::Answer(id), limit_usd, limits)
     }
 
     /// For work of the server that belongs to nothing on GitHub.
     pub fn server_budget(&self, limits: Limits) -> Arc<dyn Budget> {
+        self.allowance(Payer::Server, limits.daily_usd, limits)
+    }
+
+    /// For work whose steps may all use the whole limit.
+    fn allowance(&self, payer: Payer, own_usd: f64, limits: Limits) -> Arc<dyn Budget> {
         Arc::new(Allowance {
             spending: self.clone(),
-            payer: Payer::Server,
+            payer,
             daily_usd: limits.daily_usd,
-            own_usd: limits.daily_usd,
-            step_usd: limits.daily_usd,
+            own_usd,
+            step_usd: own_usd,
         })
     }
 
@@ -251,12 +245,8 @@ pub(crate) async fn provider_has_room(
 
 impl Allowance {
     async fn try_to_reserve(&self, call: PlannedCall<'_>) -> Result<Room, LlmError> {
-        let mut transaction = self.spending.pool.begin().await.map_err(accounting)?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(LOCK)
-            .execute(&mut *transaction)
-            .await
-            .map_err(accounting)?;
+        let transaction = begin_locked(&self.spending.pool, LOCK).await;
+        let mut transaction = transaction.map_err(accounting)?;
         let (review_id, reading_id, answer_id) = self.payer.ids();
         let spent: Spent = sqlx::query_as(
             "WITH answered AS (
@@ -377,7 +367,7 @@ impl Budget for Allowance {
     }
 }
 
-fn accounting(error: sqlx::Error) -> LlmError {
+pub(crate) fn accounting(error: sqlx::Error) -> LlmError {
     LlmError::Accounting(error.into())
 }
 

@@ -53,6 +53,19 @@ fn is_around(c: char) -> bool {
     c.is_whitespace() || "*_`\"".contains(c)
 }
 
+/// Whether a word ends with a dot because it is short for something, such as `e.g.` or `vs.`.
+fn is_abbreviation(word: &str) -> bool {
+    let Some(word) = word.strip_suffix('.') else {
+        return false;
+    };
+    let word = word.trim_start_matches(|c: char| !c.is_alphanumeric());
+    ["approx", "cf", "etc", "incl", "resp", "vs"].contains(&word)
+        || word.contains('.')
+            && word
+                .split('.')
+                .all(|own| own.len() == 1 && own.chars().all(char::is_alphabetic))
+}
+
 /// Returns the first sentence without its end, and whether it is a question. A dot inside a word is
 /// not an end, as in `2.0` or `guard.py`, and neither is anything inside a link.
 fn first_sentence(line: &str) -> (&str, bool) {
@@ -64,7 +77,7 @@ fn first_sentence(line: &str) -> (&str, bool) {
             Some(mark) if !bare.contains("://") => mark.min(without_end),
             _ => without_end,
         };
-        if end < bare.len() {
+        if end < bare.len() && !is_abbreviation(bare) {
             return (&line[..start + end], bare[end..].contains('?'));
         }
         start += word.len();
@@ -161,6 +174,9 @@ mod tests {
             ("Won't fix in 2.0?", None),
             ("Won't fix in guard.py? It fails.", None),
             ("Reopen for v1.2?", None),
+            ("Won't fix, e.g. in 2.0?", None),
+            ("Won't fix (i.e. never)?", None),
+            ("Won't fix, e.g. in 2.0. OK?", Some(Command::SetAside)),
             ("Would you say won't fix here?", None),
             ("> won't fix", None),
             ("```\nwon't fix\n```", None),

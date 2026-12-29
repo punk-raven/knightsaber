@@ -77,6 +77,8 @@ struct Hub {
     may_start: bool,
     /// The next start is carried out, but its answer gets lost.
     loses_answer: bool,
+    /// The next start is refused for a moment.
+    is_busy: bool,
     files: HashMap<&'static str, String>,
     default_commit: &'static str,
     /// What a new run is like, and whether it ends at once.
@@ -107,6 +109,7 @@ impl Hub {
             permission: "write",
             may_start: true,
             loses_answer: false,
+            is_busy: false,
             files: HashMap::from([
                 (".knightsaber/PROOF.md", GUIDE.to_owned()),
                 (
@@ -287,6 +290,9 @@ impl Hub {
                 ],
             ) => {
                 assert_eq!(body["ref"], "main");
+                if std::mem::take(&mut self.is_busy) {
+                    return refuse(502);
+                }
                 let (status, head_sha) = self.new_run;
                 let inputs = body["inputs"].clone();
                 self.runs.push(Run {
@@ -898,7 +904,7 @@ async fn age(site: &Site, minutes: i32) {
         let aged = sqlx::query(
             "UPDATE proofs SET dispatched_at = dispatched_at - make_interval(mins => $1),
                                deadline = deadline - make_interval(mins => $1)
-             WHERE status = 'running' AND leased_until IS NULL",
+             WHERE (status = 'running' OR dispatching) AND leased_until IS NULL",
         )
         .bind(minutes)
         .execute(&site.pool)
@@ -1014,6 +1020,20 @@ async fn waiting_for_a_runner_takes_nothing_from_the_time_limit(pool: PgPool) {
     let result = site.result().await;
     let problem = result["problem"].as_str().unwrap();
     assert!(problem.contains("No runner was free"), "{problem}");
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_late_start_takes_nothing_from_the_time_limit(pool: PgPool) {
+    store_settings(&pool, json!({"limit_minutes": 10})).await;
+    let site = Site::start(pool, Mode::Live, Hub::new(runner(good))).await;
+    site.hub().is_busy = true;
+    site.ask(1).await;
+    site.until("it could not start", async || !site.hub().is_busy)
+        .await;
+    age(&site, 40).await;
+    let result = site.result().await;
+    assert_eq!(result["items"][0]["verdict"], "proven", "{result}");
+    assert_eq!(site.hub().runs[0].inputs["minutes"], "10");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

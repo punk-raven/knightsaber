@@ -389,11 +389,17 @@ impl KnowledgeStore {
         if is_on && !has_room(&mut transaction, &stored.repos, Some(id)).await? {
             return Ok(Err(Refused::TooManyOn));
         }
-        sqlx::query("UPDATE own_knowledge SET is_on = $2 WHERE id = $1")
-            .bind(id)
-            .bind(is_on)
-            .execute(&mut *transaction)
-            .await?;
+        // No review could use it while it was off, so that time does not count.
+        sqlx::query(
+            "UPDATE own_knowledge
+             SET is_on = $2, counted_since = CASE WHEN $2 AND NOT is_on THEN now()
+                                                  ELSE counted_since END
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(is_on)
+        .execute(&mut *transaction)
+        .await?;
         transaction.commit().await?;
         Ok(Ok(()))
     }

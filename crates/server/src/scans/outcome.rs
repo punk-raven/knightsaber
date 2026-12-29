@@ -125,7 +125,7 @@ impl Scan {
         took: Took,
     ) -> Self {
         let has_failed = report.not_searched.contains(&NotSearched::Everything);
-        let found = report.findings.len() + report.more + kept;
+        let found = count(report.findings.len(), report.more, kept);
         let report = ScanReport {
             secrets: Some(report.clone()),
             is_cut_off,
@@ -142,7 +142,7 @@ impl Scan {
     ) -> Self {
         let mut missing = report.not_checked.iter();
         let has_failed = missing.any(|missing| missing.what == Unchecked::Everything);
-        let found = report.findings.len() + report.more + unknown;
+        let found = count(report.findings.len(), report.more, unknown);
         let report = ScanReport {
             packages: Some(report.clone()),
             is_cut_off,
@@ -159,7 +159,7 @@ impl Scan {
         took: Took,
     ) -> Self {
         let failure = report.failure();
-        let found = report.findings.len() + report.more + unknown;
+        let found = count(report.findings.len(), report.more, unknown);
         let mut whole = ScanReport {
             is_cut_off,
             ..ScanReport::default()
@@ -218,6 +218,12 @@ impl Scan {
     }
 }
 
+/// Counts what is there at least. The `more` that a full report does not name can be the same as what
+/// is `known` from before.
+fn count(listed: usize, more: usize, known: usize) -> usize {
+    listed + more.max(known)
+}
+
 #[cfg(test)]
 mod tests {
     use knightsaber_scan::{NotChecked, WhyNotChecked};
@@ -258,6 +264,12 @@ mod tests {
             let has_notes = matches!(scan.state, ScanState::Partial | ScanState::Failed);
             assert_eq!(!scan.notes.is_empty(), has_notes, "{expected}");
         }
+        let full = SecretReport {
+            more: 2,
+            ..SecretReport::default()
+        };
+        // Of the 2 without room, 1 is known from before.
+        assert_eq!(Scan::of_secrets(&full, 1, false, took).found, 2);
         let packages = |what, why| {
             let report = PackageReport {
                 not_checked: vec![NotChecked { what, why }],

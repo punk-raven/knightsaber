@@ -16,6 +16,7 @@ mod folders;
 mod github_app;
 mod health;
 mod knowledge;
+mod locks;
 mod look;
 mod markdown;
 mod memory;

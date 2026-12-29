@@ -69,6 +69,15 @@ pub(crate) fn shorten(text: &str, max_bytes: usize) -> String {
     }
 }
 
+/// Such as "2 more files" at the end of a list, for what is not named there.
+pub(crate) fn more(hidden: usize, what: &str) -> Option<String> {
+    match hidden {
+        0 => None,
+        1 => Some(format!("1 more {what}")),
+        hidden => Some(format!("{hidden} more {what}s")),
+    }
+}
+
 /// Shows a path as code, also in a cell. A path can contain any character except NUL.
 pub(crate) fn code(path: &str) -> String {
     let is_special = |character: char| matches!(character, '`' | '|') || character.is_control();

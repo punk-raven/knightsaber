@@ -685,10 +685,11 @@ impl Reviewer {
         let links = match known_links {
             Some(links) => links,
             None => {
-                let comments = repo.marked_line_comments(pull.number, COMMENT_MARKER).await;
-                found = comments
-                    .map(|comments| links(&comments))
-                    .unwrap_or_default();
+                // Without an answer, the links that the comment has now would be lost.
+                let comments = repo
+                    .marked_line_comments(pull.number, COMMENT_MARKER)
+                    .await?;
+                found = links(&comments);
                 &found
             }
         };

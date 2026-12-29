@@ -184,9 +184,10 @@ impl Setup {
     }
 
     async fn own_app(&self, client_id: &str, key: &str, secret: &str) -> Response<Body> {
+        let replaces = self.saved_app().await.unwrap_or_default();
         let fields = [
             ("client_id", client_id),
-            ("replaces", ""),
+            ("replaces", &replaces),
             ("webhook_secret", secret),
             ("private_key", key),
         ];
@@ -914,6 +915,22 @@ async fn an_own_app_is_checked_before_it_is_saved(pool: PgPool) {
     assert!(html.contains("Mine") && html.contains(ADDRESS));
     let answer = setup.send(webhook(&opened("aaa"), "hush-hush")).await;
     assert_eq!(answer.status(), StatusCode::ACCEPTED);
+}
+
+/// Reading the address is not worth failing for, and not worth forgetting it either.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_saved_address_stays_when_github_does_not_tell_it(pool: PgPool) {
+    let setup = Setup::start(pool).await;
+    setup.connect("code", "client", "Mine", "").await;
+    let before = setup.saved_address().await;
+    assert!(before.is_some());
+    let no = Trouble::Refuse(403, vec![], "Forbidden");
+    let hook = "/app/hook/config";
+    setup.fake.world().go_wrong(Method::GET, hook, 5, no);
+    let key = private_key().unwrap();
+    let response = setup.own_app("client", key.expose_secret(), "hush").await;
+    assert_eq!(location(&response), "/setup/repositories");
+    assert_eq!(setup.saved_address().await, before);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

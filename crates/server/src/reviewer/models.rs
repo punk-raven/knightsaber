@@ -23,6 +23,7 @@ use super::{CODEBASE_LIMITS, DOWNLOADED_BYTES, REVIEW_MIB, Reviewer};
 use crate::answers::{Decisions, settled_elsewhere};
 use crate::calls::{AttemptLog, Payer, Work};
 use crate::knowledge::{Known, knowledge_for_review};
+use crate::markdown::more;
 use crate::memory::{Embedder, Found, Question};
 use crate::open::{add_repeated, already_known, still_open};
 use crate::panics::without_message;
@@ -428,9 +429,9 @@ pub(super) fn complete(
     notes: &mut Vec<String>,
 ) -> Missing {
     remove_nul(review);
-    if unlisted > 0 {
+    if let Some(path) = more(unlisted, "file") {
         review.not_reviewed.push(NotReviewed {
-            path: format!("{unlisted} more files"),
+            path,
             reason: "GitHub does not list them",
         });
     }

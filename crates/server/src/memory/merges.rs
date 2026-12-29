@@ -154,7 +154,12 @@ impl Memories {
         sqlx::query(
             "INSERT INTO memories
                  (repo_id, number, installation_id, repo, base_ref, merged_at, summary, files)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             -- A revert on another branch may have come first. It says nothing about this one.
+             ON CONFLICT (repo_id, number) DO UPDATE
+             SET base_ref = excluded.base_ref, merged_at = excluded.merged_at,
+                 summary = excluded.summary, files = excluded.files
+             WHERE memories.summary IS NULL AND memories.base_ref <> excluded.base_ref",
         )
         .bind(merge.repo_id)
         .bind(merge.number)
@@ -181,7 +186,8 @@ impl Memories {
         Ok(Taken::Done)
     }
 
-    /// Also when it is not known yet, because its own merge can still be waiting.
+    /// Also when it is not known yet, because its own merge can still be waiting. A change that was
+    /// merged into another branch still stands there.
     async fn forget_reverted(&self, by: &Merge, number: i64, base_ref: &str) -> sqlx::Result<()> {
         sqlx::query(
             "INSERT INTO memories (repo_id, number, installation_id, repo, base_ref, merged_at)
@@ -194,7 +200,16 @@ impl Memories {
         .bind(base_ref)
         .execute(&self.pool)
         .await?;
-        self.forget(by.repo_id, &[number]).await
+        let merged_into: Option<String> =
+            sqlx::query_scalar("SELECT base_ref FROM memories WHERE repo_id = $1 AND number = $2")
+                .bind(by.repo_id)
+                .bind(number)
+                .fetch_optional(&self.pool)
+                .await?;
+        if merged_into.as_deref() == Some(base_ref) {
+            self.forget(by.repo_id, &[number]).await?;
+        }
+        Ok(())
     }
 
     /// Deletes everything but the numbers, so that they do not come back.

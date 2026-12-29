@@ -12,9 +12,6 @@ mod runner;
 mod store;
 mod worker;
 
-use anyhow::Result;
-use aws_lc_rs::rand;
-
 pub(crate) use automatic::AutomaticProofs;
 pub(crate) use comment::{ci_row, clock, short, word};
 pub(crate) use own::{MAX_TEXT_CHARS, PROOF, ProofDraft, ProofField, StoredOwn};
@@ -30,13 +27,6 @@ pub(crate) fn asks_for_proof(comment: &str) -> bool {
         let line = line.trim().trim_end_matches(['.', '!']).to_lowercase();
         COMMANDS.contains(&line.as_str())
     })
-}
-
-/// 32 random bytes that nobody can guess.
-fn secret() -> Result<String> {
-    let mut bytes = [0_u8; 32];
-    rand::fill(&mut bytes)?;
-    Ok(hex::encode(bytes))
 }
 
 #[cfg(test)]

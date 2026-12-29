@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::draft;
 use crate::finding_text::MAX_LINE_BYTES;
-use crate::markdown::shorten;
+use crate::markdown::{more, shorten};
 use crate::settings::names;
 
 const MAX_IGNORED: usize = 100;
@@ -36,7 +36,7 @@ pub(crate) enum InvalidIgnored {
 pub(crate) fn read_ignored(text: &str) -> Result<Vec<String>, InvalidIgnored> {
     let mut patterns: Vec<String> = Vec::new();
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        if line.len() > MAX_PATTERN_CHARS {
+        if line.chars().count() > MAX_PATTERN_CHARS {
             return Err(InvalidIgnored::TooMany);
         }
         if !is_valid_glob(line) {
@@ -102,11 +102,7 @@ impl UnreadCode {
         let mut places: Vec<String> = places
             .map(|place| format!("{} ({})", place.path, place.reason))
             .collect();
-        match self.unnamed() {
-            0 => {}
-            1 => places.push("1 more file".to_owned()),
-            count => places.push(format!("{count} more files")),
-        }
+        places.extend(more(self.unnamed(), "file"));
         (!places.is_empty()).then(|| {
             let places = places.join(", ");
             format!("Not reviewed, although it can be code that runs: {places}.")
@@ -170,6 +166,8 @@ mod tests {
         }
         assert_eq!(read_ignored("!src"), Err(InvalidIgnored::OnlyExceptions));
         let many: String = (0..=MAX_IGNORED).map(|n| format!("{n}\n")).collect();
+        // Characters count, and not bytes.
+        assert!(read_ignored(&"ж".repeat(MAX_PATTERN_CHARS)).is_ok());
         for text in [many, "x".repeat(MAX_PATTERN_CHARS + 1)] {
             assert_eq!(read_ignored(&text), Err(InvalidIgnored::TooMany));
         }
