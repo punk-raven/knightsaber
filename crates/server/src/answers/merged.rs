@@ -54,7 +54,13 @@ impl Answers {
         .bind(merge.number)
         .execute(self.pool())
         .await?;
+        self.merged.notify_one();
         Ok(())
+    }
+
+    /// Resolves when this process was told of a merge.
+    pub async fn wait_for_merge(&self) {
+        self.merged.notified().await;
     }
 }
 

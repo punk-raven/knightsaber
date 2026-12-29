@@ -34,6 +34,8 @@ const PROOF_SWEEP_EVERY: Duration = Duration::from_secs(2);
 /// How many replies are answered at once, each in another pull request.
 const PARALLEL_ANSWERS: usize = 3;
 const ANSWER_SWEEP_EVERY: Duration = Duration::from_secs(2);
+/// A new merge wakes the learner at once. This finds retries, the first of which waits as long.
+const COMMENT_SWEEP_EVERY: Duration = Duration::from_secs(30);
 /// Together these stay below the 10 seconds that Docker waits before it kills a container.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(6);
 const RELEASE_GRACE: Duration = Duration::from_secs(2);
@@ -327,11 +329,14 @@ impl Dispatcher {
     }
 
     async fn learn_from_comments(&self) {
-        let mut sweep = tokio::time::interval(ANSWER_SWEEP_EVERY);
+        let mut sweep = tokio::time::interval(COMMENT_SWEEP_EVERY);
         // In a task of its own, so that a crash ends nothing else. It stops together with this.
         let mut work = JoinSet::new();
         loop {
-            sweep.tick().await;
+            tokio::select! {
+                () = self.answerer.store.wait_for_merge() => {}
+                _ = sweep.tick() => {}
+            }
             if !self.reviewer.github.is_ready() {
                 continue;
             }

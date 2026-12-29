@@ -137,6 +137,8 @@ pub(super) struct Finished<'a> {
 pub(crate) struct Answers {
     pool: PgPool,
     added: Arc<Notify>,
+    /// Wakes whoever learns from the comments of merged pull requests.
+    pub(super) merged: Arc<Notify>,
 }
 
 impl Answers {
@@ -144,6 +146,7 @@ impl Answers {
         Self {
             pool,
             added: Arc::default(),
+            merged: Arc::default(),
         }
     }
 
