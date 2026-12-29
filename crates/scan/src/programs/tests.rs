@@ -140,6 +140,17 @@ fn is_running(fake: &Fake, note: &str) -> bool {
     signal.status.success()
 }
 
+/// Whether this process ends long before it would by itself. After it was killed, it still needs a
+/// moment on the processor to end, and with the lowest priority it can wait long for one.
+async fn ends(fake: &Fake, note: &str) -> bool {
+    let is_gone = async {
+        while is_running(fake, note) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), is_gone).await.is_ok()
+}
+
 const HANGS: &str = r#"/bin/sleep 60 & echo $! > "$notes/child"
     /bin/pwd > "$notes/pwd"
     wait"#;
@@ -155,8 +166,7 @@ async fn a_slow_program_is_stopped_with_all_that_it_started() {
     assert!(start.elapsed() < Duration::from_secs(30));
     assert_eq!(report.failure(), Some(WhyUnseen::TooSlow));
     assert!(report.notes("code patterns")[0].contains("took too long"));
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!is_running(&fake, "child"));
+    assert!(ends(&fake, "child").await);
     assert!(!Path::new(fake.note("pwd").trim()).exists());
 }
 
@@ -166,8 +176,7 @@ async fn a_program_ends_when_nobody_waits_for_it() {
     let programs = fake.programs();
     let left = timeout(Duration::from_secs(8), patterns(&programs, &python())).await;
     assert!(left.is_err());
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!is_running(&fake, "child"));
+    assert!(ends(&fake, "child").await);
     assert!(!Path::new(fake.note("pwd").trim()).exists());
 }
 
