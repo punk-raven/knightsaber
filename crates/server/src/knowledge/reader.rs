@@ -167,11 +167,23 @@ impl Reader {
     ) -> Result<()> {
         let known = self.store.known_rules(job).await?;
         let found = repository.find_unwritten(crew, &known).await;
-        let found = found.map_err(|error| explained(&crew.prompts, job.kind.steps(), error))?;
+        let explained = |error| explained(&crew.prompts, job.kind.steps(), error);
+        let mut found = found.map_err(explained)?;
+        let failure = found.failed_by.take().map(explained);
         for (rule, reason) in &found.dropped {
             tracing::debug!(rule, reason, "an unwritten rule did not hold");
         }
-        let cut_short = found.stopped_by.as_ref().map(explain);
+        let failure = match failure {
+            // Nothing is lost by trying again.
+            Some(error) if found.rules.is_empty() => return Err(error),
+            Some(error) => {
+                let message = format!("{error:#}");
+                tracing::warn!(error = message, "not every unwritten rule was checked");
+                Some(message)
+            }
+            None => None,
+        };
+        let cut_short = found.stopped_by.as_ref().map(explain).or(failure);
         let cut_short = cut_short.as_deref();
         self.store
             .finish_search(job, commit, &found, cut_short)

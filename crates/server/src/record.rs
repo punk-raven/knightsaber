@@ -350,7 +350,6 @@ mod tests {
                 reason: "Rare.".into(),
                 ruling: Ruling::Unclear,
                 impact: Impact::High,
-                prompt: None,
                 calls: FindingCalls::default(),
             }],
             ..Review::default()

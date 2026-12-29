@@ -116,7 +116,8 @@ pub(super) static PACK: Pack = Pack {
             reason: "Only the result of the last part counts otherwise.",
             bad: "pg_dump shop | gzip > backup.gz && echo saved",
             good: "set -o pipefail\npg_dump shop | gzip > backup.gz && echo saved",
-            needs: &["| "],
+            // A pipe can end a line, and a change can also take away only `pipefail`.
+            needs: &[],
             source: Some(
                 "https://google.github.io/styleguide/shellguide.html#checking-return-values",
             ),

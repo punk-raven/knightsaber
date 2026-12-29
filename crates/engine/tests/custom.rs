@@ -375,9 +375,10 @@ async fn one_prompt_cannot_flood_a_review_with_code_or_findings() {
     change.files = vec![added("web/big.tsx", &lines)];
     let crew = fake.crew().with_custom(vec![fake.custom(1, "web/**")]);
     let review = fake.review(&crew, &change).await;
-    let over = review.dropped.iter().filter(|own| {
-        own.cause == DropCause::OverLimit && own.prompt.is_some() && own.calls.verified_by.is_none()
-    });
+    let over = review
+        .dropped
+        .iter()
+        .filter(|own| own.cause == DropCause::OverLimit && own.calls.verified_by.is_none());
     assert_eq!(over.count(), 9 - MAX_PROMPT_FINDINGS);
 
     let wide = "x".repeat(20_000);

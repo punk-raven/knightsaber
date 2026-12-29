@@ -603,16 +603,20 @@ async fn a_refutation_must_quote_code_that_was_shown() {
         "verifier" => json!({"verdicts": [
             with_proof(1, "refuted", "high", "This is the policy."),
             with_proof(2, "refuted", "high", ""),
-            with_proof(3, "refuted", "high", "  y = 2\n\nx = 1"),
+            with_proof(3, "refuted", "high", "}"),
+            with_proof(4, "refuted", "high", "  y = 2\n\nx = 1"),
         ]}),
-        _ => found_in_lines(3),
+        _ => found_in_lines(4),
     })
     .await;
-    let change = pull_request(vec![added("a.py", "x = 1\nx = 1\nx = 1\ny = 2\n")]);
+    let change = pull_request(vec![added(
+        "a.py",
+        "x = 1\nx = 1\nx = 1\nx = 1\ny = 2\n}\n",
+    )]);
 
     let result = models.review(&ReviewOptions::default(), &change).await;
 
-    assert_eq!(lines(&result), [1, 2]);
+    assert_eq!(lines(&result), [1, 2, 3]);
     assert!(result.findings.iter().all(|placed| placed.uncertain));
     assert_eq!(result.dropped[0].ruling, Ruling::Refuted);
 }

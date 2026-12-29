@@ -330,6 +330,22 @@ async fn a_changed_rule_that_the_code_breaks_is_one_finding_on_its_line() {
 }
 
 #[tokio::test]
+async fn a_rule_under_a_changed_heading_stays_at_the_heading_when_it_is_found_again() {
+    let new = NEW_RULES.replace("# Rules", "# New rules");
+    let change = rules_change(NEW_RULES, &new);
+    let models = Models::start(broken_rule("architecture")).await;
+    let review = models.review(&change).await;
+    assert_eq!(places(&review), [("AGENTS.md", 1, 1)]);
+    let known = ReviewOptions {
+        already_reported: [review.findings[0].fingerprint.clone()].into(),
+        ..ReviewOptions::default()
+    };
+    let again = models.review_with(&known, &change).await;
+    assert!(places(&again).is_empty());
+    assert_eq!(again.repeated[0].start_line, 1);
+}
+
+#[tokio::test]
 async fn nothing_is_asked_about_rules_that_say_the_same_or_are_gone() {
     let nested = "Rules:\n\n1. Log every error.\n2. Handlers may call the database.\n";
     let nested_again = "Rules:\n\n1. **Handlers** may call\n   the database\n2. Log every error\n";
