@@ -588,6 +588,16 @@ impl<L: DataLoader> WebRenderSync<L> for CodePlace<'_> {
     }
 }
 
+/// Ends a list of which only the first are shown.
+fn and_more<T>(all: &[T]) -> Option<String> {
+    match all.len().saturating_sub(MOST_UNCLEAR) {
+        0 => None,
+        // Nobody counted further.
+        _ if all.len() >= Clarity::MAX => Some("And many more.".to_owned()),
+        hidden => Some(format!("And {hidden} more.")),
+    }
+}
+
 impl<L: DataLoader> WebRenderSync<L> for ClarityBox<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let Clarity {
@@ -612,10 +622,7 @@ impl<L: DataLoader> WebRenderSync<L> for ClarityBox<'_> {
                                 </li>
                             }.render(cx)?;
                         }}
-                        {if harder.len() > MOST_UNCLEAR {
-                            let hidden = harder.len() - MOST_UNCLEAR;
-                            html_sync! { <li>"And " {hidden} " more."</li> }.render(cx)?;
-                        }}
+                        {and_more(harder).map(|text| html_sync! { <li>{text}</li> })}
                     </ul>
                 </section>
             }
@@ -643,10 +650,7 @@ impl<L: DataLoader> WebRenderSync<L> for ClarityBox<'_> {
                                 </li>
                             }.render(cx)?;
                         }}
-                        {if copies.len() > MOST_UNCLEAR {
-                            let hidden = copies.len() - MOST_UNCLEAR;
-                            html_sync! { <li>"And " {hidden} " more."</li> }.render(cx)?;
-                        }}
+                        {and_more(copies).map(|text| html_sync! { <li>{text}</li> })}
                     </ul>
                 </section>
             }
@@ -667,10 +671,7 @@ impl<L: DataLoader> WebRenderSync<L> for ClarityBox<'_> {
                                 </li>
                             }.render(cx)?;
                         }}
-                        {if switched_off.len() > MOST_UNCLEAR {
-                            let hidden = switched_off.len() - MOST_UNCLEAR;
-                            html_sync! { <li>"And " {hidden} " more."</li> }.render(cx)?;
-                        }}
+                        {and_more(switched_off).map(|text| html_sync! { <li>{text}</li> })}
                     </ul>
                 </section>
             }
@@ -686,10 +687,7 @@ impl<L: DataLoader> WebRenderSync<L> for ClarityBox<'_> {
                             let path = words::name(path);
                             html_sync! { <li><code class="pb-code">{&*path}</code></li> }.render(cx)?;
                         }}
-                        {if half_read.len() > MOST_UNCLEAR {
-                            let hidden = half_read.len() - MOST_UNCLEAR;
-                            html_sync! { <li>"And " {hidden} " more."</li> }.render(cx)?;
-                        }}
+                        {and_more(half_read).map(|text| html_sync! { <li>{text}</li> })}
                     </ul>
                 </section>
             }
@@ -967,7 +965,7 @@ impl<L: DataLoader> WebRenderSync<L> for Log<'_> {
                     </p>
                 }.render(cx)?,
                 Record::OnlyTotals => html_sync! {
-                    <p class="rv-empty pb-cut">"This review ran before single calls were recorded, so only its totals are known."</p>
+                    <p class="rv-empty pb-cut">{words::ONLY_TOTALS}</p>
                 }.render(cx)?,
                 Record::Nothing => html_sync! {
                     <p class="rv-empty pb-cut">"No model was asked in this run."</p>
@@ -1009,4 +1007,17 @@ pub(super) fn unrecorded_cost<'a>(
             words::small_dollars(missing)
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_that_was_cut_does_not_claim_a_number() {
+        let end = |count: usize| and_more(&vec![(); count]);
+        assert_eq!(end(MOST_UNCLEAR), None);
+        assert_eq!(end(MOST_UNCLEAR + 2).as_deref(), Some("And 2 more."));
+        assert_eq!(end(Clarity::MAX).as_deref(), Some("And many more."));
+    }
 }

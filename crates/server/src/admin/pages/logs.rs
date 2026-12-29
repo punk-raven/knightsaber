@@ -338,7 +338,9 @@ impl<L: DataLoader> WebRenderSync<L> for LogDetail {
             .find(|call| Some(call.id) == picked)
             .or_else(|| calls.iter().find(|call| call.problem.is_some()))
             .or_else(|| calls.first());
-        let missing = unrecorded_cost(spent.cost_usd, calls.iter());
+        let missing = (record == Record::Calls)
+            .then(|| unrecorded_cost(spent.cost_usd, calls.iter()))
+            .flatten();
         html_sync! {
             {RunAssets}
             <a class="rv-back" href="/logs">"Back to logs"</a>
@@ -369,7 +371,7 @@ impl<L: DataLoader> WebRenderSync<L> for LogDetail {
                     Trace { calls: &calls, scans, picked, path: &path, work: run.work() }.render(cx)?;
                 }
                 (Record::OnlyTotals, _) => html_sync! {
-                    <p class="rv-empty pb-cut">"This ran before single calls were recorded, so only its totals are known."</p>
+                    <p class="rv-empty pb-cut">{words::ONLY_TOTALS}</p>
                 }.render(cx)?,
                 _ => html_sync! {
                     {ScanSteps(scans)}

@@ -74,7 +74,9 @@ pub(super) fn about_dollars(usd: f64) -> String {
 pub(super) fn is_deceptive(c: char) -> bool {
     matches!(
         c,
-        '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'
+        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}'
     ) || (c.is_control() && c != '\t' && c != '\n')
 }
 
@@ -94,10 +96,17 @@ pub(super) fn plain(text: &str, max_chars: usize) -> Cow<'_, str> {
 
 const MAX_NAME_CHARS: usize = 300;
 const MAX_TEXT_CHARS: usize = 8_000;
+/// Git allows no longer path.
+const MAX_PATH_CHARS: usize = 4_096;
 
 /// For titles, branches, people and paths.
 pub(super) fn name(text: &str) -> Cow<'_, str> {
     plain(text, MAX_NAME_CHARS)
+}
+
+/// For a path that must not be cut, because someone copies it or it has to be the only one.
+pub(super) fn whole_path(text: &str) -> Cow<'_, str> {
+    plain(text, MAX_PATH_CHARS)
 }
 
 pub(super) fn prose(text: &str) -> Cow<'_, str> {
@@ -145,11 +154,15 @@ pub(super) fn pause(pause: Pause) -> &'static str {
     }
 }
 
+/// Stands where the calls of [`Record::OnlyTotals`] would be.
+pub(super) const ONLY_TOTALS: &str =
+    "There is no record of its single calls, so only the totals are known.";
+
 /// What is known about what a run used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Record {
     Calls,
-    /// It ran before calls were recorded.
+    /// Its calls were not recorded, for example because it was interrupted in the first one.
     OnlyTotals,
     /// No model was asked.
     Nothing,
@@ -246,6 +259,7 @@ mod tests {
             plain("a\u{202e}b\u{200b}\0", 9),
             "a\u{fffd}b\u{fffd}\u{fffd}"
         );
+        assert_eq!(plain("\u{ad}\u{2028}\u{e0041}", 9), "\u{fffd}".repeat(3));
         assert_eq!(plain("żółw", 3), "żół...");
         assert!(matches!(plain("żółw", 4), Cow::Borrowed("żółw")));
     }
