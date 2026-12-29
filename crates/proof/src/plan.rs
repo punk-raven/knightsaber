@@ -622,6 +622,26 @@ mod tests {
     }
 
     #[test]
+    fn an_address_is_written_as_the_browser_reports_it() {
+        let read = |target: &str| {
+            let check = json!({"kind": "address", "role": null, "target": target, "value": ""});
+            let check = serde_json::from_value::<CheckAnswer>(check).unwrap().read();
+            check.map(|check| check.to_string())
+        };
+        for (written, reported) in [
+            ("/invoices?page=2", "/invoices?page=2"),
+            ("/caf\u{e9}s?city=K\u{f6}ln", "/caf%C3%A9s?city=K%C3%B6ln"),
+            ("/caf%C3%A9s", "/caf%C3%A9s"),
+            ("/a/../b?", "/b"),
+        ] {
+            assert_eq!(read(written), Some(format!("The page is {reported}")));
+        }
+        for unseen in ["/#/invoices", "/invoices#top", "//evil.test", "invoices"] {
+            assert_eq!(read(unseen), None, "{unseen}");
+        }
+    }
+
+    #[test]
     fn only_plans_that_can_be_carried_out_are_used() {
         let open = json!({"action": "open", "role": null, "target": "/a", "value": ""});
         let text = json!({"kind": "text", "role": null, "target": "Total", "value": ""});

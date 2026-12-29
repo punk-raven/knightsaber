@@ -512,7 +512,11 @@ fn attempt(item: &Value, page: Page) -> Value {
         Page::Shows(text) => {
             let checks = item["checks"].as_array().unwrap().iter();
             let checks: Vec<bool> = checks
-                .map(|check| text.contains(check["text"].as_str().unwrap()))
+                .map(|check| match check["path"].as_str() {
+                    // The runner compares it with the address of the page, without a part after "#".
+                    Some(path) => path == "/invoices",
+                    None => text.contains(check["text"].as_str().unwrap()),
+                })
                 .collect();
             (Value::Null, steps, checks, text)
         }
@@ -710,6 +714,23 @@ async fn a_broken_change_never_passes(pool: PgPool) {
     let address = format!("/proof-preview/{token}/after.gif");
     let answer = site.send(get(&address, "")).await;
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+}
+
+/// The page is right, but the runner cannot see the part after "#".
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn an_address_that_cannot_be_compared_is_no_failure(pool: PgPool) {
+    let mut hub = Hub::new(runner(good));
+    let address = json!({"kind": "address", "role": null, "target": "/invoices#open", "value": ""});
+    hub.plan["claims"][0]["checks"] = json!([check(TOTAL), address]);
+    let site = Site::start(pool, Mode::Live, hub).await;
+    site.ask(1).await;
+    let result = site.result().await;
+    let comment = site.last_comment();
+    assert!(!comment.contains("proof-failed.svg"), "{comment}");
+    assert!(comment.contains("**Failed** 0"), "{comment}");
+    assert_eq!(result["items"][0]["item"]["id"], "f1", "{result}");
+    let title = "The invoice list shows the unpaid total";
+    assert_eq!(result["gaps"][0]["title"], title, "{result}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
