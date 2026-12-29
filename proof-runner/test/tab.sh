@@ -15,6 +15,7 @@ const items = [
   item("f1", "Invoices", open("/")),
   item("f2", "Invoices", open("/"), open("/other")),
   item("f3", "Welcome", open("/"), button("Sign out"), open("/other")),
+  item("f4", "Invoices", open("/#/invoices")),
 ];
 const order = JSON.stringify({ proof: "one-time-value", app, items });
 console.log(JSON.stringify({ inputs: { minutes: "12", base: "b", head: "h", order } }));
