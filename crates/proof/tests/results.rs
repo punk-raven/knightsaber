@@ -418,6 +418,26 @@ fn a_result_that_does_not_fit_the_plan_is_refused() {
     }
 }
 
+/// The page crashed between two checks, so the runner could only do the first one.
+#[test]
+fn a_crash_between_two_checks_only_loses_its_own_attempt() {
+    let mut items = items();
+    let link = Check::Element {
+        role: Role::Link,
+        name: "Northwind".into(),
+    };
+    items[0].checks.push(link);
+    let mut crashed = seen(true, "", 1);
+    crashed["address"] = json!("");
+    crashed["checked_ms"] = json!(null);
+    crashed["page_errors"] = json!(["The page could not be read: locator.all: Target crashed"]);
+    let report = report((vec![crashed.clone(); 2], vec![crashed; 3]), works());
+    let evidence = Evidence::read(pack(&files(&report)), expected(&items)).unwrap();
+    let judged = judge(&items, &evidence);
+    assert_eq!(judged[0].verdict, Verdict::NotChecked);
+    assert_eq!(judged[1].verdict, Verdict::Same);
+}
+
 #[test]
 fn an_archive_with_anything_else_is_refused_as_a_whole() {
     for name in [
