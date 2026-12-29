@@ -14,6 +14,8 @@ use super::{MAX_KEPT, MAX_SUMMARY_CHARS, Memories};
 
 /// The most files of a pull request whose versions are kept.
 const MAX_FILES: usize = 300;
+/// How many merges one round looks at. When there may be more, the next one begins at once.
+const TAKEN_AT_ONCE: usize = 10;
 
 /// A pull request that was merged.
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -76,7 +78,9 @@ impl Memories {
 
     /// Looks at the merges that are due. What fails is tried again for a day.
     pub async fn take_merges(&self, github: &Arc<GitHubApp>) -> sqlx::Result<()> {
-        for merge in self.due().await? {
+        let due = self.due().await?;
+        let may_have_more = due.len() == TAKEN_AT_ONCE;
+        for merge in due {
             match self.take(&merge, github).await {
                 Ok(Taken::Done) => {}
                 Ok(Taken::TooEarly) => continue,
@@ -98,6 +102,9 @@ impl Memories {
                 .execute(&self.pool)
                 .await?;
         }
+        if may_have_more {
+            self.merged.notify_one();
+        }
         Ok(())
     }
 
@@ -109,10 +116,11 @@ impl Memories {
             "UPDATE merges SET available_at = now() + interval '1 minute'
              WHERE (repo_id, number) IN (
                  SELECT repo_id, number FROM merges WHERE available_at <= now()
-                 ORDER BY available_at FOR UPDATE SKIP LOCKED LIMIT 10
+                 ORDER BY available_at FOR UPDATE SKIP LOCKED LIMIT $1
              )
              RETURNING installation_id, repo_id, repo, number",
         )
+        .bind(TAKEN_AT_ONCE as i64)
         .fetch_all(&self.pool)
         .await
     }
