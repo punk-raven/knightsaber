@@ -10,7 +10,7 @@ use knightsaber_llm::{
     Budget, Cost, GatewayConfig, GatewayKind, LlmError, Pending, PlannedCall, Price, ReservationId,
 };
 use serde_json::{Value, json};
-use support::{Answer, PROMPT, client, gateway, gateway_for};
+use support::{Answer, PROMPT, answers, client, gateway, gateway_for};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -52,10 +52,7 @@ async fn ask(ledger: &Arc<Ledger>, gateways: Vec<GatewayConfig>) -> Result<(), L
 /// Sends one request that is answered like this and returns what was reserved and settled.
 async fn price_of(model: &str, answer: ResponseTemplate) -> (f64, Cost) {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(answer)
-        .mount(&server)
-        .await;
+    answers(&server, answer).await;
     let ledger = Arc::new(Ledger {
         allowed: 1,
         ..Ledger::default()

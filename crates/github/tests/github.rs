@@ -77,13 +77,8 @@ async fn reads_every_page_of_files_and_flags_missing_patches() {
     let server = MockServer::start().await;
     let repo = repo(&server).await;
     let url = "/repos/acme/web/pulls/7/files";
-    let small: Vec<Value> = (0..100)
-        .map(|index| {
-            json!({"filename": format!("{index}.py"), "status": "modified", "sha": "s",
-                   "changes": 2, "patch": "@@ -1 +1 @@\n-a\n+b"})
-        })
-        .collect();
-    answers(&server, url, "1", json!(small)).await;
+    let small = changed((0..100).map(|index| format!("{index}.py")));
+    answers(&server, url, "1", small).await;
     answers(
         &server,
         url,
@@ -272,12 +267,7 @@ async fn only_people_who_can_push_count_as_writers() {
         ("stranger", "none"),
     ] {
         let url = format!("{collaborators}/{login}/permission");
-        Mock::given(path(url))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"permission": permission})),
-            )
-            .mount(&server)
-            .await;
+        answer(&server, &url, json!({"permission": permission})).await;
     }
     for (login, may_write) in [
         ("boss", true),
@@ -397,11 +387,8 @@ async fn an_older_commit_or_another_base_is_compared() {
 async fn lists_the_folders_of_the_default_branch_at_every_depth() {
     let server = MockServer::start().await;
     let repo = repo(&server).await;
-    Mock::given(method("GET"))
-        .and(path("/repos/acme/web/commits"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"sha": "c0ffee"}])))
-        .mount(&server)
-        .await;
+    let commits = json!([{"sha": "c0ffee"}]);
+    answer(&server, "/repos/acme/web/commits", commits).await;
     Mock::given(method("GET"))
         .and(path("/repos/acme/web/git/trees/c0ffee"))
         .and(query_param("recursive", "1"))

@@ -5,18 +5,11 @@ mod support;
 
 use knightsaber_llm::{CallProblem, GatewayKind, LlmError, Prompt, Windows};
 use serde_json::{Value, json};
-use support::{Answer, PROMPT, client, gateway};
+use support::{Answer, PROMPT, answers, client, gateway, good};
 use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 const MODEL: &str = "vendor/model";
-
-fn good() -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({
-        "choices": [{"message": {"content": r#"{"word": "hi"}"#}, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 1000, "completion_tokens": 5},
-    }))
-}
 
 async fn asked(server: &MockServer) -> Vec<u64> {
     let requests = server.received_requests().await.unwrap().into_iter();
@@ -51,10 +44,7 @@ fn strict(window: u64) -> impl Fn(&Request) -> ResponseTemplate {
 #[tokio::test]
 async fn an_answer_gets_the_room_that_a_small_server_has_left() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(strict(8192))
-        .mount(&server)
-        .await;
+    answers(&server, strict(8192)).await;
     let user = "x".repeat(9_000);
     let prompt = Prompt {
         user: &user,
@@ -103,10 +93,7 @@ async fn a_prompt_that_does_not_fit_is_told_apart_from_every_other_refusal() {
     ];
     for (status, body) in too_long {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(status).set_body_json(&body))
-            .mount(&server)
-            .await;
+        answers(&server, ResponseTemplate::new(status).set_body_json(&body)).await;
         let user = "x".repeat(30_000);
         let prompt = Prompt {
             user: &user,
@@ -123,10 +110,7 @@ async fn a_prompt_that_does_not_fit_is_told_apart_from_every_other_refusal() {
 
     let server = MockServer::start().await;
     let other = json!({"error": {"message": "the schema is not supported"}});
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(400).set_body_json(other))
-        .mount(&server)
-        .await;
+    answers(&server, ResponseTemplate::new(400).set_body_json(other)).await;
     let own = client(vec![gateway(GatewayKind::OwnServer, &server)]);
     let error = own.complete::<Answer>(&PROMPT).await.unwrap_err();
     assert!(matches!(error, LlmError::Rejected { .. }) && !error.is_cut_off());

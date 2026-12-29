@@ -898,34 +898,15 @@ async fn many_holes_and_places_become_one_finding() {
         record["aliases"] = json!([alias]);
         record
     };
-    let fake = FakeOsv::new(vec![
-        (
-            "a",
-            &["1.0.0"],
-            alias("GHSA-1", "CVE-1", "LOW", Some("1.1.0")),
-        ),
-        (
-            "a",
-            &["1.0.0"],
-            alias("PYSEC-1", "CVE-1", "LOW", Some("1.1.0")),
-        ),
-        (
-            "a",
-            &["1.0.0"],
-            alias("GHSA-2", "CVE-2", "CRITICAL", Some("1.3.0")),
-        ),
-        (
-            "a",
-            &["1.0.0"],
-            alias("GHSA-3", "CVE-3", "MODERATE", Some("1.2.0")),
-        ),
-        (
-            "a",
-            &["1.0.0"],
-            alias("GHSA-4", "CVE-4", "MODERATE", Some("1.2.0")),
-        ),
-    ])
-    .await;
+    let holes = [
+        alias("GHSA-1", "CVE-1", "LOW", Some("1.1.0")),
+        alias("PYSEC-1", "CVE-1", "LOW", Some("1.1.0")),
+        alias("GHSA-2", "CVE-2", "CRITICAL", Some("1.3.0")),
+        alias("GHSA-3", "CVE-3", "MODERATE", Some("1.2.0")),
+        alias("GHSA-4", "CVE-4", "MODERATE", Some("1.2.0")),
+    ];
+    let known = holes.map(|hole| -> Known { ("a", &["1.0.0"], hole) });
+    let fake = FakeOsv::new(known.into()).await;
     let new = npm(&[("a", "1.0.0")]);
     let repo =
         Repo::changing("x/package-lock.json", "", &new).with("y/package-lock.json", "", &new);

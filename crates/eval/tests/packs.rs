@@ -10,7 +10,6 @@ use clap::Parser;
 use knightsaber::budget::RunBudget;
 use knightsaber::models::ModelArgs;
 use knightsaber_core::diff::parse;
-use knightsaber_core::finding::RuleId;
 use knightsaber_engine::knowledge::{PACKS, RuleBook, pack, pack_rule, pack_rules};
 use knightsaber_engine::{
     ChangedFile, FinderMemory, Prompts, PullRequest, ReviewOptions, guide_requests, review,
@@ -198,13 +197,13 @@ fn adds(path: &str, content: &str) -> PullRequest {
 /// The options with these packs on, and the id of each rule by its number less one.
 fn with_packs(keys: &[&str]) -> (ReviewOptions, Vec<&'static str>) {
     let keys: BTreeSet<String> = keys.iter().map(|&key| key.to_owned()).collect();
-    let mut rules = pack_rules(&keys, &BTreeSet::new());
-    for (number, rule) in (1..).zip(&mut rules) {
-        rule.id = RuleId(number);
-    }
-    let ids = rules.iter().map(|rule| rule.pack.unwrap().id).collect();
+    let off = BTreeSet::new();
+    let ids = pack_rules(&keys, &off)
+        .iter()
+        .map(|rule| rule.pack.unwrap().id)
+        .collect();
     let options = ReviewOptions {
-        rules: RuleBook::new(rules),
+        rules: RuleBook::of_packs(&keys, &off),
         summarize: false,
         ..ReviewOptions::default()
     };

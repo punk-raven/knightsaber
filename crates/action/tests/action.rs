@@ -561,16 +561,14 @@ async fn it_never_guesses_which_provider_to_pay() {
 #[tokio::test]
 async fn named_models_are_used_as_they_are() {
     let site = Site::new().await;
+    let url = site.server.uri();
     let settings = [
-        ("OWN_SERVER_URL", site.server.uri()),
-        ("OWN_SERVER_API_KEY", KEY.to_owned()),
-        ("FINDER_MODEL", "ownserver:one".to_owned()),
-        ("VERIFIER_MODEL", "ownserver:two".to_owned()),
-        ("SUMMARIZER_MODEL", "ownserver:three".to_owned()),
+        ("OWN_SERVER_URL", url.as_str()),
+        ("OWN_SERVER_API_KEY", KEY),
+        ("FINDER_MODEL", "ownserver:one"),
+        ("VERIFIER_MODEL", "ownserver:two"),
+        ("SUMMARIZER_MODEL", "ownserver:three"),
     ];
-    let settings = settings
-        .each_ref()
-        .map(|(name, value)| (*name, value.as_str()));
     let event = pull_request("opened", "abc1234def");
     let ended = site.run_with("pull_request", &event, &settings).await;
     assert!(ended.is_success, "{}", ended.log);

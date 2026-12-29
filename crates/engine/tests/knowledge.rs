@@ -1,21 +1,19 @@
 #![expect(clippy::unwrap_used, reason = "a panic is how a test helper fails")]
 
+mod support;
+
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
 use futures_util::TryStreamExt;
 use knightsaber_core::filter::ReviewFilter;
+use knightsaber_engine::Crew;
 use knightsaber_engine::knowledge::{
     CheckedClaim, Claim, Evidence, Kind, Outcome, Part, Place, Repository,
 };
-use knightsaber_engine::{Crew, SourceFile};
-use knightsaber_llm::{
-    Budget, CallId, CallLog, CallProblem, CallRecord, CallStep, Connection, Cost, GatewayConfig,
-    GatewayKind, HttpClient, LlmError, ModelClient, Pending, PlannedCall, ReservationId, Retention,
-};
+use knightsaber_llm::{CallProblem, CallStep, LlmError, ModelClient};
 use serde_json::{Value, json};
+use support::{Log, client, pays_for, reply, repository};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -41,13 +39,6 @@ impl Answers {
     }
 }
 
-fn answer_with(content: Value) -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({
-        "choices": [{"message": {"content": content.to_string()}, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01},
-    }))
-}
-
 async fn model(answers: Answers) -> (MockServer, ModelClient) {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -68,7 +59,7 @@ async fn model(answers: Answers) -> (MockServer, ModelClient) {
                         "verdict": answers.doubt,
                     })
                 });
-                return answer_with(json!({"claims": claims.collect::<Value>()}));
+                return reply(&json!({"claims": claims.collect::<Value>()}), 0.01);
             }
             let answer = if schema.contains("verdict") {
                 &answers.judgements
@@ -77,24 +68,11 @@ async fn model(answers: Answers) -> (MockServer, ModelClient) {
             } else {
                 &answers.rules
             };
-            answer_with(json!({"rules": answer}))
+            reply(&json!({"rules": answer}), 0.01)
         })
         .mount(&server)
         .await;
-    let gateway = GatewayConfig {
-        connection: Connection {
-            kind: GatewayKind::OpenRouter,
-            base_url: server.uri(),
-            api_key: Some("key".into()),
-        },
-        model: "verifier".into(),
-        price: None,
-        max_output_tokens: None,
-        context: None,
-        retention: Retention::Any,
-    };
-    let client = ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
-        .with_retry_delay(Duration::from_millis(1));
+    let client = client(&server, "verifier", None);
     (server, client)
 }
 
@@ -122,14 +100,6 @@ fn judged(rule: usize, verdicts: &[&str]) -> Value {
         "rule": rule, "places": places.collect::<Value>(), "outdated": false,
         "summary": "Two old handlers.",
     })
-}
-
-fn repository(files: &[(&str, &str)]) -> Repository {
-    let files = files.iter().map(|(path, content)| SourceFile {
-        path: (*path).into(),
-        content: (*content).into(),
-    });
-    Repository::new(files.collect())
 }
 
 async fn read_with(
@@ -217,18 +187,6 @@ async fn rules_are_quoted_and_their_places_are_counted_from_labels() {
         "{judge}"
     );
     assert!(!judge.contains("lib/c.py"), "{judge}");
-}
-
-#[derive(Debug, Default)]
-struct Log(Mutex<Vec<CallRecord>>);
-
-impl CallLog for Log {
-    fn record(&self, call: CallRecord) -> Pending<'_, Option<CallId>> {
-        Box::pin(async move {
-            self.0.lock().unwrap().push(call);
-            None
-        })
-    }
 }
 
 #[tokio::test]
@@ -475,7 +433,7 @@ async fn a_limit_before_the_second_look_keeps_what_was_finished() {
         always,
     ))
     .await;
-    let client = client.with_budget(Arc::new(Allowance(AtomicUsize::new(3))));
+    let client = client.with_budget(pays_for(3));
     let part = read(&repository(&CODE), &client).await;
     assert!(part.stopped_by.is_some());
     let [broken, kept] = &part.claims[..] else {
@@ -612,26 +570,6 @@ async fn a_second_reading_asks_only_about_new_text() {
     assert_eq!(quotes, ["Never sleep."]);
 }
 
-/// Pays for a number of requests.
-#[derive(Debug)]
-struct Allowance(AtomicUsize);
-
-impl Budget for Allowance {
-    fn reserve<'a>(&'a self, _: PlannedCall<'a>) -> Pending<'a, Result<ReservationId, LlmError>> {
-        let left = self
-            .0
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                left.checked_sub(1)
-            });
-        let result = left.map(|_| ReservationId(0));
-        Box::pin(async move { result.map_err(|_| LlmError::ReviewLimit { limit_usd: 1.0 }) })
-    }
-
-    fn settle(&self, _: ReservationId, _: Cost) -> Pending<'_, ()> {
-        Box::pin(async {})
-    }
-}
-
 #[tokio::test]
 async fn a_reading_that_gets_too_expensive_keeps_what_it_has() {
     let answers = Answers::new(
@@ -641,7 +579,7 @@ async fn a_reading_that_gets_too_expensive_keeps_what_it_has() {
     );
     let with = async |calls| {
         let (_server, client) = model(answers.clone()).await;
-        let client = client.with_budget(Arc::new(Allowance(AtomicUsize::new(calls))));
+        let client = client.with_budget(pays_for(calls));
         read(&repository(&CODE), &client).await
     };
     let nothing = with(0).await;
@@ -659,7 +597,7 @@ async fn a_reading_that_gets_too_expensive_keeps_what_it_has() {
     // What an earlier reading found out is not replaced by that there was no money.
     let (_server, client) = model(answers.clone()).await;
     let claim = with(3).await.claims.remove(0).claim;
-    let client = client.with_budget(Arc::new(Allowance(AtomicUsize::new(1))));
+    let client = client.with_budget(pays_for(1));
     let repository = repository(&CODE);
     let known: HashSet<String> = repository
         .rule_files()

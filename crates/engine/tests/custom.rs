@@ -2,40 +2,25 @@
 //! change.
 #![expect(clippy::unwrap_used, reason = "a panic is how a test helper fails")]
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+mod support;
 
-use knightsaber_core::diff::parse;
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use knightsaber_core::finding::Severity;
 use knightsaber_engine::knowledge::Scope;
 use knightsaber_engine::{
-    ChangedFile, Crew, CustomPrompt, DropCause, FinderMemory, Fingerprint, MAX_PROMPT_FINDINGS,
+    Crew, CustomPrompt, DropCause, FinderMemory, Fingerprint, MAX_PROMPT_FINDINGS,
     MAX_PROMPT_PARTS, Prompts, PullRequest, Review, ReviewError, ReviewOptions, custom_text,
     review,
 };
-use knightsaber_llm::{
-    CallId, CallLog, CallRecord, CallStep, Connection, GatewayConfig, GatewayKind, HttpClient,
-    ModelClient, Pending, PromptId, Retention,
-};
+use knightsaber_llm::{CallId, CallLog, CallStep, HttpClient, ModelClient, PromptId};
 use serde_json::{Value, json};
+use support::{Log, added, client, reply};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 const PURPOSE: &str = "Styles belong in the stylesheet, never in the markup.";
-
-#[derive(Debug, Default)]
-struct Log(Mutex<Vec<CallRecord>>);
-
-impl CallLog for Log {
-    fn record(&self, call: CallRecord) -> Pending<'_, Option<CallId>> {
-        Box::pin(async move {
-            let mut calls = self.0.lock().unwrap();
-            calls.push(call);
-            Some(CallId(calls.len() as i64))
-        })
-    }
-}
 
 /// Models that answer by the step they are asked for. The one for custom prompts is named `look`.
 struct Fake {
@@ -119,12 +104,7 @@ impl Fake {
                 } else {
                     json!({"findings": found, "missing_tests": []})
                 };
-                ResponseTemplate::new(200).set_body_json(json!({
-                    "choices": [{
-                        "message": {"content": content.to_string()}, "finish_reason": "stop",
-                    }],
-                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01},
-                }))
+                reply(&content, 0.01)
             })
             .mount(&server)
             .await;
@@ -135,21 +115,7 @@ impl Fake {
     }
 
     fn model(&self, name: &str) -> ModelClient {
-        let gateway = GatewayConfig {
-            connection: Connection {
-                kind: GatewayKind::OpenRouter,
-                base_url: self.server.uri(),
-                api_key: Some("key".into()),
-            },
-            model: name.into(),
-            price: None,
-            max_output_tokens: None,
-            context: None,
-            retention: Retention::Any,
-        };
-        ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
-            .with_retry_delay(Duration::from_millis(1))
-            .with_log(Arc::clone(&self.log) as Arc<dyn CallLog>)
+        client(&self.server, name, None).with_log(Arc::clone(&self.log) as Arc<dyn CallLog>)
     }
 
     fn custom(&self, id: i64, glob: &str) -> CustomPrompt {
@@ -198,19 +164,6 @@ fn finding(path: &str, evidence: &str) -> Value {
         "explanation": "It is hard to change.", "example": "", "evidence": evidence,
         "replacement": null,
     })
-}
-
-fn added(path: &str, content: &str) -> ChangedFile {
-    let count = content.lines().count();
-    let lines: String = content.lines().map(|line| format!("+{line}\n")).collect();
-    let diff = format!(
-        "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{count} @@\n{lines}"
-    );
-    ChangedFile {
-        diff: parse(&diff).unwrap().remove(0),
-        content: Some(content.into()),
-        already_reviewed: false,
-    }
 }
 
 /// Two pages and a file on the server.
