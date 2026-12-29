@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use knightsaber_github::{CreatedApp, GitHubApp, GitHubError, fetch_created_app};
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
-use sqlx::PgConnection;
+use sqlx::PgExecutor;
 
 use super::{GitHubLink, Identity, WEBHOOK_PATH, public_address};
 use crate::look::PublicUrl;
@@ -417,7 +417,7 @@ impl GitHubLink {
             .execute(&mut *transaction)
             .await?;
         if let Some(owner) = owner {
-            allow(&mut transaction, owner).await?;
+            allow(&mut *transaction, owner).await?;
         }
         if let Some(state) = creation {
             sqlx::query(
@@ -432,11 +432,11 @@ impl GitHubLink {
     }
 }
 
-/// The account that an App belongs to needs no further question.
-async fn allow(database: &mut PgConnection, account: &str) -> sqlx::Result<()> {
+pub(super) async fn allow(database: impl PgExecutor<'_>, account: &str) -> sqlx::Result<()> {
     sqlx::query("INSERT INTO allowed_accounts (name) VALUES ($1) ON CONFLICT DO NOTHING")
         .bind(account.to_lowercase())
         .execute(database)
         .await?;
     Ok(())
 }
+        // The account that an App belongs to needs no further question.

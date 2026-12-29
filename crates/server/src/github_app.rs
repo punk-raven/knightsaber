@@ -460,10 +460,7 @@ impl GitHubLink {
     }
 
     pub async fn allow(&self, account: &str) -> Result<()> {
-        sqlx::query("INSERT INTO allowed_accounts (name) VALUES ($1) ON CONFLICT DO NOTHING")
-            .bind(account.to_lowercase())
-            .execute(&self.0.pool)
-            .await?;
+        connect::allow(&self.0.pool, account).await?;
         self.reload().await?;
         self.outdate_overview();
         self.look_for_changes();
