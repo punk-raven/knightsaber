@@ -143,7 +143,9 @@ impl Talk<'_> {
         let mut room = MAX_THREAD_CHARS;
         let mut shown = Vec::new();
         for said in self.thread.iter().rev().take(MAX_COMMENTS) {
-            let text: String = said.text.chars().take(room).collect();
+            // Before the cut, which could leave a part of a key that nothing recognizes.
+            let text = show_lines(said.text.lines(), Syntax::Text).join("\n");
+            let text: String = text.chars().take(room).collect();
             room -= text.chars().count();
             let by = match said.by {
                 Speaker::Reviewer => "you",
@@ -157,7 +159,7 @@ impl Talk<'_> {
             };
             let mut entry = format!("{title}, by {by}:\n");
             // Quoted, so that no line of it can pass for something else.
-            for line in show_lines(text.lines(), Syntax::Text) {
+            for line in text.lines() {
                 let _ = writeln!(entry, "> {line}");
             }
             shown.push(entry);
