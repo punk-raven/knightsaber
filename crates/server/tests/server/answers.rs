@@ -1,5 +1,7 @@
 //! What happens when people reply to findings, on the pull request and in the panel.
 
+use std::time::Duration;
+
 use axum::http::{Method, StatusCode};
 use knightsaber_server::{AnswersMode, MIGRATIONS, Mode, Settings, SettingsStore};
 use serde_json::{Value, json};
@@ -677,6 +679,59 @@ async fn an_edit_counts_before_the_answer_and_a_deleted_comment_is_forgotten(poo
         (stage.last().await.0, stage.answers().len()),
         ("ignored".into(), 1)
     );
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn nothing_is_kept_of_a_comment_that_is_deleted_while_it_is_answered(pool: PgPool) {
+    let kept = "SELECT count(*) FROM answers WHERE question <> '' OR reply IS NOT NULL";
+    let stage = Stage::set(pool, AnswersMode::Silent).await;
+    let slow = Trouble::Slow(Duration::from_secs(2));
+    let model = "/chat/completions";
+    stage
+        .site
+        .fake
+        .world()
+        .go_wrong(Method::POST, model, 1, slow);
+    let comment = stage.write("dana", "When would this happen?").await;
+    wait_until(async || {
+        stage.hurry().await;
+        stage.asked_model() == 1
+    })
+    .await;
+    stage.site.fake.world().replies.pop();
+    stage.hear("deleted", &comment).await;
+    assert_eq!(stage.last().await, ("running".into(), None));
+    stage.settle().await;
+    assert_eq!(
+        stage.last().await,
+        ("saved".into(), Some("explained".into()))
+    );
+    assert_eq!(stage.number(kept).await, 0);
+    let page = stage.findings_page("aaa").await;
+    assert!(page.contains("This comment was deleted"), "{page}");
+    assert!(!page.contains("The code still does it."), "{page}");
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn nothing_is_kept_of_a_deleted_comment_when_its_answer_cannot_be_posted(pool: PgPool) {
+    let kept = "SELECT count(*) FROM answers WHERE question <> '' OR reply IS NOT NULL";
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    let refuse = |status, message| {
+        let trouble = Trouble::Refuse(status, vec![], message);
+        let mut world = stage.site.fake.world();
+        world.go_wrong(Method::POST, "/replies", 1, trouble);
+    };
+    refuse(502, "Bad Gateway");
+    let comment = stage.write("dana", "When would this happen?").await;
+    stage.hurry().await;
+    let waits = "SELECT count(*) FROM answers WHERE status = 'posting' AND leased_until IS NULL";
+    wait_until(async || stage.number(waits).await == 1).await;
+    stage.site.fake.world().replies.pop();
+    stage.hear("deleted", &comment).await;
+    refuse(404, "Not Found");
+    stage.settle().await;
+    assert_eq!(stage.last().await.0, "failed");
+    assert_eq!(stage.number(kept).await, 0);
 }
 
 #[sqlx::test(migrator = "MIGRATIONS")]
