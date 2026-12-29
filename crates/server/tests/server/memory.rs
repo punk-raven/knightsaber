@@ -1,5 +1,7 @@
 //! What outlives a pull request: what people ask to remember, and the changes that were merged.
 
+use std::time::Duration;
+
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -297,6 +299,25 @@ async fn only_reviewed_merges_count_and_missed_ones_are_found(pool: PgPool) {
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     assert_eq!(number(&pool, "SELECT count(*) FROM merges").await, 0);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn many_merges_after_an_outage_are_taken_without_a_pause(pool: PgPool) {
+    let stage = Stage::set(pool.clone()).await;
+    stage.has_files(&[("src/price.py", "cents")]);
+    stage.review(20, "Cents", "src/price.py").await;
+    // GitHub does not know any of these, so nothing is kept of them.
+    sqlx::query(
+        "INSERT INTO merges (installation_id, repo_id, repo, number)
+         SELECT 5, 9, 'acme/web', number FROM generate_series(100, 199) AS number",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let taken = stage.merge(20, 1, None);
+    let waited = tokio::time::timeout(Duration::from_secs(20), taken).await;
+    assert!(waited.is_ok(), "the rest waits for the next sweep");
+    assert_eq!(stage.number("SELECT count(*) FROM memories").await, 1);
 }
 
 /// What a memory says may only lead to more findings. Whoever drops findings never sees it.

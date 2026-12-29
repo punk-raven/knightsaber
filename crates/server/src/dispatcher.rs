@@ -19,6 +19,9 @@ use crate::reviewer::{LEASE, Reviewer};
 
 /// Finds reviews queued by other processes, due retries and dead workers.
 const SWEEP_EVERY: Duration = Duration::from_secs(5);
+/// New merges and changed settings wake their loop at once. This finds retries, merges that another
+/// process has noted and a provider that works again.
+const MERGE_SWEEP_EVERY: Duration = Duration::from_secs(30);
 const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Costs one request per repository, so it stays far below the hourly quota.
 const CATCH_UP_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -300,7 +303,7 @@ impl Dispatcher {
     }
 
     async fn remember_merges(&self) {
-        let mut sweep = tokio::time::interval(SWEEP_EVERY);
+        let mut sweep = tokio::time::interval(MERGE_SWEEP_EVERY);
         let Reviewer {
             github, memories, ..
         } = &*self.reviewer;
