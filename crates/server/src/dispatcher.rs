@@ -121,7 +121,7 @@ impl Dispatcher {
             self.fill(&mut running).await;
             tokio::select! {
                 () = stop.cancelled() => {}
-                Some(finished) = running.join_next() => log_panic(finished),
+                Some(finished) = running.join_next() => log_panic(finished, "a review"),
                 () = self.reviewer.queue.wait_for_push() => {}
                 _ = sweep.tick() => self.recover().await,
             }
@@ -152,9 +152,7 @@ impl Dispatcher {
                     let error = format!("{error:#}");
                     tracing::error!(error, "could not work on the queued readings");
                 }
-                Err(error) => {
-                    tracing::error!(error = %without_message(&error), "a reading stopped")
-                }
+                Err(error) => log_panic(Err(error), "a reading"),
             }
             tokio::select! {
                 () = stop.cancelled() => {}
@@ -189,7 +187,7 @@ impl Dispatcher {
             }
             tokio::select! {
                 () = stop.cancelled() => {}
-                Some(finished) = running.join_next() => log_panic(finished),
+                Some(finished) = running.join_next() => log_panic(finished, "a proof"),
                 () = self.prover.store.wait_for_one() => {}
                 _ = sweep.tick() => {}
             }
@@ -230,7 +228,7 @@ impl Dispatcher {
             }
             tokio::select! {
                 () = stop.cancelled() => {}
-                Some(finished) = running.join_next() => log_panic(finished),
+                Some(finished) = running.join_next() => log_panic(finished, "an answer"),
                 () = self.answerer.store.wait_for_one() => {}
                 _ = sweep.tick() => {}
             }
@@ -337,7 +335,7 @@ impl Dispatcher {
             let learner = Arc::clone(&self.learner);
             work.spawn(async move { learner.work_on_due().await });
             while let Some(finished) = work.join_next().await {
-                log_panic(finished);
+                log_panic(finished, "learning from comments");
             }
         }
     }
@@ -416,26 +414,19 @@ impl Dispatcher {
         loop {
             sweep.tick().await;
             let days = self.search.retention_days;
-            match self.reviewer.queue.forget_idle(days).await {
-                Ok(0) => {}
-                Ok(count) => tracing::info!(count, "deleted reviews of idle pull requests"),
-                Err(error) => tracing::error!(%error, "could not delete old reviews"),
-            }
-            match self.reviewer.knowledge.forget_old(days).await {
-                Ok(0) => {}
-                Ok(count) => tracing::info!(count, "deleted old readings"),
-                Err(error) => tracing::error!(%error, "could not delete old readings"),
-            }
-            match self.reviewer.memories.forget_old().await {
-                Ok(0) => {}
-                Ok(count) => tracing::info!(count, "deleted old merged changes"),
-                Err(error) => tracing::error!(%error, "could not delete old merged changes"),
-            }
-            match self.prover.store.forget_old().await {
-                Ok(0) => {}
-                Ok(count) => tracing::info!(count, "deleted old proofs"),
-                Err(error) => tracing::error!(%error, "could not delete old proofs"),
-            }
+            let Reviewer {
+                queue,
+                knowledge,
+                memories,
+                ..
+            } = &*self.reviewer;
+            log_deleted(
+                "reviews of idle pull requests",
+                queue.forget_idle(days).await,
+            );
+            log_deleted("old readings", knowledge.forget_old(days).await);
+            log_deleted("old merged changes", memories.forget_old().await);
+            log_deleted("old proofs", self.prover.store.forget_old().await);
             if let Err(error) = self.requests.forget_old().await {
                 tracing::error!(%error, "could not delete old requests for a review");
             }
@@ -443,18 +434,26 @@ impl Dispatcher {
     }
 }
 
+fn log_deleted(what: &str, deleted: sqlx::Result<u64>) {
+    match deleted {
+        Ok(0) => {}
+        Ok(count) => tracing::info!(count, "deleted {what}"),
+        Err(error) => tracing::error!(%error, "could not delete {what}"),
+    }
+}
+
 /// Returns false when work is left after `limit`.
 async fn drain(running: &mut JoinSet<()>, limit: Duration) -> bool {
     let finish = async {
         while let Some(finished) = running.join_next().await {
-            log_panic(finished);
+            log_panic(finished, "a review");
         }
     };
     tokio::time::timeout(limit, finish).await.is_ok()
 }
 
-fn log_panic(finished: Result<(), tokio::task::JoinError>) {
+fn log_panic(finished: Result<(), tokio::task::JoinError>, work: &str) {
     if let Err(error) = finished {
-        tracing::error!(error = %without_message(&error), "a review task stopped");
+        tracing::error!(error = %without_message(&error), "{work} stopped");
     }
 }
