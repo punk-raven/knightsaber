@@ -2225,6 +2225,50 @@ async fn rules_of_a_pack_are_asked_about_apart_and_the_search_for_bugs_never_see
 }
 
 #[tokio::test]
+async fn a_bug_that_a_pack_finds_too_names_the_rule() {
+    let models = Models::start(|step, _| match step {
+        "finder" => ruled(&[finding("a.go", 1, "x = 1")]),
+        "guides" => broken(&[finding("a.go", 1, "x = 1")], &[2]),
+        "summarizer" => summary(),
+        _ => confirmed(1),
+    })
+    .await;
+    let options = ReviewOptions {
+        rules: with_packs(&["go"]),
+        ..ReviewOptions::default()
+    };
+    let change = pull_request(vec![added("a.go", "x = 1\n")]);
+    let review = models.review(&options, &change).await;
+    let kept = review.findings.iter().chain(&review.minor);
+    let kept: Vec<_> = kept.map(|own| own.finding.rule).collect();
+    assert_eq!(kept, [Some(RuleId(2))]);
+    assert_eq!(review.dropped[0].cause, DropCause::Repeat);
+}
+
+#[tokio::test]
+async fn a_finding_that_stays_names_the_rule_of_one_that_says_the_same() {
+    let models = Models::start_with_triage(
+        |step, _| match step {
+            "finder" => ruled(&[finding("a.go", 1, "x = 1")]),
+            "guides" => broken(&[finding("a.go", 1, "= 1; y")], &[2]),
+            "summarizer" => summary(),
+            _ => confirmed(1),
+        },
+        |_| triaged(&[("comment", None), ("comment", Some(1))], &[1, 2]),
+    )
+    .await;
+    let options = ReviewOptions {
+        rules: with_packs(&["go"]),
+        ..ReviewOptions::default()
+    };
+    let change = pull_request(vec![added("a.go", "x = 1; y\n")]);
+    let review = models.review(&options, &change).await;
+    let kept = review.findings.iter().chain(&review.minor);
+    let kept: Vec<_> = kept.map(|own| own.finding.rule).collect();
+    assert_eq!(kept, [Some(RuleId(2))]);
+}
+
+#[tokio::test]
 async fn many_rules_are_asked_about_in_groups_that_a_model_can_follow() {
     let models = Models::start(|step, _| match step {
         "guides" => broken(&[], &[]),

@@ -934,8 +934,11 @@ impl BatchReview {
     fn add_looks(&mut self, mut looks: Self) {
         for checked in std::mem::take(&mut looks.findings) {
             let fingerprint = Fingerprint::of(&checked.finding);
-            let mut known = self.findings.iter();
-            if known.any(|other| Fingerprint::of(&other.finding) == fingerprint) {
+            let mut known = self.findings.iter_mut();
+            if let Some(other) = known.find(|other| Fingerprint::of(&other.finding) == fingerprint)
+            {
+                // The search for bugs knows no packs, so only the other look can name the rule.
+                other.finding.rule = other.finding.rule.or(checked.finding.rule);
                 let reason = "It was found already.";
                 self.dropped.push(checked.drop(DropCause::Repeat, reason));
             } else {
