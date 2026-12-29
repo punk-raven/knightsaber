@@ -2211,6 +2211,39 @@ async fn a_review_goes_on_without_the_guides_and_says_what_was_not_compared() {
 }
 
 #[tokio::test]
+async fn what_was_checked_against_the_guides_stays_when_a_later_check_fails() {
+    let models = Models::start(|step, user| match step {
+        "guides" => broken(
+            &[finding("a.go", 1, "x = 1"), finding("a.go", 2, "y = 1")],
+            &[2, 2],
+        ),
+        "summarizer" => summary(),
+        "verifier" => match ["line 1", "line 2"].map(|line| user.contains(line)) {
+            [true, true] => CUT_OFF,
+            [true, false] => confirmed(1),
+            _ => json!({"text": "Fine."}),
+        },
+        _ => ruled(&[]),
+    })
+    .await;
+    let options = ReviewOptions {
+        rules: with_packs(&["go"]),
+        ..ReviewOptions::default()
+    };
+    let change = pull_request(vec![added("a.go", "x = 1\ny = 1\n")]);
+    let review = models.review(&options, &change).await;
+
+    assert_eq!(lines(&review), [1]);
+    let gaps = review.guide_gaps.iter().map(|gap| (gap.files, gap.reason));
+    let gaps: Vec<_> = gaps.collect();
+    assert_eq!(gaps, [(1, "the model gave no usable answer")]);
+    assert_eq!(review.cut_off, 1);
+    // The guides and the half that was checked. The search, the triage and the summary add the rest.
+    assert_eq!(review.usage_by_step.verifier.cost_usd, 1.0);
+    assert_eq!(review.usage.cost_usd, 2.5);
+}
+
+#[tokio::test]
 async fn a_model_with_a_short_context_gets_smaller_parts_and_still_reads_all() {
     let long = format!("value = \"{}\"\n", "word ".repeat(12)).repeat(60);
     let files: Vec<_> = (0..6).map(|n| added(&format!("f{n}.py"), &long)).collect();
