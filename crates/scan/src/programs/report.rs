@@ -143,9 +143,17 @@ impl ProgramReport {
                 .and_modify(|nth| *nth += 1)
                 .or_default();
             let identity = format!("{identity} {nth}");
+            let why = if hit.is_ignored {
+                Some(QuietReason::IgnoreComment)
+            } else {
+                file.is_example.then_some(QuietReason::Sample)
+            };
             if self.findings.len() + self.quiet.len() >= MAX_FINDINGS {
                 self.more += 1;
-                continue;
+                // A quiet one makes room for one that somebody should see.
+                if why.is_some() || self.quiet.pop().is_none() {
+                    continue;
+                }
             }
             let finding = ScanFinding {
                 kind,
@@ -161,11 +169,6 @@ impl ProgramReport {
                 ),
                 advisories: Vec::new(),
                 identity,
-            };
-            let why = if hit.is_ignored {
-                Some(QuietReason::IgnoreComment)
-            } else {
-                file.is_example.then_some(QuietReason::Sample)
             };
             match why {
                 Some(why) => self.quiet.push(QuietSecret { finding, why }),

@@ -197,6 +197,26 @@ async fn bad_answers_fail_the_check_and_nothing_else() {
 }
 
 #[tokio::test]
+async fn samples_take_no_room_from_a_real_finding() {
+    let fake = Fake::new(
+        r#"at() { echo "{\"check_id\": \"r\", \"path\": \"new/$1\", \"start\": {\"line\": $2}, \"end\": {\"line\": $2}, \"extra\": {}}"; }
+        echo '{"results": ['
+        line=1
+        while [ $line -le 52 ]; do at examples/a.py $line; echo ,; line=$((line + 1)); done
+        at src/a.py 1; echo ,; at src/a.py 2
+        echo ']}'"#,
+    );
+    let code = "eval(x)\n".repeat(52);
+    let repo = Repo::default()
+        .with("examples/a.py", None, &code)
+        .with("src/a.py", None, &code);
+    let report = patterns(&fake.programs(), &repo).await;
+    let found: Vec<_> = report.findings.iter().map(|own| &*own.path).collect();
+    assert_eq!(found, ["src/a.py", "src/a.py"], "{:?}", report.not_checked);
+    assert_eq!((report.quiet.len(), report.more), (48, 4));
+}
+
+#[tokio::test]
 async fn hostile_paths_and_places_reach_no_file_and_no_finding() {
     let fake = Fake::new(
         r#"/usr/bin/find ../files/new -type f > "$notes/files"

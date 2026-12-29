@@ -407,8 +407,21 @@ impl Search {
         }
         let report = &mut self.report;
         let mut index = None;
-        if report.findings.len() + report.quiet.len() >= MAX_FINDINGS {
+        let mut has_room = report.findings.len() + report.quiet.len() < MAX_FINDINGS;
+        if !has_room {
             report.more += 1;
+            // A quiet one makes room for one that somebody should see.
+            if why.is_none() && report.quiet.pop().is_some() {
+                has_room = true;
+                let last = Some(report.quiet.len());
+                let mut quiet = self.seen.iter_mut().filter(|((_, is_quiet), _)| *is_quiet);
+                if let Some((_, place)) = quiet.find(|(_, place)| place.index == last) {
+                    place.index = None;
+                }
+            }
+        }
+        if !has_room {
+            // It is only counted.
         } else if let Some(why) = why {
             index = Some(report.quiet.len());
             let finding = finding(path, number, found);

@@ -689,6 +689,21 @@ fn a_flood_of_secrets_is_counted_and_not_listed() {
 }
 
 #[test]
+fn samples_take_no_room_from_a_real_secret() {
+    let line = |letter: char| format!("f('ghp_{letter}{}')", random(35));
+    let samples: Vec<String> = ('A'..='Z').chain('a'..='z').map(line).collect();
+    let samples = added("tests/a.ts", &samples.join("\n"));
+    // One of the samples that lost its place is in another file too.
+    let again = added("tests/b.ts", &[line('x'), line('z')].join("\n"));
+    let real = added("src/b.ts", &[line('0'), line('1')].join("\n"));
+    let report = find_secrets([&samples, &real, &again], []);
+    let found = report.findings.iter();
+    let found: Vec<_> = found.map(|own| (own.path.as_str(), own.line)).collect();
+    assert_eq!(found, [("src/b.ts", Some(1)), ("src/b.ts", Some(2))]);
+    assert_eq!((report.quiet.len(), report.more), (48, 4));
+}
+
+#[test]
 fn huge_lines_take_no_huge_time() {
     let start = std::time::Instant::now();
     for piece in [
