@@ -150,6 +150,34 @@ async fn places_are_counted_in_the_whole_repository_and_exceptions_are_named() {
 }
 
 #[tokio::test]
+async fn rust_code_below_the_name_of_a_test_module_counts() {
+    let route = |name: &str, guard: &str| {
+        format!("#[get(\"/{name}\")]\nfn {name}(user: User) {{\n    {guard}(user);\n}}\n\n")
+    };
+    let code = route("a", "require_access") + &route("b", "require_access");
+    let mut files: Vec<_> = (0..20)
+        .map(|number| (format!("api/orders{number}.rs"), code.clone()))
+        .collect();
+    let start = "use db::load;\n\n#[cfg(test)]\nmod tests;\n\n";
+    let old = route("ok", "require_access") + &route("old", "load");
+    // Tests in the file itself still do not count.
+    let tests = format!(
+        "#[cfg(test)]\nmod more_tests {{\n{}}}\n",
+        route("x", "load")
+    );
+    files.push(("api/old.rs".into(), format!("{start}{old}{tests}")));
+    let mut rule = proposal();
+    rule["about"] = json!(r"#\[(get|post)\(");
+    let model = Model::start(json!([rule]), honest, "none").await;
+    let found = model.find(&files, &[]).await;
+    let [rule] = &found.rules[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(rule.following, 41);
+    assert_eq!(paths(rule), [("api/old.rs", 11)]);
+}
+
+#[tokio::test]
 async fn a_function_counts_once_and_as_a_whole() {
     let text = "class Orders:\n    def save(self):\n        with lock():\n            db.insert(1)\n\
                 \x20           db.insert(2)\n        audit(self)\n\n    def drop(self):\n\
