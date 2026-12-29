@@ -896,7 +896,8 @@ async fn errors_inside_a_successful_response_are_found() {
     let failed = json!({"status": "failed", "output": [],
                         "error": {"code": "server_error", "message": "why"}});
     let empty = json!({"status": "failed", "output": [],
-                       "error": {"code": "credit_balance_exhausted", "message": "why"}});
+                       "error": {"code": "credit_balance_exhausted", "message": "why"},
+                       "usage": null});
     for (kind, body, calls, is_credit) in [
         (OpenRouter, in_choice, 3, false),
         (OpenRouter, unpaid, 1, true),
