@@ -88,9 +88,8 @@ impl Places {
             return true;
         };
         let quoted = (start as usize).saturating_sub(1)..end as usize;
-        let own = own.get(rule).into_iter().flatten();
-        own.into_iter()
-            .any(|own| own.start < quoted.end && quoted.start < own.end)
+        let mut own = own.get(rule).into_iter().flatten();
+        own.any(|own| own.start < quoted.end && quoted.start < own.end)
     }
 
     /// The first lines of the places, counted from 1.
@@ -133,15 +132,13 @@ fn in_file(
         }
         look.at(node);
     }
-    let Look {
-        mut found,
-        texts,
-        calls,
-        ..
-    } = look;
-    let often = texts.into_values().filter(|own| own.len() >= MIN_USES);
+    let mut found = look.found;
+    let often = look.texts.into_values().filter(|own| own.len() >= MIN_USES);
     found.extend(often.flatten().map(|lines| (STRING, lines)));
-    let often = calls.into_values().filter(|own| own.len() >= MIN_CALLS);
+    let often = look
+        .calls
+        .into_values()
+        .filter(|own| own.len() >= MIN_CALLS);
     found.extend(often.flatten().map(|lines| (INTERFACE, lines)));
     for own in &measured.functions {
         let is_check = CHECKS.contains(&first_word(own.name).as_str());
@@ -273,7 +270,6 @@ impl<'a> Look<'a> {
                 | "const_spec"
                 | "const_item"
                 | "static_item" => return true,
-                "enum_body" if inner.kind() != "enum_body_declarations" => return true,
                 "field_declaration" | "public_field_definition" => return true,
                 "function_definition"
                 | "function_declaration"

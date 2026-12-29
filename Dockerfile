@@ -8,7 +8,6 @@ RUN cargo install --locked --features cli cargo-about@0.9.3
 WORKDIR /src
 COPY . .
 RUN cargo fetch --locked \
-    && cargo about --version \
     && mkdir /licenses \
     && cargo about generate --fail --manifest-path crates/server/Cargo.toml \
         --config about.toml --output-file /licenses/libraries.txt about.hbs \

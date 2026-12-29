@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::readability::Compared;
 use super::readability_tests::{change, hints};
 use crate::batch::plan;
+use crate::fixtures;
 use crate::related::SourceFile;
 use crate::review::ChangedFile;
 
@@ -182,10 +183,7 @@ fn new_marks_that_keep_a_check_quiet_are_listed() {
 }
 
 fn source(path: &str, content: &str) -> Arc<SourceFile> {
-    Arc::new(SourceFile {
-        path: path.into(),
-        content: content.into(),
-    })
+    Arc::new(fixtures::source(path, content))
 }
 
 /// A function whose names and values are its own.

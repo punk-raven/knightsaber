@@ -146,8 +146,8 @@ fn is_text(node: Node<'_>) -> bool {
     kind == "string" || kind.ends_with("string_literal") || kind == "char_literal"
 }
 
-/// A function that others are compared with.
-#[derive(Debug)]
+/// A function and how it is built.
+#[derive(Debug, Clone)]
 pub(super) struct Sample {
     pub path: String,
     pub name: String,
@@ -155,16 +155,7 @@ pub(super) struct Sample {
     pub shape: Shape,
 }
 
-/// A function of the new version that is built like one of the samples.
-#[derive(Debug, Clone)]
-pub(super) struct Twin {
-    pub path: String,
-    pub name: String,
-    pub line: usize,
-    pub form: u64,
-}
-
-impl Twin {
+impl Sample {
     pub fn place(&self) -> Place {
         Place {
             path: self.path.clone(),
@@ -178,7 +169,7 @@ pub(super) fn twins(
     files: &[Arc<SourceFile>],
     changed: &HashSet<&str>,
     samples: &[Sample],
-) -> Vec<Twin> {
+) -> Vec<Sample> {
     let families: HashSet<Family> = samples
         .iter()
         .filter_map(|own| Family::of(&own.path))
@@ -216,20 +207,23 @@ pub(super) fn twins(
             continue;
         };
         let all = in_file(&file.path, &tree, &file.content, &measured);
-        found.extend(all.into_iter().filter(|own| forms.contains(&own.form)));
+        found.extend(
+            all.into_iter()
+                .filter(|own| forms.contains(&own.shape.form)),
+        );
     }
     found
 }
 
-fn in_file(path: &str, tree: &Tree, content: &str, measured: &Measured<'_>) -> Vec<Twin> {
+fn in_file(path: &str, tree: &Tree, content: &str, measured: &Measured<'_>) -> Vec<Sample> {
     let shapes = shapes(path, tree, content, &measured.functions);
     let own = measured.functions.iter().zip(shapes);
     let own = own.filter_map(|(function, shape)| {
-        Some(Twin {
+        Some(Sample {
             path: path.to_owned(),
             name: full_name(function),
             line: function.line + 1,
-            form: shape?.form,
+            shape: shape?,
         })
     });
     own.collect()
@@ -243,7 +237,7 @@ pub(super) struct Changed {
     /// Functions that the change adds.
     added: Vec<Sample>,
     /// All functions in the new versions of the changed files, and whether the change touches them.
-    here: Vec<(Twin, bool)>,
+    here: Vec<(Sample, bool)>,
     /// What the change takes away. The same code in another place only moved.
     gone: HashSet<u64>,
 }
@@ -299,15 +293,7 @@ impl Changed {
             let Some((key, (.., shape))) = shape else {
                 continue;
             };
-            self.here.push((
-                Twin {
-                    path: new.path.to_owned(),
-                    name: full_name(function),
-                    line: function.line + 1,
-                    form: shape.form,
-                },
-                own > 0,
-            ));
+            self.here.push((sample(*shape), own > 0));
             match before.get(key) {
                 Some((.., earlier)) if earlier.words != shape.words => {
                     self.altered.push(sample(*earlier));
@@ -328,7 +314,7 @@ impl Changed {
         };
         if let Some(measured) = measure_tree(&tree, &old.content, until) {
             let own = in_file(&old.path, &tree, &old.content, &measured);
-            self.gone.extend(own.into_iter().map(|own| own.form));
+            self.gone.extend(own.into_iter().map(|own| own.shape.form));
         }
     }
 
@@ -354,10 +340,11 @@ impl Changed {
             return (Vec::new(), Vec::new());
         }
         let elsewhere = twins(files, changed, &samples);
-        let is_other = |sample: &Sample, own: &Twin| {
-            own.form == sample.shape.form && (&own.path, own.line) != (&sample.path, sample.line)
+        let is_other = |sample: &Sample, own: &Sample| {
+            own.shape.form == sample.shape.form
+                && (&own.path, own.line) != (&sample.path, sample.line)
         };
-        let closest = |sample: &Sample, own: &mut Vec<&Twin>| {
+        let closest = |sample: &Sample, own: &mut Vec<&Sample>| {
             own.sort_by_key(|own| {
                 let near = shared_folders(&sample.path, &own.path);
                 (Reverse(near), own.path.clone(), own.line)
@@ -366,9 +353,9 @@ impl Changed {
         let untouched = samples[..count].iter().filter_map(|sample| {
             let here = self.here.iter().filter(|(_, is_touched)| !is_touched);
             let all = here.map(|(own, _)| own).chain(&elsewhere);
-            let mut own: Vec<&Twin> = all.filter(|own| is_other(sample, own)).collect();
+            let mut own: Vec<&Sample> = all.filter(|own| is_other(sample, own)).collect();
             closest(sample, &mut own);
-            let copies: Vec<Twin> = own.into_iter().take(MAX_NAMED).cloned().collect();
+            let copies: Vec<Sample> = own.into_iter().take(MAX_NAMED).cloned().collect();
             (!copies.is_empty()).then(|| Untouched {
                 path: sample.path.clone(),
                 name: sample.name.clone(),
@@ -378,7 +365,7 @@ impl Changed {
         let mut told: HashSet<u64> = HashSet::new();
         let more = samples[count..].iter().filter_map(|sample| {
             let all = self.here.iter().map(|(own, _)| own).chain(&elsewhere);
-            let mut own: Vec<&Twin> = all.filter(|own| is_other(sample, own)).collect();
+            let mut own: Vec<&Sample> = all.filter(|own| is_other(sample, own)).collect();
             if own.len() < 2 || !told.insert(sample.shape.form) {
                 return None;
             }
@@ -387,7 +374,7 @@ impl Changed {
                 path: sample.path.clone(),
                 name: sample.name.clone(),
                 line: sample.line,
-                others: own.into_iter().take(2).map(Twin::place).collect(),
+                others: own.into_iter().take(2).map(Sample::place).collect(),
             })
         });
         (untouched.collect(), more.collect())
@@ -398,7 +385,7 @@ impl Changed {
 pub(super) struct Untouched {
     pub path: String,
     pub name: String,
-    pub copies: Vec<Twin>,
+    pub copies: Vec<Sample>,
 }
 
 fn text_lines(function: &Function<'_>, content: &str) -> usize {

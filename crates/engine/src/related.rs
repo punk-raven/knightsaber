@@ -11,7 +11,7 @@ use knightsaber_core::finding::Finding;
 use regex::Regex;
 
 use crate::code_map::{Family, Typed, is_manifest, is_own};
-use crate::knowledge::blocking;
+use crate::knowledge::{blocking, indent_of};
 use crate::redact::{Syntax, show_line, show_lines};
 
 /// Names defined more often than this say little about which definition is meant.
@@ -261,11 +261,7 @@ impl Codebase {
         let files: Vec<&FileDiff> = files.into_iter().collect();
         let typed = self.typed(files.iter().map(|file| file.path.as_str()));
         for file in files.into_iter().take_while(|_| self.is_wanted()) {
-            let added = file
-                .hunks
-                .iter()
-                .flat_map(|hunk| &hunk.lines)
-                .filter(|line| line.kind == LineKind::Added);
+            let added = file.lines().filter(|line| line.kind == LineKind::Added);
             if let Some(typed) = typed.as_ref().filter(|_| is_typed(&file.path)) {
                 let lines = added.filter_map(|line| line.new_line);
                 let lines: HashSet<usize> = lines.map(|line| line as usize).collect();
@@ -555,10 +551,6 @@ fn defined_name(line: &str) -> Option<&str> {
     found.iter().skip(1).flatten().next().map(|m| m.as_str())
 }
 
-fn indent_of(line: &str) -> usize {
-    line.len() - line.trim_start().len()
-}
-
 /// The line after a definition, which ends where the indentation returns to where it began.
 fn definition_end(lines: &[&str], start: usize) -> usize {
     let indent = indent_of(lines[start]);
@@ -579,8 +571,8 @@ fn definition_end(lines: &[&str], start: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{self, source as file};
     use knightsaber_core::diff::parse;
-    use knightsaber_core::finding::{Category, Severity};
 
     #[tokio::test]
     async fn a_lookup_leaves_the_thread_that_asks_and_finds_the_same() {
@@ -613,10 +605,6 @@ mod tests {
     }
 
     fn codebase() -> Codebase {
-        let file = |path: &str, content: &str| SourceFile {
-            path: path.into(),
-            content: content.into(),
-        };
         Codebase::new([
             file(
                 "tests/test_shop.py",
@@ -639,19 +627,7 @@ mod tests {
     }
 
     fn finding(line: u32, evidence: &str) -> Finding {
-        Finding {
-            path: "shop.py".into(),
-            start_line: line,
-            end_line: line,
-            severity: Severity::MustFix,
-            category: Category::FunctionalCorrectness,
-            title: String::new(),
-            explanation: String::new(),
-            example: String::new(),
-            evidence: evidence.into(),
-            replacement: None,
-            rule: None,
-        }
+        fixtures::finding("shop.py", line, evidence)
     }
 
     #[test]
@@ -667,10 +643,6 @@ mod tests {
 
     #[test]
     fn a_missing_test_in_go_is_still_reported() {
-        let file = |path: &str, content: &str| SourceFile {
-            path: path.into(),
-            content: content.into(),
-        };
         let codebase = Codebase::new([
             file(
                 "new_total.go",

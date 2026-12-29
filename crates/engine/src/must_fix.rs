@@ -149,7 +149,7 @@ pub async fn doubt_must_fix(
     findings: &[Finding],
     options: &ReviewOptions,
     pull_request: &PullRequest,
-) -> Result<Completion<Vec<Option<(Facts, Label)>>>, LlmError> {
+) -> Result<Completion<Vec<Option<Label>>>, LlmError> {
     let code = code_for(findings, options, pull_request);
     let codebase = &pull_request.codebase;
     let related = codebase.look_around(findings, &code, options.related_chars);
@@ -187,7 +187,7 @@ pub async fn doubt_must_fix(
         let of = |number| {
             let mut facts = facts.iter().filter(|_| is_usable);
             let own = facts.find(|own| own.finding == number)?;
-            Some((own.clone(), own.label(&shown)))
+            Some(own.label(&shown))
         };
         (1..=findings.len()).map(of).collect()
     }))

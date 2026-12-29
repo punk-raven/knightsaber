@@ -38,8 +38,8 @@ impl FileKind {
             "go.sum",
             "shrinkwrap.json",
         ]);
-        let is_sample = folders.split('/').any(is_sample_name)
-            || name.split(['.', '-', '_']).any(is_sample_name)
+        let mut words = lower.split(['/', '.', '-', '_']);
+        let is_sample = words.any(is_sample_name)
             || is_camel_case_test(path)
             || ends(&[".md", ".mdx", ".rst", ".txt", ".adoc", ".html", ".cassette"]);
         Self {
@@ -104,11 +104,7 @@ fn is_sample_name(part: &str) -> bool {
         "stories",
         "storybook",
     ];
-    let part = part.trim_matches('_');
     SAMPLES.contains(&part)
-        || part
-            .split(['.', '-', '_'])
-            .any(|word| SAMPLES.contains(&word))
 }
 
 /// `LoginTest.java`, `LoginTests.cs` and `LoginSpec.kt`.

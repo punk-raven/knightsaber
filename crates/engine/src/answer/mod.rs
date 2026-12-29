@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 use knightsaber_core::finding::Finding;
-use knightsaber_llm::{CallStep, LlmError, Prompt, Purpose};
+use knightsaber_llm::LlmError;
 
 pub(crate) use self::check::MAX_LESSON_CHARS;
 use self::check::{Draft, Second, Verdict};
@@ -24,7 +24,7 @@ pub use self::shown::{Proof, hides_secret};
 use crate::crew::Crew;
 use crate::knowledge::{Background, RuleBook};
 use crate::prompt::describe;
-use crate::redact::{Syntax, hide_tokens, show_line, show_lines};
+use crate::redact::{Syntax, show_line, show_lines};
 use crate::related::Codebase;
 use crate::review::ChangedFile;
 
@@ -183,16 +183,7 @@ pub async fn answer(crew: &Crew, talk: &Talk<'_>) -> Result<Answer, LlmError> {
             let _ = writeln!(user, "{number}. {}", show_line(lesson));
         }
     }
-    let draft: Draft = crew
-        .model(CallStep::AnswerComment)
-        .complete(&Prompt {
-            purpose: Purpose::of(CallStep::AnswerComment),
-            system: &crew.prompts.system(&ANSWER),
-            user: &hide_tokens(&user),
-            max_output_tokens: MAX_OUTPUT_TOKENS,
-        })
-        .await?
-        .output;
+    let draft: Draft = crew.ask(&ANSWER, &user, MAX_OUTPUT_TOKENS).await?.output;
     let mut answer = draft.weigh(talk, &code);
     let claim = match answer.outcome {
         Outcome::Wrong => "The finding was wrong. The problem cannot happen.",
@@ -208,16 +199,8 @@ pub async fn answer(crew: &Crew, talk: &Talk<'_>) -> Result<Answer, LlmError> {
     for line in proof.code.lines() {
         let _ = writeln!(user, "> {line}");
     }
-    let second: Second = crew
-        .model(CallStep::DoubtAnswer)
-        .complete(&Prompt {
-            purpose: Purpose::of(CallStep::DoubtAnswer),
-            system: &crew.prompts.system(&DOUBT_ANSWER),
-            user: &hide_tokens(&user),
-            max_output_tokens: MAX_OUTPUT_TOKENS,
-        })
-        .await?
-        .output;
+    let second = crew.ask(&DOUBT_ANSWER, &user, MAX_OUTPUT_TOKENS).await?;
+    let second: Second = second.output;
     if second.verdict != Verdict::Holds || code.find(&second.proof, talk).is_none() {
         answer = answer.doubted(Some(&second.reason));
     }

@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use knightsaber::git;
-use knightsaber_core::diff::LineKind;
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_engine::PullRequest;
 use serde::{Deserialize, Serialize};
@@ -23,10 +22,8 @@ pub struct Case {
     #[serde(default)]
     pub repo: PathBuf,
     /// Where the change can be read, when it is public.
-    #[serde(default)]
     pub url: Option<String>,
     /// When the change was made, to tell whether a model can know it.
-    #[serde(default)]
     pub date: Option<String>,
     pub base: String,
     pub head: String,
@@ -49,7 +46,6 @@ pub struct Bug {
     pub category: BugCategory,
     pub confidence: Confidence,
     /// Set when the bug cannot be seen without code outside the change.
-    #[serde(default)]
     pub outside: Option<Outside>,
 }
 
@@ -167,11 +163,7 @@ impl Bug {
         );
         let adds_a_line = file
             .diff
-            .hunks
-            .iter()
-            .flat_map(|hunk| &hunk.lines)
-            .filter(|line| line.kind == LineKind::Added)
-            .filter_map(|line| line.new_line)
+            .added_lines()
             .any(|line| (self.start_line..=self.end_line).contains(&line));
         ensure!(
             adds_a_line,

@@ -2,7 +2,6 @@
 //! versions of a file come from the change itself. What cannot be compared is left out.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::time::Instant;
@@ -518,25 +517,17 @@ impl Unknown {
 fn lines_without_name(function: &Function<'_>, content: &str) -> HashSet<u64> {
     let text = |range| content.get(range).unwrap_or_default();
     let (at, name_at) = (&function.at, &function.name_at);
-    let mut own = String::new();
-    if at.contains(&name_at.start) {
-        let _ = write!(
-            own,
-            "{}{}",
-            text(at.start..name_at.start),
-            text(name_at.end..at.end)
-        );
+    let own = if at.contains(&name_at.start) {
+        text(at.start..name_at.start).to_owned() + text(name_at.end..at.end)
     } else {
-        own.push_str(text(at.clone()));
-    }
+        text(at.clone()).to_owned()
+    };
     own.lines().filter_map(line_id).collect()
 }
 
 /// The lines of the new version that the change adds, counted from 0.
 pub(super) fn added_lines(diff: &FileDiff) -> HashSet<usize> {
-    let lines = diff.hunks.iter().flat_map(|hunk| &hunk.lines);
-    let added = lines.filter(|line| line.kind == LineKind::Added);
-    let added = added.filter_map(|line| line.new_line);
+    let added = diff.added_lines();
     added.map(|line| line.saturating_sub(1) as usize).collect()
 }
 

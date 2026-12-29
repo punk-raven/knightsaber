@@ -19,7 +19,7 @@ use knightsaber_core::finding::{Finding, Severity};
 use knightsaber_llm::{CallStep, GatewayKind, LlmError, Usage, UsedUp};
 use serde::{Deserialize, Serialize};
 
-pub(crate) use self::language::Language;
+pub(crate) use self::language::{Language, blank};
 use crate::batch::NotReviewed;
 use crate::crew::Crew;
 use crate::knowledge::{is_document, is_limit, is_rule_file};

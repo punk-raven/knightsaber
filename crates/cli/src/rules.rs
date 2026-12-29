@@ -57,10 +57,9 @@ pub async fn read(repo: &Path, model: ModelClient, budget: Arc<RunBudget>) -> Re
         });
         reading.left_out.extend(unread);
     }
-    reading.claims.sort_by(|one, other| {
-        let key = |own: &CheckedClaim| (own.claim.topic, own.claim.path.clone(), own.claim.lines);
-        key(one).cmp(&key(other))
-    });
+    reading
+        .claims
+        .sort_by_key(|own| (own.claim.topic, own.claim.path.clone(), own.claim.lines));
     Ok(reading)
 }
 

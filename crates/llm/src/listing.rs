@@ -15,7 +15,7 @@ use crate::gateway::{Connection, GatewayGroup, GatewayKind};
 use crate::price::Price;
 use crate::provider::Rejection;
 
-pub(crate) use shapes::{Shape, is_for_reviews};
+pub(crate) use shapes::{Shape, amount, is_for_reviews};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 /// More pages than any provider has. It ends a list that never does.

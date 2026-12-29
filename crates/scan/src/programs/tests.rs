@@ -315,15 +315,15 @@ async fn opengrep_finds_what_is_planted_in_go_java_and_rust_and_nothing_else() {
     ];
     let mut repo = Repo::default();
     let mut planted = Vec::new();
+    let ours = |rule: &&str| {
+        ["go-", "java-", "rust-"]
+            .iter()
+            .any(|own| rule.starts_with(own))
+    };
     for (path, code) in samples {
         repo = repo.with(path, None, code);
         for (number, line) in (1..).zip(code.lines()) {
             let rule = line.rsplit_once("// ").map(|(_, rule)| rule);
-            let ours = |rule: &&str| {
-                ["go-", "java-", "rust-"]
-                    .iter()
-                    .any(|own| rule.starts_with(own))
-            };
             planted.extend(rule.filter(ours).map(|rule| (path, number, rule)));
         }
     }
@@ -342,11 +342,7 @@ async fn opengrep_finds_what_is_planted_in_go_java_and_rust_and_nothing_else() {
     let rules = RULES
         .lines()
         .filter_map(|line| line.strip_prefix("  - id: "));
-    let ours = rules.filter(|rule| {
-        ["go-", "java-", "rust-"]
-            .iter()
-            .any(|own| rule.starts_with(own))
-    });
+    let ours = rules.filter(ours);
     for rule in ours {
         assert!(planted.iter().any(|(_, _, other)| *other == rule), "{rule}");
     }

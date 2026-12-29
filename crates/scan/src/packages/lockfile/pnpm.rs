@@ -28,7 +28,7 @@ pub(super) fn read(text: &str) -> Result<Contents, Unreadable> {
         .find_map(|line| line.strip_prefix("lockfileVersion:"))
         .map(unquote)
         .and_then(|version| version.split('.').next()?.parse::<u32>().ok())
-        .ok_or(Unreadable::Format)?;
+        .ok_or(Unreadable)?;
     let mut graph = Graph::default();
     let mut entries: Vec<Entry<'_>> = Vec::new();
     // The keys above the current line, one for each level of two spaces.

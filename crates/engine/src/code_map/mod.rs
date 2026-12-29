@@ -184,19 +184,16 @@ pub(crate) fn definition_around(
 
 fn taken_away(path: &str, content: &str, deadline: Instant) -> impl Iterator<Item = Altered> {
     let outline = read(path, content, deadline).map(|(outline, _)| outline);
-    let names: Vec<Altered> = outline.map_or_else(Vec::new, |outline| {
-        let outer = outline.definitions.iter().filter(|own| own.owner.is_none());
-        let altered = outer.map(|own| Altered {
+    let all = outline.into_iter().flat_map(|own| own.definitions);
+    all.filter(|own| own.owner.is_none())
+        .map(move |own| Altered {
             path: path.to_owned(),
             name: own.name.to_owned(),
             owner: None,
             how: How::Gone,
             is_class: false,
             words: HashSet::new(),
-        });
-        altered.collect()
-    });
-    names.into_iter()
+        })
 }
 
 fn shared_folders(one: &str, other: &str) -> usize {

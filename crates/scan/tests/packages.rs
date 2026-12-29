@@ -61,7 +61,6 @@ impl Repo {
 
     async fn check_without(&self, osv: &Osv, private: &PrivateNames) -> PackageReport {
         let files = self.files();
-        let files: Vec<&FileDiff> = files.iter().collect();
         check_packages(&files, self, private, osv).await
     }
 }

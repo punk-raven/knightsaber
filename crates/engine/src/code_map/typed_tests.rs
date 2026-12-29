@@ -1,28 +1,11 @@
 //! Small repositories in Go, Rust and Java.
 
-use knightsaber_core::finding::{Category, Severity};
-
 use super::tests::{change, shown};
 use super::*;
+use crate::fixtures::{finding, source};
 use crate::related::Codebase;
 
 type Files<'a> = &'a [(&'a str, &'a str)];
-
-fn finding(path: &str, line: u32, evidence: &str) -> Finding {
-    Finding {
-        path: path.into(),
-        start_line: line,
-        end_line: line,
-        severity: Severity::MustFix,
-        category: Category::FunctionalCorrectness,
-        title: String::new(),
-        explanation: String::new(),
-        example: String::new(),
-        evidence: evidence.into(),
-        replacement: None,
-        rule: None,
-    }
-}
 
 /// Where each excerpt comes from, with its first line.
 fn heads(text: &str) -> Vec<String> {
@@ -48,10 +31,7 @@ fn used(path: &str, content: &str, others: Files<'_>) -> Vec<String> {
 
 /// The definitions and callers that a check of a finding gets to see.
 fn around(own: &Finding, files: Files<'_>) -> Vec<String> {
-    let files = files.iter().map(|(path, content)| SourceFile {
-        path: (*path).into(),
-        content: (*content).into(),
-    });
+    let files = files.iter().map(|(path, content)| source(path, content));
     heads(&Codebase::new(files).around(std::slice::from_ref(own), "", 100_000))
 }
 

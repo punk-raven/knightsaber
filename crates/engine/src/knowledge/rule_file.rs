@@ -11,6 +11,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::excerpt::indent_of;
 use super::names::words;
 use super::scope::{Scope, is_valid};
 use crate::redact::{Syntax, show_lines};
@@ -643,18 +644,14 @@ fn is_fence(line: &str) -> bool {
     line.starts_with("```") || line.starts_with("~~~")
 }
 
-fn indent_of(line: &str) -> usize {
-    line.len() - line.trim_start().len()
-}
-
 /// Line numbers start at 1, and both ends are included.
 pub(super) fn line_numbers(lines: &Range<usize>) -> (u32, u32) {
     let number = |index: usize| u32::try_from(index).unwrap_or(u32::MAX);
     (number(lines.start + 1), number(lines.end))
 }
 
-/// Returns `None` for a path that leaves the repository.
-fn resolve(folder: &str, import: &str) -> Option<String> {
+/// The path that a file in `folder` means. `None` when it leaves the repository.
+pub(crate) fn resolve(folder: &str, import: &str) -> Option<String> {
     if import.starts_with(['/', '~']) {
         return None;
     }
@@ -746,10 +743,7 @@ mod tests {
     use super::*;
 
     fn file(path: &str, content: &str) -> Arc<SourceFile> {
-        Arc::new(SourceFile {
-            path: path.into(),
-            content: content.into(),
-        })
+        Arc::new(crate::fixtures::source(path, content))
     }
 
     fn read(content: &str) -> RuleFile {

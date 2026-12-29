@@ -32,7 +32,7 @@ struct Needs {
 
 pub(super) fn read(text: &str) -> Result<Contents, Unreadable> {
     let strict = without_last_commas(text);
-    let lock: Lock = serde_json::from_slice(&strict).map_err(|_| Unreadable::Format)?;
+    let lock: Lock = serde_json::from_slice(&strict).map_err(|_| Unreadable)?;
     let mut graph = Graph::default();
     for project in lock.workspaces.values() {
         for name in project

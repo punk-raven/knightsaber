@@ -3,6 +3,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::chat::{InputDetails, OutputDetails};
 use super::{Answer, Rejection, Unread, whole_output};
 use crate::client::{Prompt, Usage};
 use crate::error::LlmError;
@@ -138,19 +139,6 @@ struct ReplyUsage {
     total_tokens: Option<u64>,
     /// xAI says what a call cost, in ten-billionths of a dollar.
     cost_in_usd_ticks: Option<f64>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct InputDetails {
-    cached_tokens: Option<u64>,
-    cache_write_tokens: Option<u64>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct OutputDetails {
-    reasoning_tokens: Option<u64>,
 }
 
 impl ReplyUsage {

@@ -27,13 +27,15 @@ pub(super) fn touched(old_root: Node<'_>, old: &str, new: &str, diff: &FileDiff)
         if before.is_some_and(|own| is_comment(own) && lines(own).end == lines(comment).start) {
             continue;
         }
-        let Some(note) = Note::from(comment, old) else {
+        let promises = promises_of(&whole(comment, old));
+        // Finding the code can take a walk through the whole file.
+        if promises.is_empty() {
             continue;
-        };
+        }
         let Some(code) = code_of(comment) else {
             continue;
         };
-        for promise in note.promises() {
+        for promise in promises {
             let is_kept = new.contains(&promise.first_line);
             let code_is_gone = code.clone().all(|line| edits.removed.contains(&line));
             if !is_kept && !code_is_gone {
@@ -57,58 +59,51 @@ fn bare(line: &str) -> &str {
         .trim_end_matches(['*', '/', ' ', '\t', '\r'])
 }
 
-/// One comment, or several that follow each other.
-struct Note<'a> {
-    lines: Vec<&'a str>,
-}
-
 struct Promise {
     /// As it stands in the file, to find it in the new version.
     first_line: String,
     text: String,
 }
 
-impl<'a> Note<'a> {
-    fn from(comment: Node<'_>, content: &'a str) -> Option<Self> {
-        let mut own: Vec<&str> = text(comment, content).lines().collect();
-        let mut end = lines(comment).end;
-        let mut next = comment.next_sibling();
-        while let Some(after) = next.filter(|own| is_comment(*own) && lines(*own).start == end) {
-            own.extend(text(after, content).lines());
-            end = lines(after).end;
-            next = after.next_sibling();
-        }
-        let has_any = own.iter().any(|line| mark_of(line).is_some());
-        has_any.then_some(Self { lines: own })
+/// The lines of one comment, or of several that follow each other.
+fn whole<'a>(comment: Node<'_>, content: &'a str) -> Vec<&'a str> {
+    let mut own: Vec<&str> = text(comment, content).lines().collect();
+    let mut end = lines(comment).end;
+    let mut next = comment.next_sibling();
+    while let Some(after) = next.filter(|own| is_comment(*own) && lines(*own).start == end) {
+        own.extend(text(after, content).lines());
+        end = lines(after).end;
+        next = after.next_sibling();
     }
+    own
+}
 
-    /// Each ends where the next one begins, or at an empty line.
-    fn promises(&self) -> Vec<Promise> {
-        let mut found: Vec<Promise> = Vec::new();
-        let mut is_open = false;
-        for line in &self.lines {
-            let own = bare(line);
-            if mark_of(line).is_some() {
-                is_open = true;
-                found.push(Promise {
-                    first_line: own.to_owned(),
-                    text: own.to_owned(),
-                });
-            } else if own.is_empty() {
-                is_open = false;
-            } else if let Some(last) = found.last_mut().filter(|_| is_open) {
-                last.text.push(' ');
-                last.text.push_str(own);
-            }
+/// Each ends where the next one begins, or at an empty line.
+fn promises_of(comment: &[&str]) -> Vec<Promise> {
+    let mut found: Vec<Promise> = Vec::new();
+    let mut is_open = false;
+    for line in comment {
+        let own = bare(line);
+        if mark_of(line).is_some() {
+            is_open = true;
+            found.push(Promise {
+                first_line: own.to_owned(),
+                text: own.to_owned(),
+            });
+        } else if own.is_empty() {
+            is_open = false;
+        } else if let Some(last) = found.last_mut().filter(|_| is_open) {
+            last.text.push(' ');
+            last.text.push_str(own);
         }
-        for own in &mut found {
-            if let Some((end, _)) = own.text.char_indices().nth(MAX_CHARS) {
-                own.text.truncate(end);
-                own.text.push_str("...");
-            }
-        }
-        found
     }
+    for own in &mut found {
+        if let Some((end, _)) = own.text.char_indices().nth(MAX_CHARS) {
+            own.text.truncate(end);
+            own.text.push_str("...");
+        }
+    }
+    found
 }
 
 fn mark_of(line: &str) -> Option<&'static str> {

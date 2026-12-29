@@ -10,11 +10,13 @@ use knightsaber_llm::{CallProblem, LlmError, Usage};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::call::{Asker, Step, is_limit};
+use super::call::{Asker, is_limit};
 use super::claim::{Claim, Evidence, Outcome};
 use super::extract::tidy;
 use super::look::{Code, Look};
+use super::prompt::{DOUBT, JUDGE, SEARCH};
 use super::search::{Place, Tally};
+use crate::batch::in_requests;
 use crate::redact::show_line;
 
 const RULES_PER_SEARCH: usize = 12;
@@ -200,7 +202,11 @@ async fn check_batch(
     let decided = decided.iter().map(|open| (open.at, nothing_found(open)));
     batch.evidence.extend(decided);
 
-    let groups = group(judged);
+    let limits = [RULES_PER_JUDGE, JUDGE_CHARS];
+    let groups = in_requests(judged, limits, |open| {
+        let shown = open.look.shown.iter();
+        [1, shown.map(|shown| shown.text.len()).sum()]
+    });
     let answers = join_all(groups.iter().map(|group| judge(asker, group))).await;
     for (group, answer) in groups.iter().zip(answers) {
         let Some(judged) = batch.take(answer.map(|judged| (judged, Usage::default())))? else {
@@ -256,7 +262,7 @@ async fn search<'a>(
             let _ = writeln!(user, "Tried before: {problem}");
         }
     }
-    let (answer, usage) = asker.ask_leniently::<Searches>(Step::Search, &user).await?;
+    let (answer, usage) = asker.ask_leniently::<Searches>(&SEARCH, &user).await?;
 
     let mut searches = Vec::new();
     for (number, open) in (1..).zip(&mut rules) {
@@ -286,26 +292,6 @@ pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send 
         Ok(result) => result,
         Err(error) => std::panic::resume_unwind(error.into_panic()),
     }
-}
-
-/// Puts rules into one request until it is full.
-fn group(rules: Vec<Open<'_>>) -> Vec<Vec<Open<'_>>> {
-    let mut groups: Vec<Vec<Open<'_>>> = Vec::new();
-    let mut size = 0;
-    for open in rules {
-        let own: usize = open.look.shown.iter().map(|shown| shown.text.len()).sum();
-        match groups.last_mut() {
-            Some(group) if group.len() < RULES_PER_JUDGE && size + own <= JUDGE_CHARS => {
-                size += own;
-                group.push(open);
-            }
-            _ => {
-                size = own;
-                groups.push(vec![open]);
-            }
-        }
-    }
-    groups
 }
 
 pub(super) fn origin(rule: &Rule<'_>) -> String {
@@ -369,7 +355,7 @@ async fn judge(asker: Asker<'_>, rules: &[Open<'_>]) -> Result<Judged, LlmError>
     if claims.is_empty() {
         return Ok(judged);
     }
-    let answer = asker.ask_leniently::<Doubts>(Step::Doubt, &user).await;
+    let answer = asker.ask_leniently::<Doubts>(&DOUBT, &user).await;
     let doubts = match answer {
         Ok((doubts, usage)) => {
             judged.usage += usage;
@@ -418,7 +404,7 @@ async fn label(asker: Asker<'_>, rules: &[Open<'_>]) -> Result<(Judgements, Usag
             );
         }
     }
-    asker.ask_leniently(Step::Judge, &user).await
+    asker.ask_leniently(&JUDGE, &user).await
 }
 
 /// A ban is kept when nobody does what it forbids.

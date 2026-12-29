@@ -96,8 +96,7 @@ impl RuleBook {
             }
             let own = files.iter().filter(|file| entry.covers(&file.diff.path));
             let mut added = own
-                .flat_map(|file| &file.diff.hunks)
-                .flat_map(|hunk| &hunk.lines)
+                .flat_map(|file| file.diff.lines())
                 .filter(|line| line.kind == LineKind::Added);
             added.any(|line| from.may_be_broken_by(&line.text))
         });

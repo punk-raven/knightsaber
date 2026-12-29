@@ -165,13 +165,11 @@ impl<'a> Reader<'a> {
         let mut cursor = node.walk();
         let names: Vec<Node<'_>> = node.children_by_field_name("name", &mut cursor).collect();
         if self.frames.is_empty() {
-            let outer = |name| (self.text(name), name.start_byte());
-            let outer: Vec<_> = names.into_iter().map(outer).collect();
-            for (name, at) in outer {
-                self.labels.insert(at);
+            for name in names {
+                self.labels.insert(name.start_byte());
                 // The others of one declaration stand on the same lines.
                 self.frames.clear();
-                self.open_named(node, node, name, Kind::Value, Vec::new());
+                self.open_named(node, node, self.text(name), Kind::Value, Vec::new());
             }
             return;
         }
@@ -277,16 +275,7 @@ impl<'a> Reader<'a> {
         };
         match operand.kind() {
             "identifier" => Receiver::Named(self.text(operand)),
-            "selector_expression" => {
-                let first = operand.child_by_field_name("operand");
-                let first = first.filter(|first| first.kind() == "identifier");
-                match (first, operand.child_by_field_name("field")) {
-                    (Some(first), Some(field)) => {
-                        Receiver::Member(self.text(first), self.text(field))
-                    }
-                    _ => Receiver::Unknown,
-                }
-            }
+            "selector_expression" => self.member(operand, "operand"),
             _ => Receiver::Unknown,
         }
     }

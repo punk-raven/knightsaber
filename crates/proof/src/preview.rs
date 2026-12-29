@@ -483,18 +483,14 @@ fn encode(
         let now: Vec<u8> = canvas.0.iter().map(|color| palette.index(*color)).collect();
         match (changed_area(&before, &now), &mut waiting) {
             (None, Some(frame)) => frame.delay += tick,
-            (area, frame) => {
+            (Some(area), frame) => {
                 if let Some(done) = frame.take() {
                     encoder.write_frame(&done)?;
                 }
-                let area = area.unwrap_or(Area {
-                    x: 0,
-                    y: 0,
-                    width: 1,
-                    height: 1,
-                });
                 *frame = Some(difference(&before, &now, area, tick));
             }
+            // The first frame counts as changed, so one is always waiting.
+            (None, None) => {}
         }
         before = now;
     }

@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
-use knightsaber_core::diff::LineKind;
 use regex::Regex;
 
 use super::modules::{Modules, module_path};
@@ -40,7 +39,7 @@ pub(crate) fn imports_among(files: &[&ChangedFile]) -> Vec<(usize, usize)> {
         let text = match &file.content {
             Some(content) => content,
             None => {
-                changed = new_text(file);
+                changed = file.diff.new_text();
                 &changed
             }
         };
@@ -89,14 +88,6 @@ fn python_imports(text: &str, path: &str, modules: &Modules, files: &[&ChangedFi
         }
     }
     found
-}
-
-/// What the change shows of the new version.
-fn new_text(file: &ChangedFile) -> String {
-    let lines = file.diff.hunks.iter().flat_map(|hunk| &hunk.lines);
-    let lines = lines.filter(|line| line.kind != LineKind::Removed);
-    let lines: Vec<&str> = lines.map(|line| line.text.as_str()).collect();
-    lines.join("\n")
 }
 
 #[cfg(test)]

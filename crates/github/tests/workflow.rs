@@ -189,7 +189,7 @@ async fn sums_up_what_other_checks_say() {
     let server = MockServer::start().await;
     let repo = repo(&server).await;
     let check = |name: &str, conclusion: Value| json!({"name": name, "conclusion": conclusion});
-    let ours = check("Knightsaber", json!("failure"));
+    let ours = check("knightsaber", json!("failure"));
     let good = check("ci", json!("success"));
     let cases = [
         (json!([]), 0, CiState::None),

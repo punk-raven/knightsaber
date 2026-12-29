@@ -154,7 +154,6 @@ pub fn default_packs() -> BTreeSet<String> {
     packs.map(|pack| pack.key.to_owned()).collect()
 }
 
-/// Finds a rule by its id, with its pack.
 #[must_use]
 pub fn pack_rule(id: &str) -> Option<(&'static Pack, &'static PackRule)> {
     let mut rules = PACKS

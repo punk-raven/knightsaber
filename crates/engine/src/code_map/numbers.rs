@@ -634,7 +634,7 @@ fn is_statement(node: Node<'_>, content: &str) -> bool {
             .is_none_or(|own| {
                 let value = own.child_by_field_name("value");
                 let value = value.or_else(|| own.child_by_field_name("right"));
-                own.kind() != "string" && !value.is_some_and(|own| is_function(own.kind()))
+                own.kind() != "string" && !value.as_ref().is_some_and(is_function)
             }),
         _ => true,
     }
@@ -680,9 +680,9 @@ pub(super) fn is_for_tests(module: Node<'_>, content: &str) -> bool {
     false
 }
 
-fn is_function(kind: &str) -> bool {
+pub(super) fn is_function(node: &Node<'_>) -> bool {
     matches!(
-        kind,
+        node.kind(),
         "arrow_function"
             | "function_expression"
             | "generator_function"

@@ -9,11 +9,13 @@ use knightsaber_llm::{CallId, GatewayKind, LlmError, Usage};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::call::{Asker, Step};
+use super::call::Asker;
 use super::claim::{Claim, Kind, Topic};
+use super::prompt::EXTRACT;
 use super::rationale::{MAX_EXAMPLE_CHARS, MAX_REASON_CHARS, Rationale};
 use super::rule_file::{RuleFile, line_numbers};
 use super::scope::is_valid;
+use crate::batch::in_requests;
 use crate::redact::{hide_tokens, show_line};
 
 /// Little enough that the list of rules fits into one answer.
@@ -39,22 +41,8 @@ pub(super) struct Section<'a> {
 /// Collects the parts of the files with blocks that are not in `known`, in groups that fit into one
 /// request.
 pub(super) fn chunks<'a>(files: &'a [RuleFile], known: &HashSet<String>) -> Vec<Vec<Section<'a>>> {
-    let mut chunks = Vec::new();
-    let mut chunk = Vec::new();
-    let mut size = 0;
-    for section in files.iter().flat_map(|file| sections(file, known)) {
-        let own = section.size();
-        if size + own > MAX_CHUNK_CHARS && !chunk.is_empty() {
-            chunks.push(std::mem::take(&mut chunk));
-            size = 0;
-        }
-        size += own;
-        chunk.push(section);
-    }
-    if !chunk.is_empty() {
-        chunks.push(chunk);
-    }
-    chunks
+    let sections = files.iter().flat_map(|file| sections(file, known));
+    in_requests(sections, [MAX_CHUNK_CHARS], |section| [section.size()])
 }
 
 fn sections<'a>(file: &'a RuleFile, known: &HashSet<String>) -> Vec<Section<'a>> {
@@ -166,7 +154,7 @@ pub(super) async fn extract(
         above.iter().cloned().for_each(&mut show);
         show(section.file.lines_of(&section.blocks));
     }
-    let answer = asker.ask::<Rules>(Step::Extract, &user).await?;
+    let answer = asker.ask::<Rules>(&EXTRACT, &user).await?;
     let mut claims: Vec<Claim> = Vec::new();
     for proposal in answer.output.rules.into_iter().take(MAX_CLAIMS) {
         let section = proposal.file.checked_sub(1).and_then(|at| sections.get(at));

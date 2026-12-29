@@ -172,9 +172,7 @@ fn finding(rule: BrokenRule, files: &[&ChangedFile]) -> Option<(Finding, Finding
 /// The lines of the rule that the change wrote, or else the nearest one above that gave the rule
 /// another meaning, such as its heading.
 fn changed_lines(file: &ChangedFile, (first, last): (u32, u32)) -> (u32, u32) {
-    let lines = file.diff.hunks.iter().flat_map(|hunk| &hunk.lines);
-    let added = lines.filter(|line| line.kind == LineKind::Added);
-    let added: Vec<u32> = added.filter_map(|line| line.new_line).collect();
+    let added: Vec<u32> = file.diff.added_lines().collect();
     let own = || {
         added
             .iter()
