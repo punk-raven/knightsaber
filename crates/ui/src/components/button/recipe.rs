@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0 AND MIT
+// Changed for knightsaber: parts that the panel does not use were removed.
 
 //! Button recipe - type-safe styling system for Button component
 //!
@@ -18,7 +19,6 @@
 //!
 //! This recipe composes primitive design tokens from `theme.rs` into component-specific styles.
 //! Following Panda CSS principles:
-//! - **Theme contains primitives only**: `Colors::BLUE_600`, `Spacing::SPACING_4`, etc.
 //! - **Theme provides utility modules**: `theme::bg`, `theme::text`, `theme::hover_bg`, etc.
 //! - **Recipes compose utilities**: Uses `const_format::concatcp!()` to compose at compile-time
 //!
@@ -27,20 +27,18 @@
 //! We use the `tw_join!()` macro to compose theme constants with automatic spacing:
 //!
 //! ```ignore
-//! use crate::components::_proa::theme::{bg, text, hover_bg, focus_ring};
+//! use crate::components::_proa::theme::{bg, text, hover_bg};
 //! use crate::tw_join;
 //!
 //! const BUTTON_PRIMARY: &str = tw_join!(
-//!     bg::BLUE_600,
-//!     text::WHITE,
-//!     hover_bg::BLUE_700,
-//!     focus_ring::BLUE_500
+//!     bg::PRIMARY,
+//!     text::PRIMARY_FOREGROUND,
+//!     hover_bg::PRIMARY_90
 //! );
 //! ```
 //!
 //! The `tw_join!` macro wraps `const_format::concatcp!()` and automatically adds spaces
-//! between classes. Changing `Colors::BLUE_600` in theme.rs automatically propagates
-//! through `bg::BLUE_600` to `BUTTON_PRIMARY`.
+//! between classes.
 //!
 //! # Usage Pattern
 //!
@@ -112,8 +110,7 @@ mod sizes {
     const BUTTON_SIZE_ICON_LG: &str = "size-10";
 
     /// Button size variants (shadcn style)
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, proa::ProaVariant)]
-    #[variant(name = "size", path = "crate::components::_proa::variant_spec")]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub enum ButtonSize {
         Sm,
         #[default]
@@ -250,8 +247,7 @@ mod colors {
         tw_join!("text-destructive", "underline-offset-4", "hover:underline");
 
     /// Button color variants - semantic color choices
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, proa::ProaVariant)]
-    #[variant(name = "color", path = "crate::components::_proa::variant_spec")]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub enum ButtonColor {
         #[default]
         Primary,
@@ -329,8 +325,7 @@ mod colors {
 /// Variant styles module - visual styling (solid, outline, ghost, link)
 mod variants {
     /// Button variant - visual style (independent of color)
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, proa::ProaVariant)]
-    #[variant(name = "variant", path = "crate::components::_proa::variant_spec")]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub enum ButtonVariant {
         #[default]
         Solid,
@@ -365,8 +360,7 @@ mod radius {
     use crate::components::_proa::theme::rounded;
 
     /// Button radius variants
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, proa::ProaVariant)]
-    #[variant(name = "radius", path = "crate::components::_proa::variant_spec")]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub enum ButtonRadius {
         None,
         Sm,
@@ -401,7 +395,6 @@ mod radius {
     }
 }
 
-// Re-export all public types for convenience
 pub use colors::ButtonColor;
 pub use radius::ButtonRadius;
 pub use sizes::ButtonSize;
@@ -451,20 +444,6 @@ impl ButtonStyle {
     pub const fn radius(self) -> ButtonRadius {
         self.radius
     }
-
-    /// Compatibility representation for callers of the pre-resolver recipe API.
-    const fn class_segments(self) -> ([&'static str; ButtonRecipe::CLASS_CAPACITY], usize) {
-        (
-            [
-                self.base,
-                self.size.classes(),
-                self.radius.classes(),
-                self.appearance,
-                "",
-            ],
-            ButtonRecipe::RESOLVED_CLASS_COUNT,
-        )
-    }
 }
 
 impl AttrValue for ButtonStyle {
@@ -501,61 +480,42 @@ impl AttrValue for ButtonStyle {
 ///
 /// This implementation is handwritten because the current `ProaRecipe` derive
 /// only combines independent variant axes and cannot model `color x variant`
-/// compound classes. The legacy `classes()` API remains available, but now
-/// delegates to the same canonical resolver used by the component renderer.
+/// compound classes.
 pub struct ButtonRecipe {
     base: &'static str,
-    size_default: Option<ButtonSize>,
-    color_default: Option<ButtonColor>,
-    variant_default: Option<ButtonVariant>,
-    radius_default: Option<ButtonRadius>,
+    size_default: ButtonSize,
+    color_default: ButtonColor,
+    variant_default: ButtonVariant,
+    radius_default: ButtonRadius,
 }
 
 /// Global button recipe instance - fully const, zero runtime initialization!
 pub const BUTTON_RECIPE: ButtonRecipe = ButtonRecipe {
     base: base::BUTTON_BASE,
-    size_default: Some(ButtonSize::Md),
-    color_default: Some(ButtonColor::Primary),
-    variant_default: Some(ButtonVariant::Solid),
-    radius_default: Some(ButtonRadius::Md),
+    size_default: ButtonSize::Md,
+    color_default: ButtonColor::Primary,
+    variant_default: ButtonVariant::Solid,
+    radius_default: ButtonRadius::Md,
 };
 
 impl ButtonRecipe {
-    /// Capacity of the legacy array representation. This remains five for
-    /// source compatibility with the former derived recipe; compound
-    /// resolution now needs only four populated fragments.
-    pub const CLASS_CAPACITY: usize = 5;
-    const RESOLVED_CLASS_COUNT: usize = 4;
-
     /// Resolve optional author inputs into an effective, streamable style.
     pub const fn resolve(&self, props: ButtonRecipeProps) -> ButtonStyle {
         let size = match props.size {
             Some(value) => value,
-            None => match self.size_default {
-                Some(value) => value,
-                None => ButtonSize::Md,
-            },
+            None => self.size_default,
         };
         let color = match props.color {
             Some(value) => value,
-            None => match self.color_default {
-                Some(value) => value,
-                None => ButtonColor::Primary,
-            },
+            None => self.color_default,
         };
         let variant = match props.variant {
             Some(value) => value,
-            None => match self.variant_default {
-                Some(value) => value,
-                None => ButtonVariant::Solid,
-            },
+            None => self.variant_default,
         };
         let radius = match props.radius {
             Some(value) => value,
-            None => match self.radius_default {
-                Some(value) => value,
-                None => ButtonRadius::Md,
-            },
+            None => self.radius_default,
         };
 
         ButtonStyle {
@@ -567,87 +527,5 @@ impl ButtonRecipe {
             appearance: color.classes_for(variant),
         }
     }
-
-    /// Compatibility API for existing callers that consume recipe segments.
-    ///
-    /// Unlike the old derived implementation, this includes the canonical
-    /// compound appearance selected by [`Self::resolve`]. New render code should
-    /// use `resolve()` directly to avoid the intermediate array.
-    pub const fn classes(
-        &self,
-        size: Option<ButtonSize>,
-        color: Option<ButtonColor>,
-        variant: Option<ButtonVariant>,
-        radius: Option<ButtonRadius>,
-    ) -> ([&'static str; Self::CLASS_CAPACITY], usize) {
-        self.resolve(ButtonRecipeProps {
-            size,
-            color,
-            variant,
-            radius,
-        })
-        .class_segments()
-    }
 }
 
-impl crate::components::_proa::variant_spec::ComponentSpec for ButtonRecipe {
-    const NAME: &'static str = "Button";
-
-    fn base_classes(&self) -> &'static str {
-        self.base
-    }
-
-    fn variant_metadata(&self) -> Vec<crate::components::_proa::variant_spec::VariantMetadata> {
-        use crate::components::_proa::variant_spec::{compound_axis_metadata, variant_metadata};
-
-        vec![
-            variant_metadata::<ButtonSize>(),
-            compound_axis_metadata::<ButtonColor>(),
-            compound_axis_metadata::<ButtonVariant>(),
-            variant_metadata::<ButtonRadius>(),
-        ]
-    }
-
-    fn compound_variant_metadata(&self) -> Vec<crate::components::_proa::variant_spec::CompoundVariantMetadata> {
-        use crate::components::_proa::variant_spec::{CompoundVariantConditionMetadata, CompoundVariantMetadata};
-
-        let colors = [
-            ButtonColor::Primary,
-            ButtonColor::Secondary,
-            ButtonColor::Destructive,
-        ];
-        let variants = [
-            ButtonVariant::Solid,
-            ButtonVariant::Outline,
-            ButtonVariant::Ghost,
-            ButtonVariant::Link,
-        ];
-        let mut compounds = Vec::with_capacity(colors.len() * variants.len());
-
-        for color in colors {
-            for variant in variants {
-                compounds.push(CompoundVariantMetadata::new(
-                    vec![
-                        CompoundVariantConditionMetadata::new("color", color.as_str()),
-                        CompoundVariantConditionMetadata::new("variant", variant.as_str()),
-                    ],
-                    color.classes_for(variant),
-                ));
-            }
-        }
-
-        compounds
-    }
-
-    fn anatomy(&self) -> Option<crate::components::_proa::Anatomy> {
-        Some(super::BUTTON_ANATOMY)
-    }
-}
-
-/// Get the global button recipe with default Tailwind styling
-///
-/// This is now just a convenience function that returns a reference to the const recipe.
-/// No initialization overhead, no synchronization, just a simple reference!
-pub const fn button_recipe() -> &'static ButtonRecipe {
-    &BUTTON_RECIPE
-}

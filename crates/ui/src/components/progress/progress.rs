@@ -1,16 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
+// Changed for knightsaber: parts that the panel does not use were removed.
 
 //! Progress component implementation
 //!
 //! Renders a progress bar showing task completion percentage.
 //! Pure CSS component with no JS hydration needed.
-use super::recipe::{ProgressRecipeProps, ProgressSize, PROGRESS_RECIPE};
+use super::recipe::{ProgressRecipeProps, PROGRESS_RECIPE};
 use crate::components::_proa::Anatomy;
 use proa::{html_sync, text};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 
-/// Stable DOM contract shared by linear and circular progress renderers.
+/// Stable DOM contract of the progress bar.
 pub const PROGRESS_ANATOMY: Anatomy =
     Anatomy::new("progress", &["root", "track", "indicator", "value-text"]);
 /// Progress component - displays a progress bar indicating completion percentage
@@ -91,89 +92,3 @@ impl<L: DataLoader> WebRenderSync<L> for Progress {
     }
 }
 
-/// Circular progress indicator rendered as server-side SVG.
-pub struct CircularProgress {
-    /// Progress value from 0 to 100.
-    pub value: u8,
-    pub size: Option<ProgressSize>,
-    pub stroke_width: u8,
-    pub class: Option<&'static str>,
-    pub id: Option<&'static str>,
-    pub aria_label: Option<&'static str>,
-}
-
-impl CircularProgress {
-    pub const fn new() -> Self {
-        Self {
-            value: 0,
-            size: None,
-            stroke_width: 3,
-            class: None,
-            id: None,
-            aria_label: None,
-        }
-    }
-}
-
-impl Default for CircularProgress {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<L: DataLoader> WebRenderSync<L> for CircularProgress {
-    #[inline(always)]
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let value = self.value.min(100);
-        let dash_offset = 100u8.saturating_sub(value);
-        let style = PROGRESS_RECIPE.resolve_circular(self.size);
-
-        html_sync! {
-            <svg
-                _a11y_ok
-                data-progress
-                data-progress-circular
-                data-scope={PROGRESS_ANATOMY.scope()}
-                data-part="root"
-                data-slot="progress-circular"
-                data-size={style.size().as_str()}
-                id={self.id}
-                role="progressbar"
-                aria-label={self.aria_label}
-                aria-valuenow={value}
-                aria-valuemin="0"
-                aria-valuemax="100"
-                viewBox="0 0 36 36"
-                class={text!("{} {}", style, self.class)}
-            >
-                <circle
-                    data-scope={PROGRESS_ANATOMY.scope()}
-                    data-part="track"
-                    data-slot="progress-circular-track"
-                    cx="18"
-                    cy="18"
-                    r="15.9155"
-                    pathLength="100"
-                    stroke-width={self.stroke_width}
-                    class={PROGRESS_RECIPE.circular_track}
-                />
-                <circle
-                    data-progress-indicator
-                    data-scope={PROGRESS_ANATOMY.scope()}
-                    data-part="indicator"
-                    data-slot="progress-circular-indicator"
-                    cx="18"
-                    cy="18"
-                    r="15.9155"
-                    pathLength="100"
-                    stroke-linecap="round"
-                    stroke-dasharray="100"
-                    stroke-dashoffset={dash_offset}
-                    stroke-width={self.stroke_width}
-                    class={PROGRESS_RECIPE.circular_indicator}
-                />
-            </svg>
-        }
-        .render(cx)
-    }
-}

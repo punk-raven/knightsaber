@@ -2,8 +2,8 @@
 //! page, and the files that a browser loads for them.
 
 pub mod assets;
-/// Proa's components, exactly as `proa ui add` wrote them: our lints and rustfmt leave them alone.
-/// Without those that need RSJS, because they only link in a build by Proa's own tool. Their
+/// The components of Proa that the panel uses, without the parts that it does not use. Our lints and
+/// rustfmt leave them alone. Those that need RSJS only link in a build by Proa's own tool. Their
 /// replacements are in [`parts`].
 #[cfg_attr(rustfmt, rustfmt::skip)]
 #[allow(ambiguous_glob_reexports, clippy::all)]

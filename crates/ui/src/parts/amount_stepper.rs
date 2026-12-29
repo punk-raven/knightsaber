@@ -1,8 +1,10 @@
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
-use super::NUMBER_FIELD_ANATOMY;
+use crate::components::Anatomy;
 use crate::icons::{MINUS, PLUS};
+
+const NUMBER_FIELD_ANATOMY: Anatomy = Anatomy::new("number-field", &["root", "input", "step"]);
 
 /// What an [`AmountStepper`] counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,7 +18,6 @@ pub enum AmountUnit {
 }
 
 /// An amount between two buttons, for a setting that is saved as soon as it changes.
-/// It behaves like [`NumberField`](super::NumberField), which has more room for units.
 #[derive(Debug, Clone, Copy)]
 pub struct AmountStepper<'a> {
     pub id: &'a str,

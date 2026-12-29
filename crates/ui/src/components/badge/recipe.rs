@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
+// Changed for knightsaber: parts that the panel does not use were removed.
 
 //! Badge recipe - type-safe styling system for Badge component
 //!
@@ -77,8 +78,7 @@ mod variants {
 }
 
 /// Variant options for the badge
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, proa::ProaVariant)]
-#[variant(name = "variant", path = "crate::components::_proa::variant_spec")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BadgeVariant {
     /// Primary badge style (default)
     #[default]
@@ -182,29 +182,5 @@ impl AttrValue for BadgeStyle {
         cx.out.extend_static(self.recipe.base.as_bytes())?;
         cx.out.extend_static(b" ")?;
         cx.out.extend_static(self.variant.classes().as_bytes())
-    }
-}
-
-/// Get the global badge recipe
-pub const fn badge_recipe() -> &'static BadgeRecipe {
-    &BADGE_RECIPE
-}
-
-/// Compatibility resolver for callers of the former helper.
-pub const fn badge_classes(variant: BadgeVariant) -> BadgeStyle {
-    BADGE_RECIPE.resolve(BadgeRecipeProps {
-        variant: Some(variant),
-    })
-}
-
-impl crate::components::_proa::variant_spec::ComponentSpec for BadgeRecipe {
-    const NAME: &'static str = "Badge";
-
-    fn base_classes(&self) -> &'static str {
-        self.base
-    }
-
-    fn variant_metadata(&self) -> Vec<crate::components::_proa::variant_spec::VariantMetadata> {
-        vec![crate::components::_proa::variant_spec::variant_metadata::<BadgeVariant>()]
     }
 }

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
+// Changed for knightsaber: parts that the panel does not use were removed.
 
 #![allow(clippy::module_inception)]
 //! Button component - interactive element for triggering actions
@@ -9,16 +10,11 @@
 //! system which maps semantic variants to Tailwind CSS classes.
 
 mod button;
-mod md;
 mod recipe;
 
-// Re-export button types
 pub use button::{Button, ButtonType, BUTTON_ANATOMY};
 
-// Re-export recipe types (color + variant separation)
 pub use recipe::{
-    button_recipe, ButtonColor, ButtonRadius, ButtonRecipe, ButtonRecipeProps, ButtonSize,
+    ButtonColor, ButtonRadius, ButtonRecipe, ButtonRecipeProps, ButtonSize,
     ButtonStyle, ButtonVariant, BUTTON_RECIPE,
 };
-
-// Re-export metadata export function (only when feature is enabled)

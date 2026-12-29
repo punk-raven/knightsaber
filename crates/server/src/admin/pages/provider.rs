@@ -428,10 +428,9 @@ impl<L: DataLoader> WebRenderSync<L> for ModelsSection<'_> {
                     })}
                 </div>
                 {if needs_key && page.models.is_empty() {
-                    EmptyState::<()> {
+                    EmptyState {
                         title: "No models yet",
                         description: "Add a working key to see the models.",
-                        action: None,
                     }.render(cx)?;
                 } else {
                     ModelsList { page, base }.render(cx)?;
@@ -487,14 +486,13 @@ impl<L: DataLoader> WebRenderSync<L> for ModelsList<'_> {
                     {HiddenFilter(filter)}
                 </form>
                 {if shown.is_empty() {
-                    EmptyState::<()> {
+                    EmptyState {
                         title: "No model matches",
                         description: if page.models.is_empty() {
                             "The list is empty. Refresh it to try again."
                         } else {
                             "Try another name or fewer filters."
                         },
-                        action: None,
                     }.render(cx)?;
                 } else {
                     let text = |label| Column { label, at_end: false };

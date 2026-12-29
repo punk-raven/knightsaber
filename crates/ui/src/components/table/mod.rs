@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
+// Changed for knightsaber: parts that the panel does not use were removed.
 
 #![allow(clippy::module_inception)]
 //! Table component - responsive data table
 //!
 //! Renders a styled table with header, body, footer, and caption sections.
 
-pub mod md;
 mod recipe;
 mod table;
 
@@ -26,14 +26,5 @@ pub const TABLE_ANATOMY: crate::components::_proa::Anatomy = crate::components::
     ],
 );
 
-// Re-export table types
-pub use table::{
-    Table, TableBody, TableCaption, TableCell, TableFooter, TableHead, TableHeader, TableRow,
-};
-
-// Re-export recipe types
-pub use recipe::{
-    table_body_classes, table_caption_classes, table_cell_classes, table_classes,
-    table_footer_classes, table_head_classes, table_header_classes, table_recipe,
-    table_row_classes, TableRecipe, TableRecipeProps, TableStyle, TABLE_RECIPE,
-};
+pub use table::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow};
+pub use recipe::{TableRecipe, TABLE_RECIPE};

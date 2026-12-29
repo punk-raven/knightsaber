@@ -30,7 +30,6 @@ cvss = { version = "3.0.0", default-features = false, features = ["std", "v3", "
 flate2 = "1.1"
 gif = { version = "0.14", default-features = false, features = ["std"] }
 globset = "0.4.22"
-heapless = "0.9.4"
 hex = "0.4"
 hmac = "0.13.0"
 httpdate = "1"
@@ -38,7 +37,7 @@ ipnet = "2.12"
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 png = "0.18"
 # Its optional RSJS would link only in a build by Proa's own tool.
-proa = { version = "0.4.4", default-features = false, features = ["actions"] }
+proa = { version = "0.4.4", default-features = false }
 proptest = { version = "1", default-features = false, features = ["std"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"

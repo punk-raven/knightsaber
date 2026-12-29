@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
+// Changed for knightsaber: parts that the panel does not use were removed.
 
 //! Alert component implementation
 //!
@@ -15,15 +16,6 @@ pub struct Alert<C = ()> {
     pub class: Option<&'static str>,
     /// The alert content (title, description, etc.)
     pub children: Option<C>,
-}
-impl Alert<()> {
-    pub const fn new() -> Self {
-        Self {
-            variant: AlertVariant::Default,
-            class: None,
-            children: None,
-        }
-    }
 }
 impl<C> Default for Alert<C> {
     fn default() -> Self {
@@ -53,57 +45,12 @@ impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for Alert<C> {
         .render(cx)
     }
 }
-/// AlertTitle component - renders the title within an Alert
-pub struct AlertTitle<C = ()> {
-    /// Additional CSS classes
-    pub class: Option<&'static str>,
-    /// The title content
-    pub children: Option<C>,
-}
-impl AlertTitle<()> {
-    pub const fn new() -> Self {
-        Self {
-            class: None,
-            children: None,
-        }
-    }
-}
-impl<C> Default for AlertTitle<C> {
-    fn default() -> Self {
-        Self {
-            class: None,
-            children: None,
-        }
-    }
-}
-impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for AlertTitle<C> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        html_sync! {
-            <h5
-                data-alert-title
-                data-slot="alert-title"
-                class={proa::text!("{} {}", ALERT_RECIPE.title, self.class)}
-            >
-                {self.children}
-            </h5>
-        }
-        .render(cx)
-    }
-}
 /// AlertDescription component - renders the description within an Alert
 pub struct AlertDescription<C = ()> {
     /// Additional CSS classes
     pub class: Option<&'static str>,
     /// The description content
     pub children: Option<C>,
-}
-impl AlertDescription<()> {
-    pub const fn new() -> Self {
-        Self {
-            class: None,
-            children: None,
-        }
-    }
 }
 impl<C> Default for AlertDescription<C> {
     fn default() -> Self {

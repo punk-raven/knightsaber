@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
+// Changed for knightsaber: parts that the panel does not use were removed.
 
 //! Progress recipe — static named slots for the track and indicator.
 //!
@@ -32,46 +33,6 @@ mod base {
         "bg-primary",
         "transition-all"
     );
-
-    pub const CIRCULAR_ROOT: &str =
-        tw_join!("inline-flex", "shrink-0", "text-primary", "-rotate-90");
-
-    pub const CIRCULAR_TRACK: &str = tw_join!("fill-none", "stroke-current", "opacity-20");
-
-    pub const CIRCULAR_INDICATOR: &str = tw_join!(
-        "fill-none",
-        "stroke-current",
-        "transition-[stroke-dashoffset]",
-        "duration-300"
-    );
-}
-
-/// Diameter variants for [`super::CircularProgress`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, proa::ProaVariant)]
-#[variant(name = "size", path = "crate::components::_proa::variant_spec")]
-pub enum ProgressSize {
-    Sm,
-    #[default]
-    Md,
-    Lg,
-}
-
-impl ProgressSize {
-    pub const fn classes(self) -> &'static str {
-        match self {
-            Self::Sm => "size-6",
-            Self::Md => "size-10",
-            Self::Lg => "size-16",
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Sm => "sm",
-            Self::Md => "md",
-            Self::Lg => "lg",
-        }
-    }
 }
 
 /// Optional inputs accepted by [`ProgressRecipe::resolve`].
@@ -85,28 +46,12 @@ pub struct ProgressRecipeProps;
 pub struct ProgressRecipe {
     pub root: &'static str,
     pub indicator: &'static str,
-    pub circular_root: &'static str,
-    pub circular_track: &'static str,
-    pub circular_indicator: &'static str,
 }
 
 impl ProgressRecipe {
     /// Resolve the track style without allocating class storage.
     pub const fn resolve(&'static self, _props: ProgressRecipeProps) -> ProgressStyle {
         ProgressStyle { recipe: self }
-    }
-
-    pub const fn resolve_circular(
-        &'static self,
-        size: Option<ProgressSize>,
-    ) -> CircularProgressStyle {
-        CircularProgressStyle {
-            recipe: self,
-            size: match size {
-                Some(size) => size,
-                None => ProgressSize::Md,
-            },
-        }
     }
 }
 
@@ -132,72 +77,11 @@ impl AttrValue for ProgressStyle {
     }
 }
 
-/// Fully resolved, streamable circular progress root style.
-#[must_use]
-#[derive(Debug, Clone, Copy)]
-pub struct CircularProgressStyle {
-    recipe: &'static ProgressRecipe,
-    size: ProgressSize,
-}
-
-impl CircularProgressStyle {
-    pub const fn size(self) -> ProgressSize {
-        self.size
-    }
-}
-
-impl AttrValue for CircularProgressStyle {
-    #[inline(always)]
-    fn should_render(&self) -> bool {
-        true
-    }
-
-    #[inline(always)]
-    fn render_attr_value<B: WriteBuf, L: DataLoader>(
-        &self,
-        cx: &mut WebContext<L, B>,
-    ) -> Result<(), WriteError> {
-        cx.out.extend_static(self.recipe.circular_root.as_bytes())?;
-        cx.out.extend_static(b" ")?;
-        cx.out.extend_static(self.size.classes().as_bytes())
-    }
-}
-
 /// Global, zero-initialization Progress recipe.
 pub const PROGRESS_RECIPE: ProgressRecipe = ProgressRecipe {
     root: base::PROGRESS_TRACK,
     indicator: base::PROGRESS_INDICATOR,
-    circular_root: base::CIRCULAR_ROOT,
-    circular_track: base::CIRCULAR_TRACK,
-    circular_indicator: base::CIRCULAR_INDICATOR,
 };
 
-pub const fn progress_recipe() -> &'static ProgressRecipe {
-    &PROGRESS_RECIPE
-}
 
-impl crate::components::_proa::variant_spec::ComponentSpec for ProgressRecipe {
-    const NAME: &'static str = "Progress";
 
-    fn base_classes(&self) -> &'static str {
-        self.root
-    }
-
-    fn variant_metadata(&self) -> Vec<crate::components::_proa::variant_spec::VariantMetadata> {
-        Vec::new()
-    }
-
-    fn anatomy(&self) -> Option<crate::components::_proa::Anatomy> {
-        Some(super::PROGRESS_ANATOMY)
-    }
-}
-
-/// Compatibility resolver for the former track helper.
-pub const fn progress_track_classes() -> ProgressStyle {
-    PROGRESS_RECIPE.resolve(ProgressRecipeProps)
-}
-
-/// Compatibility accessor for the former indicator helper.
-pub const fn progress_indicator_classes() -> &'static str {
-    PROGRESS_RECIPE.indicator
-}

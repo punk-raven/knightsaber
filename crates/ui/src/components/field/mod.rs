@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0 AND MIT
+// Changed for knightsaber: parts that the panel does not use were removed.
 
 //! Field component module
 //!
@@ -11,7 +12,6 @@ use crate::components::_proa::Anatomy;
 
 #[allow(clippy::module_inception)]
 mod field;
-mod md;
 mod recipe;
 
 /// Stable DOM parts shared by the Field and Fieldset family.
@@ -34,11 +34,5 @@ pub const FIELD_ANATOMY: Anatomy = Anatomy::new(
     ],
 );
 
-pub use field::{
-    Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend,
-    FieldSeparator, FieldSet, FieldTitle,
-};
-pub use recipe::{
-    field_recipe, FieldLegendVariant, FieldOrientation, FieldRecipe, FieldRecipeProps, FieldStyle,
-    FIELD_RECIPE,
-};
+pub use field::{Field, FieldError, FieldLabel};
+pub use recipe::{FieldOrientation, FieldRecipe, FieldRecipeProps, FieldStyle, FIELD_RECIPE};

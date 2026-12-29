@@ -74,9 +74,7 @@ pub struct TextArea<'a> {
     pub value: &'a str,
     pub placeholder: Option<&'a str>,
     pub required: bool,
-    pub disabled: bool,
     pub invalid: bool,
-    pub aria_label: Option<&'a str>,
     pub described_by: Option<&'a str>,
 }
 
@@ -87,9 +85,7 @@ impl<L: DataLoader> WebRenderSync<L> for TextArea<'_> {
                 id={self.id}
                 name={self.name}
                 placeholder={self.placeholder}
-                disabled={self.disabled}
                 required={self.required}
-                aria-label={self.aria_label}
                 aria-describedby={self.described_by}
                 aria-invalid={flag(self.invalid)}
                 data-textarea
