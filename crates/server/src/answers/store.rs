@@ -281,6 +281,17 @@ impl Answers {
         Ok(renewed.rows_affected() > 0)
     }
 
+    /// Which attempt this is. Storing the answer counts from the start again, for posting it.
+    pub(super) async fn attempts(&self, job: &Job) -> sqlx::Result<i32> {
+        let stored: Option<i32> =
+            sqlx::query_scalar("SELECT attempts FROM answers WHERE id = $1 AND claim = $2")
+                .bind(job.id)
+                .bind(job.claim)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(stored.unwrap_or(job.attempts).max(1))
+    }
+
     /// Lists the comments of a conversation that wait for an answer.
     pub(super) async fn waiting(&self, job: &Job) -> sqlx::Result<Vec<CommentId>> {
         let ids: Vec<i64> = sqlx::query_scalar(

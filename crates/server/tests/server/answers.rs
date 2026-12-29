@@ -573,6 +573,32 @@ async fn an_answer_that_was_lost_on_the_way_is_not_posted_again(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "MIGRATIONS")]
+async fn an_answer_of_the_last_attempt_is_still_posted_when_github_fails(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    let down = Trouble::Refuse(502, vec![], "Bad Gateway");
+    let rounds = [
+        ("When would this happen?", down),
+        ("And when does it not?", Trouble::LoseReply),
+    ];
+    for (round, (question, trouble)) in (1..).zip(rounds) {
+        stage.write("dana", question).await;
+        // Four attempts have failed before the model answers.
+        sqlx::query("UPDATE answers SET attempts = 4 WHERE status = 'queued'")
+            .execute(&stage.site.pool)
+            .await
+            .unwrap();
+        stage
+            .site
+            .fake
+            .world()
+            .go_wrong(Method::POST, "/replies", 1, trouble);
+        stage.settle().await;
+        assert_eq!(stage.last().await.0, "posted", "{question}");
+        assert_eq!((stage.answers().len(), stage.asked_model()), (round, round));
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
 async fn a_restart_posts_what_was_decided_exactly_once(pool: PgPool) {
     let stage = Stage::set(pool, AnswersMode::Live).await;
     stage.say("kim", "won't fix").await;
