@@ -431,6 +431,23 @@ async fn a_recheck_without_an_earlier_review_costs_nothing() {
     assert_eq!((checked.reviewed, checked.charged_usd), (2, 0.5));
 }
 
+#[tokio::test]
+async fn a_case_without_anything_to_review_costs_nothing() {
+    let mut shop = Shop::new("nothing");
+    shop.commit("Cargo.lock", "version = 4\n", "Lock the versions");
+    let (server, models) = fake_models().await;
+    let [.., base, head] = &shop.commits[..] else {
+        panic!("expected more commits");
+    };
+    let case = json!({"id": "lock", "base": base, "head": head});
+    let path = shop.folder.join("manifest.json");
+    std::fs::write(&path, json!({"cases": [case]}).to_string()).unwrap();
+    let manifest = Manifest::load(&path).unwrap();
+    let ended = attempt(&shop, &manifest, &models, 8.0, &shop.results()).await;
+    assert_eq!((ended.failed, ended.charged_usd), (1, 0.0));
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+}
+
 #[test]
 fn a_results_folder_refuses_other_settings_and_unknown_hits() {
     let shop = Shop::new("settings");

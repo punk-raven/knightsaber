@@ -213,14 +213,17 @@ async fn review_case<'a>(
 ) -> (Job<'a>, CaseResult) {
     let started = Instant::now();
     let reviewed = setup.steps.review(job.case, options, &job.pull_request);
-    let (new_usd, outcome) = match reviewed.await.and_then(|review| Ok(review?)) {
-        Ok(review) => {
+    let (new_usd, outcome) = match reviewed.await {
+        Ok(Ok(review)) => {
             let review = saved_review(review, &setup.prices, started.elapsed().as_secs_f64());
             let unknown_usd = f64::from(review.unpriced_calls + review.cut_off) * limits.call_usd;
             (review.cost_usd + unknown_usd, Outcome::Reviewed(review))
         }
+        // No model was asked.
+        Err(error) => (0.0, Outcome::Failed(error.to_string())),
+        Ok(Err(error @ ReviewError::NothingToReview)) => (0.0, Outcome::Failed(error.to_string())),
         // A failed review does not report what its calls cost.
-        Err(error) => (job.reserved_usd, Outcome::Failed(error.to_string())),
+        Ok(Err(error)) => (job.reserved_usd, Outcome::Failed(error.to_string())),
     };
     let result = CaseResult {
         case: job.case.id.clone(),
