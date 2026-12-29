@@ -26,7 +26,7 @@ impl FileTexts for TwoFiles {
         Ok((path == self.name).then(|| text.clone()))
     }
 
-    async fn folder(&self, _: &str) -> Result<Vec<String>, NoText> {
+    async fn files(&self) -> Result<Vec<String>, NoText> {
         Ok(vec![self.name.clone()])
     }
 }

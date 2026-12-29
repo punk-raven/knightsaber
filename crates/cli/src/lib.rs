@@ -3,6 +3,7 @@ pub mod git;
 pub mod mcp;
 pub mod models;
 pub mod rules;
+pub mod setup;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

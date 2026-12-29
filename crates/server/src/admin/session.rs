@@ -13,6 +13,7 @@ use subtle::ConstantTimeEq;
 
 use super::encode_path;
 use super::guard::Guard;
+use super::pages;
 use super::proofs::ProofLink;
 use super::setup;
 use crate::vault::{hash, random_secret};
@@ -168,15 +169,23 @@ fn lead_to(address: &str, title: &str, text: &str) -> Response {
 
 /// Refuses forms that another website submits on behalf of a signed-in person.
 pub(super) async fn require_same_origin(request: Request, next: Next) -> Response {
-    let is_same_origin = request
-        .headers()
-        .get("sec-fetch-site")
-        .is_some_and(|site| site == HeaderValue::from_static("same-origin"));
+    let site = request.headers().get("sec-fetch-site");
+    let is_same_origin = site.is_some_and(|site| site == HeaderValue::from_static("same-origin"));
     if request.method().is_safe() || is_same_origin {
         next.run(request).await
-    } else {
+    } else if can_sign_in(request.headers()) {
         StatusCode::FORBIDDEN.into_response()
+    } else {
+        match pages::sign_in::needs_https() {
+            Ok(page) => (StatusCode::FORBIDDEN, Html(page)).into_response(),
+            Err(_) => StatusCode::FORBIDDEN.into_response(),
+        }
     }
+}
+
+/// Browsers say where a request comes from only over https and on the machine itself.
+pub(super) fn can_sign_in(headers: &HeaderMap) -> bool {
+    headers.contains_key("sec-fetch-site")
 }
 
 pub(super) fn redirect_with_cookie(to: &str, cookie: String) -> Response {

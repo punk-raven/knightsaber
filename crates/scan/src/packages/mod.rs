@@ -9,13 +9,13 @@ mod report;
 mod version;
 
 use std::collections::{HashMap, HashSet};
-use std::pin::pin;
 use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use knightsaber_core::diff::{FileDiff, FileStatus};
 use thiserror::Error;
+use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
 use crate::texts::{FileTexts, NoText, Side};
@@ -33,8 +33,8 @@ const PARALLEL_FILES: usize = 4;
 const MAX_LOCKFILES: usize = 50;
 /// Ten batches of OSV. A new project has a few thousand packages.
 const MAX_PACKAGES: usize = 10_000;
-/// Files that one file for pip can include, also through others.
-const MAX_INCLUDED_FILES: usize = 20;
+/// Files for pip in the whole repository. Each takes a request.
+const MAX_PIP_FILES: usize = 60;
 
 /// Where packages come from, in the way that OSV groups them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -203,8 +203,10 @@ async fn read_changes(
     for (index, _) in lockfiles.drain(MAX_LOCKFILES.min(lockfiles.len())..) {
         report.skip_file(&files[index].path, WhyNotChecked::TooManyFiles);
     }
+    let pip_files = &OnceCell::new();
     let read = stream::iter(lockfiles).map(|(index, kind)| async move {
-        let versions = tokio::time::timeout_at(deadline, read_both(files, index, kind, texts));
+        let versions = read_both(files, index, kind, texts, pip_files);
+        let versions = tokio::time::timeout_at(deadline, versions);
         (
             index,
             versions.await.unwrap_or(Err(NoText::LimitReached.into())),
@@ -247,6 +249,7 @@ async fn read_both(
     index: usize,
     kind: LockfileKind,
     texts: &impl FileTexts,
+    pip_files: &OnceCell<Option<PipFiles>>,
 ) -> Result<Option<Versions>, WhyNotChecked> {
     let file = &files[index];
     let folder = file.path.rsplit_once('/').map_or("", |(folder, _)| folder);
@@ -306,7 +309,13 @@ async fn read_both(
         }
     }
     let is_pip = kind == LockfileKind::Requirements && !versions.new.packages.is_empty();
-    if is_pip && has_other_source(&file.path, &versions.new, texts).await {
+    if is_pip
+        && pip_files
+            .get_or_init(|| PipFiles::read(texts))
+            .await
+            .as_ref()
+            .is_none_or(|all| all.has_other_source(&file.path))
+    {
         // Every package can come from any of the sources.
         for package in &mut versions.new.packages {
             package.origin = Origin::Elsewhere;
@@ -315,92 +324,86 @@ async fn read_both(
     Ok(Some(versions))
 }
 
-/// Whether the packages of a file for pip can come from a source other than PyPI. The file itself,
-/// one that it includes or one that includes it can name one. That is also assumed when any of them
-/// cannot be read.
-async fn has_other_source(path: &str, contents: &Contents, texts: &impl FileTexts) -> bool {
-    let own = read_together(path, contents, texts).await;
-    if own.is_unclear || own.has_other_source {
-        return true;
-    }
-    let Ok(neighbors) = pip_files_near(path, texts).await else {
-        return true;
-    };
-    if neighbors.len() > MAX_INCLUDED_FILES {
-        return true;
-    }
-    let checks = stream::iter(neighbors).map(|neighbor| async move {
-        let Ok(Some(text)) = texts.text(&neighbor, Side::New).await else {
-            return true;
-        };
-        let Ok(contents) = LockfileKind::Requirements.read(&text) else {
-            return true;
-        };
-        let all = read_together(&neighbor, &contents, texts).await;
-        all.is_unclear || (all.has_other_source && all.files.contains(path))
-    });
-    let mut checks = pin!(checks.buffer_unordered(PARALLEL_FILES));
-    while let Some(is_private) = checks.next().await {
-        if is_private {
-            return true;
-        }
-    }
-    false
+/// All files for pip in the repository, with those that they include. Any of them can name the source
+/// for the others, wherever it is.
+struct PipFiles {
+    /// `None` for a file that is missing or cannot be read.
+    files: HashMap<String, Option<Contents>>,
 }
 
-/// The other files for pip in the same folder and in the one above it, where those are that include
-/// a file.
-async fn pip_files_near(path: &str, texts: &impl FileTexts) -> Result<Vec<String>, NoText> {
-    let above = |path: &str| {
-        path.rsplit_once('/')
-            .map(|(folder, _)| folder.to_owned())
-            .unwrap_or_default()
-    };
-    let folder = above(path);
-    let mut files = texts.folder(&folder).await?;
-    if !folder.is_empty() {
-        files.extend(texts.folder(&above(&folder)).await?);
+impl PipFiles {
+    /// Returns `None` when the files cannot be listed or are too many. Any of them could then name
+    /// another source.
+    async fn read(texts: &impl FileTexts) -> Option<Self> {
+        let mut waiting = texts.files().await.ok()?;
+        waiting.retain(|path| LockfileKind::of(path) == Some(LockfileKind::Requirements));
+        let mut files = HashMap::new();
+        while !waiting.is_empty() {
+            if files.len() + waiting.len() > MAX_PIP_FILES {
+                return None;
+            }
+            let read = stream::iter(waiting).map(|path| async move {
+                let text = texts.text(&path, Side::New).await.ok().flatten();
+                let contents = text.and_then(|text| LockfileKind::Requirements.read(&text).ok());
+                (path, contents)
+            });
+            files.extend(
+                read.buffer_unordered(PARALLEL_FILES)
+                    .collect::<Vec<_>>()
+                    .await,
+            );
+            let included: HashSet<String> = files
+                .iter()
+                .filter_map(|(path, contents)| Some(included(path, contents.as_ref()?)))
+                .flatten()
+                .flatten()
+                .filter(|path| !files.contains_key(path))
+                .collect();
+            waiting = included.into_iter().collect();
+        }
+        Some(Self { files })
     }
-    files.retain(|file| file != path && LockfileKind::of(file) == Some(LockfileKind::Requirements));
-    Ok(files)
+
+    /// Whether the packages of a file can come from a source other than PyPI. The file itself, one
+    /// that it includes or one that includes it can name one. That is also assumed when any of them
+    /// cannot be read.
+    fn has_other_source(&self, path: &str) -> bool {
+        let names_one = |start: &String| {
+            let all = self.read_together(start);
+            all.is_unclear || (all.has_other_source && all.files.contains(path))
+        };
+        !self.files.contains_key(path) || self.files.keys().any(names_one)
+    }
+
+    fn read_together(&self, path: &str) -> Together {
+        let mut all = Together::default();
+        let mut waiting = vec![Some(path.to_owned())];
+        while let Some(path) = waiting.pop() {
+            let contents = path
+                .as_ref()
+                .and_then(|path| self.files.get(path)?.as_ref());
+            let (Some(path), Some(contents)) = (path, contents) else {
+                all.is_unclear = true;
+                break;
+            };
+            if all.files.contains(&path) {
+                continue;
+            }
+            all.has_other_source |= contents.has_other_source;
+            waiting.extend(included(&path, contents));
+            all.files.insert(path);
+        }
+        all
+    }
 }
 
 /// What pip reads when it is given one file.
+#[derive(Default)]
 struct Together {
     files: HashSet<String>,
     has_other_source: bool,
     /// A file is outside of the repository or cannot be read.
     is_unclear: bool,
-}
-
-async fn read_together(path: &str, contents: &Contents, texts: &impl FileTexts) -> Together {
-    let mut all = Together {
-        files: HashSet::from([path.to_owned()]),
-        has_other_source: contents.has_other_source,
-        is_unclear: false,
-    };
-    let mut waiting = included(path, contents);
-    while let Some(path) = waiting.pop() {
-        if path.as_ref().is_some_and(|path| all.files.contains(path)) {
-            continue;
-        }
-        let text = match &path {
-            Some(path) if all.files.len() < MAX_INCLUDED_FILES => texts.text(path, Side::New).await,
-            _ => Ok(None),
-        };
-        let (Some(path), Ok(Some(text))) = (path, text) else {
-            all.is_unclear = true;
-            break;
-        };
-        let Ok(contents) = LockfileKind::Requirements.read(&text) else {
-            all.is_unclear = true;
-            break;
-        };
-        all.has_other_source |= contents.has_other_source;
-        waiting.extend(included(&path, &contents));
-        all.files.insert(path);
-    }
-    all
 }
 
 /// Where the files are that this one includes, with `None` for each outside of the repository.

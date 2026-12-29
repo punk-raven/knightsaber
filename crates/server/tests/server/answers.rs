@@ -797,7 +797,7 @@ async fn nothing_is_kept_of_a_comment_that_is_deleted_while_it_is_answered(pool:
 
 #[sqlx::test(migrator = "MIGRATIONS")]
 async fn nothing_is_kept_of_a_deleted_comment_when_its_answer_cannot_be_posted(pool: PgPool) {
-    let kept = "SELECT count(*) FROM answers WHERE question <> '' OR reply IS NOT NULL";
+    let kept = "SELECT count(*) FROM answers WHERE reply IS NOT NULL";
     let stage = Stage::set(pool, AnswersMode::Live).await;
     let refuse = |status, message| {
         let trouble = Trouble::Refuse(status, vec![], message);
@@ -805,16 +805,37 @@ async fn nothing_is_kept_of_a_deleted_comment_when_its_answer_cannot_be_posted(p
         world.go_wrong(Method::POST, "/replies", 1, trouble);
     };
     refuse(502, "Bad Gateway");
-    let comment = stage.write("dana", "When would this happen?").await;
+    let first = stage.write("dana", FIRST).await;
+    stage.write("dana", SECOND).await;
     stage.hurry().await;
     let waits = "SELECT count(*) FROM answers WHERE status = 'posting' AND leased_until IS NULL";
     wait_until(async || stage.number(waits).await == 1).await;
-    stage.site.fake.world().replies.pop();
-    stage.hear("deleted", &comment).await;
+    stage.delete(&first).await;
     refuse(404, "Not Found");
     stage.settle().await;
-    assert_eq!(stage.last().await.0, "failed");
+    let failed = "SELECT count(*) FROM answers WHERE status = 'failed'";
+    assert_eq!(stage.number(failed).await, 1);
     assert_eq!(stage.number(kept).await, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn an_answer_is_not_posted_once_its_comment_is_deleted(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    {
+        let mut world = stage.site.fake.world();
+        let down = Trouble::Refuse(502, vec![], "Bad Gateway");
+        world.go_wrong(Method::POST, "/replies", 1, down);
+    }
+    let comment = stage.write("dana", FIRST).await;
+    stage.hurry().await;
+    let waits = "SELECT count(*) FROM answers WHERE status = 'posting' AND leased_until IS NULL";
+    wait_until(async || stage.number(waits).await == 1).await;
+    stage.delete(&comment).await;
+    stage.settle().await;
+    assert_eq!(stage.last().await, ("ignored".into(), None));
+    assert_eq!((stage.answers().len(), stage.asked_model()), (0, 1));
+    assert_eq!(stage.kept().await, []);
+    stage.assert_forgotten(FIRST).await;
 }
 
 #[sqlx::test(migrator = "MIGRATIONS")]
@@ -954,13 +975,17 @@ async fn the_second_comment_is_deleted_while_the_answer_waits_to_be_posted(pool:
     stage.hurry().await;
     let waits = "SELECT count(*) FROM answers WHERE status = 'posting' AND leased_until IS NULL";
     wait_until(async || stage.number(waits).await == 1).await;
+    stage.site.fake.world().answer = said("question", "stands", &format!("{FIRST} Yes."));
     stage.delete(&second).await;
     let page = stage.findings_page("aaa").await;
     assert!(page.contains(GONE) && !page.contains(SECOND), "{page}");
     stage.settle().await;
     let posted = "SELECT count(*) FROM answers WHERE status = 'posted'";
     assert_eq!(stage.number(posted).await, 1);
-    assert_eq!(stage.kept().await, []);
+    // The first comment got an answer of its own, which has never seen the second one.
+    assert_eq!((stage.answers().len(), stage.asked_model()), (1, 2));
+    assert!(!stage.site.fake.world().answer_prompts[1].contains(SECOND));
+    assert_eq!(stage.kept().await, [(FIRST.to_owned(), true)]);
     stage.assert_forgotten(SECOND).await;
 }
 

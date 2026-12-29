@@ -169,9 +169,9 @@ impl<L: DataLoader> WebRenderSync<L> for ModelIsOff {
 }
 
 /// Something to enter on GitHub, such as a comment on a pull request. Pressing it copies it.
-pub(super) struct CopyCommand(pub &'static str);
+pub(super) struct CopyCommand<'a>(pub &'a str);
 
-impl<L: DataLoader> WebRenderSync<L> for CopyCommand {
+impl<L: DataLoader> WebRenderSync<L> for CopyCommand<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let label = format!("Copy {}", self.0);
         html_sync! {

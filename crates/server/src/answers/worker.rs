@@ -225,8 +225,13 @@ impl Answerer {
         }
         let slug = self.reviewer.github.slug().await?;
         let us = Us(&slug);
-        let thread = repo.review_thread(job.number, comment).await?;
-        if job.status == AnswerStatus::Posting {
+        // The comment itself can be gone while its answer waits to be posted.
+        let is_waiting = job.status == AnswerStatus::Posting;
+        let first = job.thread_id.filter(|_| is_waiting).map(CommentId);
+        let thread = repo
+            .review_thread(job.number, first.unwrap_or(comment))
+            .await?;
+        if is_waiting {
             if !settings.answers_live() {
                 let note = "Answers were switched to silent before this one was posted.";
                 self.store.fail(job, note).await?;
@@ -423,7 +428,8 @@ impl Answerer {
         Ok(true)
     }
 
-    /// Posts the stored answer, unless it is on GitHub already, and writes the summary again.
+    /// Posts the stored answer, unless it is on GitHub already or its comment is gone, and writes the
+    /// summary again.
     async fn post(
         &self,
         job: &Job,
@@ -439,6 +445,14 @@ impl Answerer {
         let covers = job.covers.map(CommentId);
         let mut own = thread.iter().filter(|other| us.wrote(other));
         let known = own.find(|own| covers.is_some() && text::answered_by(&own.body) == covers);
+        let is_there = |asked| thread.iter().any(|comment| comment.id.0 == asked);
+        if known.is_none() && !job.asked_id.is_none_or(is_there) {
+            let there: Vec<_> = thread.iter().map(|comment| comment.id).collect();
+            // What the comment has decided stays.
+            self.reviewer.rewrite_summary(job.pull(), repo).await?;
+            self.store.take_back(job, &there).await?;
+            return Ok(Next::Done);
+        }
         let posted = match known {
             Some(own) => Ok(own.id),
             None => {

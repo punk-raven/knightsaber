@@ -77,10 +77,8 @@ impl FileTexts for Repo {
         Ok(side.get(path).cloned())
     }
 
-    async fn folder(&self, folder: &str) -> Result<Vec<String>, NoText> {
-        let above = |path: &str| path.rsplit_once('/').map_or("", |(folder, _)| folder).len();
-        let is_in = |path: &&String| path.starts_with(folder) && above(path) == folder.len();
-        Ok(self.new.keys().filter(is_in).cloned().collect())
+    async fn files(&self) -> Result<Vec<String>, NoText> {
+        Ok(self.new.keys().cloned().collect())
     }
 }
 
@@ -1084,6 +1082,14 @@ async fn a_file_that_includes_this_one_can_name_the_private_source() {
             ],
             false,
         ),
+        // It can be anywhere.
+        (
+            vec![(
+                "tools/ci/requirements.txt",
+                "--index-url https://pypi.acme.test/simple\n-r ../../requirements/prod.txt\n",
+            )],
+            false,
+        ),
         // It has nothing to do with this one.
         (
             vec![
@@ -1114,6 +1120,24 @@ async fn no_name_is_sent_when_an_included_file_cannot_be_read() {
     ] {
         let names = asked_beside(include, &[]).await;
         assert!(names.is_empty(), "{include}: {names:?}");
+    }
+}
+
+/// Too many to read, so any of them could name a private source.
+#[tokio::test]
+async fn no_name_is_sent_from_a_repository_with_a_great_many_files_for_pip() {
+    // The file that includes them and the changed one count too.
+    for (count, is_sent) in [(58, true), (59, false)] {
+        let paths: Vec<String> = (0..count).map(|at| format!("limits/{at}.txt")).collect();
+        let includes: Vec<String> = paths.iter().map(|path| format!("-c {path}")).collect();
+        let includes = includes.join("\n");
+        let mut others: Vec<_> = paths
+            .iter()
+            .map(|path| (path.as_str(), "# empty"))
+            .collect();
+        others.push(("requirements.txt", &includes));
+        let names = asked_beside("", &others).await;
+        assert_eq!(!names.is_empty(), is_sent, "{count}");
     }
 }
 

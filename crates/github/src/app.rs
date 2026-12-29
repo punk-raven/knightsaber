@@ -256,6 +256,29 @@ impl GitHubApp {
         Ok(WorkflowClient(RepoClient::new(client, repo)))
     }
 
+    /// Opens pull requests with files of its own, also workflows. Fails when the installation has not
+    /// granted the App that much, which no review needs. The token is never kept for something else.
+    pub async fn author(
+        &self,
+        installation: InstallationId,
+        repo: RepoName,
+    ) -> Result<RepoClient, GitHubError> {
+        let access = json!({
+            "repositories": [repo.name],
+            "permissions": {
+                "contents": "write",
+                "metadata": "read",
+                "pull_requests": "write",
+                "workflows": "write",
+            },
+        });
+        let client = Client {
+            api: self.api.clone(),
+            access: Access::Token(self.issue(installation, &access).await?),
+        };
+        Ok(RepoClient::new(client, repo))
+    }
+
     pub(crate) fn client(self: &Arc<Self>, scope: Scope) -> Client {
         Client {
             api: self.api.clone(),
@@ -298,7 +321,24 @@ impl GitHubApp {
         {
             return Ok(Arc::clone(&cached.token));
         }
+        let token = self.issue(*installation, &access).await?;
+        let mut tokens = self.tokens.lock().await;
+        tokens.retain(|_, cached| cached.renew_at > SystemTime::now());
+        tokens.insert(
+            scope.clone(),
+            CachedToken {
+                token: Arc::clone(&token),
+                renew_at: SystemTime::now() + TOKEN_LIFETIME,
+            },
+        );
+        Ok(token)
+    }
 
+    async fn issue(
+        &self,
+        installation: InstallationId,
+        access: &serde_json::Value,
+    ) -> Result<Arc<SecretString>, GitHubError> {
         #[derive(Deserialize)]
         struct Issued {
             token: SecretString,
@@ -310,24 +350,14 @@ impl GitHubApp {
                 &format!("/app/installations/{}/access_tokens", installation.0),
             )
             .bearer_auth(self.jwt()?)
-            .json(&access)
+            .json(access)
             .send()
             .await?;
         let issued: Issued = accept("creating an access token", response)
             .await?
             .json()
             .await?;
-        let token = Arc::new(issued.token);
-        let mut tokens = self.tokens.lock().await;
-        tokens.retain(|_, cached| cached.renew_at > SystemTime::now());
-        tokens.insert(
-            scope.clone(),
-            CachedToken {
-                token: Arc::clone(&token),
-                renew_at: SystemTime::now() + TOKEN_LIFETIME,
-            },
-        );
-        Ok(token)
+        Ok(Arc::new(issued.token))
     }
 
     async fn forget(&self, token: &Arc<SecretString>) {
@@ -495,6 +525,13 @@ impl RepoClient {
         let request = self.client.request(Method::POST, "/graphql");
         let request = request.json(&json!({"query": query, "variables": variables}));
         self.client.send(action, request).await
+    }
+
+    /// Ends the token of an App before its hour is over.
+    pub async fn give_up_access(&self) -> Result<(), GitHubError> {
+        let request = self.client.request(Method::DELETE, "/installation/token");
+        self.client.send("ending the access token", request).await?;
+        Ok(())
     }
 
     pub(crate) fn name(&self) -> &RepoName {

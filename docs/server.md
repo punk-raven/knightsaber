@@ -148,7 +148,7 @@ On a hosting service, pgvector has to be available, and the user in `DATABASE_UR
 
 ## On a server or a hosting service
 
-With an https address, GitHub tells the server about a new pull request at once.
+With an https address, GitHub tells the server about a new pull request at once. The panel needs https too: over plain http, nobody can sign in except at `localhost`.
 
 - **Your own machine or a virtual one.** The port is open to that machine alone. Put your HTTPS proxy or tunnel in front of `http://127.0.0.1:8080`, and enter its address in the setup. If the App already exists, set `PUBLIC_URL` instead, then follow the steps under Settings > GitHub to switch on the webhook of the App.
 - **A service that runs containers.** Start the image `ghcr.io/punk-raven/knightsaber` with a Postgres 18 database. Set `ADMIN_PASSWORD`, `KNIGHTSABER_SECRET_KEY`, `DATABASE_URL`, `PUBLIC_URL` and `TRUSTED_PROXIES`, and send traffic to port 8080. Run one copy of it that never sleeps.

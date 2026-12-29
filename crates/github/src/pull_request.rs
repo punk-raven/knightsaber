@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use knightsaber_core::diff::{FileDiff, FileStatus, PatchKind};
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
-use reqwest::{Method, Response, StatusCode};
+use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -117,6 +117,15 @@ pub enum CheckConclusion {
 pub struct FolderEntry {
     pub path: String,
     pub sha: String,
+}
+
+/// Everything in a commit, also in its folders.
+#[derive(Deserialize)]
+pub(crate) struct Tree {
+    pub tree: Vec<FolderEntry>,
+    /// GitHub ends the list of a huge repository early.
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 /// Files of a commit, each with a hash that changes with its content.
@@ -323,22 +332,20 @@ impl RepoClient {
         }
     }
 
+    pub(crate) fn all_files(&self, commit: &str) -> RequestBuilder {
+        self.request(Method::GET, &format!("/git/trees/{commit}"))
+            .query(&[("recursive", "1")])
+    }
+
     /// Lists the wanted files of a commit, each with its version.
     pub async fn versions(
         &self,
         commit: &str,
         is_wanted: impl Fn(&str) -> bool,
     ) -> Result<Versions, GitHubError> {
-        #[derive(Deserialize)]
-        struct Tree {
-            tree: Vec<FolderEntry>,
-            #[serde(default)]
-            truncated: bool,
-        }
-        let request = self
-            .request(Method::GET, &format!("/git/trees/{commit}"))
-            .query(&[("recursive", "1")]);
-        let response = self.send("listing the files", request).await?;
+        let response = self
+            .send("listing the files", self.all_files(commit))
+            .await?;
         let Tree { tree, truncated } = response.json().await?;
         let wanted = tree.into_iter();
         let wanted = wanted.filter(|entry| is_wanted(&entry.path));

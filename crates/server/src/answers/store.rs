@@ -65,6 +65,9 @@ pub(crate) struct Trial<'a> {
     pub question: &'a str,
 }
 
+/// Why a comment has no answer of its own.
+const COVERED: &str = "It was answered together with a newer comment.";
+
 /// An answer that one worker is making.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct Job {
@@ -83,6 +86,8 @@ pub(crate) struct Job {
     pub status: AnswerStatus,
     pub reply: Option<String>,
     pub covers: Option<i64>,
+    /// The comment that the stored answer is for.
+    pub asked_id: Option<i64>,
     /// It has waited long enough for a review that is under way.
     pub is_late: bool,
 }
@@ -275,7 +280,7 @@ impl Answers {
                  LIMIT 1
              )
              RETURNING id, claim, attempts, comment_id, thread_id, installation_id, repo_id, repo,
-                       number, fingerprint, question, status, reply, covers,
+                       number, fingerprint, question, status, reply, covers, asked_id,
                        created_at < now() - interval '15 minutes' AS is_late",
         )
         .bind(lease.as_secs_f64())
@@ -329,7 +334,7 @@ impl Answers {
     pub(super) async fn cover(&self, job: &Job, newest: CommentId) -> sqlx::Result<()> {
         sqlx::query(
             "UPDATE answers SET status = 'ignored', finished_at = now(), over_limit = false,
-                                note = 'It was answered together with a newer comment.'
+                                note = $5
              WHERE repo_id = $1 AND thread_id = $2 AND id <> $3 AND comment_id <= $4
                AND status = 'queued'",
         )
@@ -337,8 +342,44 @@ impl Answers {
         .bind(job.thread_id)
         .bind(job.id)
         .bind(newest.0)
+        .bind(COVERED)
         .execute(&self.pool)
         .await?;
+        Ok(())
+    }
+
+    /// Drops an answer that nobody has seen, because its comment is gone. The other comments that it
+    /// covers wait for an answer again, as far as they are among those on GitHub.
+    pub(super) async fn take_back(&self, job: &Job, there: &[CommentId]) -> sqlx::Result<()> {
+        sqlx::query(
+            "WITH own AS (
+                 UPDATE answers
+                 SET status = CASE WHEN comment_id = ANY($3) THEN 'queued'::answer_status
+                                   ELSE 'ignored' END,
+                     note = CASE WHEN comment_id = ANY($3) THEN NULL
+                                 ELSE 'The comment was deleted.' END,
+                     finished_at = CASE WHEN comment_id = ANY($3) THEN NULL ELSE now() END,
+                     was_deleted = NOT comment_id = ANY($3),
+                     outcome = NULL, question = '', reply = NULL, covers = NULL, asked_id = NULL,
+                     read_ids = NULL, attempts = 0, available_at = now(), leased_until = NULL
+                 WHERE id = $1 AND claim = $2
+                 RETURNING id, repo_id, thread_id
+             )
+             UPDATE answers SET status = 'queued', note = NULL, finished_at = NULL,
+                                available_at = now()
+             FROM own
+             WHERE answers.repo_id = own.repo_id AND answers.thread_id = own.thread_id
+               AND answers.id <> own.id AND answers.comment_id = ANY($3)
+               AND answers.comment_id <= $4 AND answers.status = 'ignored' AND answers.note = $5",
+        )
+        .bind(job.id)
+        .bind(job.claim)
+        .bind(there.iter().map(|comment| comment.0).collect::<Vec<_>>())
+        .bind(job.covers)
+        .bind(COVERED)
+        .execute(&self.pool)
+        .await?;
+        self.added.notify_one();
         Ok(())
     }
 

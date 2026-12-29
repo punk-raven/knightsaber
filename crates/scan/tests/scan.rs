@@ -23,7 +23,7 @@ impl FileTexts for Texts {
             .map(|(_, text)| text.clone()))
     }
 
-    async fn folder(&self, _: &str) -> Result<Vec<String>, NoText> {
+    async fn files(&self) -> Result<Vec<String>, NoText> {
         Ok(self.0.iter().map(|(name, _)| (*name).to_owned()).collect())
     }
 }
