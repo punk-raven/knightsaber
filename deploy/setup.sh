@@ -54,8 +54,7 @@ database=$(random 24)
 secret=$(random 32)
 add ADMIN_PASSWORD "$password"
 add POSTGRES_PASSWORD "$database"
-# The name from before the project was renamed still works.
-has PUNKBIT_SECRET_KEY || add KNIGHTSABER_SECRET_KEY "$secret"
+add KNIGHTSABER_SECRET_KEY "$secret"
 cat <<END
 $made
 
