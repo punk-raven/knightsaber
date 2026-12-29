@@ -322,7 +322,7 @@ pub(super) async fn show_lines(
         return Ok(no_changes());
     };
     let text = match diff.files.get(file) {
-        Some(file) => admin.diffs.text(&view.subject(), file).await,
+        Some(file) => admin.diffs.text(id, &view.subject(), file).await,
         None => None,
     };
     fragment(LinesFragment {
