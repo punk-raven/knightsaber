@@ -94,11 +94,6 @@ pub(super) fn routes() -> Router<Admin> {
             Section::ProofsAndRules.page(),
             show(Section::ProofsAndRules).post(save_proofs_and_rules),
         )
-        // The name of the part above in earlier versions.
-        .route(
-            "/settings/agent-setup",
-            get(async || Redirect::to(Section::ProofsAndRules.page())).post(save_proofs_and_rules),
-        )
         .route(
             "/settings/automatic-reviews",
             post(switch_automatic_reviews),

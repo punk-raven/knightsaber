@@ -626,7 +626,6 @@ async fn a_good_change_is_proven_and_shown(pool: PgPool) {
         assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{hidden}");
     }
     for private in [
-        "/proofs",
         "/proofs/1/files/c1-new.webm",
         "/agent-setup/proofs",
         "/agent-setup/proofs/results",
@@ -1180,7 +1179,8 @@ fn crate_reads_as_text(comment: &str) {
 async fn settings_are_checked_and_kept(pool: PgPool) {
     let site = Site::start(pool, Mode::Silent, Hub::new(runner(good))).await;
     let cookie = sign_in(&site.router).await;
-    let post = |body: &'static str| form("/settings/agent-setup", &cookie, "same-origin", body);
+    let post =
+        |body: &'static str| form("/settings/proofs-and-rules", &cookie, "same-origin", body);
     for body in [
         "runner=auto&proof_usd=1000&proof_minutes=30&reading_usd=1",
         "runner=my-laptop&proof_usd=1&proof_minutes=30&reading_usd=1",

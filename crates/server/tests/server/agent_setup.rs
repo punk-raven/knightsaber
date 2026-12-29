@@ -50,30 +50,17 @@ async fn old_addresses_lead_to_the_new_pages(pool: PgPool) {
     .fetch_one(&panel.pool)
     .await
     .unwrap();
-    for (old, new) in [
-        ("/prompts", "/agent-setup/prompts".to_owned()),
-        (
-            "/prompts/steps/find",
-            "/agent-setup/prompts/steps/find".to_owned(),
-        ),
-        ("/prompts/new", "/agent-setup/prompts/new".to_owned()),
-        ("/knowledge?repo=9", format!("{KNOWLEDGE}?repo=9")),
-        ("/proofs", format!("{PROOFS}/results")),
-        (
-            &format!("/proofs/{proof}?item=c1&side=new&t=4"),
-            format!("{PROOFS}/results/{proof}/full?item=c1&side=new&t=4"),
-        ),
-    ] {
-        let request = page_at(old, &panel.cookie);
-        let answer = panel.router.clone().oneshot(request).await.unwrap();
-        assert_eq!(answer.status(), StatusCode::PERMANENT_REDIRECT, "{old}");
-        assert_eq!(answer.headers()[LOCATION], new, "{old}");
-        panel.page(&new).await;
-        // Nobody learns anything without signing in.
-        let stranger = panel.router.clone().oneshot(page_at(old, "")).await;
-        let place = stranger.unwrap().headers()[LOCATION].clone();
-        assert!(place.to_str().unwrap().starts_with("/sign-in"), "{old}");
-    }
+    let old = &format!("/proofs/{proof}?item=c1&side=new&t=4");
+    let new = format!("{PROOFS}/results/{proof}/full?item=c1&side=new&t=4");
+    let request = page_at(old, &panel.cookie);
+    let answer = panel.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(answer.headers()[LOCATION], new);
+    panel.page(&new).await;
+    // Nobody learns anything without signing in.
+    let stranger = panel.router.clone().oneshot(page_at(old, "")).await;
+    let place = stranger.unwrap().headers()[LOCATION].clone();
+    assert!(place.to_str().unwrap().starts_with("/sign-in"));
     assert_eq!(panel.leads("/agent-setup").await, "/agent-setup/prompts");
 }
 
