@@ -30,15 +30,44 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-  test:
+  # Four machines share the tests. Each builds them itself, which is faster than handing them over.
+  tests:
+    name: tests (${{ matrix.part }} of 4)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: ${{ matrix.part == 1 }}
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        with:
+          tool: nextest@0.9.154
       # The same database as on a machine for development. .cargo/config.toml has its address.
-      - run: docker compose up -d --wait
-      - run: cargo test --workspace --locked --no-fail-fast
+      - name: Build the tests while the database starts
+        run: |
+          docker compose up -d --wait &
+          cargo nextest run --workspace --locked --no-run
+          wait $!
+      - run: cargo nextest run --workspace --locked --no-fail-fast --partition slice:${{ matrix.part }}/4
+      - if: matrix.part == 1
+        run: cargo test --workspace --locked --doc
+
+  # The rules of the main branch ask for a check with this name.
+  test:
+    needs: tests
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULT: ${{ needs.tests.result }}
+        run: test "$RESULT" = success
