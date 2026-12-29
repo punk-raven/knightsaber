@@ -345,12 +345,15 @@ function middle(element) {
 /// The last attempt is the one that is shown.
 function keepVideo(from, name) {
   const { size } = statSync(from);
+  const to = join(out, name);
+  videoBytes -= statSync(to, { throwIfNoEntry: false })?.size ?? 0;
+  rmSync(to, { force: true });
   if (videoBytes + size > MAX_VIDEOS_BYTES) {
     rmSync(from);
     return;
   }
   videoBytes += size;
-  renameSync(from, join(out, name));
+  renameSync(from, to);
 }
 
 /// An attempt that broke off before its last check does not hold.
