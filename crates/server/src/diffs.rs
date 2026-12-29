@@ -69,7 +69,7 @@ impl From<&GitHubError> for DiffProblem {
     fn from(error: &GitHubError) -> Self {
         match error {
             GitHubError::RateLimited { .. } => Self::RateLimited,
-            GitHubError::Transport(_) => Self::NoAnswer,
+            GitHubError::Transport(_) | GitHubError::TooLong { .. } => Self::NoAnswer,
             GitHubError::Rejected { status, .. } if status.is_server_error() => Self::NoAnswer,
             GitHubError::Rejected { .. } | GitHubError::PrivateKey(_) | GitHubError::Address => {
                 Self::NoAccess

@@ -13,6 +13,7 @@ use crate::app::{GitHubError, RepoClient, is_name};
 
 pub(crate) const CHECK_NAME: &str = "knightsaber";
 const MAX_FILE_BYTES: usize = 1024 * 1024;
+const MAX_LISTED_FILES: usize = 3_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
@@ -202,7 +203,11 @@ impl RepoClient {
     /// Lists the changed files, up to the 3,000 that GitHub provides.
     pub async fn changed_files(&self, number: i64) -> Result<Vec<PatchFile>, GitHubError> {
         let listed: Vec<ListedFile> = self
-            .list("listing changed files", &format!("/pulls/{number}/files"))
+            .list_up_to(
+                MAX_LISTED_FILES,
+                "listing changed files",
+                &format!("/pulls/{number}/files"),
+            )
             .await?;
         Ok(listed.into_iter().map(PatchFile::from).collect())
     }

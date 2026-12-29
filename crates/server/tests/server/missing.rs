@@ -274,6 +274,26 @@ async fn a_repository_is_deleted_after_seven_days_without_it(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_repository_far_down_a_long_list_is_not_missing(pool: PgPool) {
+    let fake = known(&pool).await;
+    {
+        let mut world = fake.world();
+        let web = world.repos.pop().unwrap();
+        // Archived ones are not searched, which keeps this fast.
+        for id in 10_000..13_000 {
+            world.repos.push((id, "acme/old"));
+            world.archived.push(id);
+        }
+        world.repos.push(web);
+    }
+    look(&pool, &fake).await;
+    assert_eq!(number(&pool, MARKS).await, 0);
+    missed_for(&pool, "7 days", "1 hour").await;
+    look(&pool, &fake).await;
+    assert_eq!(kept(&pool, 9).await, TABLES);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn an_account_is_deleted_after_seven_days_without_it(pool: PgPool) {
     let fake = known(&pool).await;
     fake.world().installed_at = None;
