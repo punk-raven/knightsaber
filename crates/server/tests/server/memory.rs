@@ -545,3 +545,13 @@ async fn merged_changes_are_forgotten_after_180_days_also_when_they_are_used(poo
         "3 was forgotten by somebody and must not come back"
     );
 }
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_search_for_rules_can_begin_from_the_list_of_merged_changes(pool: PgPool) {
+    let stage = Stage::set(pool).await;
+    stage.learn(20, 1, PRICES, "src/price.py").await;
+    let search = "/agent-setup/knowledge/search?repo=9&show=merged";
+    let (_, html) = stage.panel.get(search).await;
+    assert!(html.contains(PRICES), "{html}");
+    assert!(html.contains("Find unwritten rules in acme/web?"), "{html}");
+}
