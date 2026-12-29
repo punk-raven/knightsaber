@@ -11,14 +11,12 @@ use super::agent_setup::{
     Explained, FilesField, FormEnd, NameField, OnOrOff, Problem, Reach, ReposField, entry_switch,
     guard, mark,
 };
-use super::columns::{
-    DetailHead, Filter, Kind, Question, Row, RowSwitch, SmallBox, quiet_link, tag_of,
-};
+use super::columns::{DetailHead, Filter, Kind, Question, Row, RowSwitch, SmallBox, tag_of};
+use super::knowledge::files;
 pub(in crate::admin) use super::model_fields::Chosen;
 use super::model_fields::{ModelFields, Offered};
 use super::settings::PageAlert;
-use super::words;
-use super::{counted, dollars};
+use super::{counted, dollars, quiet_link, words};
 use crate::admin::agent_setup::{self, PROMPTS, Repos, step_page};
 use crate::admin::notice::Refusal;
 use crate::draft::{Invalid, Refused};
@@ -206,16 +204,11 @@ pub(in crate::admin) fn custom_row(
     place: Spot,
 ) -> Row {
     let page = custom_page(prompt.id);
-    let about = if prompt.patterns.is_empty() {
-        "All files".to_owned()
-    } else {
-        prompt.patterns.join(", ")
-    };
     Row {
         name: words::name(&prompt.name).into_owned(),
         kinds: kinds(StepGroup::Reviews, true).into(),
         mark: mark(&prompt.repos, repos),
-        about,
+        about: files(&prompt.patterns),
         switch: Some(entry_switch(
             &page,
             prompt.is_on,
@@ -549,7 +542,6 @@ impl<L: DataLoader> WebRenderSync<L> for SimilarPrompts<'_> {
     }
 }
 
-/// What stands below the editor of a prompt.
 struct BelowEditor<'a> {
     step: CallStep,
     text: &'a str,
@@ -652,9 +644,7 @@ impl CustomForm {
             repos: prompt.repos.names(known),
             patterns: prompt.patterns.clone(),
             chosen: Chosen::from(&prompt.models),
-            refusal: None,
-            theirs: None,
-            picked: None,
+            ..Self::default()
         }
     }
 }

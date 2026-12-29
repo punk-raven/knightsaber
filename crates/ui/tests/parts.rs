@@ -36,7 +36,6 @@ fn a_saved_choice_that_is_gone_stays_selected() {
         options: &[ValueOption {
             value: "a",
             label: "A",
-            disabled: false,
         }],
     }];
     let html = render_to_string(ValueSelect {
@@ -70,7 +69,6 @@ fn selects_and_fields_escape() {
                 options: &[ValueOption {
                     value: text,
                     label: text,
-                    disabled: false,
                 }],
             }],
             value: Some("gone"),

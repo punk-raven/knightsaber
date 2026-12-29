@@ -6,7 +6,6 @@ use super::flag;
 pub struct ValueOption<'a> {
     pub value: &'a str,
     pub label: &'a str,
-    pub disabled: bool,
 }
 
 /// Options under one heading, or without a heading when `label` is `None`.
@@ -43,7 +42,6 @@ impl<L: DataLoader> WebRenderSync<L> for Choice<'_> {
         html_sync! {
             <option
                 value={self.option.value}
-                disabled={self.option.disabled}
                 selected={self.selected}
             >
                 {self.option.label}

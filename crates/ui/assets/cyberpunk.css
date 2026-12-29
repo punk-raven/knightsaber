@@ -2340,10 +2340,6 @@ form[aria-busy='true'] {
   justify-content: space-between;
   gap: 8px;
 }
-.pb-spent b {
-  font-weight: 500;
-  color: var(--ink);
-}
 .pb-meter[data-progress]:not(svg) {
   height: 4px;
   padding: 0;
@@ -2789,11 +2785,6 @@ body:has([data-scope='overlay']) {
   font-size: 12px;
   overflow-wrap: anywhere;
 }
-.pb-table td > b + [data-badge] {
-  display: flex;
-  width: fit-content;
-  margin-top: 6px;
-}
 .pb-table .is-short {
   white-space: nowrap;
 }
@@ -2825,9 +2816,6 @@ body:has([data-scope='overlay']) {
 }
 .pb-list > li + li {
   border-top: 1px solid var(--line);
-}
-.pb-list form {
-  margin-top: 10px;
 }
 .pb-form-error {
   font-size: 13px;

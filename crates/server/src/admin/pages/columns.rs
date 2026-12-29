@@ -7,11 +7,12 @@ use knightsaber_ui::components::{
     Badge, BadgeVariant, Button, ButtonColor, ButtonType, ButtonVariant,
 };
 use knightsaber_ui::parts::{
-    ActionButton, ButtonLink, Checkbox, Overlay, SwitchButton, ValueGroup, ValueOption, ValueSelect,
+    ActionButton, Checkbox, Overlay, SwitchButton, ValueGroup, ValueOption, ValueSelect,
 };
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
-use super::provider_parts::{Note, quiet_button};
+use super::provider_parts::quiet_button;
+use super::quiet_link;
 use super::settings::PageAlert;
 use crate::admin::notice::{Done, Refusal};
 
@@ -92,11 +93,7 @@ impl<L: DataLoader> WebRenderSync<L> for RepoSelect {
         } = self;
         let options: Vec<ValueOption<'_>> = options
             .iter()
-            .map(|(value, label)| ValueOption {
-                value,
-                label,
-                disabled: false,
-            })
+            .map(|(value, label)| ValueOption { value, label })
             .collect();
         let groups = [ValueGroup {
             label: None,
@@ -490,7 +487,7 @@ impl<L: DataLoader> WebRenderSync<L> for Question {
     }
 }
 
-/// What came of the last form.
+/// Tells what came of a form, and stays where the reader is looking.
 #[derive(Default)]
 pub(in crate::admin) struct Told {
     pub done: Option<Done>,
@@ -499,28 +496,14 @@ pub(in crate::admin) struct Told {
 
 impl<L: DataLoader> WebRenderSync<L> for Told {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        Note {
-            done: self.done,
-            refusal: self.refusal.as_ref(),
+        if let Some(refusal) = self.refusal {
+            let text = refusal.to_string();
+            return html_sync! { <p class="pb-note is-error" role="alert">{text}</p> }.render(cx);
         }
-        .render(cx)
-    }
-}
-
-pub(super) fn quiet_link<'a>(href: &'a str, text: &'static str) -> ButtonLink<'a, &'static str> {
-    ButtonLink {
-        href,
-        color: Some(ButtonColor::Secondary),
-        variant: Some(ButtonVariant::Outline),
-        children: text,
-        ..ButtonLink::default()
-    }
-}
-
-pub(super) fn save_button() -> Button<&'static str> {
-    Button {
-        button_type: ButtonType::Submit,
-        children: Some("Save"),
-        ..Button::default()
+        let Some(done) = self.done else {
+            return Ok(());
+        };
+        let text = done.to_string();
+        html_sync! { <p class="pb-note" role="status">{text}</p> }.render(cx)
     }
 }

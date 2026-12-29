@@ -97,11 +97,6 @@ pub(super) fn routes() -> Router<Admin> {
             Section::ProofsAndRules.page(),
             show(Section::ProofsAndRules).post(save_proofs_and_rules),
         )
-        // The name of the part above in earlier versions.
-        .route(
-            "/settings/agent-setup",
-            get(async || Redirect::to(Section::ProofsAndRules.page())).post(save_proofs_and_rules),
-        )
         .route(
             "/settings/automatic-reviews",
             post(switch_automatic_reviews),
@@ -458,7 +453,6 @@ async fn switch_comments(
 struct EmbeddingForm {
     /// Either the provider and the model, or the provider alone with the model beside it.
     provider: String,
-    #[serde(default)]
     model: Option<String>,
 }
 
@@ -746,7 +740,6 @@ impl Admin {
         };
         Page {
             nav: Nav::Settings,
-            is_live: mode == Mode::Live,
             refresh_seconds: None,
             starts,
             content: SettingsPage {

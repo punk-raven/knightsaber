@@ -1,9 +1,9 @@
-use knightsaber_ui::components::{Button, ButtonType, Card, Field, FieldError, FieldLabel};
+use knightsaber_ui::components::{Card, Field, FieldError, FieldLabel};
 use knightsaber_ui::layouts::{Brand, Document};
 use knightsaber_ui::parts::{TextField, TextKind};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
-use super::SCRIPT;
+use super::{SCRIPT, main_button};
 use crate::admin::proofs::ProofLink;
 
 /// The page of the only form that works without signing in.
@@ -66,11 +66,7 @@ impl<L: DataLoader> WebRenderSync<L> for SignIn<'_> {
                                 }),
                                 ..Field::default()
                             }}
-                            {Button {
-                                button_type: ButtonType::Submit,
-                                children: Some("Sign in"),
-                                ..Button::default()
-                            }}
+                            {main_button("Sign in")}
                         </form>
                     }),
                     ..Card::default()

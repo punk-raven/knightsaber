@@ -8,7 +8,7 @@ use knightsaber_engine::knowledge::{
     Claim, Evidence, Kind, LeftOut, MAX_EXAMPLE_CHARS, MAX_REASON_CHARS, Outcome, PACKS, Pack,
     PackRule, Place, pack_rule,
 };
-use knightsaber_ui::components::{BadgeVariant, Button, ButtonColor};
+use knightsaber_ui::components::{BadgeVariant, ButtonColor};
 use knightsaber_ui::parts::{ActionButton, CodeText};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use serde::{Deserialize, Serialize};
@@ -19,14 +19,12 @@ use super::agent_setup::{
     Explained, FilesField, FormEnd, NameField, NewButton, Problem, Reach, ReposField, ShortText,
     guard, mark,
 };
-use super::columns::{
-    Bulk, DetailHead, Filter, Group, Question, Row, SmallBox, quiet_link, save_button, tag_of,
-};
+use super::columns::{Bulk, DetailHead, Filter, Group, Question, Row, SmallBox, tag_of};
 use super::guide_picks::{SourceOf, Sources};
 use super::guides::{GuideDetail, NewGuide, guide_line, guide_row};
 use super::on_github::OnGitHub;
 use super::provider_parts::quiet_button;
-use super::{age, dollars, upper_first, words};
+use super::{age, counted, dollars, main_button, quiet_link, upper_first, words};
 use crate::admin::agent_setup::{self, KNOWLEDGE, Repos};
 use crate::admin::notice::Refusal;
 use crate::answers::Suggestion;
@@ -238,7 +236,7 @@ impl Entries {
         self.readings.is_running() || self.searches.is_running()
     }
 
-    /// Whether nobody can be in the middle of deciding something.
+    /// Whether something waits for an answer.
     pub fn has_questions(&self) -> bool {
         !self.suggestions.is_empty()
             || !self.unwritten.is_empty()
@@ -250,7 +248,6 @@ impl Entries {
         complete.map_or(&[], |reading| &reading.left_out.0)
     }
 
-    /// The first entry of the list.
     pub fn first(&self, show: Show) -> Option<Chosen> {
         let own = || self.own.first().map(|own| Chosen::Own(own.id));
         let rule = |wanted: Standing| {
@@ -443,10 +440,7 @@ impl Entries {
             ..Row::default()
         };
         let elsewhere = self.questions.iter().map(|(id, repo, count)| {
-            let about = match count {
-                1 => "1 rule needs an answer".to_owned(),
-                count => format!("{count} rules need an answer"),
-            };
+            let about = counted(*count, "rule needs an answer", "rules need an answer");
             in_repo(*id, repo, Show::Ask, about)
         });
         let suggested = self.suggestions.iter().map(|suggestion| Row {
@@ -502,10 +496,11 @@ impl Entries {
                 let packed =
                     packed.map(|(pack, rule)| self.pack_rule_row(pack, rule, place, chosen));
                 let elsewhere = self.rejected_elsewhere.iter().map(|(id, repo, count)| {
-                    let about = match count {
-                        1 => "1 rule is mostly rejected".to_owned(),
-                        count => format!("{count} rules are mostly rejected"),
-                    };
+                    let about = counted(
+                        *count,
+                        "rule is mostly rejected",
+                        "rules are mostly rejected",
+                    );
                     in_repo(*id, repo, Show::CleanUp, about)
                 });
                 let rejected = own.chain(rules).chain(packed).chain(elsewhere);
@@ -647,12 +642,11 @@ impl Entries {
         match &self.readings.complete {
             Some(reading) => {
                 let ended = reading.finished_at.unwrap_or(reading.created_at);
-                let files = u32::try_from(reading.files.len()).unwrap_or(u32::MAX);
                 let _ = write!(
                     status,
                     "Read {} from {}.",
                     age(now - ended),
-                    count(files, "file")
+                    counted(reading.files.len(), "file", "files")
                 );
             }
             None if !self.readings.is_running() => {
@@ -717,7 +711,7 @@ fn pulls(suggestion: &Suggestion) -> String {
     format!("Pull requests {}", names(&numbers.collect::<Vec<_>>()))
 }
 
-fn files(patterns: &[String]) -> String {
+pub(super) fn files(patterns: &[String]) -> String {
     if patterns.is_empty() {
         "All files".to_owned()
     } else {
@@ -806,11 +800,6 @@ impl Linker<'_> {
     }
 }
 
-pub(super) fn count(number: u32, name: &str) -> String {
-    let plural = if number == 1 { "" } else { "s" };
-    format!("{number} {name}{plural}")
-}
-
 /// What the admin should know about the last reading.
 fn notice(reading: &Reading) -> Option<String> {
     let error = reading.error.as_deref().unwrap_or_default();
@@ -837,9 +826,8 @@ fn search_result(reading: &Reading) -> Option<String> {
     let error = reading.error.as_deref().unwrap_or_default();
     let ended = reading.finished_at.unwrap_or(reading.created_at);
     let when = age(OffsetDateTime::now_utc() - ended);
-    let found = match u32::try_from(reading.rule_count.unwrap_or_default()) {
-        Ok(1..) if reading.rule_count == Some(1) => "1 suggestion".to_owned(),
-        Ok(number @ 1..) => format!("{number} suggestions"),
+    let found = match reading.rule_count {
+        Some(rules @ 1..) => counted(rules, "suggestion", "suggestions"),
         _ => "nothing new that the code clearly follows".to_owned(),
     };
     Some(match reading.status {
@@ -1413,7 +1401,6 @@ pub(in crate::admin) struct MergedDetail {
     pub place: Spot,
 }
 
-/// Before a merged pull request is forgotten.
 pub(in crate::admin) fn ask_forgetting(entry: &Entry, place: Spot) -> Question {
     let this = Chosen::Merged(entry.repo_id, entry.number);
     Question {
@@ -1590,7 +1577,6 @@ impl<L: DataLoader> WebRenderSync<L> for Counts {
     }
 }
 
-/// Before an own entry is deleted.
 pub(in crate::admin) fn ask_delete(own: &OwnKnowledge, place: Spot) -> Question {
     Question {
         title: format!("Delete {}?", words::name(&own.title)),
@@ -1826,7 +1812,7 @@ impl<L: DataLoader> WebRenderSync<L> for SuggestionEnd<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         html_sync! {
             <div class="pb-form-end">
-                {Button { children: Some("Add"), ..save_button() }}
+                {main_button("Add")}
                 <span class="pb-space"></span>
                 <button
                     type="submit"

@@ -558,8 +558,7 @@ fn read_own(fields: &Fields) -> OwnForm {
         good_example: fields.one("good_example"),
         repos: fields.picked("repos"),
         patterns: fields.picked("folders"),
-        refusal: None,
-        theirs: None,
+        ..OwnForm::default()
     }
 }
 
@@ -761,32 +760,7 @@ impl Admin {
             [only] => Some(only.repo_id),
             _ => None,
         };
-        let Some(repo) = repos.place.repo.or(only) else {
-            let rejected = numbers.iter();
-            let rejected = rejected.filter(|(_, numbers)| numbers.is_mostly_rejected());
-            let rejected = rejected.map(|(key, _)| key);
-            return Ok(Entries {
-                rejected_elsewhere: self.knowledge.used_by_repo(rejected).await?,
-                own,
-                suggestions,
-                unwritten,
-                merged,
-                merged_count,
-                packs,
-                pack_rules_off,
-                numbers,
-                questions: self.knowledge.questions().await?,
-                ..Entries::default()
-            });
-        };
-        let mut rules = self.knowledge.rules(repo).await?;
-        // The most consequential ones first.
-        rules.sort_by_key(|rule| (rule.paused.is_none(), rule.claim.topic));
-        Ok(Entries {
-            repo: Some(repo),
-            questions: Vec::new(),
-            rules,
-            guides: self.knowledge.guides(repo).await?,
+        let mut entries = Entries {
             own,
             suggestions,
             unwritten,
@@ -795,13 +769,27 @@ impl Admin {
             packs,
             pack_rules_off,
             numbers,
-            rejected_elsewhere: Vec::new(),
-            readings: self.knowledge.readings(repo, ReadingKind::Written).await?,
-            searches: self
-                .knowledge
-                .readings(repo, ReadingKind::Unwritten)
-                .await?,
-        })
+            ..Entries::default()
+        };
+        let Some(repo) = repos.place.repo.or(only) else {
+            let rejected = entries.numbers.iter();
+            let rejected = rejected.filter(|(_, numbers)| numbers.is_mostly_rejected());
+            let rejected = rejected.map(|(key, _)| key);
+            entries.rejected_elsewhere = self.knowledge.used_by_repo(rejected).await?;
+            entries.questions = self.knowledge.questions().await?;
+            return Ok(entries);
+        };
+        entries.repo = Some(repo);
+        entries.rules = self.knowledge.rules(repo).await?;
+        // The most consequential ones first.
+        entries
+            .rules
+            .sort_by_key(|rule| (rule.paused.is_none(), rule.claim.topic));
+        entries.guides = self.knowledge.guides(repo).await?;
+        entries.readings = self.knowledge.readings(repo, ReadingKind::Written).await?;
+        let searches = self.knowledge.readings(repo, ReadingKind::Unwritten);
+        entries.searches = searches.await?;
+        Ok(entries)
     }
 
     pub(super) async fn knowledge_page(
@@ -823,11 +811,10 @@ impl Admin {
         }
         let detail = match (chosen, repo) {
             (Some(Chosen::Rule(id)), Some(repo)) => {
-                let rule = entries.rules.iter().position(|rule| rule.id == id);
-                let Some(rule) = rule else {
+                let mut all = entries.rules.iter();
+                let Some(rule) = all.find(|rule| rule.id == id).cloned() else {
                     return Ok(Redirect::to(&spot.page("")).into_response());
                 };
-                let rule = entries.rules[rule].clone();
                 KnowledgeDetail::Rule(Box::new(RuleDetail::new(
                     rule, repo, &entries, &on_github, spot,
                 )))
@@ -997,7 +984,6 @@ impl Admin {
         };
         SetupPage {
             nav: Nav::Knowledge,
-            mode: settings.mode,
             starts: self.starts(&settings).await?,
             refresh_seconds: reloads.then_some(10),
             alerts: view
@@ -1096,7 +1082,6 @@ fn stored_form(stored: &OwnKnowledge, known: &[KnownRepo]) -> OwnForm {
         text: stored.text.clone(),
         repos: stored.repos.names(known),
         patterns: stored.patterns.clone(),
-        refusal: None,
-        theirs: None,
+        ..OwnForm::default()
     }
 }

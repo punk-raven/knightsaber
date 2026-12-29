@@ -207,28 +207,25 @@ impl Scanners {
         }
         let branch = Branch::read(subject).await;
         let texts = branch.texts();
-        let secrets = settings.secrets.then_some(async {
-            let took = Took::start(subject.start);
-            let found = self.secrets(subject, &branch, &texts).await;
-            (found, took.end())
+        let start = subject.start;
+        let secrets = settings
+            .secrets
+            .then(|| Took::of(start, self.secrets(subject, &branch, &texts)));
+        let private = &settings.private_packages;
+        let packages = settings
+            .packages
+            .then(|| Took::of(start, self.packages(subject, &texts, private)));
+        let patterns = settings.patterns.then(|| {
+            Took::of(start, async {
+                (Scanner::Patterns, self.patterns(subject, &branch).await)
+            })
         });
-        let packages = settings.packages.then_some(async {
-            let took = Took::start(subject.start);
-            let report = self
-                .packages(subject, &texts, &settings.private_packages)
-                .await;
-            (report, took.end())
-        });
-        let patterns = settings.patterns.then_some(async {
-            let took = Took::start(subject.start);
-            let report = self.patterns(subject, &branch).await;
-            (Scanner::Patterns, report, took.end())
-        });
-        let setup = settings.setup.then_some(async {
-            let took = Took::start(subject.start);
-            let texts = branch.texts();
-            let report = self.programs.check_setup(subject.files, &texts).await;
-            (Scanner::Setup, report, took.end())
+        let setup = settings.setup.then(|| {
+            Took::of(start, async {
+                let texts = branch.texts();
+                let report = self.programs.check_setup(subject.files, &texts).await;
+                (Scanner::Setup, report)
+            })
         });
         let (secrets, packages, patterns, setup) = tokio::join!(
             OptionFuture::from(secrets),
@@ -254,7 +251,7 @@ impl Scanners {
                 .findings
                 .extend(report.into_iter().flat_map(|report| report.findings));
         }
-        for (scanner, report, took) in patterns.into_iter().chain(setup) {
+        for ((scanner, report), took) in patterns.into_iter().chain(setup) {
             let unknown = unknown_to_program(scanner, &report, listed, subject);
             let cut_off = subject.is_cut_off;
             let scan = Scan::of_program(scanner, &report, unknown.len(), cut_off, took);

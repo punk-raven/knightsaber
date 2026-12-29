@@ -12,7 +12,7 @@ use sqlx::PgConnection;
 
 use super::agent_setup::{Fields, refused};
 use super::notice::{Done, Refusal};
-use super::pages::add_provider::Dialog;
+use super::pages::add_provider::{Dialog, Remove};
 use super::pages::model_fields::value_of;
 use super::pages::provider::ModelFilter;
 use super::pages::replace::{NO_BACKUP, Replace, own_field};
@@ -260,11 +260,11 @@ impl Admin {
                 return Ok(Redirect::to(&back).into_response());
             }
             let is_in_env = self.providers.is_in_env(kind);
-            let dialog = Dialog::Remove {
+            let dialog = Dialog::Remove(Remove {
                 kind,
                 is_in_env,
                 back,
-            };
+            });
             return self.show_above(kind, origin, dialog).await;
         }
         let candidates = candidates(&providers, leaving);

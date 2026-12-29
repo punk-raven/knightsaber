@@ -15,16 +15,6 @@ use crate::pull_request::{Account, CommentId};
 /// The event that tells about these comments. Without it, everything but fast answers works.
 pub const REPLY_EVENT: &str = "pull_request_review_comment";
 
-/// One comment of a conversation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThreadComment {
-    pub id: CommentId,
-    /// Empty when the account was deleted.
-    pub author: String,
-    pub is_bot: bool,
-    pub body: String,
-}
-
 /// A comment on the code of a pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeComment {
@@ -89,10 +79,6 @@ impl Parents {
         )
     }
 
-    fn has(&self, id: i64) -> bool {
-        self.0.contains_key(&id)
-    }
-
     fn first_of(&self, mut id: i64) -> i64 {
         // A comment only replies to an older one, so this ends.
         while let Some(parent) = self.0.get(&id).copied().flatten().filter(|up| *up < id) {
@@ -105,7 +91,8 @@ impl Parents {
 impl RepoClient {
     /// Lists all comments on the code of a pull request, the oldest first.
     pub async fn code_comments(&self, number: i64) -> Result<Vec<CodeComment>, GitHubError> {
-        let mut listed = self.listed_comments(number).await?;
+        let path = format!("/pulls/{number}/comments");
+        let mut listed: Vec<Listed> = self.list("reading a conversation", &path).await?;
         listed.sort_by_key(|comment| (comment.created_at, comment.id));
         let parents = Parents::of(&listed);
         let comments = listed.into_iter().map(|comment| CodeComment {
@@ -120,33 +107,21 @@ impl RepoClient {
         Ok(comments.collect())
     }
 
-    async fn listed_comments(&self, number: i64) -> Result<Vec<Listed>, GitHubError> {
-        let path = format!("/pulls/{number}/comments");
-        self.list("reading a conversation", &path).await
-    }
-
     /// Returns the conversation that a comment belongs to, the oldest comment first. It is empty
     /// when the comment or the first one is gone.
     pub async fn review_thread(
         &self,
         number: i64,
         comment: CommentId,
-    ) -> Result<Vec<ThreadComment>, GitHubError> {
-        let mut listed = self.listed_comments(number).await?;
-        let parents = Parents::of(&listed);
-        let first = parents.first_of(comment.0);
-        if !parents.has(comment.0) || !parents.has(first) {
+    ) -> Result<Vec<CodeComment>, GitHubError> {
+        let mut comments = self.code_comments(number).await?;
+        let wanted = comments.iter().find(|other| other.id == comment);
+        let first = wanted.map(|wanted| wanted.first);
+        if !comments.iter().any(|other| Some(other.id) == first) {
             return Ok(Vec::new());
         }
-        listed.retain(|other| parents.first_of(other.id) == first);
-        listed.sort_by_key(|comment| (comment.created_at, comment.id));
-        let thread = listed.into_iter().map(|comment| ThreadComment {
-            id: CommentId(comment.id),
-            is_bot: comment.user.as_ref().is_some_and(Account::is_bot),
-            author: comment.user.map(|user| user.login).unwrap_or_default(),
-            body: comment.body.unwrap_or_default(),
-        });
-        Ok(thread.collect())
+        comments.retain(|other| Some(other.first) == first);
+        Ok(comments)
     }
 
     /// GitHub only takes the number of the first comment of a conversation.

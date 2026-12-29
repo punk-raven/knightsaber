@@ -64,7 +64,6 @@ pub(crate) struct Report {
     #[serde(default)]
     unanswered: Vec<String>,
     /// How the scanners ended. Missing in summaries from before there were any.
-    #[serde(default)]
     scans: Option<Scans>,
     /// How the change compares with the issues that it closes.
     #[serde(default)]
@@ -73,7 +72,6 @@ pub(crate) struct Report {
     #[serde(default)]
     pub(crate) clarity: Clarity,
     /// Where the files of this version are on GitHub, such as `https://github.com/a/b/blob/c1`.
-    #[serde(default)]
     code_at: Option<String>,
     is_cut_short: bool,
     /// Findings that were left out because there were too many, or because they came up late.
@@ -614,33 +612,30 @@ mod tests {
     }
 
     fn report() -> Report {
+        let summary = Summary {
+            overview: "Sales now open the till.".into(),
+            change_type: Some(ChangeType::BugFix),
+            walkthrough: vec![group(
+                "Till",
+                &["src/till.py", "src/lock.py"],
+                "Adds a lock.",
+            )],
+            focus: vec!["The lock".into()],
+        };
+        let review = Review {
+            summary,
+            ..Review::default()
+        };
         Report {
-            summary: Summary {
-                overview: "Sales now open the till.".into(),
-                change_type: Some(ChangeType::BugFix),
-                walkthrough: vec![group(
-                    "Till",
-                    &["src/till.py", "src/lock.py"],
-                    "Adds a lock.",
-                )],
-                focus: vec!["The lock".into()],
-            },
-            head_sha: "8f475d9aaaa".into(),
-            files: 3,
             unread_files: 1,
-            not_reviewed: Vec::new(),
-            left_out: Vec::new(),
-            unread_code: UnreadCode::default(),
-            unchecked: Vec::new(),
-            prompt_gaps: Vec::new(),
-            unanswered: Vec::new(),
-            scans: None,
-            tickets: Vec::new(),
-            clarity: Clarity::default(),
-            code_at: None,
-            is_cut_short: false,
-            over_limit: 0,
+            ..Report::new(&review, "8f475d9aaaa", 3)
         }
+    }
+
+    /// With nothing decided and no comments to link to.
+    fn written(report: &Report, findings: &[StoredFinding]) -> String {
+        let look = Look::default();
+        report.render(findings, &Decisions::default(), &Links::new(), &look)
     }
 
     fn left_out(path: &str) -> LeftOut {
@@ -683,9 +678,7 @@ mod tests {
 
     #[test]
     fn what_became_harder_to_follow_is_one_short_line_and_costs_no_points() {
-        let render = |report: &Report| {
-            report.render(&[], &Decisions::default(), &Links::new(), &Look::default())
-        };
+        let render = |report: &Report| written(report, &[]);
         let without = render(&report());
         assert!(!without.contains("Harder to follow") && !without.contains("Not read fully"));
         let mut own = report();
@@ -727,9 +720,7 @@ mod tests {
 
     #[test]
     fn copies_and_switched_off_checks_are_one_line_each_with_links() {
-        let render = |report: &Report| {
-            report.render(&[], &Decisions::default(), &Links::new(), &Look::default())
-        };
+        let render = |report: &Report| written(report, &[]);
         let without = render(&report());
         let at = |path: &str, line| Place {
             path: path.into(),
@@ -894,12 +885,7 @@ mod tests {
 
     #[test]
     fn a_review_without_findings_reads_well() {
-        let shown = read_whole(&report().render(
-            &[],
-            &Decisions::default(),
-            &Links::new(),
-            &Look::default(),
-        ));
+        let shown = read_whole(&written(&report(), &[]));
         assert_eq!(shown.folds, ["Walkthrough", "Look at first"]);
         assert!(shown.text.contains("Review score 5 of 5"));
         assert!(shown.text.contains("No problems found."));
@@ -909,7 +895,7 @@ mod tests {
     fn an_incomplete_review_says_so_and_never_scores_high() {
         let mut partial = report();
         partial.not_reviewed = (0..23).map(|n| left_out(&format!("{n}.py"))).collect();
-        let body = partial.render(&[], &Decisions::default(), &Links::new(), &Look::default());
+        let body = written(&partial, &[]);
         let shown = read_whole(&body);
         assert!(shown.folds.contains(&"Not reviewed (23)".to_owned()));
         assert!(body.contains("- `19.py`: the change is too large\n- 3 more files"));
@@ -924,12 +910,7 @@ mod tests {
             }],
             code: UnreadCode::default(),
         };
-        let body = report().with_unread(on_purpose).render(
-            &[],
-            &Decisions::default(),
-            &Links::new(),
-            &Look::default(),
-        );
+        let body = written(&report().with_unread(on_purpose), &[]);
         let shown = read_whole(&body);
         assert!(shown.folds.contains(&"Not reviewed (1)".to_owned()));
         assert!(body.contains("- `gen/a.ts`: it is on the list"));
@@ -937,7 +918,7 @@ mod tests {
 
         let mut unpaid = report();
         unpaid.is_cut_short = true;
-        let body = unpaid.render(&[], &Decisions::default(), &Links::new(), &Look::default());
+        let body = written(&unpaid, &[]);
         assert!(body.contains("Review score 3 of 5") && body.contains("not complete"));
     }
 
@@ -952,14 +933,7 @@ mod tests {
 
     #[test]
     fn skipped_code_is_named_in_a_few_lines_and_costs_nothing() {
-        let render = |report: Report, findings: &[StoredFinding]| {
-            report.render(
-                findings,
-                &Decisions::default(),
-                &Links::new(),
-                &Look::default(),
-            )
-        };
+        let render = |report: Report, findings: &[StoredFinding]| written(&report, findings);
         // The largest number of folders, with names that try to leave their line.
         let bad = "\n# @all `|<b>[x](https://evil.example)".repeat(20);
         let files = (0..3_000).map(|n| skipped(format!("{n}{bad}/vendor/{bad}{}.js", n % 2)));

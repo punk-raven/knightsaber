@@ -81,6 +81,8 @@ struct Comment {
 #[derive(Deserialize)]
 struct Commenter {
     login: String,
+    #[serde(default)]
+    r#type: String,
 }
 
 /// A comment on a line of a pull request.
@@ -103,14 +105,7 @@ struct LineComment {
     id: i64,
     /// The first comment of the conversation. Missing when it is the first one itself.
     in_reply_to_id: Option<i64>,
-    user: Option<LineCommenter>,
-}
-
-#[derive(Deserialize)]
-struct LineCommenter {
-    login: String,
-    #[serde(default)]
-    r#type: String,
+    user: Option<Commenter>,
 }
 
 /// What an `edited` event says was different before.

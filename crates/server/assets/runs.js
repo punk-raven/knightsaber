@@ -59,10 +59,6 @@
     });
   }
 
-  document.addEventListener('change', (event) => {
-    event.target.closest('[data-auto-submit]')?.requestSubmit();
-  });
-
   // Shows another step of a run without moving the page.
   document.addEventListener('click', async (event) => {
     const step = event.target.closest('[data-pick]');

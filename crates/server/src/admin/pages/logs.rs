@@ -3,11 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use knightsaber_llm::CallStep;
-use knightsaber_ui::components::{
-    Badge, BadgeVariant, ButtonColor, ButtonSize, ButtonVariant, TableCell, TableRow,
-};
+use knightsaber_ui::components::{Badge, BadgeVariant, TableCell, TableRow};
 use knightsaber_ui::parts::{
-    ButtonLink, CodeText, Column, EmptyState, FramedTable, PhoneLabel, StatTile, StatTone,
+    CodeText, Column, EmptyState, FramedTable, PhoneLabel, StatTile, StatTone,
 };
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use time::OffsetDateTime;
@@ -21,8 +19,8 @@ use super::review::{ApplyButton, Tab, unrecorded_cost};
 use super::reviews::still_open;
 use super::scans::{ScanSteps, steps as scan_steps};
 use super::settings::provider_name;
-use super::words::{self, NOT_REPORTED, Record, count, name, number};
-use super::{age, dollars, upper_first};
+use super::words::{self, NOT_REPORTED, Record, name, number};
+use super::{age, counted, dollars, link_button, upper_first};
 use crate::calls::Work;
 use crate::runs::{Call, RepoRuns, Run, RunResult, Totals};
 use crate::scans::{Scan, ScanState, Scanner, Scans};
@@ -188,16 +186,16 @@ fn found(run: &Run) -> Option<String> {
         Work::Review(_) => match run.must_fix + run.should_fix + run.minor {
             0 if run.still_open > 0 => still_open(run.still_open),
             0 => "No findings".to_owned(),
-            findings => count(findings, "finding", "findings"),
+            findings => counted(findings, "finding", "findings"),
         },
         Work::Reading(_) => run.rule_count.map_or_else(
             || NOT_REPORTED.to_owned(),
-            |rules| count(rules.into(), "rule", "rules"),
+            |rules| counted(rules, "rule", "rules"),
         ),
     })
 }
 
-fn run_cost(run: &Run) -> String {
+pub(super) fn run_cost(run: &Run) -> String {
     if Record::of(&run.spent) == Record::Nothing {
         "-".to_owned()
     } else {
@@ -254,6 +252,7 @@ impl<L: DataLoader> WebRenderSync<L> for LogRows<'_> {
             let heading = heading(run);
             let subject = subject(run);
             let label = format!("View log of {heading}, {}", CodeText(&subject).plain());
+            let page = log_path(run.work());
             let found = found(run);
             let reason = run.reason();
             let time = Record::of(&run.spent).of_calls(|| words::took(run.spent.worked_ms));
@@ -302,15 +301,7 @@ impl<L: DataLoader> WebRenderSync<L> for LogRows<'_> {
                     }}
                     {TableCell {
                         class: Some("is-action"),
-                        children: Some(ButtonLink {
-                            id: None,
-                            href: &log_path(run.work()),
-                            size: Some(ButtonSize::Sm),
-                            color: Some(ButtonColor::Primary),
-                            variant: Some(ButtonVariant::Outline),
-                            aria_label: Some(&label),
-                            children: "View log",
-                        }),
+                        children: Some(link_button(&page, "View log", Some(&label))),
                     }}
                 }),
             }
@@ -356,7 +347,7 @@ impl<L: DataLoader> WebRenderSync<L> for LogDetail {
                 <h1 class="pb-title rv-title">{heading(&run)} " " {ResultBadge(run.result)}</h1>
                 <p class="pb-lead">{CodeText(&subject)}</p>
                 {reason.as_ref().map(|reason| html_sync! {
-                    <p class="pb-lead pb-reason">{CodeText(reason)}</p>
+                    <p class="pb-lead">{CodeText(reason)}</p>
                 })}
             </div>
             <div class="rv-facts">
@@ -548,7 +539,7 @@ impl<L: DataLoader> WebRenderSync<L> for Trace<'_> {
         let total = entries.iter().map(|entry| entry.end_ms).max();
         let total = total.unwrap_or_default().max(1);
         html_sync! {
-            <div class="rv-trace" id="trace" data-trace>
+            <div class="rv-trace" id="trace">
                 <ol class="rv-steps-list pb-cut">
                     {for entry in &entries {
                         let is_picked = matches!(entry.step, Step::Call(call) if call.id == picked.id);
@@ -650,7 +641,7 @@ impl<L: DataLoader> WebRenderSync<L> for EntryRow<'_> {
             ),
         };
         let turns = match entry.step {
-            Step::Call(call) if call.turns > 1 => Some(count(call.turns.into(), "turn", "turns")),
+            Step::Call(call) if call.turns > 1 => Some(counted(call.turns, "turn", "turns")),
             _ => None,
         };
         let (start, width) = (format!("{start:.2}%"), format!("{width:.2}%"));

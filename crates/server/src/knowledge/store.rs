@@ -437,18 +437,12 @@ impl KnowledgeStore {
         }
         sqlx::query(
             "INSERT INTO rule_blocks (repo_id, installation_id, block)
-             SELECT $1, $2, block FROM unnest($3::text[]) AS block
+             SELECT DISTINCT $1::int8, $2::int8, block FROM unnest($3::text[]) AS block
              ON CONFLICT (repo_id, block) DO UPDATE SET installation_id = excluded.installation_id",
         )
         .bind(job.repo_id)
         .bind(job.installation_id)
-        .bind(
-            part.blocks
-                .iter()
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>(),
-        )
+        .bind(&part.blocks)
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;

@@ -198,7 +198,10 @@ impl Hub {
             return ok(json!({"repositories": []}));
         }
         if path == "/app" {
-            return ok(json!({"events": ["pull_request", "issue_comment"]}));
+            return ok(json!({
+                "client_id": "Iv1.proofs", "slug": "knightsaber", "name": "knightsaber",
+                "events": ["pull_request", "issue_comment"],
+            }));
         }
         // The provider says nothing about its models here.
         if ["/models", "/key", "/balance"]
@@ -635,7 +638,6 @@ async fn a_good_change_is_proven_and_shown(pool: PgPool) {
         assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{hidden}");
     }
     for private in [
-        "/proofs",
         "/proofs/1/files/c1-new.webm",
         "/agent-setup/proofs",
         "/agent-setup/proofs/results",
@@ -1149,7 +1151,8 @@ fn crate_reads_as_text(comment: &str) {
 async fn settings_are_checked_and_kept(pool: PgPool) {
     let site = Site::start(pool, Mode::Silent, Hub::new(runner(good))).await;
     let cookie = sign_in(&site.router).await;
-    let post = |body: &'static str| form("/settings/agent-setup", &cookie, "same-origin", body);
+    let post =
+        |body: &'static str| form("/settings/proofs-and-rules", &cookie, "same-origin", body);
     for body in [
         "runner=auto&proof_usd=1000&proof_minutes=30&reading_usd=1",
         "runner=my-laptop&proof_usd=1&proof_minutes=30&reading_usd=1",
@@ -1301,16 +1304,33 @@ async fn real_recordings_go_all_the_way(pool: PgPool) {
     }
 }
 
+/// The app of a pull request: `good`, or `good` with one line that is wrong.
+fn app(version: &str) -> String {
+    let good = include_str!("../../../../examples/proof-shop/good/server.mjs");
+    let (line, wrong) = match version {
+        "broken" => (".filter((one) => !one.isPaid)", ""),
+        "regression" => (
+            "one.customer.toLowerCase().includes(search.toLowerCase())",
+            "one.customer.startsWith(search)",
+        ),
+        _ => return good.to_owned(),
+    };
+    assert_eq!(good.matches(line).count(), 1, "{version}");
+    good.replace(line, wrong)
+}
+
 fn docker(version: &str, inputs: &Value, run: i64) -> Vec<u8> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let work = std::env::temp_dir().join(format!("knightsaber-{version}-{}", std::process::id()));
-    let out = work.join("out");
+    let (out, head) = (work.join("out"), work.join("head"));
     std::fs::create_dir_all(&out).unwrap();
+    std::fs::create_dir_all(&head).unwrap();
+    std::fs::write(head.join("server.mjs"), app(version)).unwrap();
     let event = work.join("event.json");
     std::fs::write(&event, json!({"inputs": inputs}).to_string()).unwrap();
-    let app = |name: &str| root.join("examples/proof-shop").join(name);
+    let base = root.join("examples/proof-shop/base");
     let status = std::process::Command::new(root.join("proof-runner/test/run.sh"))
-        .args([&app("base"), &app(version), &event, &out])
+        .args([&base, &head, &event, &out])
         .env("GITHUB_RUN_ID", run.to_string())
         .status()
         .unwrap();

@@ -7,18 +7,18 @@ use futures_util::StreamExt;
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_engine::knowledge::{LeftOut, Repository, RuleFiles, Unwritten};
 use knightsaber_engine::{Crew, SourceFile};
-use knightsaber_github::{InstallationId, RepoName};
+use knightsaber_github::RepoName;
 use knightsaber_llm::{LlmError, ModelClient};
 use tokio_util::sync::CancellationToken;
 
 use super::guides::{GuideTexts, GuideVersions};
 use super::store::{KnowledgeStore, Outline, ReadingJob, ReadingKind};
-use crate::calls::{AttemptLog, Payer, Work};
+use crate::calls::{Payer, Work};
 use crate::panics::without_message;
 use crate::prompts::explained;
 use crate::queue::Failure;
 use crate::reviewer::{
-    AccountNotAllowed, CODEBASE_LIMITS, LEASE, REVIEW_MIB, Reviewer, retry_wait,
+    AccountNotAllowed, CODEBASE_LIMITS, LEASE, REVIEW_MIB, Reviewer, lose_lease, retry_wait,
 };
 use crate::settings::MissingModel;
 
@@ -49,7 +49,7 @@ impl Reader {
         tracing::info!("reading the rules");
         let result = tokio::select! {
             result = self.read(job) => result,
-            () = self.lose_lease(job) => {
+            () = lose_lease(LEASE_CHECK, || self.store.renew(job, LEASE)) => {
                 tracing::info!("the reading was cancelled");
                 return Ok(());
             }
@@ -74,22 +74,8 @@ impl Reader {
         }
     }
 
-    /// Resolves when the reading was cancelled or taken over.
-    async fn lose_lease(&self, job: &ReadingJob) {
-        let mut check = tokio::time::interval(LEASE_CHECK);
-        loop {
-            check.tick().await;
-            match self.store.renew(job, LEASE).await {
-                Ok(true) => {}
-                Ok(false) => return,
-                Err(error) => tracing::warn!(%error, "could not renew the lease"),
-            }
-        }
-    }
-
     async fn read(&self, job: &ReadingJob) -> Result<()> {
         let Reviewer {
-            pool,
             accounts,
             github,
             settings,
@@ -108,13 +94,8 @@ impl Reader {
         let providers_on = providers.list().await?;
         let settings = settings.load_for(job.repo_id).await?;
         let budget = spending.reading_budget(job.id, job.limit_usd, settings.limits);
-        let log = AttemptLog::start(
-            pool.clone(),
-            providers.clone(),
-            Payer::Work(Work::Reading(job.id)),
-            job.claim,
-            settings.prompts.used(),
-        );
+        let payer = Payer::Work(Work::Reading(job.id));
+        let log = self.reviewer.call_log(payer, job.claim, &settings);
         let client = |step| -> Result<ModelClient, MissingModel> {
             let gateways = settings.gateways(step, &providers_on)?;
             Ok(ModelClient::new(http.clone(), gateways)
@@ -129,10 +110,7 @@ impl Reader {
         }
         let crew = crew.with_prompts(settings.prompts.texts());
 
-        let repo = github
-            .client()?
-            .repo(InstallationId(job.installation_id), name)
-            .await?;
+        let repo = github.repo(job.installation_id, name).await?;
         let Some(commit) = repo.default_commit().await? else {
             match job.kind {
                 ReadingKind::Written => {

@@ -1,5 +1,5 @@
 //! What the pages Prompts, Proofs and Knowledge have in common: their addresses, and the way from
-//! the old ones.
+//! the old one of a proof.
 
 use axum::Router;
 use axum::extract::{OriginalUri, Query, State};
@@ -19,7 +19,6 @@ use super::settings::{done, done_query};
 use super::{Admin, MAX_PROMPT_BYTES, PageError};
 use crate::draft::{Refused, Thing};
 use crate::repos::{ChosenRepos, KnownRepo};
-use crate::settings::Mode;
 
 pub(super) const PROMPTS: &str = "/agent-setup/prompts";
 pub(super) const PROOFS: &str = "/agent-setup/proofs";
@@ -38,11 +37,7 @@ pub(super) fn routes() -> Router<Admin> {
         .route("/agent-setup", get(|| async { Redirect::to(PROMPTS) }))
         .route("/agent-setup/preview", preview)
         .route("/agent-setup/folders", get(folders))
-        // Comments on GitHub and bookmarks still lead to where these pages were.
-        .route("/prompts", get(moved))
-        .route("/prompts/{*rest}", get(moved))
-        .route("/knowledge", get(moved))
-        .route("/proofs", get(moved))
+        // Comments on GitHub still lead to where a proof was.
         .route("/proofs/{id}", get(moved))
 }
 
@@ -52,11 +47,8 @@ async fn moved(OriginalUri(uri): OriginalUri) -> Redirect {
 
 /// Keeps the query. The browser keeps what comes after `#` by itself.
 fn new_address(uri: &Uri) -> String {
-    let path = match uri.path().strip_prefix("/proofs") {
-        Some("" | "/") => RESULTS.to_owned(),
-        Some(proof) => format!("{RESULTS}{}/full", proof.trim_end_matches('/')),
-        None => format!("/agent-setup{}", uri.path()),
-    };
+    let proof = uri.path().strip_prefix("/proofs").unwrap_or_default();
+    let path = format!("{RESULTS}{proof}/full");
     match uri.query() {
         Some(query) => format!("{path}?{query}"),
         None => path,
@@ -308,7 +300,6 @@ impl<A: WebRenderSync, D: WebRenderSync> SetupPage<A, D> {
     pub(super) fn respond(self) -> Result<Response, PageError> {
         Page {
             nav: self.nav,
-            is_live: self.mode == Mode::Live,
             refresh_seconds: self.refresh_seconds,
             starts: self.starts,
             content: self,

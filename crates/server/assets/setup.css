@@ -127,10 +127,6 @@
   padding: 0 16px;
   font: 600 14px/1 var(--font-display);
 }
-.ob-act [data-button]:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
 .ob-hint {
   font-size: 12.5px;
   color: var(--ink-2);
@@ -351,8 +347,7 @@ ol.ob-todo {
 ul.ob-todo {
   list-style: square;
 }
-.ob-main code,
-.ob-rows code {
+.ob-main code {
   font: 13px var(--font-mono);
   overflow-wrap: anywhere;
 }
@@ -381,17 +376,9 @@ ul.ob-todo {
 .ob-rows > * + * {
   border-top: 1px solid var(--line);
 }
-/* The border of the box would be drawn over at its cut corners. */
 .ob-rows b {
   font-weight: 600;
   overflow-wrap: anywhere;
-}
-.ob-rows b + span {
-  flex: 1;
-  color: var(--ink-2);
-}
-.ob-rows b + .ob-mark {
-  color: var(--yellow);
 }
 .ob-rows [data-button] {
   flex: none;
@@ -401,12 +388,6 @@ ul.ob-todo {
   align-items: center;
   gap: 8px;
   color: var(--ink-2);
-}
-.ob-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: end;
-  gap: 8px;
 }
 
 /* Providers */
@@ -491,7 +472,7 @@ ul.ob-todo {
   .ob-box li .ob-hint {
     display: block;
   }
-  .ob-rows > :has(.ob-buttons, dd code) {
+  .ob-rows > :has(dd code) {
     flex-wrap: wrap;
   }
 }

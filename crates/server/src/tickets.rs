@@ -5,7 +5,6 @@
 //! goes wrong here never stops a review.
 
 use knightsaber_core::diff::FileDiff;
-use knightsaber_core::filter::ReviewFilter;
 use knightsaber_engine::answer::own_words;
 use knightsaber_engine::ticket::{CheckedTicket, Requirement, Standing, Ticket, TicketRequest};
 use knightsaber_engine::{ChangedFile, Crew, PullRequest, SkippedFile};
@@ -16,7 +15,6 @@ use sqlx::types::Json;
 
 use crate::markdown::{code, safe_line, shorten};
 use crate::queue::Job;
-use crate::unread::OwnList;
 
 const MAX_TICKETS: usize = 3;
 /// Numbers that are looked up at most, because some can turn out to be no issues.
@@ -48,14 +46,14 @@ impl TicketCheck {
 }
 
 /// The pull request as it is now.
-pub(crate) struct Subject<'a> {
+pub(crate) struct Subject {
     pub title: String,
     pub description: String,
-    /// Every changed file, also those that no model reads.
-    pub files: &'a [FileDiff],
-    /// GitHub lists only a part of them.
+    pub files: Vec<FileDiff>,
+    /// Files that no model reads.
+    pub skipped: Vec<SkippedFile>,
+    /// GitHub lists only a part of the changed files.
     pub is_cut_off: bool,
-    pub own_list: &'a OwnList,
 }
 
 /// Returns nothing when no issue is linked. Never fails.
@@ -64,7 +62,7 @@ pub(crate) async fn check(
     job: &Job,
     repo: &RepoClient,
     crew: &Crew,
-    subject: Subject<'_>,
+    subject: Subject,
 ) -> Option<TicketCheck> {
     let check = compare(pool, job, repo, crew, subject).await;
     // Kept at once, so that another attempt of the review does not pay for it again.
@@ -79,7 +77,7 @@ async fn compare(
     job: &Job,
     repo: &RepoClient,
     crew: &Crew,
-    subject: Subject<'_>,
+    subject: Subject,
 ) -> Option<TicketCheck> {
     let tickets = match read_tickets(job, repo, &subject.description).await {
         Ok(tickets) if tickets.is_empty() => return None,
@@ -107,19 +105,9 @@ async fn compare(
     })
 }
 
-fn pull_request(subject: Subject<'_>) -> PullRequest {
-    let filter = ReviewFilter::new(&[]).ok();
-    let is_read = |diff: &&FileDiff| filter.as_ref().is_none_or(|filter| filter.keeps(diff));
-    let (read, skipped): (Vec<_>, Vec<_>) = subject.files.iter().partition(is_read);
-    let is_named = |diff: &&FileDiff| subject.own_list.names(&diff.path);
-    let (named, read): (Vec<_>, Vec<_>) = read.into_iter().partition(is_named);
-    let skipped = skipped.into_iter().cloned().map(SkippedFile::from);
-    let named = named.into_iter().map(|diff| SkippedFile {
-        is_on_own_list: true,
-        ..diff.clone().into()
-    });
-    let files = read.into_iter().map(|diff| ChangedFile {
-        diff: diff.clone(),
+fn pull_request(subject: Subject) -> PullRequest {
+    let files = subject.files.into_iter().map(|diff| ChangedFile {
+        diff,
         content: None,
         already_reviewed: false,
     });
@@ -127,7 +115,7 @@ fn pull_request(subject: Subject<'_>) -> PullRequest {
         title: subject.title,
         description: subject.description,
         files: files.collect(),
-        skipped: skipped.chain(named).collect(),
+        skipped: subject.skipped,
         ..PullRequest::default()
     }
 }

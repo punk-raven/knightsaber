@@ -28,7 +28,7 @@ pub use pull_request::{
     PatchFile, PullRequestInfo, ReviewComment, Versions,
 };
 pub use registration::{AppInfo, CreatedApp, DESCRIPTION, Manifest, fetch_created_app};
-pub use threads::{CodeComment, FoundReply, REPLY_EVENT, ThreadComment};
+pub use threads::{CodeComment, FoundReply, REPLY_EVENT};
 pub use workflow::{
     CiState, ProposedChange, RunId, RunStatus, WorkflowClient, WorkflowRun, WorkflowStart,
 };

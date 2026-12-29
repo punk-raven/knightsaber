@@ -491,7 +491,6 @@ impl Admin {
             repos,
             stay,
             show: None,
-            mode: settings.mode,
             starts: self.starts(&settings).await?,
             refresh_seconds,
             alerts: Vec::new(),
@@ -533,7 +532,6 @@ async fn show(
     let settings = admin.settings.load().await?;
     Page {
         nav: Nav::Proofs,
-        is_live: settings.mode == Mode::Live,
         refresh_seconds: is_running.then_some(10),
         starts: admin.starts(&settings).await?,
         content: ProofPage {

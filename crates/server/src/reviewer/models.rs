@@ -17,7 +17,7 @@ use knightsaber_engine::{
 use knightsaber_github::{
     ArchiveError, ArchivedFile, BranchFile, GitHubError, PatchFile, PullRequestInfo, RepoClient,
 };
-use knightsaber_llm::{CallStep, GatewayConfig, ModelClient, PromptId};
+use knightsaber_llm::{CallLog, CallStep, GatewayConfig, ModelClient, PromptId};
 
 use super::{CODEBASE_LIMITS, DOWNLOADED_BYTES, REVIEW_MIB, Reviewer};
 use crate::answers::{Decisions, settled_elsewhere};
@@ -139,16 +139,21 @@ impl Reviewer {
         Ok((providers, settings.with_models_of(current)))
     }
 
+    /// Records what is asked for a piece of work, with the prompts of these settings.
+    pub(crate) fn call_log(
+        &self,
+        payer: Payer,
+        claim: i32,
+        settings: &Settings,
+    ) -> Arc<dyn CallLog> {
+        let (pool, providers) = (self.pool.clone(), self.providers.clone());
+        AttemptLog::start(pool, providers, payer, claim, settings.prompts.used())
+    }
+
     /// Finds the models of an attempt, which begins now.
     pub(super) async fn crew(&self, job: &Job, settings: &Settings) -> Result<(Crew, Instant)> {
         let start = Instant::now();
-        let log = AttemptLog::start(
-            self.pool.clone(),
-            self.providers.clone(),
-            Payer::Work(Work::Review(job.id)),
-            job.claim,
-            settings.prompts.used(),
-        );
+        let log = self.call_log(Payer::Work(Work::Review(job.id)), job.claim, settings);
         let (providers, settings) = self.current_models(settings, job.repo_id).await?;
         let client = |step, gateways| {
             let budget = self.spending.budget(job.id, settings.limits, step);
@@ -224,7 +229,6 @@ impl Reviewer {
             .acquire_many_owned(REVIEW_MIB)
             .await?;
         let mut notes = Vec::new();
-        let docs = settings.docs;
         let paths = listed.iter().map(|file| file.diff.path.as_str());
         let question = Question::new(job, &info.title, &info.description, paths);
         let (read, known, merged) = future::try_join3(
@@ -297,7 +301,7 @@ impl Reviewer {
             already_reported,
             earlier,
             merged: merged.changes,
-            docs,
+            docs: settings.docs,
             shows_callers: settings.shows_callers,
             finds_copies: settings.finds_copies,
             looks_up: settings.looks_up,
@@ -556,8 +560,7 @@ async fn fetch_users(
     let reads = Codebase::reader(&paths.collect::<Vec<_>>(), true);
     let changed = tokio::task::spawn_blocking(move || ChangedNames::of(&files, &skipped).filter());
     let has_use = changed.await.map_err(|error| unreadable(&error))?;
-    let limits = CODEBASE_LIMITS;
-    let found = repo.files_with(commit, limits, reads, has_use);
+    let found = repo.files_with(commit, CODEBASE_LIMITS, reads, has_use);
     let codebase = index(found.await?).await?;
     notes.push(
         "The repository is over the size limit, so only files that can use the changed code were \

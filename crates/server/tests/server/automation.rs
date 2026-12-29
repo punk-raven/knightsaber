@@ -306,18 +306,6 @@ async fn a_review_and_a_proof_start_in_the_panel(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn old_addresses_of_settings_still_work(pool: PgPool) {
-    let site = Site::start(pool, Mode::Silent).await;
-    let panel = Panel::of(&site.router).await;
-    let old = panel.get("/settings/agent-setup").await;
-    assert_eq!(old.status(), StatusCode::SEE_OTHER);
-    assert_eq!(old.headers()[LOCATION], "/settings/proofs-and-rules");
-    let limits = "runner=auto&proof_usd=1&proof_minutes=10&reading_usd=1";
-    let saved = panel.send("/settings/agent-setup", limits).await;
-    assert_eq!(saved, "/settings/proofs-and-rules?done=saved");
-}
-
-#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn every_page_says_how_to_start_a_review_and_a_proof(pool: PgPool) {
     know_repo(&pool).await;
     let fake = Fake::start().await;

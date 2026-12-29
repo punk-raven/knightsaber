@@ -3,16 +3,14 @@
 use std::collections::BTreeMap;
 
 use knightsaber_ui::icons::CHEVRON;
-use knightsaber_ui::parts::{ButtonLink, Combobox, ComboboxOption};
+use knightsaber_ui::parts::{Combobox, ComboboxOption};
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
-use super::add_provider::{
-    Cancel, ErrorText, TITLE, danger_button, main_button, quiet_link, within_text,
-};
-use super::counted;
+use super::add_provider::{Cancel, ErrorText, TITLE, danger_button, within_text};
 use super::model_fields::value_of;
 use super::settings::{Labeled, PageAlert};
+use super::{counted, main_button, quiet_link};
 use crate::admin::leaving::address_of;
 use crate::admin::notice::Refusal;
 use crate::replace::{Affected, Candidate, How, Leaving, Proposal, Reason};
@@ -89,8 +87,7 @@ impl Replace {
 impl<L: DataLoader> WebRenderSync<L> for &Replace {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let provider = within_text(self.leaving.provider);
-        let count = i64::try_from(self.affected.len()).unwrap_or(i64::MAX);
-        let prompts = counted(count, "prompt uses", "prompts use");
+        let prompts = counted(self.affected.len(), "prompt uses", "prompts use");
         let (verb, thing, used) = match &self.leaving.how {
             How::SwitchedOff => ("Switch off", provider, format!("a model from {provider}")),
             How::Removed => ("Remove", provider, format!("a model from {provider}")),
@@ -159,7 +156,6 @@ impl<L: DataLoader> WebRenderSync<L> for CommonChoice<'_> {
         let keeps_one = |prompt: &Affected| {
             prompt.models.backup().is_some() && prompt.loses_first != prompt.loses_backup
         };
-        let off = i64::try_from(replace.off).unwrap_or(i64::MAX);
         html_sync! {
             {Labeled {
                 id: "replacement",
@@ -180,8 +176,8 @@ impl<L: DataLoader> WebRenderSync<L> for CommonChoice<'_> {
                 {if replace.affected.iter().any(keeps_one) {
                     " A prompt that already has the model you choose goes on without a backup.".render(cx)?;
                 }}
-                {if off > 0 {
-                    let text = counted(off, "prompt that is off gets", "prompts that are off get");
+                {if replace.off > 0 {
+                    let text = counted(replace.off, "prompt that is off gets", "prompts that are off get");
                     html_sync! { " " {text} " it too." }.render(cx)?;
                 }}
             </p>
@@ -203,7 +199,7 @@ struct NoChoice<'a>(&'a Replace);
 
 impl<L: DataLoader> WebRenderSync<L> for NoChoice<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let stopped = i64::try_from(self.0.stopped).unwrap_or(i64::MAX);
+        let stopped = self.0.stopped;
         let text = if stopped == 0 {
             "No other model can take over. The prompts go on with the models that they have left."
                 .to_owned()
@@ -217,11 +213,7 @@ impl<L: DataLoader> WebRenderSync<L> for NoChoice<'_> {
         html_sync! {
             {PageAlert { text: &text, is_error: stopped > 0 }}
             <div class="pb-answers">
-                {ButtonLink {
-                    href: "/settings/add",
-                    children: "Add provider",
-                    ..quiet_link("", "")
-                }}
+                {quiet_link("/settings/add", "Add provider")}
             </div>
         }
         .render(cx)

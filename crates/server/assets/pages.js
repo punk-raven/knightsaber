@@ -183,20 +183,20 @@
     return sending;
   }
 
-  function submit(form, submitter, options) {
+  function submit(form, submitter) {
     const body = new URLSearchParams(new FormData(form));
     if (submitter?.name) body.set(submitter.name, submitter.value);
     const onlyParts = form.dataset.inplace === 'parts';
-    return send(form.action, { method: 'POST', body, ...options }, onlyParts);
+    return send(form.action, { method: 'POST', body }, onlyParts);
   }
 
   // Sends what was changed last at once.
-  function flush(options) {
+  function flush() {
     if (!waiting) return;
     const { form, timer } = waiting;
     clearTimeout(timer);
     waiting = null;
-    submit(form, null, options);
+    submit(form);
   }
 
   document.addEventListener('submit', (event) => {
@@ -250,19 +250,17 @@
   // Menus --------------------------------------------------------------------------------------
 
   const openMenu = () => document.querySelector('[data-menu][open]');
-  document.addEventListener('click', (event) => {
-    const menu = openMenu();
-    if (menu && !menu.contains(event.target)) menu.open = false;
-  });
+  for (const kind of ['click', 'focusin']) {
+    document.addEventListener(kind, (event) => {
+      const menu = openMenu();
+      if (menu && !menu.contains(event.target)) menu.open = false;
+    });
+  }
   // What is chosen can be further down in the list.
   document.addEventListener('toggle', ({ target }) => {
     if (!target.matches('[data-menu][open]')) return;
     target.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
   }, true);
-  document.addEventListener('focusin', (event) => {
-    const menu = openMenu();
-    if (menu && !menu.contains(event.target)) menu.open = false;
-  });
   document.addEventListener('keydown', (event) => {
     const menu = openMenu();
     if (!menu || !menu.contains(document.activeElement)) return;

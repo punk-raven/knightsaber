@@ -171,9 +171,7 @@ async fn save_step(
         text: fields.one("text"),
         is_shared: !fields.one("shared").is_empty(),
         chosen: chosen.clone(),
-        refusal: None,
-        theirs: None,
-        picked: None,
+        ..StepForm::default()
     };
     let providers = admin.providers.list().await?;
     let edit = read_models(&chosen, &providers)
@@ -220,14 +218,7 @@ async fn save_step(
 #[derive(Deserialize)]
 struct DefaultForm {
     seen: String,
-    choice: TakeOrKeep,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum TakeOrKeep {
-    Take,
-    Keep,
+    choice: DefaultChoice,
 }
 
 /// Decides about the version that the page shows.
@@ -240,9 +231,9 @@ async fn choose_default(
     let Some(step) = read_step(&step) else {
         return Ok(not_found());
     };
-    let (choice, told) = match form.choice {
-        TakeOrKeep::Take => (DefaultChoice::Take, Done::Reset),
-        TakeOrKeep::Keep => (DefaultChoice::Keep, Done::Saved),
+    let told = match form.choice {
+        DefaultChoice::Take => Done::Reset,
+        DefaultChoice::Keep => Done::Saved,
     };
     let Some(repos) = admin.repos_at(spot.seen()).await? else {
         return Ok(unknown_repo());
@@ -252,7 +243,7 @@ async fn choose_default(
     let repo = repos.current().filter(|repo| has_version(repo.repo_id));
     let result = admin
         .settings
-        .choose_default(step, repo, &form.seen, choice)
+        .choose_default(step, repo, &form.seen, form.choice)
         .await?;
     if let Err(reason) = result {
         let view = StepView {
@@ -484,9 +475,7 @@ fn read_custom(fields: &Fields) -> CustomForm {
         repos: fields.picked("repos"),
         patterns: fields.picked("folders"),
         chosen: chosen(fields),
-        refusal: None,
-        theirs: None,
-        picked: None,
+        ..CustomForm::default()
     }
 }
 
@@ -768,7 +757,6 @@ impl Admin {
             stay: step.map_or_else(|| PROMPTS.to_owned(), step_page),
             show: (spot.show != Show::All).then(|| spot.show.value()),
             repos,
-            mode: settings.mode,
             starts: self.starts(&settings).await?,
             refresh_seconds: None,
             alerts: self.alerts(&settings).await?,

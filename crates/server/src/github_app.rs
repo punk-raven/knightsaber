@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use knightsaber_github::{AppInfo, GitHubApp, GitHubError};
+use knightsaber_github::{AppInfo, GitHubApp, GitHubError, InstallationId, RepoClient, RepoName};
 use secrecy::SecretString;
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -321,10 +321,15 @@ impl GitHubLink {
         self.state().app
     }
 
-    /// The client for calling GitHub.
     pub fn client(&self) -> Result<Arc<GitHubApp>, NoApp> {
         let app = self.app().ok_or(NoApp)?;
         Ok(Arc::clone(&app.client))
+    }
+
+    /// The client for one repository of an installation.
+    pub async fn repo(&self, installation: i64, name: RepoName) -> Result<RepoClient> {
+        let app = self.client()?;
+        Ok(app.repo(InstallationId(installation), name).await?)
     }
 
     /// Whether queued work can begin. A new App has to be found on the repositories first, because

@@ -8,7 +8,7 @@ use knightsaber_proof::{Gap, Judged, Kind, Outcome, ProofResult, Verdict};
 use super::store::Proof;
 use crate::art::Picture;
 use crate::look::Look;
-use crate::markdown::{safe, safe_line};
+use crate::markdown::{one_line, safe, safe_line, shorten};
 
 pub(super) const MARKER: &str = "<!-- ai-review-proof -->";
 const MAX_LINE_BYTES: usize = 240;
@@ -48,7 +48,8 @@ pub(super) fn write(report: &Report<'_>, look: &Look) -> String {
         counts.proven, counts.failed, counts.worse, counts.not_checked
     );
     if let Some(problem) = &result.problem {
-        let _ = write!(text, "\n\n{}", safe(&line(problem)));
+        let problem = shorten(&one_line(problem), MAX_LINE_BYTES);
+        let _ = write!(text, "\n\n{}", safe(&problem));
     }
     if let Some(lead) = lead {
         let _ = write!(
@@ -118,18 +119,16 @@ pub(crate) const fn word(verdict: Verdict) -> &'static str {
 }
 
 fn mark(verdict: Verdict, look: &Look) -> String {
-    let icon = match verdict {
-        Verdict::Proven | Verdict::Same => look.icon(Picture::Matches),
-        Verdict::Failed | Verdict::Regression => look.icon(Picture::Regression),
-        Verdict::AlreadyBroken => look.icon(Picture::ShouldFix),
-        Verdict::NotChecked => look.icon(Picture::NotChecked),
-    };
-    format!("{icon} **{}**:", word(verdict))
+    format!("{} **{}**:", icon(verdict, look), word(verdict))
 }
 
 fn icon(verdict: Verdict, look: &Look) -> String {
-    let mark = mark(verdict, look);
-    mark.split(" **").next().unwrap_or_default().to_owned()
+    look.icon(match verdict {
+        Verdict::Proven | Verdict::Same => Picture::Matches,
+        Verdict::Failed | Verdict::Regression => Picture::Regression,
+        Verdict::AlreadyBroken => Picture::ShouldFix,
+        Verdict::NotChecked => Picture::NotChecked,
+    })
 }
 
 fn recordings(text: &mut String, report: &Report<'_>, lead: &Judged, look: &Look) {
@@ -300,10 +299,6 @@ pub(crate) fn clock(ms: u32) -> String {
 
 pub(crate) fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
-}
-
-fn line(text: &str) -> String {
-    crate::markdown::shorten(&crate::markdown::one_line(text), MAX_LINE_BYTES)
 }
 
 fn cell(text: &str) -> String {

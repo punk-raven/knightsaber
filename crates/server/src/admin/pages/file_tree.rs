@@ -7,9 +7,10 @@ use knightsaber_ui::icons;
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
+use super::counted;
 use super::file_icon::icon_of;
 use super::list::weight_value;
-use super::words::{self, count, number};
+use super::words::{self, number};
 use crate::runs::Weight;
 
 /// What lies deeper shares one line. Nobody has that many folders, but someone could make them to
@@ -151,7 +152,7 @@ impl<L: DataLoader> WebRenderSync<L> for Leaf<'_> {
                     " "
                     <i class="rv-seen" hidden={true}><span class="pb-sr">"viewed, "</span></i>
                     {if let Some((findings, worst)) = file.findings {
-                        let all = count(findings as i64, "finding", "findings");
+                        let all = counted(findings, "finding", "findings");
                         html_sync! {
                             <b class="rv-mark" data-weight={weight_value(worst)} title={all.as_str()}>
                                 <span aria-hidden="true">{number(findings as i64)}</span>
