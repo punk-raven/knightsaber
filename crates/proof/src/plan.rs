@@ -674,18 +674,6 @@ mod tests {
         let gaps: Vec<_> = own.gaps.iter().map(|gap| gap.own).collect();
         assert_eq!(gaps, [Some(7), Some(9)]);
 
-        // Like in every plan, what a check looks for can stand in the other place, but not in both.
-        let check = |target: &str| {
-            let check = json!({"kind": "text", "role": null, "target": target, "value": "Expired"});
-            json!({"number": 1, "steps": [open.clone()], "checks": [check]})
-        };
-        let planned = |target: &str| {
-            let answer = json!({"proofs": [check(target)]});
-            Plan::of_own(&proofs[..1], serde_json::from_value(answer).unwrap())
-        };
-        assert_eq!(planned("").items[0].checks, own.items[0].checks);
-        assert_eq!(planned("The card").gaps[0].own, Some(7));
-
         // What does not fit into one run is named and left out, and the rest stays.
         own.items[0].checks = vec![
             Check::Text {

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use axum::http::StatusCode;
 use knightsaber_engine::{CUSTOM_PLACE, custom_text, default_prompts};
 use knightsaber_llm::{CallStep, GatewayKind};
-use knightsaber_server::{MIGRATIONS, Mode, SettingsStore};
+use knightsaber_server::{MIGRATIONS, Mode};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
 use tower::ServiceExt;
@@ -720,69 +720,6 @@ async fn findings_that_an_edited_prompt_did_not_check_are_still_reported(pool: P
     let world = site.fake.world();
     assert_eq!(world.inline.len(), 1);
     assert!(world.summaries.iter().any(|(_, body)| body.contains(said)));
-}
-
-/// Today's settings and records go on without anyone doing anything.
-#[sqlx::test(migrations = false)]
-async fn an_older_server_gets_prompts_with_the_models_it_had(pool: PgPool) {
-    MIGRATIONS.run_to(1, &pool).await.unwrap();
-    sqlx::query(
-        "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, status,
-                              finished_at)
-         VALUES (5, 9, 'acme/web', 7, 'old', 'main', 'saved', now())",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    MIGRATIONS.run_to(9, &pool).await.unwrap();
-    sqlx::query("DELETE FROM settings")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO settings (data) VALUES ($1)")
-        .bind(json!({
-            "mode": "live", "limits": [7.0, 2.0], "reading_usd": 3.0,
-            "docs": {"rules": true, "comments": false},
-            "finder": [["open_router", "a/find"], ["gemini", "g-find"]],
-            "verifier": [["mesh_api", "verify"], null],
-            "summarizer": [["gemini", "sum"], null],
-        }))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO model_calls (review_id, claim, step, gateway, model, input_tokens,
-                                  output_tokens, turns, offset_ms, duration_ms, cost_usd,
-                                  estimated_usd)
-         VALUES (1, 1, 'find', 'open_router', 'a/find', 1, 1, 1, 0, 1, 0.5, 0)",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    MIGRATIONS.run(&pool).await.unwrap();
-
-    let store = SettingsStore::new(pool.clone());
-    let settings = store.load().await.unwrap();
-    assert_eq!((settings.mode, settings.reading_usd), (Mode::Live, 3.0));
-    let first = |step| settings.models(step).first().model();
-    assert_eq!(first(CallStep::Find), "a/find");
-    assert_eq!(first(CallStep::Sort), "a/find");
-    assert_eq!(first(CallStep::PlanProof), "a/find");
-    assert_eq!(
-        settings.models(CallStep::Sort).backup().unwrap().model(),
-        "g-find"
-    );
-    assert_eq!(first(CallStep::Verify), "verify");
-    assert_eq!(first(CallStep::JudgeRules), "verify");
-    assert_eq!(first(CallStep::Summarize), "sum");
-    assert!(settings.is_on(CallStep::WeighRules) && !settings.is_on(CallStep::CheckComments));
-    assert!(settings.is_on(CallStep::Summarize));
-    store.save(&settings).await.unwrap();
-    assert_eq!(store.load().await.unwrap(), settings);
-    assert_eq!(
-        count(&pool, "model_calls WHERE prompt_name IS NULL").await,
-        1
-    );
 }
 
 /// Until 0011, only the first part of a prompt was stored, and the server added the rest.

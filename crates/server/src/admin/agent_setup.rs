@@ -322,29 +322,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn old_addresses_lead_to_the_new_place() {
-        for (old, new) in [
-            ("/prompts", "/agent-setup/prompts"),
-            ("/prompts/new", "/agent-setup/prompts/new"),
-            ("/prompts/steps/find", "/agent-setup/prompts/steps/find"),
-            (
-                "/prompts/custom/3/delete",
-                "/agent-setup/prompts/custom/3/delete",
-            ),
-            ("/knowledge?repo=9", "/agent-setup/knowledge?repo=9"),
-            ("/proofs", "/agent-setup/proofs/results"),
-            ("/proofs?before=7", "/agent-setup/proofs/results?before=7"),
-            ("/proofs/12", "/agent-setup/proofs/results/12/full"),
-            (
-                "/proofs/12?item=c1&side=new&t=4",
-                "/agent-setup/proofs/results/12/full?item=c1&side=new&t=4",
-            ),
-        ] {
-            assert_eq!(new_address(&old.parse().unwrap()), new);
-        }
-    }
-
-    #[test]
     fn a_form_cannot_lead_away_from_these_pages() {
         let page = "/agent-setup/knowledge?repo=9&show=ask";
         assert_eq!(way_back(page), Some(page));

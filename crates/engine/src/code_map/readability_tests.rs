@@ -652,9 +652,6 @@ fn what_cannot_be_compared_is_left_out() {
         "a_test.py",
         "a.test.ts",
         "generated/a.py",
-        "a.go",
-        "a.rs",
-        "A.java",
         "a.txt",
     ] {
         assert_eq!(harder(&[change(path, "", &long)]), none, "{path}");

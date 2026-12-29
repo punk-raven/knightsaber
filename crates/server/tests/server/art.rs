@@ -56,9 +56,6 @@ async fn anyone_can_load_the_pictures_and_nothing_else(pool: PgPool) {
     let sent = Request::post("/art/v1/must-fix.svg").body(Body::empty());
     let sent = server.send(sent.unwrap()).await;
     assert_eq!(sent.status(), StatusCode::METHOD_NOT_ALLOWED);
-    let panel = server.send(get("/")).await;
-    assert_eq!(panel.status(), StatusCode::SEE_OTHER);
-    assert_eq!(panel.headers()["location"], "/sign-in");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

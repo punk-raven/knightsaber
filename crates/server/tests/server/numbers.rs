@@ -369,20 +369,14 @@ async fn one_rule_of_a_pack_can_be_off_while_the_others_go_on(pool: PgPool) {
     panel.post(&action, "switch=on").await;
     assert_eq!(request("ccc").await.replace("ccc", "aaa"), before);
 
-    let send = async |action: &str, body: &str, site: &str| {
-        let url = format!("{KNOWLEDGE}/{action}");
-        let request = form(&url, &panel.cookie, site, body);
-        let response = panel.site.router.clone().oneshot(request).await.unwrap();
-        response.status()
-    };
     for (action, body) in [
         ("packs/go/made-up/switch", "switch=off"),
         ("keep", "rule=made-up"),
     ] {
-        let status = send(action, body, "same-origin").await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{action}");
-        let status = send(action, body, "cross-site").await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{action}");
+        let url = format!("{KNOWLEDGE}/{action}");
+        let request = form(&url, &panel.cookie, "same-origin", body);
+        let answer = panel.site.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{action}");
     }
 }
 

@@ -11,7 +11,7 @@ use knightsaber_github::{InstallationId, RepoName};
 use knightsaber_llm::{LlmError, ModelClient};
 use tokio_util::sync::CancellationToken;
 
-use super::guides::GuideTexts;
+use super::guides::{GuideTexts, GuideVersions};
 use super::store::{KnowledgeStore, Outline, ReadingJob, ReadingKind};
 use crate::calls::{AttemptLog, Payer, Work};
 use crate::panics::without_message;
@@ -138,7 +138,8 @@ impl Reader {
                 ReadingKind::Written => {
                     let nothing = RuleFiles::default();
                     let outline = Outline::default();
-                    self.store.finish(job, &nothing, &outline).await?;
+                    let guides = GuideVersions::default();
+                    self.store.finish(job, &nothing, &outline, &guides).await?;
                 }
                 ReadingKind::Unwritten => {
                     let nothing = Unwritten::default();
@@ -164,11 +165,7 @@ impl Reader {
         if job.kind == ReadingKind::Written {
             texts = self.store.guide_texts(job).await?;
         }
-        let GuideTexts {
-            ids,
-            commits,
-            guides,
-        } = texts;
+        let GuideTexts { versions, guides } = texts;
         let read = || Repository::new(files).with_guides(guides);
         let repository = tokio::task::spawn_blocking(read)
             .await
@@ -176,12 +173,7 @@ impl Reader {
             .context("could not look through the repository")?;
 
         match job.kind {
-            ReadingKind::Written => {
-                if self.read_written(job, &crew, &repository).await? {
-                    self.store.guides_were_read(&ids, &commits).await?;
-                }
-                Ok(())
-            }
+            ReadingKind::Written => self.read_written(job, &crew, &repository, &versions).await,
             ReadingKind::Unwritten => self.find_unwritten(job, &crew, &repository, &commit).await,
         }
     }
@@ -207,13 +199,13 @@ impl Reader {
         Ok(())
     }
 
-    /// Returns whether it came to the end.
     async fn read_written(
         &self,
         job: &ReadingJob,
         crew: &Crew,
         repository: &Repository,
-    ) -> Result<bool> {
+        guides: &GuideVersions,
+    ) -> Result<()> {
         let known = self.store.known_blocks(job).await?;
         let open = self.store.open_claims(job).await?;
         let mut outline = Outline::default();
@@ -239,7 +231,7 @@ impl Reader {
                 }
             };
             if !is_saved {
-                return Ok(false);
+                return Ok(());
             }
             outline
                 .left_out
@@ -252,9 +244,9 @@ impl Reader {
             }
         }
         self.store
-            .finish(job, repository.rule_files(), &outline)
+            .finish(job, repository.rule_files(), &outline, guides)
             .await?;
-        Ok(outline.cut_short.is_none())
+        Ok(())
     }
 }
 

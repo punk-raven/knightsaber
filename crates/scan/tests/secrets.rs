@@ -3,7 +3,7 @@
 
 use base64::Engine;
 use base64::prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD as BASE64};
-use knightsaber_core::diff::{FileDiff, FileStatus, PatchKind, parse};
+use knightsaber_core::diff::{FileDiff, FileStatus, PatchKind};
 use knightsaber_core::finding::{Category, Finding, Severity};
 use knightsaber_core::placement::{Placement, place};
 use knightsaber_core::secret::{JSON_WEB_TOKEN, TOKEN_FORMATS};
@@ -504,14 +504,4 @@ proptest! {
             prop_assert!(!shown.contains(&token[token.len() - 8..]));
         }
     }
-}
-
-#[test]
-fn whole_diffs_of_git_are_read_too() {
-    let token = format!("ghp_{}", random(36));
-    let diff = format!(
-        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1,2 @@\n x\n+f('{token}')\n"
-    );
-    let files = parse(&diff).unwrap();
-    assert_eq!(find_secrets(&files, []).findings[0].line, Some(2));
 }

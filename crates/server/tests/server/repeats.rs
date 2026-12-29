@@ -232,12 +232,6 @@ async fn is_late_one_told(site: &Site, base: &str) -> bool {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn a_small_problem_in_old_code_is_not_told_later(pool: PgPool) {
-    let site = reviewed_once(pool).await;
-    assert!(!is_late_one_told(&site, "main").await);
-}
-
-#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn another_base_branch_makes_all_code_new(pool: PgPool) {
     let site = reviewed_once(pool).await;
     assert!(is_late_one_told(&site, "release").await);

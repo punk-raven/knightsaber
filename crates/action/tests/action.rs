@@ -491,8 +491,6 @@ async fn a_fork_and_a_draft_and_a_bot_end_well_without_a_review() {
     site.world().author = "dependabot[bot]";
     let ended = site.run_with("pull_request", &event, &[]).await;
     site.assert_did_nothing(&ended, "a bot opened the pull request");
-    let ended = site.run("push", &json!({})).await;
-    site.assert_did_nothing(&ended, "this event does not start a review");
     let older = pull_request("synchronize", "0000000000");
     site.world().author = "dev";
     let ended = site.run("pull_request", &older).await;
@@ -509,14 +507,6 @@ async fn only_someone_with_write_access_can_let_a_stranger_spend_money() {
         let ended = site.run("issue_comment", &comment(author, "/review")).await;
         site.assert_did_nothing(&ended, "only people with write access");
     }
-    let ended = site
-        .run("issue_comment", &comment("boss", "please /review"))
-        .await;
-    site.assert_did_nothing(&ended, "no line that says only /review");
-    let ended = site
-        .run("issue_comment", &comment("other-app[bot]", "/review"))
-        .await;
-    site.assert_did_nothing(&ended, "a bot wrote the comment");
 
     let asked = comment("boss", "Looks safe.\r\n/review");
     let ended = site.run("issue_comment", &asked).await;

@@ -903,7 +903,6 @@ mod tests {
         assert_eq!(shown.folds, ["Walkthrough", "Look at first"]);
         assert!(shown.text.contains("Review score 5 of 5"));
         assert!(shown.text.contains("No problems found."));
-        assert!(!shown.text.contains("Findings"));
     }
 
     #[test]

@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use axum::http::header::LOCATION;
 use axum::http::{Method, StatusCode};
 use knightsaber_llm::Price;
 use knightsaber_server::SettingsStore;
@@ -284,30 +283,14 @@ async fn a_search_and_a_reading_leave_each_other_alone(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn only_an_admin_on_the_page_itself_can_search_or_decide(pool: PgPool) {
+async fn only_a_known_repository_can_be_searched(pool: PgPool) {
     let panel = start(pool).await;
-    assert_eq!(panel.search().await, "done");
-    let suggested = panel.suggested().await;
-    let router = &panel.site.router;
-    for action in ["search", &suggested, &format!("{suggested}/dismiss")] {
-        let url = format!("/agent-setup/knowledge/{action}");
-        let body = "repo=9&kind=rule&name=a&text=b";
-        let forged = form(&url, &panel.cookie, "cross-site", body);
-        let forged = router.clone().oneshot(forged).await.unwrap();
-        assert_eq!(forged.status(), StatusCode::FORBIDDEN, "{action}");
-        let anonymous = form(&url, "", "same-origin", body);
-        let anonymous = router.clone().oneshot(anonymous).await.unwrap();
-        assert_eq!(anonymous.headers()[LOCATION], "/sign-in", "{action}");
-    }
-    assert_eq!(number(&panel.site.pool, OPEN).await, 1);
-    let count = "SELECT count(*) FROM rule_readings";
-    assert_eq!(number(&panel.site.pool, count).await, 1);
     let unknown = form(
         "/agent-setup/knowledge/search",
         &panel.cookie,
         "same-origin",
         "repo=123",
     );
-    let unknown = router.clone().oneshot(unknown).await.unwrap();
+    let unknown = panel.site.router.clone().oneshot(unknown).await.unwrap();
     assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
 }

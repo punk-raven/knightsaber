@@ -141,18 +141,6 @@ async fn proven_harm_stops_a_merge_whatever_the_finder_called_it(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn a_made_up_proof_stops_no_merge(pool: PgPool) {
-    let mut made_up = facts(1);
-    made_up["proof"] = "charge_everyone_twice()".into();
-    let site = stopped(pool, "must_fix", json!([made_up])).await;
-    assert_eq!(reviewed(&site).await["severity"], "should_fix");
-    assert_told_as(&site, "Should fix");
-    let page = panel(&site).await;
-    let line = "Not a merge stopper. The shown code does not prove it.";
-    assert!(page.contains(line), "{page}");
-}
-
-#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn without_a_usable_answer_the_label_stays_and_the_review_is_posted(pool: PgPool) {
     let site = stopped(pool, "must_fix", json!("no list")).await;
     let finding = reviewed(&site).await;

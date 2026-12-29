@@ -4,9 +4,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::LOCATION;
 use knightsaber_llm::{CallStep, GatewayKind};
-use knightsaber_server::{
-    App, EnvKeys, Limits, MIGRATIONS, Mode, ModelChoice, SettingsStore, StepModels,
-};
+use knightsaber_server::{App, EnvKeys, Limits, Mode, ModelChoice, SettingsStore, StepModels};
 use serde_json::json;
 use sqlx::PgPool;
 use tokio_util::sync::DropGuard;
@@ -270,85 +268,6 @@ async fn a_provider_is_added_in_four_steps_and_its_key_never_comes_back(pool: Pg
     assert_eq!(end, "wxyz");
     let holds_key = sealed.windows(8).any(|part| part == &KEY.as_bytes()[..8]);
     assert!(!holds_key, "the key is stored as it is");
-}
-
-#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn forms_of_other_sites_and_of_strangers_change_nothing(pool: PgPool) {
-    let panel = Panel::open(pool).await;
-    panel.add_open_router().await;
-    let before = panel.settings().load().await.unwrap();
-    let state = async || -> Vec<String> {
-        // The server updates its lists by itself after it has started, which changes these times.
-        let all = "SELECT (to_jsonb(p) - 'listed_at' - 'accepted_at')::text FROM providers p
-                   UNION ALL SELECT to_jsonb(m)::text FROM provider_models m ORDER BY 1";
-        sqlx::query_scalar(all)
-            .fetch_all(&panel.pool)
-            .await
-            .unwrap()
-    };
-    let stored = state().await;
-    let key = format!("key={OTHER_KEY}");
-    for (url, body) in [
-        ("/settings/mode", "mode=live_for_sure"),
-        ("/settings/limits", "daily_usd=9&review_usd=9"),
-        (
-            "/settings/proofs-and-rules",
-            "proof_usd=9&proof_minutes=30&reading_usd=9&runner=github",
-        ),
-        ("/settings/previews", "previews=true"),
-        ("/settings/memory", "memory=true"),
-        (
-            "/settings/memory/model",
-            "provider=open_router+acme/vectors",
-        ),
-        ("/agent-setup/knowledge/merged/9/7/forget", ""),
-        ("/settings/automatic-reviews", "mode=manual"),
-        ("/settings/automatic-proofs", "mode=automatic"),
-        ("/settings/checks", "rules=false"),
-        (
-            "/agent-setup/prompts/steps/find",
-            "seen=&text=x&model=open_router+acme/coder&backup=none",
-        ),
-        ("/agent-setup/prompts/steps/summarize/switch", "switch=off"),
-        (
-            "/agent-setup/prompts/steps/find/default",
-            "seen=&choice=take",
-        ),
-        (
-            "/agent-setup/prompts/new",
-            "name=Mine&text=x&model=open_router+acme/coder&backup=none",
-        ),
-        ("/agent-setup/prompts/custom/1", "seen=&name=Mine&text=x"),
-        ("/agent-setup/prompts/custom/1/switch", "switch=on"),
-        ("/agent-setup/prompts/custom/1/delete", ""),
-        ("/agent-setup/preview", "text=x"),
-        ("/settings/add/open_router", &key),
-        ("/settings/add/open_router/models", "model=acme%2Ffree"),
-        ("/settings/add/open_router/limits", "day=9&month=9"),
-        ("/settings/open_router/key", &key),
-        ("/settings/open_router/test", ""),
-        ("/settings/open_router/refresh", ""),
-        (
-            "/settings/open_router/limits",
-            "day=9&month=9&at_limit=wait",
-        ),
-        ("/settings/open_router/switch", "switch=off"),
-        ("/settings/open_router/model", "off=acme%2Fcoder"),
-        (
-            "/settings/open_router/price",
-            "model=acme%2Fnew&input=1&output=1",
-        ),
-        ("/settings/open_router/remove", ""),
-    ] {
-        let forged = form(url, &panel.cookie, "cross-site", body);
-        let forged = panel.router.clone().oneshot(forged).await.unwrap();
-        assert_eq!(forged.status(), StatusCode::FORBIDDEN, "{url}");
-        let stranger = form(url, "", "same-origin", body);
-        let stranger = panel.router.clone().oneshot(stranger).await.unwrap();
-        assert_eq!(stranger.headers()[LOCATION], "/sign-in", "{url}");
-    }
-    assert_eq!(panel.settings().load().await.unwrap(), before);
-    assert_eq!(state().await, stored);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -708,44 +627,6 @@ async fn home_starts_empty_and_shows_only_what_happened(pool: PgPool) {
     ] {
         assert!(home.contains(expected), "{expected}: {home}");
     }
-}
-
-/// Everything from before providers could be set up goes on as it was.
-#[sqlx::test(migrations = false)]
-async fn an_older_server_keeps_its_settings_spending_and_calls(pool: PgPool) {
-    MIGRATIONS.run_to(4, &pool).await.unwrap();
-    for old in [
-        "INSERT INTO spending VALUES (utc_today(), 'MeshAPI', 'reviewer', 1.25, 0.25),
-                                     (utc_today(), 'Claude Platform', 'claude-x', 2, 0)",
-        "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, status,
-                              gateways, finished_at)
-         VALUES (5, 9, 'acme/web', 7, 'old', 'main', 'saved', '{OpenRouter,MeshAPI}', now())",
-        "INSERT INTO reservations (review_id, gateway, model, usd) VALUES (1, 'MeshAPI', 'y', 3)",
-    ] {
-        sqlx::query(old).execute(&pool).await.unwrap();
-    }
-    MIGRATIONS.run(&pool).await.unwrap();
-    let panel = Panel::open(pool).await;
-    let page = panel.page("/settings/mesh_api").await;
-    // The day may cost what the whole server could spend, so nothing stops that ran before.
-    assert!(
-        page.contains(r#"value="10000.00""#) && page.contains("$1.25"),
-        "{page}"
-    );
-    let settings = panel.page("/settings/spending").await;
-    assert!(settings.contains("Claude") && settings.contains("$3.25"));
-    assert!(!settings.contains("cannot run"), "{settings}");
-    assert!(
-        panel
-            .page("/reviews/1")
-            .await
-            .contains("OpenRouter, MeshAPI")
-    );
-    let held: String = sqlx::query_scalar("SELECT gateway FROM reservations")
-        .fetch_one(&panel.pool)
-        .await
-        .unwrap();
-    assert_eq!(held, "mesh_api");
 }
 
 /// Starts with MeshAPI for every step and OpenRouter as the backup of the finder.

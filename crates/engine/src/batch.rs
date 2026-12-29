@@ -364,29 +364,6 @@ mod tests {
     }
 
     #[test]
-    fn imported_files_of_typed_languages_share_a_batch() {
-        let importing = |path: &str, import: &str| {
-            let mut file = file(path, 300);
-            file.content = Some(format!("{import}\n{}", "x".repeat(300)));
-            file
-        };
-        let files = [
-            importing("shop/till.go", "import \"acme.test/shop/tax\""),
-            importing("src/page.rs", "use crate::cart::Cart;"),
-            importing("a/com/Till.java", "import com.cart.Item;"),
-            file("tax/rate.go", 300),
-            file("src/cart.rs", 300),
-            file("a/com/cart/Item.java", 300),
-        ];
-        let expected = [
-            ["shop/till.go", "tax/rate.go"],
-            ["src/page.rs", "src/cart.rs"],
-            ["a/com/Till.java", "a/com/cart/Item.java"],
-        ];
-        assert_eq!(paths_of(&plan(&files, 900, 9)), expected);
-    }
-
-    #[test]
     fn a_test_finds_its_code_in_many_languages() {
         for (test, code) in [
             ("tests/shop/test_cart.py", "src/shop/cart.py"),

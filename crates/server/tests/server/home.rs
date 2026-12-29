@@ -215,14 +215,9 @@ async fn an_account_is_only_allowed_when_someone_presses_the_button(pool: PgPool
     };
     assert_eq!(count().await, 0);
 
-    let allow = async |site| {
-        let body = "account=stranger&from=home";
-        let request = form("/settings/github/allow", &home.cookie, site, body);
-        home.router.clone().oneshot(request).await.unwrap()
-    };
-    assert_eq!(allow("cross-site").await.status(), StatusCode::FORBIDDEN);
-    assert_eq!(count().await, 0);
-    let allowed = allow("same-origin").await;
+    let body = "account=stranger&from=home";
+    let request = form("/settings/github/allow", &home.cookie, "same-origin", body);
+    let allowed = home.router.clone().oneshot(request).await.unwrap();
     assert_eq!(allowed.headers()[LOCATION], "/?done=account_allowed");
     let html = home.page("/?done=account_allowed").await;
     assert!(html.contains("Account allowed"));

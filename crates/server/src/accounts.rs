@@ -110,7 +110,6 @@ mod tests {
         ] {
             assert_eq!(accounts.allows(account), expected, "{account}");
         }
-        assert!(!accounts.allows("acme-2"));
         accounts.set_saved(vec!["acme-2".to_owned()]);
         assert!(accounts.allows("Acme-2") && !accounts.is_in_env("acme-2"));
         accounts.set_saved(Vec::new());

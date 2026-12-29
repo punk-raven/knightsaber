@@ -182,15 +182,6 @@ mod tests {
     }
 
     #[test]
-    fn a_server_without_an_address_shows_the_pictures_of_a_release() {
-        let icon = Look::default().icon(Picture::MustFix);
-        assert!(
-            icon.contains(&format!("src=\"{RELEASED}must-fix.svg\"")),
-            "{icon}"
-        );
-    }
-
-    #[test]
     fn only_an_https_origin_is_a_public_address() {
         for (setting, origin) in [
             ("https://reviews.example.com", "https://reviews.example.com"),

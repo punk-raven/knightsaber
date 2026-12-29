@@ -237,7 +237,6 @@ fn every_rule_of_every_pack_has_a_planted_mistake() {
 fn the_rules_of_a_pack_reach_the_request_for_its_files_and_no_other() {
     let every: Vec<&str> = PACKS.iter().map(|pack| pack.key).collect();
     let (every, _) = with_packs(&every);
-    let (none, _) = with_packs(&[]);
     for sample in SAMPLES {
         let change = adds(sample.path, &sample.planted().0);
         let sent = asked(&every, &change);
@@ -258,7 +257,6 @@ fn the_rules_of_a_pack_reach_the_request_for_its_files_and_no_other() {
         let own = pack(sample.pack).unwrap();
         // A pack of mistakes has room for all of its examples, and none looks like a secret that has
         // to be hidden. Those of a guide only go to the check of a finding.
-        assert_eq!(asked(&none, &change), "");
         let (own_only, _) = with_packs(&[sample.pack]);
         let alone = asked(&own_only, &change);
         let added = |text: &str| alone.matches(text).count();

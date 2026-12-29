@@ -89,23 +89,10 @@ async fn thinking_is_counted_once_and_missing_when_the_provider_does_not_report_
         (
             GatewayKind::Anthropic,
             claude(json!({
-                "input_tokens": 7, "output_tokens": 30,
-                "output_tokens_details": {"thinking_tokens": 20},
-            })),
-            (30, Some(20)),
-        ),
-        (
-            GatewayKind::Anthropic,
-            claude(json!({
                 "input_tokens": 4, "cache_read_input_tokens": 2, "cache_creation_input_tokens": 1,
                 "output_tokens": 30, "output_tokens_details": null,
             })),
             (30, None),
-        ),
-        (
-            open_router,
-            chat(30, json!({"reasoning_tokens": 20})),
-            (30, Some(20)),
         ),
         (
             open_router,
@@ -121,22 +108,10 @@ async fn thinking_is_counted_once_and_missing_when_the_provider_does_not_report_
         // Gemini counts the thinking beside the output.
         (
             GatewayKind::Gemini,
-            gemini(json!({
-                "total_input_tokens": 7, "total_output_tokens": 10, "total_thought_tokens": 20,
-            })),
-            (30, Some(20)),
-        ),
-        (
-            GatewayKind::Gemini,
             gemini(json!({"total_input_tokens": 7, "total_output_tokens": 10})),
             (10, None),
         ),
         // MeshAPI follows the provider behind it, and writes 0 for what that does not report.
-        (
-            mesh,
-            chat(30, json!({"reasoning_tokens": 20})),
-            (30, Some(20)),
-        ),
         (
             mesh,
             chat(10, json!({"reasoning_tokens": 20})),

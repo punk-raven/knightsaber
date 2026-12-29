@@ -39,6 +39,8 @@ pub enum Trouble {
 struct Fault {
     verb: Method,
     path: &'static str,
+    /// Only calls of this model, if one is named.
+    model: Option<&'static str>,
     times: usize,
     trouble: Trouble,
 }
@@ -193,11 +195,9 @@ pub struct World {
     pub quota_left: Option<u64>,
     /// Models that OpenRouter can call without anything being kept.
     pub zero_routes: Vec<&'static str>,
-    /// Everything that a model was asked, as it was sent.
     /// Whether it lists a model, which a provider has to do before it can be added.
     pub has_models: bool,
-    /// What it was asked to turn into vectors.
-    pub embedded: Vec<Value>,
+    /// Everything that a model was asked, as it was sent.
     pub model_calls: Vec<Value>,
     pub prompts: Vec<String>,
     pub sort_prompts: Vec<String>,
@@ -264,7 +264,20 @@ impl World {
         self.faults.push(Fault {
             verb,
             path,
+            model: None,
             times,
+            trouble,
+        });
+    }
+
+    /// Like [`Self::go_wrong`] for the next call of one model. Several are asked at the same time, so
+    /// nobody knows whose call comes first.
+    pub fn next_call_goes_wrong(&mut self, model: &'static str, trouble: Trouble) {
+        self.faults.push(Fault {
+            verb: Method::POST,
+            path: "/chat/completions",
+            model: Some(model),
+            times: 1,
             trouble,
         });
     }
@@ -315,7 +328,7 @@ impl World {
             .collect();
     }
 
-    fn trouble(&mut self, verb: &Method, path: &str) -> Option<Trouble> {
+    fn trouble(&mut self, verb: &Method, path: &str, body: &Value) -> Option<Trouble> {
         if self.is_flaky {
             let limited = vec![("retry-after", "1")];
             return match self.requests % 47 {
@@ -330,10 +343,12 @@ impl World {
                 _ => Some(Trouble::Slow(Duration::from_millis(20))),
             };
         }
-        let fault = self
-            .faults
-            .iter_mut()
-            .find(|fault| fault.times > 0 && fault.verb == verb && path.contains(fault.path))?;
+        let fault = self.faults.iter_mut().find(|fault| {
+            fault.times > 0
+                && fault.verb == verb
+                && path.contains(fault.path)
+                && fault.model.is_none_or(|model| body["model"] == model)
+        })?;
         fault.times -= 1;
         Some(fault.trouble.clone())
     }
@@ -534,7 +549,6 @@ impl World {
             return axum::Json(self.model(body)).into_response();
         }
         if path == "/embeddings" {
-            self.embedded.push(body.clone());
             let vector = |(index, text): (usize, &Value)| json!({"index": index, "embedding": meaning(text.as_str().unwrap())});
             let texts = body["input"].as_array().unwrap().iter().enumerate();
             return axum::Json(json!({
@@ -1018,7 +1032,7 @@ async fn handle(State(world): State<Arc<Mutex<World>>>, request: Request) -> Res
         {
             return refusal(404, "no longer available");
         }
-        let trouble = world.trouble(&head.method, path);
+        let trouble = world.trouble(&head.method, path, &body);
         if let Some(Trouble::Refuse(status, headers, message)) = trouble {
             let mut response = refusal(status, message);
             for (name, value) in headers {

@@ -130,13 +130,7 @@ async fn an_own_proof_that_fails_is_shown_and_blocks_nothing(pool: PgPool) {
     assert!(comment.contains("never blocks a merge"), "{comment}");
     let hub = site.hub();
     let is_harmless = |write: &String| write.ends_with("/dispatches") || write.contains("comments");
-    // The review of the same push has tests of its own.
-    let is_review = |write: &String| write.ends_with("/check-runs");
-    assert!(
-        hub.writes
-            .iter()
-            .all(|write| is_harmless(write) || is_review(write))
-    );
+    assert!(hub.writes.iter().all(is_harmless), "{:?}", hub.writes);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -184,9 +178,10 @@ async fn a_proof_goes_on_when_the_own_ones_cannot_be_planned(pool: PgPool) {
         comment.contains("- ") && comment.contains("Search · _Not"),
         "{comment}"
     );
+    let (kept, proof) = last(&pool, search).await;
     assert_eq!(
-        last(&pool, search).await.1.is_some(),
-        last(&pool, search).await.0.is_some()
+        (&kept.unwrap()["verdict"], proof),
+        (&json!("not_checked"), Some(1))
     );
 }
 

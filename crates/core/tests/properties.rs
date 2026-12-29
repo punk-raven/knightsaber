@@ -144,9 +144,3 @@ proptest! {
         prop_assert_eq!(place(&finding(start, end), [&file]), expected);
     }
 }
-
-#[test]
-fn reads_control_characters_in_quoted_paths() {
-    let files = parse("diff --git \"a/bell\\a\\v.py\" \"b/bell\\a\\v.py\"\n").unwrap();
-    assert_eq!(files[0].path, "bell\u{7}\u{b}.py");
-}

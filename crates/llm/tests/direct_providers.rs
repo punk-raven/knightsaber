@@ -134,25 +134,6 @@ async fn refusals_are_reported_without_retrying() {
 }
 
 #[tokio::test]
-async fn cut_off_answers_are_errors() {
-    for (kind, body, expected) in [
-        (
-            GatewayKind::Anthropic,
-            claude("max_tokens", "{\"wo"),
-            "max_tokens",
-        ),
-        (
-            GatewayKind::Gemini,
-            gemini("incomplete", "{\"wo"),
-            "incomplete",
-        ),
-    ] {
-        let error = error_from(kind, 200, body, 1).await;
-        assert!(matches!(error, LlmError::Incomplete { reason } if reason == expected));
-    }
-}
-
-#[tokio::test]
 async fn an_answer_outside_the_schema_is_asked_for_again() {
     let error = error_from(
         GatewayKind::Anthropic,
@@ -162,39 +143,6 @@ async fn an_answer_outside_the_schema_is_asked_for_again() {
     )
     .await;
     assert!(matches!(error, LlmError::SchemaNotFollowed));
-}
-
-#[tokio::test]
-async fn rate_limits_and_overload_are_retried() {
-    for (kind, overloaded, body) in [
-        (
-            GatewayKind::Anthropic,
-            529,
-            claude("end_turn", r#"{"word":"third"}"#),
-        ),
-        (
-            GatewayKind::Gemini,
-            503,
-            gemini("completed", r#"{"word":"third"}"#),
-        ),
-    ] {
-        let server = MockServer::start().await;
-        for status in [429, overloaded] {
-            Mock::given(method("POST"))
-                .respond_with(ResponseTemplate::new(status).insert_header("retry-after", "0"))
-                .up_to_n_times(1)
-                .expect(1)
-                .mount(&server)
-                .await;
-        }
-        answers(&server, 200, body, 1).await;
-
-        let completion = client(vec![gateway(kind, &server)])
-            .complete::<Answer>(&PROMPT)
-            .await
-            .unwrap();
-        assert_eq!(completion.output.word, "third");
-    }
 }
 
 #[tokio::test]

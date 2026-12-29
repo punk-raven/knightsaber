@@ -672,23 +672,21 @@ mod tests {
             content: content.into(),
         };
         let codebase = Codebase::new([
-            file("go.mod", "module shop\n"),
             file(
-                "total.go",
+                "new_total.go",
                 "package shop\n\nfunc total() int {\n\treturn 1\n}\n",
             ),
             file(
-                "total_test.go",
+                "new_total_test.go",
                 "package shop\n\nfunc TestIt() { total() }\n",
             ),
             file("tests/test_all.py", "total()\n"),
         ]);
         let finding = Finding {
-            path: "total.go".into(),
+            path: "new_total.go".into(),
             ..finding(4, "return 1")
         };
         assert!(!codebase.is_tested(&finding));
-        assert!(codebase.around(&[finding], "", 10_000).contains("TestIt"));
     }
 
     #[test]

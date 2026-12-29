@@ -108,28 +108,8 @@ fn finding(path: &str, line: u32, title: &str) -> Value {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn every_page_needs_a_session_and_an_existing_review(pool: PgPool) {
+async fn a_missing_review_is_not_found(pool: PgPool) {
     let panel = Panel::start(pool).await;
-    let id = panel.review("aaa", &json!([])).await;
-    for page in [
-        "/reviews",
-        "/reviews/open?review=ID",
-        "/reviews/ID",
-        "/reviews/ID/findings",
-        "/reviews/ID/files",
-        "/reviews/ID/log",
-        "/reviews/ID/marks",
-        "/reviews/ID/diff/0/0",
-        "/reviews/ID/diff/0/lines?old=1&new=1&length=1",
-        "/logs",
-        "/logs/review/ID",
-    ] {
-        let url = page.replace("ID", &id.to_string());
-        let request = page_at(&url, "");
-        let response = panel.router.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{url}");
-        assert_eq!(response.headers()[LOCATION], "/sign-in", "{url}");
-    }
     for url in [
         "/reviews/999",
         "/reviews/999/findings",
@@ -141,9 +121,6 @@ async fn every_page_needs_a_session_and_an_existing_review(pool: PgPool) {
     ] {
         assert_eq!(panel.get(url).await.0, StatusCode::NOT_FOUND, "{url}");
     }
-    let again = format!("/reviews/{id}/again");
-    let (status, _) = panel.post(&again, "cross-site", "").await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -460,6 +437,12 @@ async fn a_call_that_a_backup_answered_names_both_providers(pool: PgPool) {
         }
         assert!(!html.contains("open_router"), "{html}");
     }
+    sqlx::query("UPDATE reviews SET gateways = '{open_router,gemini}'")
+        .execute(&panel.pool)
+        .await
+        .unwrap();
+    let html = panel.html(&format!("/reviews/{id}")).await;
+    assert!(html.contains("OpenRouter, Gemini"), "{html}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

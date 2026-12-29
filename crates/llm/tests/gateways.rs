@@ -40,67 +40,6 @@ async fn every_openrouter_request_refuses_training_on_prompts() {
 }
 
 #[tokio::test]
-async fn retries_rate_limits_and_malformed_answers() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(429))
-        .up_to_n_times(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(answer("not json")))
-        .up_to_n_times(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(answer(r#"{"word":"third"}"#)))
-        .mount(&server)
-        .await;
-
-    let completion = client(vec![gateway(GatewayKind::OpenRouter, &server)])
-        .complete::<Answer>(&PROMPT)
-        .await
-        .unwrap();
-    assert_eq!(completion.output.word, "third");
-}
-
-#[tokio::test]
-async fn a_model_without_an_endpoint_fails_without_retrying() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(404).set_body_json(
-            json!({"error": {"code": 404, "message": "No endpoints found matching your data policy"}}),
-        ))
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    let error = client(vec![gateway(GatewayKind::OpenRouter, &server)])
-        .complete::<Answer>(&PROMPT)
-        .await
-        .unwrap_err();
-    assert!(matches!(error, LlmError::ModelUnavailable { .. }));
-}
-
-#[tokio::test]
-async fn a_cut_off_answer_is_an_error() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "choices": [{"message": {"content": "{\"wo"}, "finish_reason": "length"}],
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    let error = client(vec![gateway(GatewayKind::OpenRouter, &server)])
-        .complete::<Answer>(&PROMPT)
-        .await
-        .unwrap_err();
-    assert!(matches!(error, LlmError::Incomplete { reason } if reason == "length"));
-}
-
-#[tokio::test]
 async fn mesh_requests_skip_the_response_cache_and_report_unknown_cost() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

@@ -1,7 +1,6 @@
 //! Switching off or removing what prompts use, and what they get instead.
 
 use axum::http::StatusCode;
-use axum::http::header::LOCATION;
 use knightsaber_llm::{CallStep, GatewayKind};
 use knightsaber_server::{ModelChoice, Settings, StepModels};
 use sqlx::PgPool;
@@ -421,12 +420,6 @@ async fn a_form_that_is_old_or_forged_changes_nothing(pool: PgPool) {
         let answer = panel.router.clone().oneshot(request).await.unwrap();
         assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{body}");
     }
-    let foreign = form(&switch, &panel.cookie, "cross-site", &good);
-    let foreign = panel.router.clone().oneshot(foreign).await.unwrap();
-    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
-    let stranger = form(&switch, "", "same-origin", &good);
-    let stranger = panel.router.clone().oneshot(stranger).await.unwrap();
-    assert_eq!(stranger.headers()[LOCATION], "/sign-in");
 
     // The model went off after the dialog was shown. What else was chosen stays.
     run(

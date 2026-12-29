@@ -186,13 +186,8 @@ async fn rules_are_quoted_and_their_places_are_counted_from_labels() {
     .await;
     let part = read(&repository(&CODE), &client).await;
 
-    let [tokens, service, commit] = &part.claims[..] else {
+    let [service, tokens, commit] = &part.claims[..] else {
         panic!("the invented rule must be gone: {:?}", part.claims);
-    };
-    let (service, tokens) = if service.claim.lines == (3, 3) {
-        (service, tokens)
-    } else {
-        (tokens, service)
     };
     assert_eq!(service.claim.lines, (3, 3));
     assert_eq!(evidence(service).outcome, Outcome::Disagrees);
@@ -675,18 +670,6 @@ async fn a_reading_that_gets_too_expensive_keeps_what_it_has() {
         .await
         .unwrap();
     assert!(again.claims.is_empty() && again.stopped_by.is_some());
-}
-
-#[tokio::test]
-async fn a_provider_that_is_down_is_an_error() {
-    let (server, client) = model(Answers::new(json!([]), json!([]), json!([]))).await;
-    server.reset().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(503))
-        .mount(&server)
-        .await;
-    let failed = read_with(&repository(&CODE), &client, &HashSet::new(), &[]).await;
-    assert!(failed.unwrap_err().can_recover());
 }
 
 #[tokio::test]

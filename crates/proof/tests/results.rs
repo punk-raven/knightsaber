@@ -456,7 +456,7 @@ fn an_archive_with_anything_else_is_refused_as_a_whole() {
 #[test]
 fn a_small_archive_cannot_fill_the_memory() {
     let mut files = only_report(&good());
-    files[0].1 = vec![b' '; 100 << 20];
+    files[0].1 = vec![b' '; (6 << 20) + 1];
     let archive = pack(&files);
     assert!(archive.len() < 1 << 20);
     let read = Evidence::read(archive, expected(&items()));

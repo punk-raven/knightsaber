@@ -168,15 +168,14 @@ impl Client {
         result["content"][0]["text"].as_str().unwrap().to_owned()
     }
 
-    /// Closes the input, and returns what was logged once the server has ended.
-    async fn close(mut self) -> String {
+    /// Closes the input, and looks for secrets in what was logged once the server has ended.
+    async fn close(mut self) {
         drop(self.input.take());
         while self.read().await.is_some() {}
         let status = timeout(WAIT, self.child.wait()).await.unwrap().unwrap();
         assert!(status.success());
         let log = fs::read_to_string(self.log).unwrap();
         assert!(!log.contains(KEY) && !log.contains(SECRET), "{log}");
-        log
     }
 }
 
@@ -318,7 +317,6 @@ async fn a_change_is_listed_for_free_and_then_reviewed() {
 
     client.close().await;
     git(&repo, &["diff", "--quiet", "HEAD"]);
-    assert!(!repo.join("src/x").exists() && !repo.join("x").exists());
 }
 
 #[tokio::test]

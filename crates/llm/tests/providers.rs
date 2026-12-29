@@ -8,8 +8,8 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use knightsaber_llm::{
-    Budget, CATALOG_URL, Connection, Cost, GatewayKind, HttpClient, ListedModel, LlmError, Pending,
-    PlannedCall, Price, ReservationId, Usage,
+    Budget, Connection, Cost, GatewayKind, HttpClient, ListedModel, LlmError, Pending, PlannedCall,
+    Price, ReservationId, Usage,
 };
 use serde_json::{Value, json};
 use support::{Answer, PROMPT, client, connection, gateway, gateway_for};
@@ -571,7 +571,21 @@ async fn missing_credit_is_never_taken_for_a_rate_limit() {
             );
             assert_eq!(requests, 1, "{kind} {status} was asked again");
         }
-        let (status, body) = script(kind).busy;
+    }
+    let busy = GatewayKind::ALL.map(|kind| (kind, script(kind).busy));
+    // A spending limit of Anthropic comes with this status too.
+    let limited = json!({"type": "error", "error": {"type": "rate_limit_error", "message": "why"}});
+    let more = [
+        (Anthropic, (429, limited)),
+        (
+            Gemini,
+            (
+                503,
+                json!({"error": {"code": "unavailable", "message": "why"}}),
+            ),
+        ),
+    ];
+    for (kind, (status, body)) in busy.into_iter().chain(more) {
         let (answer, requests) = ask(kind, status, &body).await;
         let error = answer.unwrap_err();
         assert!(
@@ -594,19 +608,34 @@ async fn broken_and_cut_off_answers_are_errors_everywhere() {
         assert_eq!(requests, 3, "{kind}");
 
         let mut cut = good(kind);
-        match kind {
-            Anthropic => cut["stop_reason"] = "max_tokens".into(),
-            Gemini => cut["status"] = "incomplete".into(),
+        let half = r#"{"wo"#;
+        let expected = match kind {
+            Anthropic => {
+                cut["content"][0]["text"] = half.into();
+                cut["stop_reason"] = "max_tokens".into();
+                "max_tokens"
+            }
+            Gemini => {
+                cut["steps"][0]["content"][0]["text"] = half.into();
+                cut["status"] = "incomplete".into();
+                "incomplete"
+            }
             OpenAi | Mistral | Xai | DeepSeek => {
+                cut["output"][1]["content"][0]["text"] = half.into();
                 cut["status"] = "incomplete".into();
                 cut["incomplete_details"] = json!({"reason": "max_output_tokens"});
+                "max_output_tokens"
             }
-            _ => cut["choices"][0]["finish_reason"] = "length".into(),
-        }
+            _ => {
+                cut["choices"][0]["message"]["content"] = half.into();
+                cut["choices"][0]["finish_reason"] = "length".into();
+                "length"
+            }
+        };
         let (answer, requests) = ask(kind, 200, &cut).await;
         let error = answer.unwrap_err();
         assert!(
-            matches!(error, LlmError::Incomplete { .. }),
+            matches!(&error, LlmError::Incomplete { reason } if reason == expected),
             "{kind}: {error}"
         );
         assert_eq!(requests, 1, "{kind}");
@@ -622,6 +651,7 @@ async fn a_model_that_the_key_may_not_use_is_named_and_left_to_the_backup() {
         (Gemini, 404, &gone),
         (Mistral, 400, &unknown),
         (OpenAi, 404, &gone),
+        (OpenRouter, 404, &gone),
     ] {
         let (first, second) = (MockServer::start().await, MockServer::start().await);
         for (server, status, body) in [(&first, status, body), (&second, 200, &good(Groq))] {
@@ -975,7 +1005,6 @@ async fn a_list_that_is_none_is_an_error() {
 
 #[tokio::test]
 async fn the_catalog_is_only_replaced_by_a_real_one() {
-    assert!(CATALOG_URL.starts_with("https://"));
     for (status, body, is_good) in [
         (200, json!({"groq": {"models": {}}}), true),
         (200, json!({"something": "else"}), false),

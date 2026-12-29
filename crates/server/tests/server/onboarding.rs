@@ -753,8 +753,6 @@ async fn an_account_costs_nothing_until_the_panel_allows_it(pool: PgPool) {
         let answer = setup.post(allow, &format!("account={bad}")).await;
         assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
     }
-    let foreign = form(allow, &setup.cookie, "cross-site", "account=x");
-    assert_eq!(setup.send(foreign).await.status(), StatusCode::FORBIDDEN);
     setup.post(allow, "account=Stranger").await;
     let html = setup.page("/settings/github").await;
     assert!(html.contains("1 repository"), "{html}");
@@ -1053,17 +1051,16 @@ async fn an_own_server_without_prices_is_enough_for_all_steps(pool: PgPool) {
         settings.models(CallStep::Find).first().model(),
         "local-coder"
     );
-    assert!(
-        !panel
-            .page("/setup/start")
-            .await
-            .contains("Add an AI provider")
-    );
+    let page = panel.page("/setup/start").await;
+    assert!(!page.contains("Set up AI provider"), "{page}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_provider_key_from_the_environment_counts_as_done(pool: PgPool) {
     let panel = Panel::open_with(pool, |app, _| without_app(app)).await;
     let page = panel.page("/setup/provider").await;
-    assert!(page.contains("MeshAPI") && !page.contains(r#"name="key" type="password" required"#));
+    assert!(
+        page.contains("MeshAPI") && page.contains("From .env"),
+        "{page}"
+    );
 }
