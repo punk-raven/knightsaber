@@ -76,6 +76,12 @@ impl FileTexts for Repo {
         };
         Ok(side.get(path).cloned())
     }
+
+    async fn folder(&self, folder: &str) -> Result<Vec<String>, NoText> {
+        let above = |path: &str| path.rsplit_once('/').map_or("", |(folder, _)| folder).len();
+        let is_in = |path: &&String| path.starts_with(folder) && above(path) == folder.len();
+        Ok(self.new.keys().filter(is_in).cloned().collect())
+    }
 }
 
 /// Behaves like OSV for a few made-up advisories.
@@ -1064,6 +1070,38 @@ async fn an_included_file_can_name_a_private_source_for_all_packages() {
 }
 
 #[tokio::test]
+async fn a_file_that_includes_this_one_can_name_the_private_source() {
+    let private = "--index-url https://pypi.acme.test/simple\n";
+    let including = format!("{private}-r requirements/prod.txt\n");
+    let beside = format!("{private}-r all.txt\n");
+    let other = format!("{private}-r other.txt\n");
+    for (files, is_sent) in [
+        (vec![("requirements.txt", including.as_str())], false),
+        (
+            vec![
+                ("requirements/dev.txt", beside.as_str()),
+                ("requirements/all.txt", "-r prod.txt\n"),
+            ],
+            false,
+        ),
+        // It has nothing to do with this one.
+        (
+            vec![
+                ("requirements/dev.txt", other.as_str()),
+                ("requirements/other.txt", "left-pad==0.9.0\n"),
+            ],
+            true,
+        ),
+        // What it includes could include this one.
+        (vec![("requirements.txt", "-r missing.txt\n")], false),
+    ] {
+        let names = asked_beside("", &files).await;
+        let is_asked = names.iter().any(|name| name.starts_with("acme-billing"));
+        assert_eq!(is_asked, is_sent, "{files:?}: {names:?}");
+    }
+}
+
+#[tokio::test]
 async fn no_name_is_sent_when_an_included_file_cannot_be_read() {
     for include in [
         "-r missing.txt",
@@ -1099,6 +1137,24 @@ async fn a_lock_file_cannot_hide_what_it_really_loads() {
     assert!(only(&report).title.starts_with("`left-pad` 1.0.0"));
 }
 
+/// The dependency has the same last name as the scoped package that needs it.
+#[tokio::test]
+async fn a_scope_is_no_folder_of_its_own_in_a_lock_file_of_bun() {
+    let fake = osv_with_hole("npm", "left-pad").await;
+    let lock = json!({
+        "workspaces": {"": {
+            "dependencies": {"@acme/left-pad": "1"}, "devDependencies": {"left-pad": "1"},
+        }},
+        "packages": {
+            "@acme/left-pad": ["@acme/left-pad@2.0.0", "", {"dependencies": {"left-pad": "1"}}, ""],
+            "left-pad": ["left-pad@1.0.0", "", {}, ""],
+        },
+    });
+    let report = Repo::changing("bun.lock", "", &lock.to_string());
+    let report = report.check(&fake.osv).await;
+    assert_eq!(only(&report).severity, Severity::MustFix);
+}
+
 #[tokio::test]
 async fn go_sum_counts_only_where_go_mod_is_not_enough() {
     let fake = osv_with_hole("Go", "example.org/left-pad").await;
@@ -1125,24 +1181,6 @@ async fn check_against(response: ResponseTemplate) -> (PackageReport, usize, Dur
         .await;
     let requests = server.received_requests().await.unwrap().len();
     (report, requests, start.elapsed())
-}
-
-/// The dependency has the same last name as the scoped package that needs it.
-#[tokio::test]
-async fn a_scope_is_no_folder_of_its_own_in_a_lock_file_of_bun() {
-    let fake = osv_with_hole("npm", "left-pad").await;
-    let lock = json!({
-        "workspaces": {"": {
-            "dependencies": {"@acme/left-pad": "1"}, "devDependencies": {"left-pad": "1"},
-        }},
-        "packages": {
-            "@acme/left-pad": ["@acme/left-pad@2.0.0", "", {"dependencies": {"left-pad": "1"}}, ""],
-            "left-pad": ["left-pad@1.0.0", "", {}, ""],
-        },
-    });
-    let report = Repo::changing("bun.lock", "", &lock.to_string());
-    let report = report.check(&fake.osv).await;
-    assert_eq!(only(&report).severity, Severity::MustFix);
 }
 
 #[tokio::test]

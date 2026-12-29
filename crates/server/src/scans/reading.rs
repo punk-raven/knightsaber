@@ -107,16 +107,22 @@ impl FileTexts for RepoTexts<'_> {
             // "No such file" would make everything in it look new.
             Side::Old => self.old.ok_or(NoText::Failed)?,
         };
-        self.reads
-            .text(commit, path)
-            .await
-            .map_err(|error| match error {
-                ReadError::LimitReached => NoText::LimitReached,
-                ReadError::Unusable => NoText::Unusable,
-                ReadError::GitHub(error) => {
-                    tracing::warn!(%error, "a file could not be read for the scanners");
-                    NoText::Failed
-                }
-            })
+        self.reads.text(commit, path).await.map_err(why_missing)
+    }
+
+    async fn folder(&self, folder: &str) -> Result<Vec<String>, NoText> {
+        let listed = self.reads.folder(self.new, folder).await;
+        listed.map_err(why_missing)
+    }
+}
+
+fn why_missing(error: ReadError) -> NoText {
+    match error {
+        ReadError::LimitReached => NoText::LimitReached,
+        ReadError::Unusable => NoText::Unusable,
+        ReadError::GitHub(error) => {
+            tracing::warn!(%error, "a file could not be read for the scanners");
+            NoText::Failed
+        }
     }
 }
