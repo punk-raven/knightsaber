@@ -59,20 +59,25 @@
     });
   }
 
-  // Shows another step of a run without moving the page.
+  // Shows another step of a run without moving the page. Only the last one that was picked counts.
+  let picking;
   document.addEventListener('click', async (event) => {
     const step = event.target.closest('[data-pick]');
     if (!step || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) {
       return;
     }
     event.preventDefault();
+    picking?.abort();
+    const request = (picking = new AbortController());
     try {
-      const page = await read(step.href);
+      const page = await read(step.href, request.signal);
       document.getElementById('trace').replaceWith(page.getElementById('trace'));
       history.replaceState(null, '', step.href);
       document.getElementById(step.id)?.focus({ preventScroll: true });
     } catch {
-      location.assign(step.href);
+      if (!request.signal.aborted) {
+        location.assign(step.href);
+      }
     }
   });
 

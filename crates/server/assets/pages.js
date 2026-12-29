@@ -203,10 +203,11 @@
     const { target: form, submitter } = event;
     if (!form.matches('[data-inplace]')) return;
     event.preventDefault();
+    // What was changed since is sent by its own timer.
+    if (form.ariaBusy === 'true') return;
     if (waiting && waiting.form !== form) flush();
     if (waiting) clearTimeout(waiting.timer);
     waiting = null;
-    if (form.ariaBusy === 'true') return;
     // A test of a key can take some seconds.
     form.ariaBusy = 'true';
     submit(form, submitter).finally(() => {
