@@ -174,6 +174,8 @@ impl ReviewView {
 pub(in crate::admin) enum Asked {
     Queued,
     Same,
+    /// Like [`Self::Same`], but that review did not get to everything.
+    Partial,
     Closed,
     NoAnswer,
     NoAccess,
@@ -191,6 +193,7 @@ impl Asked {
         match self {
             Self::Queued => "queued",
             Self::Same => "same",
+            Self::Partial => "partial",
             Self::Closed => "closed",
             Self::NoAnswer => "no_answer",
             Self::NoAccess => "no_access",
@@ -199,7 +202,10 @@ impl Asked {
     }
 
     pub fn is_error(self) -> bool {
-        !matches!(self, Self::Queued | Self::Same | Self::ProofQueued)
+        !matches!(
+            self,
+            Self::Queued | Self::Same | Self::Partial | Self::ProofQueued
+        )
     }
 
     pub fn text(self) -> &'static str {
@@ -207,6 +213,9 @@ impl Asked {
             Self::Queued => "The new review is on its way.",
             Self::Same => {
                 "The newest commit already has a review, so there is nothing new to look at. Push a commit to get another one."
+            }
+            Self::Partial => {
+                "The newest commit already has a review, which did not get to everything. Push a commit to get another one. The next one also reads the files that this one left out."
             }
             Self::Closed => "This pull request is closed, so nothing was started.",
             Self::NoAnswer => {

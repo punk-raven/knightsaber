@@ -115,6 +115,12 @@ async fn one_huge_change_cannot_use_up_the_day(pool: PgPool) {
         summary.contains("the spending limit for one review was reached"),
         "{summary}"
     );
+    let notes: Vec<String> = sqlx::query_scalar("SELECT unnest(notes) FROM reviews")
+        .fetch_all(&site.pool)
+        .await
+        .unwrap();
+    let unread = " not searched for bugs: the spending limit for one review was reached.";
+    assert!(notes.iter().any(|note| note.ends_with(unread)), "{notes:?}");
 
     // Too little for even one call.
     set_limits(&site.pool, 100.0, 0.5).await;

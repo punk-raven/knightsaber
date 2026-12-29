@@ -801,6 +801,14 @@ async fn a_review_can_be_asked_for_again_when_there_is_something_new(pool: PgPoo
         location
     };
     assert_eq!(again().await, format!("/reviews/{id}?asked=same"));
+    sqlx::query("UPDATE reviews SET is_partial = true")
+        .execute(&panel.pool)
+        .await
+        .unwrap();
+    let partial = again().await;
+    assert_eq!(partial, format!("/reviews/{id}?asked=partial"));
+    let told = "The next one also reads the files that this one left out.";
+    assert!(panel.html(&partial).await.contains(told));
     panel
         .fake
         .world()

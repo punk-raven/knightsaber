@@ -459,8 +459,9 @@ impl Admin {
         };
         self.queue.push_approved(&new).await?;
         Ok(match self.runs.of_commit(&new).await? {
-            Some((id, false)) => (Some(id), Asked::Queued),
-            Some((id, true)) => (Some(id), Asked::Same),
+            Some((id, false, _)) => (Some(id), Asked::Queued),
+            Some((id, true, false)) => (Some(id), Asked::Same),
+            Some((id, true, true)) => (Some(id), Asked::Partial),
             None => (None, Asked::NoAnswer),
         })
     }

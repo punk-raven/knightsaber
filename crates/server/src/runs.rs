@@ -601,10 +601,10 @@ impl Runs {
         .await
     }
 
-    /// Finds the review of a commit, and tells whether it has ended.
-    pub async fn of_commit(&self, review: &NewReview) -> sqlx::Result<Option<(i64, bool)>> {
+    /// Finds the review of a commit, and tells whether it has ended and whether it is only a part.
+    pub async fn of_commit(&self, review: &NewReview) -> sqlx::Result<Option<(i64, bool, bool)>> {
         sqlx::query_as(
-            "SELECT id, finished_at IS NOT NULL FROM reviews
+            "SELECT id, finished_at IS NOT NULL, is_partial FROM reviews
              WHERE repo_id = $1 AND number = $2 AND head_sha = $3 AND base_ref = $4",
         )
         .bind(review.repo_id)

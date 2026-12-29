@@ -19,7 +19,8 @@ use crate::settings::Limits;
 pub(crate) const LOCK: i64 = 0x7370_656e_6469_6e67;
 /// Notices calls that another server has settled.
 pub(crate) const LOOK_AGAIN: Duration = Duration::from_secs(1);
-/// What the finder leaves of the limit of one review, so that its findings can still be checked.
+/// What the finder leaves of the limit of one review, so that its findings can still be checked and
+/// sorted.
 pub(crate) const SHARE_FOR_FINDING: f64 = 0.8;
 
 #[derive(Debug, Clone)]
@@ -92,7 +93,7 @@ impl Spending {
 
     pub fn budget(&self, review_id: i64, limits: Limits, step: CallStep) -> Arc<dyn Budget> {
         let share = match step {
-            CallStep::Find | CallStep::Sort => SHARE_FOR_FINDING,
+            CallStep::Find => SHARE_FOR_FINDING,
             CallStep::CheckGuides
             | CallStep::Custom
             | CallStep::CheckComments
@@ -446,6 +447,26 @@ mod tests {
         };
         let budget = servers[0].reading_budget(1, 100.0, limits);
         assert!(budget.reserve(other).await.is_ok());
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATIONS")]
+    async fn a_long_search_leaves_enough_to_sort_what_it_found(pool: PgPool) {
+        let review: i64 = sqlx::query_scalar(
+            "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref,
+                                  spent_usd)
+             VALUES (1, 1, 'o/r', 1, 'aaa', 'main', 7.5) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let spending = Spending::new(pool);
+        let limits = Limits::new(100.0, 10.0).unwrap();
+        let can = async |step| {
+            let budget = spending.budget(review, limits, step);
+            budget.reserve(CALL).await.is_ok()
+        };
+        assert!(!can(CallStep::Find).await);
+        assert!(can(CallStep::Sort).await);
     }
 
     #[sqlx::test(migrator = "crate::MIGRATIONS")]

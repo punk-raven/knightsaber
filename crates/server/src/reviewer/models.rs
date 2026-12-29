@@ -1,6 +1,6 @@
 //! Gets what the models of a review need, and asks them.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -414,6 +414,8 @@ pub(super) async fn read(
     })
 }
 
+const UNLISTED: &str = "GitHub does not list them";
+
 /// What a review went without, for its summary.
 pub(super) struct Missing {
     pub gaps: Vec<String>,
@@ -429,12 +431,21 @@ pub(super) fn complete(
     notes: &mut Vec<String>,
 ) -> Missing {
     remove_nul(review);
+    let mut unread: BTreeMap<&str, usize> = BTreeMap::new();
+    for file in &review.not_reviewed {
+        *unread.entry(file.reason).or_default() += 1;
+    }
     if let Some(path) = more(unlisted, "file") {
         review.not_reviewed.push(NotReviewed {
             path,
-            reason: "GitHub does not list them",
+            reason: UNLISTED,
         });
+        unread.insert(UNLISTED, unlisted);
     }
+    notes.extend(unread.into_iter().map(|(reason, count)| {
+        let files = if count == 1 { "file" } else { "files" };
+        format!("{count} {files} not searched for bugs: {reason}.")
+    }));
     let unchecked = review.unchecked.iter();
     notes.extend(unchecked.map(|NotReviewed { path, reason }| {
         format!("{path} was not compared with the code: {reason}.")

@@ -43,9 +43,12 @@ impl ReviewModels {
     pub fn crew(self, http: &HttpClient, budget: &Arc<dyn Budget>, limit_usd: f64) -> Crew {
         let client =
             |gateways| ModelClient::new(http.clone(), gateways).with_budget(Arc::clone(budget));
-        // As on the server, so that the findings can still be checked.
-        let (finder, _) = client(self.finder).sharing(limit_usd * SHARE_FOR_FINDING, NO_TIME_LIMIT);
-        Crew::new(finder, client(self.verifier), client(self.summarizer)).sparing(limit_usd)
+        // As on the server, so that the findings can still be checked and sorted.
+        let sorter = client(self.finder);
+        let (finder, _) = sorter.sharing(limit_usd * SHARE_FOR_FINDING, NO_TIME_LIMIT);
+        Crew::new(finder, client(self.verifier), client(self.summarizer))
+            .with_model(CallStep::Sort, sorter)
+            .sparing(limit_usd)
     }
 }
 
