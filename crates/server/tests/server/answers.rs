@@ -1,5 +1,7 @@
 //! What happens when people reply to findings, on the pull request and in the panel.
 
+use std::time::Duration;
+
 use axum::http::{Method, StatusCode};
 use knightsaber_server::{AnswersMode, MIGRATIONS, Mode, Settings, SettingsStore};
 use serde_json::{Value, json};
@@ -10,9 +12,10 @@ use crate::admin::{form, open_page, sign_in};
 use crate::automation::know_repo;
 use crate::fake::{APP_LOGIN, Fake, Trouble, file, findings, said};
 use crate::faults::{Site, hours_ago, swept, wait_until};
+use crate::knowledge::{RULES, write};
 use crate::providers::encoded;
 use crate::scans::{commit, leaky, token};
-use crate::support::{WEBHOOK_SECRET, change, opened, signed};
+use crate::support::{PATIENCE, WEBHOOK_SECRET, change, opened, signed};
 
 const NO_ACCESS: &str = "I only answer people with write access to this repository.";
 const LINE: &str = "divide(total)";
@@ -991,6 +994,80 @@ async fn the_same_reason_in_two_pull_requests_becomes_a_suggestion(pool: PgPool)
     assert_eq!(stage.send(&url, &body).await, StatusCode::SEE_OTHER);
     assert_eq!(stage.number("SELECT count(*) FROM own_knowledge").await, 1);
     assert!(!stage.page(knowledge).await.contains(lesson));
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_review_does_not_wait_for_the_models_of_answers_and_a_reading(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    let open = async |number: i64, head: &str| {
+        let name = format!("{head}.py");
+        {
+            let mut world = stage.site.fake.world();
+            world.open(number, head, vec![guarded(&name)]);
+            world.findings = about_the_line(&name);
+        }
+        let mut event = opened(head);
+        event["number"] = json!(number);
+        assert_eq!(stage.site.event(&event).await, StatusCode::ACCEPTED);
+    };
+    for (number, head) in [(8, "eight"), (9, "nine")] {
+        open(number, head).await;
+        assert_eq!(stage.site.outcome(head).await, "posted");
+    }
+    sqlx::query(
+        "INSERT INTO sweeps (repo_id, installation_id, repo, swept_until)
+         VALUES (9, 5, 'acme/web', now())",
+    )
+    .execute(&stage.site.pool)
+    .await
+    .unwrap();
+
+    // While they download, three answers and a reading reserve all the memory for code.
+    let replies: Vec<Value> = {
+        let mut world = stage.site.fake.world();
+        write(&mut world, "main", &[("AGENTS.md", RULES)]);
+        world.answer = said("question", "stands", "Nothing checks it.");
+        // Longer than the test lasts.
+        let slow = Trouble::Slow(PATIENCE);
+        world.go_wrong(Method::POST, "/chat/completions", 4, slow);
+        for number in 7..=9 {
+            world.reply(number, 1, "dana", "When would this happen?");
+        }
+        world.replies.clone()
+    };
+    for reply in &replies {
+        assert!(stage.hear("created", reply).await.is_success());
+    }
+    let read = "/agent-setup/knowledge/read";
+    assert_eq!(stage.send(read, "repo=9").await, StatusCode::SEE_OTHER);
+    wait_until(async || {
+        stage.hurry().await;
+        let world = stage.site.fake.world();
+        world.answer_prompts.len() == 3 && world.rule_prompts.len() == 1
+    })
+    .await;
+
+    // Two reviews that are still downloading leave room for a third only if all four gave back.
+    {
+        let mut world = stage.site.fake.world();
+        for path in ["/tarball/ten", "/tarball/eleven"] {
+            world.go_wrong(Method::GET, path, 1, Trouble::Slow(PATIENCE));
+        }
+    }
+    for (number, head) in [(10, "ten"), (11, "eleven"), (12, "twelve")] {
+        open(number, head).await;
+        let tarball = format!("/tarball/{head}");
+        let downloads = wait_until(async || {
+            let world = stage.site.fake.world();
+            world.asked.iter().any(|path| path.ends_with(&tarball))
+        });
+        // Less than the minute after which a download gives up and frees its share.
+        let waited = tokio::time::timeout(Duration::from_secs(20), downloads).await;
+        assert!(
+            waited.is_ok(),
+            "review {head} waits for a model of another job"
+        );
+    }
 }
 
 #[sqlx::test(migrations = false)]

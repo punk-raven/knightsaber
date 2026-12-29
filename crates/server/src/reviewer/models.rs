@@ -19,7 +19,7 @@ use knightsaber_github::{
 };
 use knightsaber_llm::{CallLog, CallStep, GatewayConfig, ModelClient, PromptId};
 
-use super::{CODEBASE_LIMITS, DOWNLOADED_BYTES, REVIEW_MIB, Reviewer};
+use super::{CODEBASE_LIMITS, DOWNLOADED_BYTES, REVIEW_MIB, Reviewer, give_back};
 use crate::answers::{Decisions, settled_elsewhere};
 use crate::calls::{AttemptLog, Payer, Work};
 use crate::knowledge::{Known, knowledge_for_review};
@@ -270,7 +270,7 @@ impl Reviewer {
         let changed = changed_since(repo, job, &history, files).await?;
         let texts = files.iter().filter_map(|file| file.content.as_ref());
         let held = pull_request.codebase.size() + texts.map(String::len).sum::<usize>();
-        drop(room.split(room.num_permits().saturating_sub(held.div_ceil(1 << 20))));
+        give_back(&mut room, held);
         // A minor finding whose code has changed may be reported again.
         let mut open = still_open(history.listed, &pull_request.files, is_reviewed);
         let mut already_reported: HashSet<Fingerprint> = history.reported.keys().cloned().collect();
