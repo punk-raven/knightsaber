@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use knightsaber_engine::{Clarity, DropCause};
 use knightsaber_ui::components::{Button, ButtonColor, ButtonType, ButtonVariant, Toaster};
-use knightsaber_ui::parts::{CodeText, StatTile, ValueGroup, ValueOption, ValueSelect};
+use knightsaber_ui::parts::{CodeText, StatTile};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use sqlx::types::Json;
 use time::OffsetDateTime;
@@ -13,13 +13,13 @@ use super::answers::{Conversations, Decided};
 use super::calls::{CallRow, CallSum, CallsTable, call_name};
 use super::files::FilesTab;
 use super::finding::{DroppedCard, FindingCard, MarkForm, MarkTarget, Shown, weight};
-use super::list::{Notice, ResultBadge, RunAssets};
+use super::list::{FilterSelect, ResultBadge, RunAssets};
 use super::on_github::OnGitHub;
 use super::scans::{ScanBox, ScanSteps};
-use super::settings::provider_name;
+use super::settings::{PageAlert, provider_name};
 use super::tickets::TicketBox;
-use super::words::{self, Record, count, number};
-use super::{age, dollars, upper_first};
+use super::words::{self, Record, number};
+use super::{age, counted, dollars, main_button, upper_first};
 use crate::queue::NewReview;
 use crate::record::{StoredDrop, StoredList};
 use crate::runs::{Call, Pause, ReviewPage, RunResult, Sibling, Weight};
@@ -140,7 +140,7 @@ impl ReviewView {
 
     /// Whether a scanner that is on left something out.
     fn missed_something(&self) -> bool {
-        let scans = self.page.review.scans();
+        let scans = self.page.review.scans.as_deref();
         scans.is_some_and(|scans| !scans.notes().is_empty())
     }
 
@@ -261,7 +261,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewDetail {
             {RunAssets}
             {Head { view: &view, tab }}
             {if let Some(asked) = asked {
-                Notice { text: asked.text(), is_error: asked.is_error() }.render(cx)?;
+                PageAlert { text: asked.text(), is_error: asked.is_error() }.render(cx)?;
             }}
             {Tabs { view: &view, tab, file_count }}
             {match shows {
@@ -307,11 +307,7 @@ impl<L: DataLoader> WebRenderSync<L> for Head<'_> {
             .collect();
         let options: Vec<_> = runs
             .iter()
-            .map(|(value, label)| ValueOption {
-                value,
-                label,
-                disabled: false,
-            })
+            .map(|(value, label)| (value.as_str(), label.as_str()))
             .collect();
         let id = review.id.to_string();
         let again = format!("/reviews/{id}/again");
@@ -326,14 +322,13 @@ impl<L: DataLoader> WebRenderSync<L> for Head<'_> {
                         {CodeText(&title)} " " <em>"#" {pull}</em> " " {ResultBadge(run.result)}
                     </h1>
                     <div class="rv-acts">
-                        <form method="get" action="/reviews/open" data-auto-submit>
+                        <form method="get" action="/reviews/open" data-auto>
                             <input type="hidden" name="tab" value={tab.value()} />
-                            {ValueSelect {
-                                name: Some("review"),
-                                value: Some(&id),
-                                aria_label: Some("Which review"),
-                                groups: &[ValueGroup { label: None, options: &options }],
-                                ..ValueSelect::default()
+                            {FilterSelect {
+                                name: "review",
+                                label: "Which review",
+                                value: &id,
+                                options: &options,
                             }}
                             {ApplyButton("Open")}
                         </form>
@@ -347,11 +342,7 @@ impl<L: DataLoader> WebRenderSync<L> for Head<'_> {
                             }}
                         </form>
                         <form method="post" action={again}>
-                            {Button {
-                                button_type: ButtonType::Submit,
-                                children: Some(if waits { "Start review" } else { "Review again" }),
-                                ..Button::default()
-                            }}
+                            {main_button(if waits { "Start review" } else { "Review again" })}
                         </form>
                     </div>
                 </div>
@@ -370,7 +361,7 @@ impl<L: DataLoader> WebRenderSync<L> for Head<'_> {
                     <a href={url} rel="noreferrer">"Open on GitHub"</a>
                 </div>
                 {reason.as_ref().map(|reason| html_sync! {
-                    <p class="pb-lead pb-reason">{CodeText(reason)}</p>
+                    <p class="pb-lead">{CodeText(reason)}</p>
                 })}
             </header>
         }
@@ -546,7 +537,7 @@ impl<L: DataLoader> WebRenderSync<L> for Overview<'_> {
                         </dl>
                     </section>
                     {ScanBox {
-                        scans: review.scans(),
+                        scans: review.scans.as_deref(),
                         is_running: run.result == RunResult::Running,
                     }}
                     {if let Some(text) = left_out(&view.page) {
@@ -597,6 +588,16 @@ impl<L: DataLoader> WebRenderSync<L> for CodePlace<'_> {
     }
 }
 
+/// Ends a list of which only the first are shown.
+fn and_more<T>(all: &[T]) -> Option<String> {
+    match all.len().saturating_sub(MOST_UNCLEAR) {
+        0 => None,
+        // Nobody counted further.
+        _ if all.len() >= Clarity::MAX => Some("And many more.".to_owned()),
+        hidden => Some(format!("And {hidden} more.")),
+    }
+}
+
 impl<L: DataLoader> WebRenderSync<L> for ClarityBox<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let Clarity {
@@ -621,10 +622,7 @@ impl<L: DataLoader> WebRenderSync<L> for ClarityBox<'_> {
                                 </li>
                             }.render(cx)?;
                         }}
-                        {if harder.len() > MOST_UNCLEAR {
-                            let hidden = harder.len() - MOST_UNCLEAR;
-                            html_sync! { <li>"And " {hidden} " more."</li> }.render(cx)?;
-                        }}
+                        {and_more(harder).map(|text| html_sync! { <li>{text}</li> })}
                     </ul>
                 </section>
             }
@@ -652,10 +650,7 @@ impl<L: DataLoader> WebRenderSync<L> for ClarityBox<'_> {
                                 </li>
                             }.render(cx)?;
                         }}
-                        {if copies.len() > MOST_UNCLEAR {
-                            let hidden = copies.len() - MOST_UNCLEAR;
-                            html_sync! { <li>"And " {hidden} " more."</li> }.render(cx)?;
-                        }}
+                        {and_more(copies).map(|text| html_sync! { <li>{text}</li> })}
                     </ul>
                 </section>
             }
@@ -676,10 +671,7 @@ impl<L: DataLoader> WebRenderSync<L> for ClarityBox<'_> {
                                 </li>
                             }.render(cx)?;
                         }}
-                        {if switched_off.len() > MOST_UNCLEAR {
-                            let hidden = switched_off.len() - MOST_UNCLEAR;
-                            html_sync! { <li>"And " {hidden} " more."</li> }.render(cx)?;
-                        }}
+                        {and_more(switched_off).map(|text| html_sync! { <li>{text}</li> })}
                     </ul>
                 </section>
             }
@@ -695,10 +687,7 @@ impl<L: DataLoader> WebRenderSync<L> for ClarityBox<'_> {
                             let path = words::name(path);
                             html_sync! { <li><code class="pb-code">{&*path}</code></li> }.render(cx)?;
                         }}
-                        {if half_read.len() > MOST_UNCLEAR {
-                            let hidden = half_read.len() - MOST_UNCLEAR;
-                            html_sync! { <li>"And " {hidden} " more."</li> }.render(cx)?;
-                        }}
+                        {and_more(half_read).map(|text| html_sync! { <li>{text}</li> })}
                     </ul>
                 </section>
             }
@@ -796,7 +785,7 @@ fn left_out(page: &ReviewPage) -> Option<String> {
     let dropped = &page.review.dropped;
     let sentence = |matches: &dyn Fn(&StoredDrop) -> bool, why| {
         let dropped = dropped.iter().filter(|dropped| matches(dropped)).count();
-        let problems = count(dropped as i64, "possible problem", "possible problems");
+        let problems = counted(dropped, "possible problem", "possible problems");
         (dropped > 0).then(|| format!("{problems} that {why}."))
     };
     let parts = causes.into_iter().filter_map(|(cause, why)| {
@@ -908,7 +897,6 @@ impl<L: DataLoader> WebRenderSync<L> for Marks<'_> {
                 let form = shown.target.map(|target| MarkForm {
                     review: review.id,
                     tab: Tab::Findings,
-                    list: StoredList::Findings,
                     index: shown.index,
                     target,
                     mark: shown.mark,
@@ -917,20 +905,7 @@ impl<L: DataLoader> WebRenderSync<L> for Marks<'_> {
                 form.render(cx)?;
             }}
             {for (index, dropped) in review.dropped.iter().enumerate() {
-                MarkForm {
-                    review: review.id,
-                    tab: Tab::Findings,
-                    list: StoredList::Dropped,
-                    index,
-                    target: MarkTarget {
-                        review: review.id,
-                        claim: review.claim,
-                        list: StoredList::Dropped,
-                        position: index,
-                    },
-                    mark: dropped.mark,
-                    title: "",
-                }.render(cx)?;
+                MarkForm::dropped(review, index, dropped.mark, "").render(cx)?;
             }}
         }
         .render(cx)
@@ -979,17 +954,18 @@ impl<L: DataLoader> WebRenderSync<L> for Log<'_> {
                 {tile("Turns", &turns)}
                 {tile("Cost", &cost)}
             </dl>
-            {ScanSteps(page.review.scans())}
+            {ScanSteps(page.review.scans.as_deref())}
             {match record {
                 Record::Calls => html_sync! {
                     <div class="rv-log pb-cut">{CallsTable { rows, sum: Some(total(page)) }}</div>
-                    {missing_cost(page).map(|text| html_sync! { <p class="rv-hint">{text}</p> })}
+                    {unrecorded_cost(spent.cost_usd, page.own_calls())
+                        .map(|text| html_sync! { <p class="rv-hint">{text}</p> })}
                     <p class="rv-hint">
                         "Read, Thinking and Answer are tokens. A turn is one question to the model and its answer. The log never holds code or prompt text."
                     </p>
                 }.render(cx)?,
                 Record::OnlyTotals => html_sync! {
-                    <p class="rv-empty pb-cut">"This review ran before single calls were recorded, so only its totals are known."</p>
+                    <p class="rv-empty pb-cut">{words::ONLY_TOTALS}</p>
                 }.render(cx)?,
                 Record::Nothing => html_sync! {
                     <p class="rv-empty pb-cut">"No model was asked in this run."</p>
@@ -1020,10 +996,6 @@ fn total(page: &ReviewPage) -> CallSum {
 }
 
 /// A call that was interrupted leaves no record, but may have to be paid.
-fn missing_cost(page: &ReviewPage) -> Option<String> {
-    unrecorded_cost(page.run.spent.cost_usd, page.own_calls())
-}
-
 pub(super) fn unrecorded_cost<'a>(
     total: f64,
     calls: impl Iterator<Item = &'a Call>,
@@ -1035,4 +1007,17 @@ pub(super) fn unrecorded_cost<'a>(
             words::small_dollars(missing)
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_that_was_cut_does_not_claim_a_number() {
+        let end = |count: usize| and_more(&vec![(); count]);
+        assert_eq!(end(MOST_UNCLEAR), None);
+        assert_eq!(end(MOST_UNCLEAR + 2).as_deref(), Some("And 2 more."));
+        assert_eq!(end(Clarity::MAX).as_deref(), Some("And many more."));
+    }
 }

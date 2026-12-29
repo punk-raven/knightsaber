@@ -23,12 +23,12 @@ use super::pages::setup::{
     ReplacePage, ReposPage, SendPage, SetupPage, StartPage, Step, Waiting,
 };
 use super::providers::KeyForm;
-use super::session::cookie_value;
+use super::session::{cookie, cookie_value};
 use super::settings::{Section, dollars};
 use super::{Admin, FormTarget, PageError};
 use crate::accounts::is_account_name;
 use crate::github_app::{
-    AddressProblem, Arrival, NewCreation, Overview, OwnApp, OwnProblem, WEBHOOK_PATH,
+    Account, AddressProblem, Arrival, NewCreation, Overview, OwnApp, OwnProblem, WEBHOOK_PATH,
     public_address,
 };
 use crate::look::PublicUrl;
@@ -60,7 +60,7 @@ const MAX_KEY_BYTES: usize = 16 * 1024;
 const MAX_TEXT_BYTES: usize = 512;
 /// Keeps what was entered for the App, because the way through GitHub can end without one.
 const DRAFT_COOKIE: &str = "__Host-setup-app";
-const DRAFT_SECONDS: u32 = 24 * 60 * 60;
+const DRAFT_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// Room for the key file and what a form adds around it.
 pub(super) const MAX_OWN_BYTES: usize = 64 * 1024;
 
@@ -218,11 +218,7 @@ impl Draft {
 
     fn cookie(&self) -> Option<HeaderValue> {
         let text = serde_urlencoded::to_string(self).ok()?;
-        let cookie = format!(
-            "{DRAFT_COOKIE}={text}; Path=/; Max-Age={DRAFT_SECONDS}; Secure; HttpOnly; \
-             SameSite=Strict"
-        );
-        cookie.parse().ok()
+        cookie(DRAFT_COOKIE, &text, DRAFT_LIFETIME).parse().ok()
     }
 }
 
@@ -241,9 +237,12 @@ pub(super) async fn create_app(
         owner: form.owner,
         organization: form.organization.trim().to_owned(),
         user: form.user.trim().to_owned(),
-        address: form.address.trim().to_owned(),
         ..admin.empty_form(&headers)
     };
+    // The browser does not send the one from the environment.
+    if !shown.is_fixed {
+        shown.address = form.address.trim().to_owned();
+    }
     shown.has_bad_name = match form.owner {
         Owner::Organization => !is_account_name(&shown.organization),
         Owner::Me => !shown.user.is_empty() && !is_account_name(&shown.user),
@@ -549,16 +548,18 @@ pub(super) async fn show_repos(State(admin): State<Admin>) -> Result<Response, P
                 (LONG_REFRESH_SECONDS, page)
             }
             None => {
+                let named = |is_wanted: &dyn Fn(&Account) -> bool| -> Vec<String> {
+                    let wanted = overview.accounts.iter().filter(|one| is_wanted(one));
+                    wanted.map(|one| one.name.clone()).collect()
+                };
                 let page = ReposPage::NotInstalled {
                     app_name,
                     install_url,
                     settings_url: github.settings_url(&overview.identity),
                     // A public App can be installed by anyone.
-                    strangers: overview
-                        .accounts
-                        .iter()
-                        .map(|one| one.name.clone())
-                        .collect(),
+                    strangers: named(&|one| !allowed(&one.name)),
+                    suspended: named(&|one| allowed(&one.name) && one.is_suspended),
+                    unlisted: named(&|one| allowed(&one.name) && !one.is_suspended),
                 };
                 (REFRESH_SECONDS, page)
             }
@@ -942,7 +943,7 @@ impl Admin {
 
     /// Switches on and saves the models that the page has shown. What works already stays.
     pub(super) async fn take_models(&self, kind: GatewayKind) -> Result<(), PageError> {
-        let settings = self.settings.load().await?;
+        let settings = self.settings.load_stored().await?;
         let providers = self.providers.list().await?;
         let models = self.models_for(kind, &settings, &providers).await?;
         let mut chosen = Vec::new();

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use knightsaber_llm::{CallId, CallLog, CallRecord, Pending};
+use knightsaber_llm::{CallId, CallLog, CallRecord, Connection, Pending};
 use sqlx::PgPool;
 
 use crate::prompts::PromptsUsed;
@@ -60,6 +60,8 @@ pub(crate) struct AttemptLog {
     pool: PgPool,
     /// Learns from the calls which keys and models work.
     providers: Providers,
+    /// How the providers are reached in this attempt, even if someone changes that meanwhile.
+    asked: Vec<Connection>,
     payer: Payer,
     claim: i32,
     prompts: PromptsUsed,
@@ -70,6 +72,7 @@ impl AttemptLog {
     pub fn start(
         pool: PgPool,
         providers: Providers,
+        asked: Vec<Connection>,
         payer: Payer,
         claim: i32,
         prompts: PromptsUsed,
@@ -77,6 +80,7 @@ impl AttemptLog {
         Arc::new(Self {
             pool,
             providers,
+            asked,
             payer,
             claim,
             prompts,
@@ -140,18 +144,15 @@ impl AttemptLog {
             let usage = &share.usage;
             sqlx::query(
                 "INSERT INTO model_call_shares
-                     (call_id, place, gateway, model, input_tokens, cached_tokens,
-                      cache_write_tokens, output_tokens, thinking_tokens, turns, cost_usd,
-                      estimated_usd, problem)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                     (call_id, place, gateway, model, input_tokens, output_tokens,
+                      thinking_tokens, turns, cost_usd, estimated_usd, problem)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             )
             .bind(id)
             .bind(place)
             .bind(share.gateway.id())
             .bind(&share.model)
             .bind(stored(usage.input_tokens))
-            .bind(stored(usage.cached_tokens))
-            .bind(stored(usage.cache_write_tokens))
             .bind(stored(usage.output_tokens))
             .bind(usage.thinking_tokens.map(stored))
             .bind(turns(share.turns))
@@ -169,7 +170,7 @@ impl AttemptLog {
 impl CallLog for AttemptLog {
     fn record(&self, call: CallRecord) -> Pending<'_, Option<CallId>> {
         Box::pin(async move {
-            if let Err(error) = self.providers.learn_from(&call).await {
+            if let Err(error) = self.providers.learn_from(&call, &self.asked).await {
                 let error = format!("{error:#}");
                 tracing::error!(error, "could not note what a provider answered");
             }

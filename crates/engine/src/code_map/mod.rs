@@ -29,11 +29,12 @@ use std::time::{Duration, Instant};
 use knightsaber_core::finding::Finding;
 use tokio::task::spawn_blocking;
 
-use self::altered::{Altered, How, altered, before, deleted_text};
+use self::altered::{Altered, How, altered, deleted_text};
 use self::modules::module_path;
 use self::outline::{Kind, read};
 use self::search::{Certainty, Relation, Search, Use, Words};
 use crate::batch::Batch;
+use crate::docs::before;
 use crate::redact::{Syntax, show_line, show_lines};
 use crate::related::{SourceFile, is_test};
 use crate::review::{ChangedFile, PullRequest, SkippedFile};
@@ -184,19 +185,16 @@ pub(crate) fn definition_around(
 
 fn taken_away(path: &str, content: &str, deadline: Instant) -> impl Iterator<Item = Altered> {
     let outline = read(path, content, deadline).map(|(outline, _)| outline);
-    let names: Vec<Altered> = outline.map_or_else(Vec::new, |outline| {
-        let outer = outline.definitions.iter().filter(|own| own.owner.is_none());
-        let altered = outer.map(|own| Altered {
+    let all = outline.into_iter().flat_map(|own| own.definitions);
+    all.filter(|own| own.owner.is_none())
+        .map(move |own| Altered {
             path: path.to_owned(),
             name: own.name.to_owned(),
             owner: None,
             how: How::Gone,
             is_class: false,
             words: HashSet::new(),
-        });
-        altered.collect()
-    });
-    names.into_iter()
+        })
 }
 
 fn shared_folders(one: &str, other: &str) -> usize {

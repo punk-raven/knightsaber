@@ -10,6 +10,9 @@
 !crates/*/src
 !crates/*/assets
 !crates/server/migrations
+# The files that a repository needs for proofs are built into the server.
+!proof-runner/.github
+!proof-runner/.knightsaber
 # Also when one of them lies in a folder from above.
 **/.env*
 **/*.pem

@@ -99,10 +99,8 @@ async fn own_proofs_run_along_and_keep_their_last_result(pool: PgPool) {
         assert_eq!(last(&pool, untouched).await, (None, None));
     }
     let cookie = sign_in(&site.router).await;
-    let page = site
-        .send(get(&format!("/agent-setup/proofs/own/{search}"), &cookie))
-        .await;
-    let page = text(page).await;
+    let own = format!("/agent-setup/proofs/own/{search}");
+    let page = site.page(&own, &cookie).await;
     assert!(
         page.contains("Last result") && page.contains("/proofs/1/files/o1-new.webm"),
         "{page}"
@@ -130,13 +128,7 @@ async fn an_own_proof_that_fails_is_shown_and_blocks_nothing(pool: PgPool) {
     assert!(comment.contains("never blocks a merge"), "{comment}");
     let hub = site.hub();
     let is_harmless = |write: &String| write.ends_with("/dispatches") || write.contains("comments");
-    // The review of the same push has tests of its own.
-    let is_review = |write: &String| write.ends_with("/check-runs");
-    assert!(
-        hub.writes
-            .iter()
-            .all(|write| is_harmless(write) || is_review(write))
-    );
+    assert!(hub.writes.iter().all(is_harmless), "{:?}", hub.writes);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -157,10 +149,7 @@ async fn those_without_room_are_named_and_come_first_the_next_time(pool: PgPool)
     assert_eq!(last(&pool, ids[5]).await, (None, None));
 
     site.ask(2).await;
-    site.until("the second proof ends", async || {
-        site.count("done").await == 2
-    })
-    .await;
+    site.wait_for("done", 2).await;
     let hub = site.hub();
     let second = asked_for(&hub)[1];
     assert!(
@@ -180,13 +169,11 @@ async fn a_proof_goes_on_when_the_own_ones_cannot_be_planned(pool: PgPool) {
     assert_eq!(result["items"].as_array().unwrap().len(), 2, "{result}");
     assert_eq!(result["items"][0]["verdict"], "proven");
     let comment = site.last_comment();
-    assert!(
-        comment.contains("- ") && comment.contains("Search · _Not"),
-        "{comment}"
-    );
+    assert!(comment.contains("Search · _Not"), "{comment}");
+    let (kept, proof) = last(&pool, search).await;
     assert_eq!(
-        last(&pool, search).await.1.is_some(),
-        last(&pool, search).await.0.is_some()
+        (&kept.unwrap()["verdict"], proof),
+        (&json!("not_checked"), Some(1))
     );
 }
 

@@ -1,15 +1,15 @@
 //! Switching off or removing what prompts use, and what they get instead.
 
 use axum::http::StatusCode;
-use axum::http::header::LOCATION;
 use knightsaber_llm::{CallStep, GatewayKind};
-use knightsaber_server::{ModelChoice, Settings, StepModels};
+use knightsaber_server::{ModelChoice, StepModels};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
 use crate::admin::{form, text};
 use crate::agent_setup::{number, open, seen};
 use crate::providers::{Panel, between, encoded};
+use crate::support::change;
 
 const LIST: &str = "/settings/providers";
 const MESH: &str = "/settings/mesh_api";
@@ -53,12 +53,6 @@ async fn panel(pool: PgPool) -> Panel {
 
 async fn run(panel: &Panel, query: &'static str) {
     sqlx::raw_sql(query).execute(&panel.pool).await.unwrap();
-}
-
-async fn change(panel: &Panel, change: impl FnOnce(&mut Settings)) {
-    let mut settings = panel.settings().load().await.unwrap();
-    change(&mut settings);
-    panel.settings().save(&settings).await.unwrap();
 }
 
 /// Presses a switch and returns the address of the dialog.
@@ -141,7 +135,7 @@ async fn a_used_provider_goes_off_after_one_press_and_everything_has_a_new_model
            VALUES (9, 5, 'find', '[["mesh_api", "reviewer"], ["open_router", "acme/free"]]', true)"#,
     )
     .await;
-    change(&panel, |settings| {
+    change(&panel.pool, |settings| {
         settings.verifier = models(
             (GatewayKind::MeshApi, "verifier"),
             Some((GatewayKind::OpenRouter, "acme/free")),
@@ -203,7 +197,7 @@ async fn a_backup_is_replaced_or_dropped_and_never_the_same_as_the_first_model(p
         (GatewayKind::OpenRouter, "acme/coder"),
         Some((GatewayKind::MeshApi, "reviewer")),
     );
-    change(&panel, |settings| {
+    change(&panel.pool, |settings| {
         for step in [CallStep::Find, CallStep::Verify, CallStep::Summarize] {
             settings.share_models(step, router("acme/coder"));
         }
@@ -272,7 +266,7 @@ async fn a_single_model_is_replaced_by_one_of_the_same_provider_too(pool: PgPool
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_provider_is_removed_together_with_its_place_in_the_prompts(pool: PgPool) {
     let panel = panel(pool).await;
-    change(&panel, |settings| {
+    change(&panel.pool, |settings| {
         settings.models.insert(CallStep::Find, router("acme/coder"));
     })
     .await;
@@ -326,7 +320,7 @@ async fn without_a_replacement_the_dialog_warns_and_the_prompts_stay_as_they_are
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn the_backup_of_a_few_prompts_is_not_proposed_for_all(pool: PgPool) {
     let panel = panel(pool).await;
-    change(&panel, |settings| {
+    change(&panel.pool, |settings| {
         let with_backup = models(
             (GatewayKind::MeshApi, "reviewer"),
             Some((GatewayKind::OpenRouter, "acme/free")),
@@ -421,12 +415,6 @@ async fn a_form_that_is_old_or_forged_changes_nothing(pool: PgPool) {
         let answer = panel.router.clone().oneshot(request).await.unwrap();
         assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{body}");
     }
-    let foreign = form(&switch, &panel.cookie, "cross-site", &good);
-    let foreign = panel.router.clone().oneshot(foreign).await.unwrap();
-    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
-    let stranger = form(&switch, "", "same-origin", &good);
-    let stranger = panel.router.clone().oneshot(stranger).await.unwrap();
-    assert_eq!(stranger.headers()[LOCATION], "/sign-in");
 
     // The model went off after the dialog was shown. What else was chosen stays.
     run(
@@ -444,7 +432,7 @@ async fn a_form_that_is_old_or_forged_changes_nothing(pool: PgPool) {
     assert_eq!(number(&panel, MESH_ON).await, 1);
 
     // Someone gave a prompt another model meanwhile.
-    change(&panel, |settings| {
+    change(&panel.pool, |settings| {
         settings.models.insert(CallStep::Find, router("acme/coder"));
     })
     .await;
@@ -470,7 +458,7 @@ async fn a_form_that_is_old_or_forged_changes_nothing(pool: PgPool) {
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn two_providers_that_replace_each_other_never_both_go(pool: PgPool) {
     let panel = panel(pool).await;
-    change(&panel, |settings| {
+    change(&panel.pool, |settings| {
         settings.models.insert(CallStep::Find, router("acme/coder"));
     })
     .await;

@@ -7,12 +7,13 @@ use knightsaber_engine::{DefaultPrompt, Prompts, hide_tokens, render_file};
 use knightsaber_llm::{CallStep, Completion, LlmError, ModelClient, Prompt, Purpose};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::clean::clean_line;
 use crate::evidence::Evidence;
 use crate::guide::{AppSettings, Guide};
 use crate::judge::Judged;
-use crate::script::{Check, Item, Kind, Own, Role, Step};
+use crate::script::{Check, Item, Kind, Own, Role, Step, is_path};
 use crate::wire::{Order, Side};
 
 const MAX_CLAIMS: usize = 5;
@@ -45,7 +46,7 @@ macro_rules! rules_for_steps {
 /// Which field of its answer each check uses, which is the same for every plan too.
 macro_rules! fields_of_checks {
     () => {
-        r#"- "text" and "no_text" need the exact text in "target". "element" and "no_element" need a role, and the exact visible name in "target". "field" needs the label in "target" and what it holds in "value". "address" needs the path in "target". Leave "value" empty for all but "field".
+        r#"- "text" and "no_text" need the exact text in "target". "element" and "no_element" need a role, and the exact visible name in "target". "field" needs the label in "target" and what it holds in "value". "address" needs the path in "target". A path with a # in it cannot be checked. Leave "value" empty for all but "field".
 "#
     };
 }
@@ -317,10 +318,23 @@ impl CheckAnswer {
                 label: target,
                 value,
             },
-            CheckKind::Address => Check::Address { path: target },
+            CheckKind::Address => Check::Address {
+                path: as_reported(&target)?,
+            },
         };
         check.is_allowed().then_some(check)
     }
+}
+
+/// A path as the browser reports it. It never tells the part after `#`, so nobody could compare that.
+fn as_reported(path: &str) -> Option<String> {
+    if !is_path(path) || path.contains('#') {
+        return None;
+    }
+    let url = Url::parse("http://localhost").ok()?.join(path).ok()?;
+    let query = url.query().filter(|query| !query.is_empty());
+    let query = query.map(|query| format!("?{query}")).unwrap_or_default();
+    Some(format!("{}{query}", url.path()))
 }
 
 /// All steps, or nothing when a single one cannot be used.
@@ -622,6 +636,26 @@ mod tests {
     }
 
     #[test]
+    fn an_address_is_written_as_the_browser_reports_it() {
+        let read = |target: &str| {
+            let check = json!({"kind": "address", "role": null, "target": target, "value": ""});
+            let check = serde_json::from_value::<CheckAnswer>(check).unwrap().read();
+            check.map(|check| check.to_string())
+        };
+        for (written, reported) in [
+            ("/invoices?page=2", "/invoices?page=2"),
+            ("/caf\u{e9}s?city=K\u{f6}ln", "/caf%C3%A9s?city=K%C3%B6ln"),
+            ("/caf%C3%A9s", "/caf%C3%A9s"),
+            ("/a/../b?", "/b"),
+        ] {
+            assert_eq!(read(written), Some(format!("The page is {reported}")));
+        }
+        for unseen in ["/#/invoices", "/invoices#top", "//evil.test", "invoices"] {
+            assert_eq!(read(unseen), None, "{unseen}");
+        }
+    }
+
+    #[test]
     fn only_plans_that_can_be_carried_out_are_used() {
         let open = json!({"action": "open", "role": null, "target": "/a", "value": ""});
         let text = json!({"kind": "text", "role": null, "target": "Total", "value": ""});
@@ -673,18 +707,6 @@ mod tests {
         assert_eq!((item.own.as_ref().unwrap().id, item.steps.len()), (8, 1));
         let gaps: Vec<_> = own.gaps.iter().map(|gap| gap.own).collect();
         assert_eq!(gaps, [Some(7), Some(9)]);
-
-        // Like in every plan, what a check looks for can stand in the other place, but not in both.
-        let check = |target: &str| {
-            let check = json!({"kind": "text", "role": null, "target": target, "value": "Expired"});
-            json!({"number": 1, "steps": [open.clone()], "checks": [check]})
-        };
-        let planned = |target: &str| {
-            let answer = json!({"proofs": [check(target)]});
-            Plan::of_own(&proofs[..1], serde_json::from_value(answer).unwrap())
-        };
-        assert_eq!(planned("").items[0].checks, own.items[0].checks);
-        assert_eq!(planned("The card").gaps[0].own, Some(7));
 
         // What does not fit into one run is named and left out, and the rest stays.
         own.items[0].checks = vec![

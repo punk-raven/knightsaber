@@ -8,7 +8,7 @@ use proa::shared::text::UnsafeRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::finding::tag;
-use super::words;
+use super::{counted, words};
 use crate::admin::agent_setup::step_page;
 use crate::answers::{
     AnswerStatus, Decision, DecisionKind, Decisions, StoredAnswer, Verdict, plain,
@@ -45,7 +45,7 @@ impl Conversations {
     }
 }
 
-const fn badge(variant: BadgeVariant, text: &str) -> Badge<&str> {
+pub(super) const fn badge(variant: BadgeVariant, text: &str) -> Badge<&str> {
     Badge {
         variant,
         class: Some("is-small"),
@@ -107,8 +107,11 @@ impl<L: DataLoader> WebRenderSync<L> for Exchange<'_> {
         let answer = self.answer;
         let commenter = words::name(&answer.commenter);
         let question = words::prose(&answer.question);
+        let is_answered = matches!(answer.status, AnswerStatus::Posted | AnswerStatus::Saved);
         let changed = if answer.was_deleted {
             Some("This comment was deleted, and so was its text here.")
+        } else if is_answered && answer.reply.is_none() {
+            Some("A comment of this conversation was deleted, and so was the answer here.")
         } else if answer.was_edited {
             Some("This comment was edited after the answer.")
         } else {
@@ -200,7 +203,7 @@ struct Spent<'a> {
 impl<L: DataLoader> WebRenderSync<L> for Spent<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let answer = self.answer;
-        let checks = words::count(answer.calls, "check", "checks");
+        let checks = counted(answer.calls, "check", "checks");
         let tokens = words::number(answer.tokens);
         let usd = words::about_dollars(answer.usd);
         let prompt = step_page(CallStep::AnswerComment);

@@ -301,16 +301,7 @@ impl<'a> Reader<'a> {
         match value.kind() {
             "self" => Receiver::Own,
             "identifier" => Receiver::Named(self.text(value)),
-            "field_expression" => {
-                let first = value.child_by_field_name("value");
-                let first = first.filter(|own| matches!(own.kind(), "self" | "identifier"));
-                match (first, value.child_by_field_name("field")) {
-                    (Some(first), Some(field)) => {
-                        Receiver::Member(self.text(first), self.text(field))
-                    }
-                    _ => Receiver::Unknown,
-                }
-            }
+            "field_expression" => self.member(value, "value"),
             _ => Receiver::Unknown,
         }
     }
@@ -439,16 +430,16 @@ impl<'a> Reader<'a> {
             // `use shop::{self}` brings in the module.
             let is_module = whole == "self" && !path.is_empty();
             let (before, name) = whole.rsplit_once("::").unwrap_or(("", whole));
-            let own = path.rsplit("::").next().unwrap_or_default().len();
             let link = if is_module {
                 let place = self.content.get(node.byte_range()).unwrap_or_default();
-                let word = &path[path.len() - own..];
+                let word = path.rsplit("::").next().unwrap_or_default();
                 let found = place.find(word).map(|at| &place[at..at + word.len()]);
+                let local = local.or(found);
                 Link {
                     module: Some(Cow::Owned(path)),
                     taken: Taken::Module,
-                    local: local.or(found),
-                    exported: None,
+                    local,
+                    exported: local.filter(|_| is_public),
                     line,
                 }
             } else {

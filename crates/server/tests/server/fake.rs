@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -39,6 +40,8 @@ pub enum Trouble {
 struct Fault {
     verb: Method,
     path: &'static str,
+    /// Only calls of this model, if one is named.
+    model: Option<&'static str>,
     times: usize,
     trouble: Trouble,
 }
@@ -112,6 +115,8 @@ pub struct World {
     pub inline: Vec<Value>,
     /// Replies below the inline comments, of people and of the App.
     pub replies: Vec<Value>,
+    /// How many there ever were, because GitHub never uses a number again.
+    replied: i64,
     /// What the model says to a reply, and what its second look says.
     pub answer: Value,
     pub doubt: Value,
@@ -162,6 +167,8 @@ pub struct World {
     /// Files by branch or commit and path, for the archive and for reading one file. The default
     /// branch of `acme/web` is `main`, and that of another repository has the name of the latter.
     pub tree: HashMap<(String, String), String>,
+    /// Sent as the archive of every commit in place of the files in `tree`.
+    pub archive: Option<Vec<u8>>,
     /// When the App was installed on repository 9. Without it there is no installation.
     pub installed_at: Option<String>,
     /// The number of the installation, which is another one for every App.
@@ -193,11 +200,9 @@ pub struct World {
     pub quota_left: Option<u64>,
     /// Models that OpenRouter can call without anything being kept.
     pub zero_routes: Vec<&'static str>,
-    /// Everything that a model was asked, as it was sent.
     /// Whether it lists a model, which a provider has to do before it can be added.
     pub has_models: bool,
-    /// What it was asked to turn into vectors.
-    pub embedded: Vec<Value>,
+    /// Everything that a model was asked, as it was sent.
     pub model_calls: Vec<Value>,
     pub prompts: Vec<String>,
     pub sort_prompts: Vec<String>,
@@ -264,7 +269,20 @@ impl World {
         self.faults.push(Fault {
             verb,
             path,
+            model: None,
             times,
+            trouble,
+        });
+    }
+
+    /// Like [`Self::go_wrong`] for the next call of one model. Several are asked at the same time, so
+    /// nobody knows whose call comes first.
+    pub fn next_call_goes_wrong(&mut self, model: &'static str, trouble: Trouble) {
+        self.faults.push(Fault {
+            verb: Method::POST,
+            path: "/chat/completions",
+            model: Some(model),
+            times: 1,
             trouble,
         });
     }
@@ -280,7 +298,8 @@ impl World {
 
     /// Adds a reply to an inline comment and returns its number.
     pub fn reply(&mut self, number: i64, first: i64, login: &str, body: &str) -> i64 {
-        let id = 1_000 + i64::try_from(self.replies.len()).unwrap();
+        let id = 1_000 + self.replied;
+        self.replied += 1;
         let time = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
         self.replies.push(json!({
             "id": id, "in_reply_to_id": first, "body": body, "created_at": time,
@@ -315,7 +334,7 @@ impl World {
             .collect();
     }
 
-    fn trouble(&mut self, verb: &Method, path: &str) -> Option<Trouble> {
+    fn trouble(&mut self, verb: &Method, path: &str, body: &Value) -> Option<Trouble> {
         if self.is_flaky {
             let limited = vec![("retry-after", "1")];
             return match self.requests % 47 {
@@ -330,10 +349,12 @@ impl World {
                 _ => Some(Trouble::Slow(Duration::from_millis(20))),
             };
         }
-        let fault = self
-            .faults
-            .iter_mut()
-            .find(|fault| fault.times > 0 && fault.verb == verb && path.contains(fault.path))?;
+        let fault = self.faults.iter_mut().find(|fault| {
+            fault.times > 0
+                && fault.verb == verb
+                && path.contains(fault.path)
+                && fault.model.is_none_or(|model| body["model"] == model)
+        })?;
         fault.times -= 1;
         Some(fault.trouble.clone())
     }
@@ -529,12 +550,15 @@ impl World {
     }
 
     fn answer(&mut self, verb: &Method, path: &str, query: &str, body: &Value) -> Response {
+        let page: usize = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("page=")?.parse().ok())
+            .unwrap_or(1);
         if path == "/chat/completions" {
             self.model_calls.push(body.clone());
             return axum::Json(self.model(body)).into_response();
         }
         if path == "/embeddings" {
-            self.embedded.push(body.clone());
             let vector = |(index, text): (usize, &Value)| json!({"index": index, "embedding": meaning(text.as_str().unwrap())});
             let texts = body["input"].as_array().unwrap().iter().enumerate();
             return axum::Json(json!({
@@ -598,7 +622,7 @@ impl World {
             let repos = repos.iter().map(|(id, name)| {
                 json!({"id": id, "full_name": name, "archived": self.archived.contains(id)})
             });
-            let repos: Vec<Value> = repos.collect();
+            let repos: Vec<Value> = repos.skip((page - 1) * 100).take(100).collect();
             return axum::Json(json!({"repositories": repos})).into_response();
         }
         if path == "/graphql" {
@@ -622,10 +646,6 @@ impl World {
         let id = |text: &str| text.parse::<i64>().unwrap();
         let not_found = || refusal(404, "Not Found");
         let page = |items: Vec<Value>| {
-            let page: usize = query
-                .split('&')
-                .find_map(|pair| pair.strip_prefix("page=")?.parse().ok())
-                .unwrap_or(1);
             let items: Vec<Value> = items.into_iter().skip((page - 1) * 100).take(100).collect();
             axum::Json(json!(items)).into_response()
         };
@@ -659,7 +679,9 @@ impl World {
                 page(pulls.collect())
             }
             ("GET", ["tarball", commit]) => {
-                archive(self.files_at(commit)).into_response()
+                let packed = self.archive.clone();
+                let packed = packed.unwrap_or_else(|| archive(self.files_at(commit)));
+                packed.into_response()
             }
             ("GET", ["commits"]) if self.files_at(default_branch).next().is_none() => {
                 refusal(409, "Git Repository is empty.")
@@ -741,18 +763,13 @@ impl World {
                 }
             }
             ("GET", ["pulls", number, "files"]) => page(self.pulls[&id(number)].files.clone()),
-            ("GET", ["git", "blobs", sha]) if self.tree.values().any(|text| blob_sha(text) == *sha) => {
-                let mut texts = self.tree.values();
-                let text = texts.find(|text| blob_sha(text) == *sha);
-                text.unwrap().clone().into_response()
-            }
             ("GET", ["git", "blobs", sha]) => {
-                let text = self
-                    .pulls
-                    .values()
-                    .flat_map(|pull| &pull.files)
-                    .find(|file| file["sha"] == *sha)
-                    .and_then(|file| file["blob"].as_str());
+                let mut texts = self.tree.values().map(String::as_str);
+                let mut files = self.pulls.values().flat_map(|pull| &pull.files);
+                let text = texts.find(|text| blob_sha(text) == *sha).or_else(|| {
+                    let file = files.find(|file| file["sha"] == *sha);
+                    file.and_then(|file| file["blob"].as_str())
+                });
                 text.map_or_else(not_found, |text| text.to_owned().into_response())
             }
             ("POST", ["check-runs"]) => {
@@ -913,6 +930,19 @@ fn archive<'a>(files: impl Iterator<Item = (&'a String, &'a String)>) -> Vec<u8>
     archive.into_inner().unwrap().finish().unwrap()
 }
 
+/// An archive with one file of zeros, which takes up far less room than it unpacks to.
+pub fn archive_of_zeros(size: u64) -> Vec<u8> {
+    let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    let mut header = tar::Header::new_gnu();
+    header.set_size(size);
+    header.set_cksum();
+    let zeros = std::io::repeat(0).take(size);
+    archive
+        .append_data(&mut header, "acme-web-1/zeros.bin", zeros)
+        .unwrap();
+    archive.into_inner().unwrap().finish().unwrap()
+}
+
 fn refusal(status: u16, message: &str) -> Response {
     let status = StatusCode::from_u16(status).unwrap();
     (status, axum::Json(json!({"message": message}))).into_response()
@@ -941,7 +971,6 @@ impl Fake {
             rule_breaks: json!([]),
             guide_findings: json!([]),
             guide_breaks: json!([]),
-            guide_prompts: Vec::new(),
             verdicts: json!([]),
             lookups: json!([]),
             later_verdicts: json!([]),
@@ -1018,7 +1047,7 @@ async fn handle(State(world): State<Arc<Mutex<World>>>, request: Request) -> Res
         {
             return refusal(404, "no longer available");
         }
-        let trouble = world.trouble(&head.method, path);
+        let trouble = world.trouble(&head.method, path, &body);
         if let Some(Trouble::Refuse(status, headers, message)) = trouble {
             let mut response = refusal(status, message);
             for (name, value) in headers {
@@ -1083,5 +1112,4 @@ fn meaning(text: &str) -> [f32; 4] {
         is_about(&["login", "password"]),
         0.1,
     ]
-    .map(|about: f32| about)
 }

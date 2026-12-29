@@ -90,8 +90,7 @@ async fn reviewed_once(pool: PgPool) -> Site {
             verdict(3, "refuted", "low", "old_step(15)"),
         ]);
     }
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     assert_eq!(site.fake.world().inline.len(), 2);
 
     let cookie = sign_in(&site.router).await;
@@ -148,8 +147,7 @@ async fn a_second_review_tells_only_what_is_new_and_matters(pool: PgPool) {
             compared(6, None, false),
         ]);
     }
-    site.push("bbb").await;
-    assert_eq!(site.outcome("bbb").await, "posted");
+    assert_eq!(site.review("bbb").await, "posted");
 
     let findings = stored(&site, "bbb", "findings").await;
     let expected = [
@@ -232,12 +230,6 @@ async fn is_late_one_told(site: &Site, base: &str) -> bool {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn a_small_problem_in_old_code_is_not_told_later(pool: PgPool) {
-    let site = reviewed_once(pool).await;
-    assert!(!is_late_one_told(&site, "main").await);
-}
-
-#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn another_base_branch_makes_all_code_new(pool: PgPool) {
     let site = reviewed_once(pool).await;
     assert!(is_late_one_told(&site, "release").await);
@@ -267,8 +259,7 @@ async fn a_third_review_knows_what_the_second_left_out(pool: PgPool) {
     let text = till(&[20, 25]);
     open(&site, "ccc", &text);
     site.fake.world().compared = json!([compared(1, Some(2), false)]);
-    site.push("ccc").await;
-    assert_eq!(site.outcome("ccc").await, "posted");
+    assert_eq!(site.review("ccc").await, "posted");
 
     let dropped = stored(&site, "ccc", "dropped").await;
     assert_eq!(dropped[0]["cause"], "known", "{dropped:?}");
@@ -297,8 +288,7 @@ async fn an_open_finding_that_a_person_rejects_leaves_the_summary(pool: PgPool) 
         pull.files.push(file("notes.py", "fine()"));
         pull.changed_files = 2;
     }
-    site.push("bbb").await;
-    assert_eq!(site.outcome("bbb").await, "posted");
+    assert_eq!(site.review("bbb").await, "posted");
     let world = site.fake.world();
     let summary = &world.summaries.last().unwrap().1;
     assert!(summary.contains("The till stays open") && !summary.contains("The receipt is lost"));

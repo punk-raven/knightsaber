@@ -5,8 +5,9 @@ use std::sync::Arc;
 use super::readability::Compared;
 use super::readability_tests::{change, hints};
 use crate::batch::plan;
-use crate::related::SourceFile;
-use crate::review::ChangedFile;
+use crate::fixtures;
+use crate::related::{Codebase, SourceFile};
+use crate::review::{ChangedFile, PullRequest};
 
 fn told(path: &str, old: &str, new: &str) -> String {
     hints(&[change(path, old, new)], 2_000)
@@ -25,6 +26,21 @@ fn a_promise_is_told_when_the_change_touches_its_code() {
     // An added line, and nothing else.
     let new = old.replace("    return a\n", "    a -= 1\n    return a\n");
     assert!(told("a.py", old, &new).ends_with(line));
+
+    // At the end of the code, also with nothing below it.
+    let line = "- a.py: \"invariant: never negative\" is about code that the change touches.\n";
+    for code in [
+        "# invariant: never negative\ndef apply(cart):\n    if cart:\n        cart.total = 1\n",
+        "def apply(cart):\n    # invariant: never negative\n    cart.total = 1\n",
+    ] {
+        for below in ["", "\n\nx = 1\n"] {
+            let old = format!("{code}{below}");
+            let appended = |text: &str| told("a.py", &old, &format!("{code}{text}{below}"));
+            let text = appended("    cart.total -= 5\n");
+            assert!(text.ends_with(line), "{old}{text}");
+            assert_eq!(appended("\n\ndef more():\n    return 1\n"), "", "{old}");
+        }
+    }
 
     // Other code, a comment without a promise, and a promise that is new.
     assert_eq!(told("a.py", old, &old.replace("return 1", "return 2")), "");
@@ -63,6 +79,22 @@ fn a_promise_that_goes_while_its_code_stays_is_told() {
         "",
         "below its statement"
     );
+
+    let old =
+        "# Invariant: the total is\n# never negative.\ndef total(cart):\n    return cart.sum\n";
+    for (from, to) in [
+        ("the total is\n", "the total is mostly\n"),
+        ("never", "sometimes"),
+        ("negative.\n", "negative.\n# Or it is zero.\n"),
+    ] {
+        let text = told("a.py", old, &old.replace(from, to));
+        assert!(
+            text.contains("never negative.\" is gone or worded anew"),
+            "{to}: {text}"
+        );
+    }
+    let wrapped = old.replace("total is\n# never", "total\n# is never");
+    assert_eq!(told("a.py", old, &wrapped), "");
 }
 
 #[test]
@@ -182,10 +214,7 @@ fn new_marks_that_keep_a_check_quiet_are_listed() {
 }
 
 fn source(path: &str, content: &str) -> Arc<SourceFile> {
-    Arc::new(SourceFile {
-        path: path.into(),
-        content: content.into(),
-    })
+    Arc::new(fixtures::source(path, content))
 }
 
 /// A function whose names and values are its own.
@@ -251,6 +280,28 @@ fn a_copy_that_the_change_leaves_alone_is_told_when_it_is_wanted() {
         &other.replace(".total >", ".total >="),
     )];
     assert_eq!(told(&files, true), "");
+}
+
+#[tokio::test]
+async fn the_finder_waits_only_for_copies_that_it_is_told_about() {
+    let change = PullRequest {
+        files: vec![change("shop/new.py", "", &paid("pay", "cart", 9))],
+        codebase: Codebase::new(
+            [
+                source("shop/b.py", &paid("refund", "bill", 70)),
+                source("lib/c.py", &paid("charge", "fee", 1)),
+            ]
+            .map(Arc::unwrap_or_clone),
+        ),
+        ..PullRequest::default()
+    };
+    // What the finder waits for, and what is found beside it.
+    for (wants_copies, expected) in [(false, (0, 1)), (true, (1, 0))] {
+        let mut compared = Compared::look_up(&change, wants_copies).await;
+        let aside = compared.copies_aside(&change).await;
+        let found = (compared.clarity.copies.len(), aside.copies.len());
+        assert_eq!(found, expected, "{wants_copies}");
+    }
 }
 
 #[test]

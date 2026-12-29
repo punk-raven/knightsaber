@@ -7,14 +7,14 @@ use futures_util::future::OptionFuture;
 use knightsaber_core::diff::FileDiff;
 use knightsaber_engine::{Clarity, FinderMemory, Review, ReviewError};
 use knightsaber_github::{
-    ArchiveLimits, Author, CheckConclusion, CheckRunId, CommentId, GitHubError, InstallationId,
+    ArchiveLimits, Author, CheckConclusion, CheckRunId, CommentId, GitHubError, LineComment,
     PullRequestInfo, RepoClient, RepoName, ReviewComment,
 };
 use knightsaber_llm::{CallStep, HttpClient, LimitPeriod, LlmError};
 use sqlx::PgPool;
 use sqlx::types::Json;
 use time::{OffsetDateTime, Time};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::accounts::AllowedAccounts;
@@ -63,10 +63,32 @@ pub(crate) const CODEBASE_LIMITS: ArchiveLimits = ArchiveLimits {
     files: 20_000,
     kept_bytes: 32 << 20,
 };
-/// The most code that one review holds, and all running reviews together. A review waits for its
-/// share before it downloads anything, and gives back at once what it does not need.
+/// The most code that one review, answer or reading holds, and all of them together. Each waits for
+/// its share before it downloads anything, and then gives back what it does not need.
 pub(crate) const REVIEW_MIB: u32 = ((CODEBASE_LIMITS.kept_bytes + DOWNLOADED_BYTES) >> 20) as u32;
 const SHARED_MIB: usize = 4 * REVIEW_MIB as usize;
+
+/// Keeps only as much of a share as `held` bytes of code need.
+pub(crate) fn give_back(room: &mut OwnedSemaphorePermit, held: usize) {
+    let unused = room.num_permits().saturating_sub(held.div_ceil(1 << 20));
+    drop(room.split(unused));
+}
+
+/// Resolves when the work was cancelled, replaced or taken over by another worker.
+pub(crate) async fn lose_lease<F>(every: Duration, renew: impl Fn() -> F)
+where
+    F: Future<Output = sqlx::Result<bool>>,
+{
+    let mut check = tokio::time::interval(every);
+    loop {
+        check.tick().await;
+        match renew().await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => tracing::warn!(%error, "could not renew the lease"),
+        }
+    }
+}
 
 /// Turns a queued job into a finished review.
 pub(crate) struct Reviewer {
@@ -160,11 +182,7 @@ impl Reviewer {
         found: &FinderMemory,
     ) -> Result<Option<ReviewStatus>> {
         let settings = self.settings.load_for(job.repo_id).await?;
-        let repo = self
-            .github
-            .client()?
-            .repo(InstallationId(job.installation_id), name)
-            .await?;
+        let repo = self.github.repo(job.installation_id, name).await?;
         if settings.mode == Mode::Silent {
             let work = self.review_silently(job, &repo, &settings, found);
             let result = self.while_leased(job, work).await;
@@ -302,11 +320,8 @@ impl Reviewer {
 
     async fn try_to_settle(&self, review: &Unsettled) -> Result<()> {
         let job = &review.job;
-        let repo = self
-            .github
-            .client()?
-            .repo(InstallationId(job.installation_id), job.repo.parse()?)
-            .await?;
+        let repo = self.github.repo(job.installation_id, job.repo.parse()?);
+        let repo = repo.await?;
         self.resolve_postings(job, &repo).await?;
         if !review.check_open {
             return Ok(());
@@ -459,24 +474,23 @@ impl Reviewer {
         };
         let changed_files = info.changed_files;
         let own_list = OwnList::new(&settings.ignored_paths);
-        let asked = settings.is_on(CallStep::CheckTicket).then(|| {
-            let (title, description) = (info.title.clone(), info.description.clone());
-            tickets::Subject {
-                title,
-                description,
-                files: &all_files,
-                is_cut_off: unlisted > 0,
-                own_list: &own_list,
-            }
-        });
         let change = Change::new(info, listed, unlisted, history, &own_list)?;
+        let asked = settings
+            .is_on(CallStep::CheckTicket)
+            .then(|| tickets::Subject {
+                title: change.info.title.clone(),
+                description: change.info.description.clone(),
+                files: change.files.iter().map(|file| file.diff.clone()).collect(),
+                skipped: change.skipped.clone(),
+                is_cut_off: unlisted > 0,
+            });
         let unread = Unread::of(&change.skipped);
         // The scanners never wait for a model, and what they found counts whatever the models say.
         let scan = async {
-            let scanned = self
+            let scan = self
                 .scanners
-                .run(subject, &settings.scans, &of_scanners.listed)
-                .await;
+                .run(subject, &settings.scans, &of_scanners.listed);
+            let scanned = Box::pin(scan).await;
             let scans = scanned.scans.clone();
             let placed = scanned.place(&of_scanners.told(), &all_files);
             if let Err(error) = self.queue.record_scans(job, &scans, &placed).await {
@@ -521,7 +535,7 @@ impl Reviewer {
                     .queue
                     .summary_comment(job.pull())
                     .await?
-                    .and_then(|known| known.report)
+                    .map(|known| known.report)
                 {
                     Some(Json(report)) if settings.mode == Mode::Live => {
                         report.at(&job.head_sha, changed_files)
@@ -580,8 +594,8 @@ impl Reviewer {
     }
 
     async fn publish(&self, job: &Job, repo: &RepoClient, draft: &Draft) -> Result<()> {
-        let summary = self.publish_summary(job, repo, draft, &Links::new()).await;
-        if let Some(findings) = &draft.findings {
+        let done = if let Some(findings) = &draft.findings {
+            let summary = self.publish_summary(job, repo, draft, &Links::new()).await;
             if let Err(error) = &summary {
                 let error = format!("{error:#}");
                 tracing::warn!(error, "could not post the summary");
@@ -589,11 +603,19 @@ impl Reviewer {
             let marker = review_marker(job.id, &job.head_sha);
             let commit = (job.number, job.head_sha.as_str());
             post_findings(repo, commit, &marker, findings, summary.is_ok()).await?;
+            self.follow_up(job, repo, draft).await
         } else {
-            summary?;
-        }
+            // No comment is added, so the summary can have its links at once.
+            let comments = repo.marked_line_comments(job.number, COMMENT_MARKER).await;
+            let links = comments.as_deref().map(links).unwrap_or_default();
+            self.publish_summary(job, repo, draft, &links).await?;
+            match comments {
+                Ok(comments) => note_outdated(job, repo, &comments).await,
+                Err(error) => Err(error.into()),
+            }
+        };
         // The review is already posted, so what goes wrong from here on must not mark it as failed.
-        if let Err(error) = self.follow_up(job, repo, draft).await {
+        if let Err(error) = done {
             let error = format!("{error:#}");
             tracing::warn!(error, "could not link or mark the comments");
         }
@@ -612,9 +634,7 @@ impl Reviewer {
         } else {
             Ok(())
         };
-        let note = outdated_note(&job.head_sha);
-        repo.note_outdated_comments(&comments, COMMENT_MARKER, &note)
-            .await?;
+        note_outdated(job, repo, &comments).await?;
         linked
     }
 
@@ -636,7 +656,7 @@ impl Reviewer {
         let pull = job.pull();
         if let Some(SummaryComment {
             comment_id,
-            report: Some(Json(report)),
+            report: Json(report),
             ..
         }) = self.queue.summary_comment(pull).await?
         {
@@ -677,29 +697,23 @@ impl Reviewer {
         let links = match known_links {
             Some(links) => links,
             None => {
-                let comments = repo.marked_line_comments(pull.number, COMMENT_MARKER).await;
-                found = comments
-                    .map(|comments| links(&comments))
-                    .unwrap_or_default();
+                // Without an answer, the links that the comment has now would be lost.
+                let comments = repo
+                    .marked_line_comments(pull.number, COMMENT_MARKER)
+                    .await?;
+                found = links(&comments);
                 &found
             }
         };
         loop {
             let Some(SummaryComment {
                 comment_id,
-                report: Some(Json(report)),
-                open,
+                report: Json(report),
+                open: Json(open),
                 version,
             }) = self.queue.summary_comment(pull).await?
             else {
                 return Ok(false);
-            };
-            let open = match open {
-                Some(Json(open)) => open,
-                None => {
-                    let last = self.queue.history(pull, ReviewStatus::Posted).await?;
-                    last.listed
-                }
             };
             let decisions = Decisions::load(&self.pool, pull).await?;
             let text = report.render(&open, &decisions, links, &self.github.look());
@@ -743,6 +757,13 @@ impl Reviewer {
             .await?;
         Ok(())
     }
+}
+
+async fn note_outdated(job: &Job, repo: &RepoClient, comments: &[LineComment]) -> Result<()> {
+    let note = outdated_note(&job.head_sha);
+    repo.note_outdated_comments(comments, COMMENT_MARKER, &note)
+        .await?;
+    Ok(())
 }
 
 /// Posts a review of a pull request and its commit. The `marker` ends it.
@@ -1003,6 +1024,27 @@ mod tests {
             retry_after: None,
         });
         assert!(total_wait(&unpaid.into()) > 3 * hour);
+    }
+
+    #[test]
+    fn a_share_shrinks_to_the_code_that_is_held() {
+        let full = REVIEW_MIB as usize;
+        let cases = [
+            (0, 0),
+            (1, 1),
+            (5 << 20, 5),
+            ((5 << 20) + 1, 6),
+            (full << 20, full),
+            ((full + 1) << 20, full),
+        ];
+        for (held, kept) in cases {
+            let memory = Reviewer::shared_memory();
+            let room = Arc::clone(&memory).try_acquire_many_owned(REVIEW_MIB);
+            let mut room = room.unwrap();
+            give_back(&mut room, held);
+            let free = memory.available_permits();
+            assert_eq!((room.num_permits(), free), (kept, SHARED_MIB - kept));
+        }
     }
 
     #[test]

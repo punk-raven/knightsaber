@@ -8,7 +8,7 @@ use axum::extract::{Form, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use knightsaber_engine::Fingerprint;
-use knightsaber_github::{GitHubError, InstallationId, PullRequestInfo};
+use knightsaber_github::{GitHubError, PullRequestInfo};
 use knightsaber_llm::{CallStep, Usage};
 use proa::{WebContext, WebRenderSync};
 use serde::Deserialize;
@@ -17,7 +17,7 @@ use super::pages::answers::Conversations;
 use super::pages::files::{FilesTab, Layout, LinesFragment, MAX_GAP, PartFragment};
 use super::pages::list::{ListQuery, weight};
 use super::pages::review::{Asked, Marks, ReviewDetail, ReviewView, Shows, Tab};
-use super::pages::reviews::ReviewsPage;
+use super::pages::reviews::{MarksPage, ReviewsPage};
 use super::pages::{Nav, Page};
 use super::{Admin, PageError};
 use crate::answers::{Decisions, Trial, reopen};
@@ -94,7 +94,6 @@ pub(super) async fn show_list(
     let settings = admin.settings.load().await?;
     Page {
         nav: Nav::Reviews,
-        is_live: settings.mode == Mode::Live,
         refresh_seconds: None,
         starts: admin.starts(&settings).await?,
         content: ReviewsPage {
@@ -106,8 +105,21 @@ pub(super) async fn show_list(
             known: admin.knowledge.repos().await?,
             asked,
             has_no_address: admin.github.has_no_address(),
-            totals: admin.queue.mark_totals().await?,
             query,
+        },
+    }
+    .respond()
+}
+
+/// Counts the marks of all reviews.
+pub(super) async fn show_mark_totals(State(admin): State<Admin>) -> Result<Response, PageError> {
+    let settings = admin.settings.load().await?;
+    Page {
+        nav: Nav::Reviews,
+        refresh_seconds: None,
+        starts: admin.starts(&settings).await?,
+        content: MarksPage {
+            totals: admin.queue.mark_totals().await?,
         },
     }
     .respond()
@@ -156,7 +168,6 @@ impl Admin {
             matches!(&shows, Shows::Files(files) if matches!(files.state, DiffState::Loading));
         Page {
             nav: Nav::Reviews,
-            is_live: settings.mode == Mode::Live,
             refresh_seconds: is_loading.then_some(RETRY_SECONDS),
             starts: self.starts(&settings).await?,
             content: ReviewDetail {
@@ -177,7 +188,7 @@ impl Admin {
         view: &ReviewView,
         settings: &Settings,
     ) -> Result<Conversations, PageError> {
-        let pull = pull_of(view);
+        let pull = pull_of(&view.subject());
         let gateways = settings.gateways(CallStep::AnswerComment, &self.providers.list().await?);
         let price = gateways
             .ok()
@@ -324,7 +335,7 @@ pub(super) async fn show_lines(
         return Ok(no_changes());
     };
     let text = match diff.files.get(file) {
-        Some(file) => admin.diffs.text(&view.subject(), file).await,
+        Some(file) => admin.diffs.text(id, &view.subject(), file).await,
         None => None,
     };
     fragment(LinesFragment {
@@ -457,8 +468,10 @@ impl Admin {
     /// Reads a pull request that has to be open, or says why nothing can be started for it.
     async fn newest(&self, review: &NewReview) -> Result<PullRequestInfo, Asked> {
         let read = async {
-            let id = InstallationId(review.installation_id);
-            let repo = self.github.client()?.repo(id, review.repo.parse()?).await?;
+            let repo = self
+                .github
+                .repo(review.installation_id, review.repo.parse()?);
+            let repo = repo.await?;
             anyhow::Ok(repo.pull_request(review.number).await?)
         };
         let answer = tokio::time::timeout(PATIENT_WAIT, read).await;
@@ -487,11 +500,10 @@ impl Admin {
     }
 }
 
-fn pull_of(view: &ReviewView) -> PullId {
-    let subject = view.subject();
+fn pull_of(review: &NewReview) -> PullId {
     PullId {
-        repo_id: subject.repo_id,
-        number: subject.number,
+        repo_id: review.repo_id,
+        number: review.number,
     }
 }
 
@@ -541,7 +553,7 @@ pub(super) async fn bring_back(
         return Ok(not_found());
     };
     let is_changed = reopen(
-        pull_of(&view),
+        pull_of(&view.subject()),
         &Fingerprint::from(finding),
         admin.answers.pool(),
     )
@@ -560,13 +572,11 @@ impl Admin {
             return Ok(());
         }
         let write = async {
-            let id = InstallationId(review.installation_id);
-            let repo = self.github.client()?.repo(id, review.repo.parse()?).await?;
-            let pull = PullId {
-                repo_id: review.repo_id,
-                number: review.number,
-            };
-            self.reviewer.rewrite_summary(pull, &repo).await
+            let repo = self
+                .github
+                .repo(review.installation_id, review.repo.parse()?);
+            let repo = repo.await?;
+            self.reviewer.rewrite_summary(pull_of(review), &repo).await
         };
         tokio::time::timeout(PATIENT_WAIT, write).await?
     }

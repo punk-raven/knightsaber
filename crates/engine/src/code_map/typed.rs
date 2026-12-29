@@ -280,7 +280,7 @@ impl<'a> Typed<'a> {
 
     /// The type of a field, also one that a parent has.
     fn field(&self, owner: &Address, name: &str, step: usize) -> Option<Address> {
-        self.in_parents(owner, step, |owner| {
+        self.family_tree(owner, step).iter().find_map(|owner| {
             let found = self.only(owner, step)?;
             let (file, _) = found.first()?;
             let outline = self.outline(*file)?;
@@ -297,21 +297,11 @@ impl<'a> Typed<'a> {
             owner: Some(owner.name.clone()),
             name: name.to_owned(),
         };
-        let found = self.in_parents(owner, step, |owner| {
+        let found = self.family_tree(owner, step).iter().find_map(|owner| {
             let own = own(owner);
             (!self.defined(&own, step).is_empty()).then_some(own)
         });
         Some(found.unwrap_or_else(|| own(owner)))
-    }
-
-    /// Asks a type, then those that it takes methods and fields from.
-    fn in_parents<T>(
-        &self,
-        owner: &Address,
-        step: usize,
-        ask: impl Fn(&Address) -> Option<T>,
-    ) -> Option<T> {
-        self.family_tree(owner, step).iter().find_map(ask)
     }
 
     /// The type itself and all types that it takes methods from, the closest first.
@@ -529,9 +519,10 @@ impl<'a> Typed<'a> {
             let own = (0..).zip(&outline.definitions);
             let own = own.filter(|(_, own)| own.name == address.name && own.owner == owner);
             let own: Vec<Found> = own.map(|(at, _)| (file, at)).collect();
-            // Another module can have a type with the same name.
+            // Another module can have a type with the same name. Counted from the start, because the
+            // answer is kept for everyone who asks. Types never lead back to methods.
             let is_meant = |owner: &str| {
-                let class = self.outer(file, owner, step + 1);
+                let class = self.outer(file, owner, 0);
                 class.is_some_and(|class| class.package == address.package)
             };
             if !own.is_empty() && (!is_rust || owner.is_none_or(is_meant)) {
@@ -728,11 +719,7 @@ impl<'a> Typed<'a> {
             let found = |line| use_at(&open.outline, &lines, (*index, *altered), file, line);
             // Several files for several systems can define the same.
             let is_clear = altered.how == How::Gone || self.only(address, 0).is_some();
-            let certainty = if is_clear {
-                Certainty::Sure
-            } else {
-                Certainty::Likely
-            };
+            let certainty = Certainty::of(is_clear);
             let is_own = |own: &&Definition<'_>| {
                 own.name == address.name && own.owner == address.owner.as_deref()
             };

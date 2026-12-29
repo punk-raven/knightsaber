@@ -38,7 +38,7 @@ impl FinderMemory {
 }
 
 /// The same question to a step that is told something else gets another answer.
-fn id(system: &str, question: &str) -> String {
+pub(crate) fn id(system: &str, question: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(system);
     hash.update([0]);

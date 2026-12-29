@@ -1,9 +1,9 @@
 //! The markup of our own parts, also with hostile text.
 
 use knightsaber_ui::parts::{
-    ActionButton, AlertContent, ButtonLink, Checkbox, ChoiceOption, Combobox, ComboboxOption,
-    EmptyState, Fold, FoldLook, FolderSearch, NumberField, PromptEditor, StatTile, TextArea,
-    TextField, TraceSpan, TraceTimeline, TwoPartChoice, ValueGroup, ValueOption, ValueSelect,
+    ActionButton, AmountStepper, AmountUnit, ButtonLink, Checkbox, Combobox, ComboboxOption,
+    EmptyState, Fold, FoldLook, FolderSearch, PromptEditor, StatTile, TextArea, TextField,
+    ValueGroup, ValueOption, ValueSelect,
 };
 use proa::render_to_string;
 
@@ -36,7 +36,6 @@ fn a_saved_choice_that_is_gone_stays_selected() {
         options: &[ValueOption {
             value: "a",
             label: "A",
-            disabled: false,
         }],
     }];
     let html = render_to_string(ValueSelect {
@@ -70,14 +69,12 @@ fn selects_and_fields_escape() {
                 options: &[ValueOption {
                     value: text,
                     label: text,
-                    disabled: false,
                 }],
             }],
             value: Some("gone"),
             placeholder: Some(text),
             aria_label: Some(text),
             described_by: Some(text),
-            ..ValueSelect::default()
         })
     };
     assert_escaped(&select(HOSTILE), &select("x"));
@@ -112,18 +109,19 @@ fn selects_and_fields_escape() {
         })
     };
     assert_escaped(&area(HOSTILE), &area("x"));
-    let number = |text: &str| {
-        render_to_string(NumberField {
+    let amount = |text: &str| {
+        render_to_string(AmountStepper {
             id: text,
             name: text,
+            label: text,
             value: text,
-            unit: text,
-            suffix: Some(text),
-            described_by: Some(text),
-            ..NumberField::default()
+            unit: AmountUnit::Dollars,
+            min: 0.0,
+            max: 1.0,
+            autofocus: false,
         })
     };
-    assert_escaped(&number(HOSTILE), &number("x"));
+    assert_escaped(&amount(HOSTILE), &amount("x"));
 }
 
 #[test]
@@ -159,7 +157,7 @@ fn a_combobox_escapes_and_works_as_a_plain_dropdown() {
 }
 
 #[test]
-fn folder_search_and_choices_escape() {
+fn folder_search_escapes() {
     let search = |text: &str| {
         render_to_string(FolderSearch {
             id: text,
@@ -167,34 +165,18 @@ fn folder_search_and_choices_escape() {
             picked: &[text],
             folders: &[text],
             placeholder: text,
-            described_by: Some(text),
             ..FolderSearch::default()
         })
     };
     assert_escaped(&search(HOSTILE), &search("x"));
-    let choice = |text: &str| {
-        render_to_string(TwoPartChoice {
-            name: text,
-            label: text,
-            value: "none",
-            options: [ChoiceOption {
-                value: text,
-                label: text,
-                marked: true,
-            }; 2],
-            disabled: false,
-        })
-    };
-    assert_escaped(&choice(HOSTILE), &choice("x"));
 }
 
 #[test]
 fn surfaces_escape() {
     let empty = |text: &str| {
-        render_to_string(EmptyState::<()> {
+        render_to_string(EmptyState {
             title: text,
             description: text,
-            action: None,
         })
     };
     assert_escaped(&empty(HOSTILE), &empty("x"));
@@ -206,16 +188,6 @@ fn surfaces_escape() {
         })
     };
     assert_escaped(&tile(HOSTILE), &tile("x"));
-    let timeline = |text: &str| {
-        render_to_string(TraceTimeline {
-            label: text,
-            spans: &[TraceSpan {
-                name: text,
-                ..TraceSpan::default()
-            }],
-        })
-    };
-    assert_escaped(&timeline(HOSTILE), &timeline("x"));
     let link = |text: &str| {
         render_to_string(ButtonLink {
             href: text,
@@ -247,12 +219,16 @@ fn surfaces_escape() {
 }
 
 #[test]
-fn a_number_field_gives_the_browser_its_limits() {
-    let html = render_to_string(NumberField {
+fn an_amount_gives_the_browser_its_limits() {
+    let html = render_to_string(AmountStepper {
+        id: "amount",
+        name: "amount",
+        label: "Amount",
+        value: "1.00",
+        unit: AmountUnit::Dollars,
         min: 0.5,
         max: 10_000.0,
-        required: true,
-        ..NumberField::default()
+        autofocus: false,
     });
     for part in [r#"min="0.5""#, r#"max="10000""#, " required"] {
         assert!(html.contains(part), "{part}: {html}");
@@ -279,33 +255,6 @@ fn a_form_sends_every_picked_folder() {
 }
 
 #[test]
-fn timeline_needs_no_style_attribute() {
-    let html = render_to_string(TraceTimeline {
-        label: "Steps",
-        spans: &[
-            TraceSpan {
-                name: "Find",
-                start_ms: 0,
-                duration_ms: 74_000,
-                ..TraceSpan::default()
-            },
-            TraceSpan {
-                name: "Sort",
-                start_ms: 74_000,
-                duration_ms: 26_000,
-                ..TraceSpan::default()
-            },
-        ],
-    });
-    assert!(
-        html.contains(r#"x="74.0%""#) && html.contains(r#"width="26.0%""#),
-        "{html}"
-    );
-    assert!(html.contains("1 min 14 s"), "{html}");
-    assert!(!html.contains("style="), "{html}");
-}
-
-#[test]
 fn an_invalid_field_says_so() {
     let field = render_to_string(TextField {
         invalid: true,
@@ -318,20 +267,4 @@ fn an_invalid_field_says_so() {
     for html in [field, area] {
         assert!(html.contains(r#"aria-invalid="true""#), "{html}");
     }
-}
-
-#[test]
-fn an_alert_dialog_is_outside_of_its_overlay() {
-    let html = render_to_string(AlertContent {
-        children: "Delete?",
-    });
-    assert!(
-        html.contains(r#"aria-hidden="true"></div><div data-dialog-content"#),
-        "{html}"
-    );
-    assert_eq!(
-        html.matches("<div").count(),
-        html.matches("</div>").count(),
-        "{html}"
-    );
 }

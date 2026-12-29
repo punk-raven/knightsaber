@@ -5,10 +5,10 @@ use anyhow::{Context, Result};
 use knightsaber_llm::{
     CallProblem, CallRecord, Connection, GatewayKind, HttpClient, ListedModel, Price,
 };
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use serde_json::json;
 use sqlx::types::Json;
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 
 use super::env::{EnvKeys, key_end};
 use super::retention::{Promise, Promises};
@@ -278,7 +278,11 @@ impl Providers {
         kind: GatewayKind,
     ) -> sqlx::Result<()> {
         let query = if self.is_in_env(kind) {
-            "UPDATE providers
+            // What the saved key was not allowed to use may be open to the other one.
+            "WITH allowed AS (
+                 UPDATE provider_models SET is_refused = false WHERE provider = $1
+             )
+             UPDATE providers
              SET address = NULL, api_key = NULL, key_end = NULL, is_saved = false, problem = NULL,
                  accepted_at = NULL
              WHERE id = $1"
@@ -320,28 +324,40 @@ impl Providers {
         Ok(())
     }
 
+    /// Whether calls still go this way, and keeps it so until the transaction ends. An answer to a key
+    /// or an address that was replaced meanwhile says nothing about the new one.
+    async fn is_current(
+        &self,
+        database: &mut PgConnection,
+        asked: &Connection,
+    ) -> sqlx::Result<bool> {
+        let row: Option<ProviderRow> = sqlx::query_as(
+            "SELECT *, 0::int8 AS model_count FROM providers WHERE id = $1 FOR UPDATE",
+        )
+        .bind(asked.kind.id())
+        .fetch_optional(database)
+        .await?;
+        let provider = row.and_then(|row| self.provider(row, Vec::new()));
+        let key = |connection: &Connection| {
+            let key = connection.api_key.as_ref();
+            key.map(|key| key.expose_secret().to_owned())
+        };
+        Ok(provider
+            .and_then(|provider| provider.connection)
+            .is_some_and(|now| now.base_url == asked.base_url && key(&now) == key(asked)))
+    }
+
     /// Notes what a provider said to a key. Other failures say nothing about the key.
     pub async fn note_key(
         &self,
-        kind: GatewayKind,
+        asked: &Connection,
         problem: Option<CallProblem>,
     ) -> sqlx::Result<()> {
-        if !matches!(
-            problem,
-            None | Some(CallProblem::KeyRefused | CallProblem::OutOfCredit)
-        ) {
-            return Ok(());
+        let mut transaction = self.pool.begin().await?;
+        if self.is_current(&mut transaction, asked).await? {
+            note(&mut transaction, asked.kind, problem).await?;
         }
-        sqlx::query(
-            "UPDATE providers
-             SET problem = $2, accepted_at = CASE WHEN $2 IS NULL THEN now() ELSE accepted_at END
-             WHERE id = $1",
-        )
-        .bind(kind.id())
-        .bind(problem.map(CallProblem::name))
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        transaction.commit().await
     }
 
     /// Lists all models of a provider by name.
@@ -356,7 +372,12 @@ impl Providers {
     }
 
     /// Takes over a new list. What someone chose stays, also for models that are no longer listed.
-    pub async fn save_models(&self, kind: GatewayKind, models: &[ListedModel]) -> sqlx::Result<()> {
+    pub async fn save_models(
+        &self,
+        asked: &Connection,
+        models: &[ListedModel],
+    ) -> sqlx::Result<()> {
+        let kind = asked.kind;
         let rows = models.iter().map(|model| {
             json!({
                 "id": model.id, "name": model.name, "context": model.context,
@@ -366,7 +387,10 @@ impl Providers {
         });
         let rows = Json(rows.collect::<Vec<_>>());
         let mut transaction = self.pool.begin().await?;
-        // Together with the next statement, so that two servers never mix their lists.
+        // It also locks the provider, so that two servers never mix their lists.
+        if !self.is_current(&mut transaction, asked).await? {
+            return Ok(());
+        }
         sqlx::query("UPDATE providers SET listed_at = now() WHERE id = $1")
             .bind(kind.id())
             .execute(&mut *transaction)
@@ -470,47 +494,74 @@ impl Providers {
         Ok(())
     }
 
-    /// Learns from a call whether keys and models still work.
-    pub async fn learn_from(&self, call: &CallRecord) -> Result<()> {
+    /// Learns from a call whether keys and models still work. It follows every call, so it writes
+    /// nothing when nothing changes.
+    pub async fn learn_from(&self, call: &CallRecord, asked: &[Connection]) -> Result<()> {
         for share in call.shares.iter().filter(|share| share.turns > 0) {
-            let refused = match share.problem {
+            let kind = share.gateway;
+            let Some(asked) = asked.iter().find(|connection| connection.kind == kind) else {
+                continue;
+            };
+            let is_refused = match share.problem {
                 Some(CallProblem::ModelUnavailable) => Some(true),
                 None => Some(false),
                 // It says nothing about the model.
                 Some(_) => None,
             };
-            self.note_key_once(share.gateway, share.problem).await?;
-            sqlx::query(
-                "UPDATE provider_models SET is_refused = $3
-                 WHERE provider = $1 AND id = $2 AND is_refused <> $3",
+            let is_known: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM providers
+                     WHERE id = $1 AND problem IS NOT DISTINCT FROM $2 AND accepted_at IS NOT NULL)
+                 AND NOT EXISTS (SELECT FROM provider_models
+                     WHERE provider = $1 AND id = $3 AND is_refused <> $4)",
             )
-            .bind(share.gateway.id())
+            .bind(kind.id())
+            .bind(share.problem.map(CallProblem::name))
             .bind(&share.model)
-            .bind(refused)
-            .execute(&self.pool)
-            .await
-            .context("could not note whether a model works")?;
+            .bind(is_refused)
+            .fetch_one(&self.pool)
+            .await?;
+            if is_known {
+                continue;
+            }
+            let mut transaction = self.pool.begin().await?;
+            if self.is_current(&mut transaction, asked).await? {
+                note(&mut transaction, kind, share.problem).await?;
+                sqlx::query(
+                    "UPDATE provider_models SET is_refused = $3
+                     WHERE provider = $1 AND id = $2 AND is_refused <> $3",
+                )
+                .bind(kind.id())
+                .bind(&share.model)
+                .bind(is_refused)
+                .execute(&mut *transaction)
+                .await
+                .context("could not note whether a model works")?;
+            }
+            transaction.commit().await?;
         }
         Ok(())
     }
+}
 
-    /// Like [`Self::note_key`], but writes nothing when nothing changes, because it follows every call.
-    async fn note_key_once(
-        &self,
-        kind: GatewayKind,
-        problem: Option<CallProblem>,
-    ) -> sqlx::Result<()> {
-        let is_known: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM providers
-                 WHERE id = $1 AND problem IS NOT DISTINCT FROM $2 AND accepted_at IS NOT NULL)",
-        )
-        .bind(kind.id())
-        .bind(problem.map(CallProblem::name))
-        .fetch_one(&self.pool)
-        .await?;
-        if is_known {
-            return Ok(());
-        }
-        self.note_key(kind, problem).await
+async fn note(
+    database: &mut PgConnection,
+    kind: GatewayKind,
+    problem: Option<CallProblem>,
+) -> sqlx::Result<()> {
+    if !matches!(
+        problem,
+        None | Some(CallProblem::KeyRefused | CallProblem::OutOfCredit)
+    ) {
+        return Ok(());
     }
+    sqlx::query(
+        "UPDATE providers
+         SET problem = $2, accepted_at = CASE WHEN $2 IS NULL THEN now() ELSE accepted_at END
+         WHERE id = $1",
+    )
+    .bind(kind.id())
+    .bind(problem.map(CallProblem::name))
+    .execute(database)
+    .await?;
+    Ok(())
 }

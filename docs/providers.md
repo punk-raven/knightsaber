@@ -30,6 +30,8 @@ Claude and Gemini models are only allowed with their own provider, never through
 | Cerebras | `CEREBRAS_API_KEY` | Prompts and answers are [not retained](https://www.cerebras.ai/privacy-policy) |
 | Your own server | `OWN_SERVER_URL`, `OWN_SERVER_API_KEY` | Stays with you. It has to speak the chat completions format, as Ollama, vLLM and LiteLLM do |
 
+To send the calls of another provider through a proxy, set its address under the name of its key with `URL` in place of `API_KEY`, such as `OPENROUTER_URL`. The server, the action and the command line tools all read it from the environment, and none of them starts its work with an address that cannot be used.
+
 The address of your own server may be local. Addresses of cloud metadata services are refused, and redirects are not followed. In Docker, `localhost` is the container itself, so use `host.docker.internal` or the name of the other container.
 
 ### How much your own server reads at once
@@ -51,7 +53,7 @@ Some lists name models that a key may not use. knightsaber notices when such a m
 
 Create the Claude key for one workspace. Keys that cover a whole organization are not supported.
 
-The command line reviewer does not read the panel. It takes a model for each step as `provider:model`, with `--finder`, `--verifier` and `--summarizer` or from `.env`, and needs the key of each provider it uses. Add a comma and a second model for a backup. `--instructions <file>` tells it what to look at hardest.
+The command line reviewer does not read the panel. It takes a model for each step as `provider:model`, with `--finder`, `--verifier` and `--summarizer` or from the environment, and needs the key of each provider it uses there. Add a comma and a second model for a backup. `--instructions <file>` tells it what to look at hardest.
 
 ### Models for the search by meaning
 
@@ -87,7 +89,7 @@ What it does not promise:
 The panel holds these limits in US dollars. Settings > Spending has those for a day, a review and answers, and shows what each model cost today. Settings > Proofs and rules has those for a reading and a [proof](proofs.md).
 
 - For a day, $10 at first. When it is reached, the check says so, and reviews wait until midnight UTC or until you raise the limit.
-- For one review, $3 at first. The rest of a larger change is listed as not reviewed. Comparing rules and comments with the code takes at most about $0.50 of it.
+- For one review, $3 at first. The rest of a larger change is listed as not reviewed. Comparing rules and comments with the code runs beside the search for bugs. It takes at most about $0.50 of the limit, and begins nothing new once the review has cost half of it.
 - For all answers in one pull request, $0.50 a day at first. They count for the day too. When the limit for the day or of a provider is reached, knightsaber says so once in the pull request and answers later.
 - For reading the rules of one repository, $1 at first. What was read until then is kept, and the next reading goes on from there. It counts for the day too. A search for unwritten rules has the same limit.
 

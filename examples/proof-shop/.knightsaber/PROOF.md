@@ -4,7 +4,7 @@ A small app for invoices, for the tests of knightsaber. The list of invoices is 
 
 The test data has a few customers, among them Northwind. Nothing is saved after the app stops, and it sends nothing anywhere.
 
-`base` is the old version. `good` adds a total as asked, `broken` adds up the wrong number, and `regression` breaks the search.
+`base` is the old version, and `good` adds a total as asked. The tests also try `good` with a wrong total and with a broken search.
 
 ```json
 {

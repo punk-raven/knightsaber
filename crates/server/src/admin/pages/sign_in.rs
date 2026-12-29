@@ -1,9 +1,9 @@
-use knightsaber_ui::components::{Button, ButtonType, Card, Field, FieldError, FieldLabel};
+use knightsaber_ui::components::{Card, Field, FieldError, FieldLabel};
 use knightsaber_ui::layouts::{Brand, Document};
 use knightsaber_ui::parts::{TextField, TextKind};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
-use super::SCRIPT;
+use super::{SCRIPT, main_button};
 use crate::admin::proofs::ProofLink;
 
 /// The page of the only form that works without signing in.
@@ -18,6 +18,39 @@ pub(in crate::admin) fn html(
         content: SignIn { problem, next },
     }
     .into_html()
+}
+
+/// Stands in for the form where nobody can sign in. Without https, a browser neither says where a
+/// form comes from nor keeps the cookie of a session.
+pub(in crate::admin) fn needs_https() -> Result<String, WriteError> {
+    Document {
+        title: "Sign in",
+        refresh_seconds: None,
+        script: &SCRIPT,
+        content: NeedsHttps,
+    }
+    .into_html()
+}
+
+struct NeedsHttps;
+
+impl<L: DataLoader> WebRenderSync<L> for NeedsHttps {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        html_sync! {
+            <main class="pb-sign-in">
+                {Card {
+                    children: Some(html_sync! {
+                        {Brand}
+                        <h1 class="pb-heading">"This page needs https"</h1>
+                        <p>"Your browser does not treat this address as safe, so you cannot sign in here. Open the https address of this server, or http://localhost on the machine that it runs on."</p>
+                        <p>"If this is already the https address, update your browser."</p>
+                    }),
+                    ..Card::default()
+                }}
+            </main>
+        }
+        .render(cx)
+    }
 }
 
 struct SignIn<'a> {
@@ -66,11 +99,7 @@ impl<L: DataLoader> WebRenderSync<L> for SignIn<'_> {
                                 }),
                                 ..Field::default()
                             }}
-                            {Button {
-                                button_type: ButtonType::Submit,
-                                children: Some("Sign in"),
-                                ..Button::default()
-                            }}
+                            {main_button("Sign in")}
                         </form>
                     }),
                     ..Card::default()

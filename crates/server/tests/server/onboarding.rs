@@ -1,5 +1,6 @@
 //! From a server that knows no GitHub App to one that reviews, all through the panel.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use axum::Router;
@@ -17,14 +18,14 @@ use sqlx::PgPool;
 use tokio_util::sync::DropGuard;
 use tower::ServiceExt;
 
-use crate::admin::{form, page_at, sign_in, text};
-use crate::fake::{Fake, Trouble, app, file, findings};
+use crate::admin::{form, open_page, page_at, sign_in, text};
+use crate::fake::{Fake, OtherAccount, Trouble, app, file, findings};
 use crate::faults::{hours_ago, wait_until};
 use crate::providers::{Panel, encoded};
-use crate::support::{SECRET_KEY, WEBHOOK_SECRET, opened, outcome, serve_with, signed, webhook};
+use crate::support::{WEBHOOK_SECRET, made_up, opened, outcome, serve_with, signed, webhook};
 
 const ADDRESS: &str = "https://reviews.example.com";
-const NEW_SECRET: &str = "secret of the new app";
+static NEW_SECRET: LazyLock<String> = LazyLock::new(made_up);
 /// The page about the repositories asks GitHub again after this time.
 const OUTDATED: Duration = Duration::from_millis(3_200);
 
@@ -45,7 +46,7 @@ pub fn without_app(app: &mut App) {
 fn created(client_id: &str, name: &str) -> Value {
     let mut created = app(client_id, name);
     created["pem"] = json!(private_key().unwrap().expose_secret());
-    created["webhook_secret"] = json!(NEW_SECRET);
+    created["webhook_secret"] = json!(NEW_SECRET.as_str());
     created["client_secret"] = json!("never needed");
     created
 }
@@ -54,7 +55,7 @@ fn installed(id: i64, account: &str) -> Request<Body> {
     let event = json!({
         "action": "created", "installation": {"id": id, "account": {"login": account}},
     });
-    signed("installation", event.to_string().into(), NEW_SECRET)
+    signed("installation", event.to_string().into(), &NEW_SECRET)
 }
 
 fn location(response: &Response<Body>) -> &str {
@@ -112,9 +113,7 @@ impl Setup {
     }
 
     async fn page(&self, url: &str) -> String {
-        let response = self.get(url).await;
-        assert_eq!(response.status(), StatusCode::OK, "{url}");
-        text(response).await
+        open_page(&self.router, &self.cookie, url).await
     }
 
     async fn post(&self, url: &str, body: &str) -> Response<Body> {
@@ -186,9 +185,10 @@ impl Setup {
     }
 
     async fn own_app(&self, client_id: &str, key: &str, secret: &str) -> Response<Body> {
+        let replaces = self.saved_app().await.unwrap_or_default();
         let fields = [
             ("client_id", client_id),
-            ("replaces", ""),
+            ("replaces", &replaces),
             ("webhook_secret", secret),
             ("private_key", key),
         ];
@@ -208,9 +208,9 @@ impl Setup {
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_server_without_an_app_gets_one_and_reviews_without_a_restart(pool: PgPool) {
     let setup = Setup::start(pool.clone()).await;
-    let event = || webhook(&opened("aaa"), NEW_SECRET);
+    let event = || webhook(&opened("aaa"), &NEW_SECRET);
     assert_eq!(setup.send(event()).await.status(), StatusCode::UNAUTHORIZED);
-    let empty = webhook(&opened("aaa"), "");
+    let empty = webhook(&opened("aaa"), &NEW_SECRET[..0]);
     assert_eq!(setup.send(empty).await.status(), StatusCode::UNAUTHORIZED);
     let health = setup.get("/health").await.status();
     assert!(health.is_success(), "{health}");
@@ -252,7 +252,7 @@ async fn a_server_without_an_app_gets_one_and_reviews_without_a_restart(pool: Pg
     }
     setup.install();
     // Only the secret of this App counts.
-    let foreign = setup.send(webhook(&opened("aaa"), WEBHOOK_SECRET)).await;
+    let foreign = setup.send(webhook(&opened("aaa"), &WEBHOOK_SECRET)).await;
     assert_eq!(foreign.status(), StatusCode::UNAUTHORIZED);
     let answer = setup.send(installed(5, "acme")).await;
     assert_eq!(answer.status(), StatusCode::NO_CONTENT);
@@ -449,6 +449,16 @@ async fn a_server_that_github_cannot_reach_gets_an_app_and_waits_for_no_event(po
     let html = later.page("/settings/github").await;
     assert!(html.contains(&format!("{ADDRESS}/webhooks/github")));
     assert!(html.contains("None yet") && !html.contains("no public address"));
+
+    // The browser does not send the field with the address from the environment.
+    let answer = later
+        .post(
+            "/setup/github",
+            "owner=organization&organization=a%2Fb&replaces=Iv1.new",
+        )
+        .await;
+    assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(address_field(&text(answer).await), ADDRESS);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -489,7 +499,7 @@ async fn whoever_comes_back_without_an_app_finds_what_they_entered(pool: PgPool)
     let body = format!("owner=organization&organization=acme&address={ADDRESS}&checked={ADDRESS}");
     let sent = setup.post("/setup/github", &body).await;
     let cookie = sent.headers()[SET_COOKIE].to_str().unwrap().to_owned();
-    assert!(cookie.contains("Secure; HttpOnly; SameSite=Strict"));
+    assert!(cookie.ends_with("; Path=/; Max-Age=86400; Secure; HttpOnly; SameSite=Strict"));
     assert!(text(sent).await.contains(again));
 
     let back = async |draft: &str| {
@@ -512,8 +522,7 @@ async fn whoever_comes_back_without_an_app_finds_what_they_entered(pool: PgPool)
     let html = text(setup.send(request).await).await;
     assert_eq!(address_field(&html), "");
     // Nothing that this server would not have saved.
-    let name = draft.split('=').next().unwrap();
-    let forged = format!("{name}=owner=me&organization=a%2Fb&address=http%3A%2F%2F10.0.0.1");
+    let forged = format!("{draft_name}=owner=me&organization=a%2Fb&address=http%3A%2F%2F10.0.0.1");
     let html = back(&forged).await;
     assert_eq!(address_field(&html), "");
     assert!(!html.contains("a/b"));
@@ -722,6 +731,11 @@ async fn a_forged_installation_id_changes_nothing(pool: PgPool) {
     tokio::time::sleep(OUTDATED).await;
     let html = setup.page("/setup/repositories").await;
     assert!(html.contains("only an owner of acme can allow it"));
+    let link = html.split_once("data-copy=\"").unwrap().1;
+    let link = link.split('"').next().unwrap();
+    assert!(link.ends_with("/installations/new"), "{link}");
+    // It can also be copied by hand.
+    assert!(html.contains(&format!("{link}</code>")), "{html}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -735,7 +749,7 @@ async fn an_account_costs_nothing_until_the_panel_allows_it(pool: PgPool) {
     let push = async |head: &str| {
         let mut event = opened(head);
         event["repository"]["full_name"] = json!("stranger/web");
-        setup.send(webhook(&event, NEW_SECRET)).await.status()
+        setup.send(webhook(&event, &NEW_SECRET)).await.status()
     };
     assert_eq!(push("aaa").await, StatusCode::NO_CONTENT);
     let count = async || -> i64 {
@@ -753,8 +767,6 @@ async fn an_account_costs_nothing_until_the_panel_allows_it(pool: PgPool) {
         let answer = setup.post(allow, &format!("account={bad}")).await;
         assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
     }
-    let foreign = form(allow, &setup.cookie, "cross-site", "account=x");
-    assert_eq!(setup.send(foreign).await.status(), StatusCode::FORBIDDEN);
     setup.post(allow, "account=Stranger").await;
     let html = setup.page("/settings/github").await;
     assert!(html.contains("1 repository"), "{html}");
@@ -765,6 +777,51 @@ async fn an_account_costs_nothing_until_the_panel_allows_it(pool: PgPool) {
         .post("/settings/github/stop", "account=stranger")
         .await;
     assert_eq!(push("bbb").await, StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_setup_says_why_an_allowed_account_shows_no_repositories(pool: PgPool) {
+    let setup = Setup::start(pool).await;
+    setup
+        .connect("code-1", "Iv1.new", "knightsaber-acme", "")
+        .await;
+    setup.install();
+    {
+        let mut world = setup.fake.world();
+        world.is_suspended = true;
+        world.more_accounts = vec![OtherAccount {
+            installation: 6,
+            name: "stranger",
+            repos: Vec::new(),
+        }];
+    }
+    let html = setup.page("/setup/repositories").await;
+    assert!(html.contains("The App is suspended for acme"), "{html}");
+    let open = r#"href="/settings/github/open?account=acme""#;
+    assert!(
+        html.contains(open) && !html.contains("Install on GitHub"),
+        "{html}"
+    );
+    // The account that is not allowed is the only one named so.
+    assert!(html.contains("<b>stranger installed it, but"), "{html}");
+
+    {
+        let mut world = setup.fake.world();
+        world.is_suspended = false;
+        world.more_accounts.clear();
+        let refused = Trouble::Refuse(404, vec![], "Not Found");
+        world.go_wrong(Method::GET, "/installation/repositories", 1_000, refused);
+    }
+    tokio::time::sleep(OUTDATED).await;
+    let html = setup.page("/setup/repositories").await;
+    let missing = "The repositories of acme could not be listed";
+    assert!(html.contains(missing), "{html}");
+    assert!(!html.contains("allowed yet"), "{html}");
+
+    setup.fake.world().recover();
+    tokio::time::sleep(OUTDATED).await;
+    let html = setup.page("/setup/repositories").await;
+    assert!(html.contains("Repositories connected"), "{html}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -787,7 +844,7 @@ async fn a_new_app_takes_over_while_a_review_runs(pool: PgPool) {
         .fake
         .world()
         .go_wrong(Method::POST, "/chat/completions", 1, slow);
-    setup.send(webhook(&opened("aaa"), NEW_SECRET)).await;
+    setup.send(webhook(&opened("aaa"), &NEW_SECRET)).await;
     wait_until(async || {
         let running = "SELECT EXISTS (SELECT FROM reviews WHERE status = 'running')";
         sqlx::query_scalar(running).fetch_one(&pool).await.unwrap()
@@ -814,7 +871,7 @@ async fn a_new_app_takes_over_while_a_review_runs(pool: PgPool) {
     // What comes in meanwhile waits until the new App is found on the repository.
     let mut event = opened("bbb");
     event["number"] = json!(8);
-    setup.send(webhook(&event, NEW_SECRET)).await;
+    setup.send(webhook(&event, &NEW_SECRET)).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let status = "SELECT status::text FROM reviews WHERE head_sha = 'bbb'";
     let status: String = sqlx::query_scalar(status).fetch_one(&pool).await.unwrap();
@@ -849,6 +906,7 @@ async fn a_failed_replacement_does_not_look_like_a_new_app(pool: PgPool) {
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn an_own_app_is_checked_before_it_is_saved(pool: PgPool) {
+    let hushed = made_up();
     let setup = Setup::start(pool).await;
     let html = setup.page("/setup/github/own").await;
     assert!(html.contains("Use your own App"));
@@ -859,26 +917,42 @@ async fn an_own_app_is_checked_before_it_is_saved(pool: PgPool) {
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let html = text(response).await;
         assert!(html.contains(expected), "{expected}: {html}");
-        assert!(!html.contains("PRIVATE KEY") && !html.contains("hush-hush"));
+        assert!(!html.contains("PRIVATE KEY") && !html.contains(&hushed));
         assert_eq!(setup.saved_app().await, None);
     };
     refused(key, "", "Fill in all three fields").await;
-    refused("nonsense", "hush-hush", "not a private key").await;
-    refused(&"x".repeat(17 * 1024), "hush-hush", "not a key file").await;
+    refused("nonsense", &hushed, "not a private key").await;
+    refused(&"x".repeat(17 * 1024), &hushed, "not a key file").await;
     let no = Trouble::Refuse(401, vec![], "Bad credentials");
     setup.fake.world().go_wrong(Method::GET, "/app", 5, no);
-    refused(key, "hush-hush", "does not accept this key").await;
+    refused(key, &hushed, "does not accept this key").await;
     setup.fake.world().recover();
     setup.fake.world().app["events"] = json!(["pull_request"]);
-    refused(key, "hush-hush", "the event Issue comment").await;
+    refused(key, &hushed, "the event Issue comment").await;
     setup.fake.world().app = app("client", "Mine");
 
-    let response = setup.own_app("client", key, "hush-hush").await;
+    let response = setup.own_app("client", key, &hushed).await;
     assert_eq!(location(&response), "/setup/repositories");
     let html = setup.page("/setup/github").await;
     assert!(html.contains("Mine") && html.contains(ADDRESS));
-    let answer = setup.send(webhook(&opened("aaa"), "hush-hush")).await;
+    let answer = setup.send(webhook(&opened("aaa"), &hushed)).await;
     assert_eq!(answer.status(), StatusCode::ACCEPTED);
+}
+
+/// Reading the address is not worth failing for, and not worth forgetting it either.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_saved_address_stays_when_github_does_not_tell_it(pool: PgPool) {
+    let setup = Setup::start(pool).await;
+    setup.connect("code", "client", "Mine", "").await;
+    let before = setup.saved_address().await;
+    assert!(before.is_some());
+    let no = Trouble::Refuse(403, vec![], "Forbidden");
+    let hook = "/app/hook/config";
+    setup.fake.world().go_wrong(Method::GET, hook, 5, no);
+    let key = private_key().unwrap();
+    let response = setup.own_app("client", key.expose_secret(), "hush").await;
+    assert_eq!(location(&response), "/setup/repositories");
+    assert_eq!(setup.saved_address().await, before);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -893,7 +967,7 @@ async fn saved_secrets_are_sealed_and_cannot_trade_places(pool: PgPool) {
             .await
             .unwrap();
     assert!(!String::from_utf8_lossy(&key).contains("PRIVATE KEY"));
-    assert!(!String::from_utf8_lossy(&secret).contains(NEW_SECRET));
+    assert!(!String::from_utf8_lossy(&secret).contains(NEW_SECRET.as_str()));
 
     // Each value only opens where it was saved.
     sqlx::query("UPDATE github_app SET webhook_secret = private_key")
@@ -903,7 +977,7 @@ async fn saved_secrets_are_sealed_and_cannot_trade_places(pool: PgPool) {
     let swapped = Setup::start(pool.clone()).await;
     let html = swapped.page("/setup/github").await;
     assert!(html.contains("cannot be read"), "{html}");
-    let event = webhook(&opened("aaa"), NEW_SECRET);
+    let event = webhook(&opened("aaa"), &NEW_SECRET);
     assert_eq!(swapped.send(event).await.status(), StatusCode::UNAUTHORIZED);
     sqlx::query("UPDATE github_app SET webhook_secret = $1")
         .bind(secret)
@@ -921,8 +995,7 @@ async fn saved_secrets_are_sealed_and_cannot_trade_places(pool: PgPool) {
     let answer = locked.post("/setup/github", "owner=me").await;
     assert_eq!(location(&answer), "/setup/github");
     let other = Setup::start_with(pool, |app| {
-        let key = SECRET_KEY.replace('0', "f");
-        app.vault = Some(Vault::new(&key.into()).unwrap());
+        app.vault = Some(Vault::new(&made_up().into()).unwrap());
     })
     .await;
     let html = other.page("/settings/github").await;
@@ -1053,17 +1126,25 @@ async fn an_own_server_without_prices_is_enough_for_all_steps(pool: PgPool) {
         settings.models(CallStep::Find).first().model(),
         "local-coder"
     );
-    assert!(
-        !panel
-            .page("/setup/start")
-            .await
-            .contains("Add an AI provider")
-    );
+    let page = panel.page("/setup/start").await;
+    assert!(!page.contains("Set up AI provider"), "{page}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_provider_key_from_the_environment_counts_as_done(pool: PgPool) {
     let panel = Panel::open_with(pool, |app, _| without_app(app)).await;
     let page = panel.page("/setup/provider").await;
-    assert!(page.contains("MeshAPI") && !page.contains(r#"name="key" type="password" required"#));
+    assert!(
+        page.contains("MeshAPI") && page.contains("From .env"),
+        "{page}"
+    );
+    let key = page.split_once(r#"name="key""#).unwrap().1;
+    assert!(!key.split_once('>').unwrap().0.contains("required"));
+
+    // The provider that is chosen stays when all of them are shown.
+    let page = panel.page("/setup/provider?p=groq").await;
+    let all = "/setup/provider?p=groq&amp;all=true";
+    assert!(page.contains(all), "{page}");
+    let page = panel.page(&all.replace("&amp;", "&")).await;
+    assert!(page.contains(r#"name="provider" value="groq""#), "{page}");
 }

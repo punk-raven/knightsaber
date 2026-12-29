@@ -212,10 +212,7 @@ impl KnowledgeStore {
     }
 
     pub async fn own_entry(&self, id: i64) -> sqlx::Result<Option<OwnKnowledge>> {
-        sqlx::query_as("SELECT * FROM own_knowledge WHERE id = $1")
-            .bind(id)
-            .fetch_optional(self.pool())
-            .await
+        stored(self.pool(), id).await
     }
 
     pub(super) async fn own_for_review(&self, repo_id: i64) -> sqlx::Result<ForReview> {
@@ -346,7 +343,7 @@ impl KnowledgeStore {
         draft: &KnowledgeDraft,
     ) -> sqlx::Result<Result<(), Refused>> {
         let mut transaction = self.lock_own().await?;
-        let stored = stored(&mut transaction, id).await?;
+        let stored = stored(&mut *transaction, id).await?;
         let Some(stored) = stored else {
             return Ok(Err(Refused::Gone));
         };
@@ -383,7 +380,7 @@ impl KnowledgeStore {
 
     pub async fn switch_own(&self, id: i64, is_on: bool) -> sqlx::Result<Result<(), Refused>> {
         let mut transaction = self.lock_own().await?;
-        let Some(stored) = stored(&mut transaction, id).await? else {
+        let Some(stored) = stored(&mut *transaction, id).await? else {
             return Ok(Err(Refused::Gone));
         };
         if is_on && stored.repos.are_gone() {
@@ -392,11 +389,17 @@ impl KnowledgeStore {
         if is_on && !has_room(&mut transaction, &stored.repos, Some(id)).await? {
             return Ok(Err(Refused::TooManyOn));
         }
-        sqlx::query("UPDATE own_knowledge SET is_on = $2 WHERE id = $1")
-            .bind(id)
-            .bind(is_on)
-            .execute(&mut *transaction)
-            .await?;
+        // No review could use it while it was off, so that time does not count.
+        sqlx::query(
+            "UPDATE own_knowledge
+             SET is_on = $2, counted_since = CASE WHEN $2 AND NOT is_on THEN now()
+                                                  ELSE counted_since END
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(is_on)
+        .execute(&mut *transaction)
+        .await?;
         transaction.commit().await?;
         Ok(Ok(()))
     }
@@ -435,12 +438,12 @@ fn matching(
 }
 
 async fn stored(
-    transaction: &mut PgTransaction<'_>,
+    database: impl sqlx::PgExecutor<'_>,
     id: i64,
 ) -> sqlx::Result<Option<OwnKnowledge>> {
     sqlx::query_as("SELECT * FROM own_knowledge WHERE id = $1")
         .bind(id)
-        .fetch_optional(&mut **transaction)
+        .fetch_optional(database)
         .await
 }
 

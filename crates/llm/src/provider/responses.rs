@@ -3,6 +3,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::chat::{InputDetails, OutputDetails};
 use super::{Answer, Rejection, Unread, whole_output};
 use crate::client::{Prompt, Usage};
 use crate::error::LlmError;
@@ -10,10 +11,14 @@ use crate::error::LlmError;
 pub(crate) struct Style {
     /// Whether it keeps answers unless told not to.
     pub stores: bool,
-    /// The first version of the models that bill what they write to their cache, which nothing here
-    /// ever reads again. Older ones do not know the setting.
+    /// The first version of the models that bill what they write to their cache. A whole prompt is
+    /// hardly ever read again, only the instructions at its start. Older ones do not know the
+    /// setting.
     pub bills_cache_writes_from: Option<(u32, u32)>,
 }
+
+/// The first GPT that bills what it writes to its cache.
+pub(super) const GPT_BILLS_CACHE_WRITES_FROM: (u32, u32) = (5, 6);
 
 pub(super) fn body(style: &Style, model: &str, prompt: &Prompt<'_>, schema: Value) -> Value {
     let mut body = json!({
@@ -33,14 +38,15 @@ pub(super) fn body(style: &Style, model: &str, prompt: &Prompt<'_>, schema: Valu
         .bills_cache_writes_from
         .is_some_and(|first| version >= Some(first))
     {
-        // Without any marked place, this mode neither writes nor reads.
+        // Without any marked place, this mode neither writes nor reads. `instructions` cannot be
+        // marked.
         body["prompt_cache_options"] = json!({"mode": "explicit"});
     }
     body
 }
 
 /// Reads the version in a name such as `gpt-6.2-sol`.
-fn gpt_version(model: &str) -> Option<(u32, u32)> {
+pub(super) fn gpt_version(model: &str) -> Option<(u32, u32)> {
     let version = model.strip_prefix("gpt-")?.split('-').next()?;
     let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
     Some((major.parse().ok()?, minor.parse().ok()?))
@@ -51,7 +57,7 @@ pub(super) fn read(text: &str) -> Result<Answer, Unread> {
     if !reply.error.is_null() {
         return Err(Unread::Rejected(Rejection::inside(&reply.error)));
     }
-    let usage = reply.usage.count();
+    let usage = reply.usage.unwrap_or_default().count();
     let reason = reply.incomplete_details.and_then(|details| details.reason);
     let text = match (reply.status.as_str(), reason.as_deref()) {
         ("completed", _) => written(reply.output),
@@ -88,8 +94,8 @@ struct Reply {
     incomplete_details: Option<IncompleteDetails>,
     #[serde(default)]
     output: Vec<Item>,
-    #[serde(default)]
-    usage: ReplyUsage,
+    /// OpenAI writes `null` for a call that failed.
+    usage: Option<ReplyUsage>,
 }
 
 #[derive(Deserialize)]
@@ -133,19 +139,6 @@ struct ReplyUsage {
     total_tokens: Option<u64>,
     /// xAI says what a call cost, in ten-billionths of a dollar.
     cost_in_usd_ticks: Option<f64>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct InputDetails {
-    cached_tokens: Option<u64>,
-    cache_write_tokens: Option<u64>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct OutputDetails {
-    reasoning_tokens: Option<u64>,
 }
 
 impl ReplyUsage {

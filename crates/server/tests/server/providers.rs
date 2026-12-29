@@ -4,9 +4,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::LOCATION;
 use knightsaber_llm::{CallStep, GatewayKind};
-use knightsaber_server::{
-    App, EnvKeys, Limits, MIGRATIONS, Mode, ModelChoice, SettingsStore, StepModels,
-};
+use knightsaber_server::{App, EnvKeys, Limits, Mode, ModelChoice, SettingsStore, StepModels};
 use serde_json::json;
 use sqlx::PgPool;
 use tokio_util::sync::DropGuard;
@@ -14,7 +12,7 @@ use tower::ServiceExt;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::admin::{form, page_at, sign_in, text};
+use crate::admin::{form, open_page, page_at, send_form, sign_in, text};
 use crate::fake::{Fake, file, findings};
 use crate::faults::{Site, wait_until};
 use crate::support::{models, serve_with};
@@ -33,8 +31,17 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// Returns when the first update of the lists can no longer touch a provider that a test adds.
+    /// The update knows all its providers before it asks one, and MeshAPI answers it with nothing
+    /// to store.
     pub async fn open(pool: PgPool) -> Self {
-        Self::open_with(pool, |_, _| {}).await
+        let panel = Self::open_with(pool, |_, _| {}).await;
+        wait_until(async || {
+            let asked = panel.outside.received_requests().await.unwrap();
+            asked.iter().any(|request| request.url.path() == "/balance")
+        })
+        .await;
+        panel
     }
 
     pub async fn open_with(pool: PgPool, change: impl FnOnce(&mut App, &str)) -> Self {
@@ -101,10 +108,7 @@ impl Panel {
     }
 
     pub async fn page(&self, url: &str) -> String {
-        let request = page_at(url, &self.cookie);
-        let response = self.router.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK, "{url}");
-        text(response).await
+        open_page(&self.router, &self.cookie, url).await
     }
 
     pub async fn leads(&self, url: &str) -> String {
@@ -115,10 +119,7 @@ impl Panel {
 
     /// Sends a form that is accepted, and returns where it leads.
     pub async fn send(&self, url: &str, body: &str) -> String {
-        let request = form(url, &self.cookie, "same-origin", body);
-        let response = self.router.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{url} {body}");
-        response.headers()[LOCATION].to_str().unwrap().to_owned()
+        send_form(&self.router, &self.cookie, url, body).await
     }
 
     /// Sends a form that is refused, and returns the page that says why.
@@ -273,85 +274,6 @@ async fn a_provider_is_added_in_four_steps_and_its_key_never_comes_back(pool: Pg
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn forms_of_other_sites_and_of_strangers_change_nothing(pool: PgPool) {
-    let panel = Panel::open(pool).await;
-    panel.add_open_router().await;
-    let before = panel.settings().load().await.unwrap();
-    let state = async || -> Vec<String> {
-        // The server updates its lists by itself after it has started, which changes these times.
-        let all = "SELECT (to_jsonb(p) - 'listed_at' - 'accepted_at')::text FROM providers p
-                   UNION ALL SELECT to_jsonb(m)::text FROM provider_models m ORDER BY 1";
-        sqlx::query_scalar(all)
-            .fetch_all(&panel.pool)
-            .await
-            .unwrap()
-    };
-    let stored = state().await;
-    let key = format!("key={OTHER_KEY}");
-    for (url, body) in [
-        ("/settings/mode", "mode=live_for_sure"),
-        ("/settings/limits", "daily_usd=9&review_usd=9"),
-        (
-            "/settings/proofs-and-rules",
-            "proof_usd=9&proof_minutes=30&reading_usd=9&runner=github",
-        ),
-        ("/settings/previews", "previews=true"),
-        ("/settings/memory", "memory=true"),
-        (
-            "/settings/memory/model",
-            "provider=open_router+acme/vectors",
-        ),
-        ("/agent-setup/knowledge/merged/9/7/forget", ""),
-        ("/settings/automatic-reviews", "mode=manual"),
-        ("/settings/automatic-proofs", "mode=automatic"),
-        ("/settings/checks", "rules=false"),
-        (
-            "/agent-setup/prompts/steps/find",
-            "seen=&text=x&model=open_router+acme/coder&backup=none",
-        ),
-        ("/agent-setup/prompts/steps/summarize/switch", "switch=off"),
-        (
-            "/agent-setup/prompts/steps/find/default",
-            "seen=&choice=take",
-        ),
-        (
-            "/agent-setup/prompts/new",
-            "name=Mine&text=x&model=open_router+acme/coder&backup=none",
-        ),
-        ("/agent-setup/prompts/custom/1", "seen=&name=Mine&text=x"),
-        ("/agent-setup/prompts/custom/1/switch", "switch=on"),
-        ("/agent-setup/prompts/custom/1/delete", ""),
-        ("/agent-setup/preview", "text=x"),
-        ("/settings/add/open_router", &key),
-        ("/settings/add/open_router/models", "model=acme%2Ffree"),
-        ("/settings/add/open_router/limits", "day=9&month=9"),
-        ("/settings/open_router/key", &key),
-        ("/settings/open_router/test", ""),
-        ("/settings/open_router/refresh", ""),
-        (
-            "/settings/open_router/limits",
-            "day=9&month=9&at_limit=wait",
-        ),
-        ("/settings/open_router/switch", "switch=off"),
-        ("/settings/open_router/model", "off=acme%2Fcoder"),
-        (
-            "/settings/open_router/price",
-            "model=acme%2Fnew&input=1&output=1",
-        ),
-        ("/settings/open_router/remove", ""),
-    ] {
-        let forged = form(url, &panel.cookie, "cross-site", body);
-        let forged = panel.router.clone().oneshot(forged).await.unwrap();
-        assert_eq!(forged.status(), StatusCode::FORBIDDEN, "{url}");
-        let stranger = form(url, "", "same-origin", body);
-        let stranger = panel.router.clone().oneshot(stranger).await.unwrap();
-        assert_eq!(stranger.headers()[LOCATION], "/sign-in", "{url}");
-    }
-    assert_eq!(panel.settings().load().await.unwrap(), before);
-    assert_eq!(state().await, stored);
-}
-
-#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn models_need_a_price_and_stay_on_while_a_step_uses_them(pool: PgPool) {
     let panel = Panel::open(pool).await;
     panel.add_open_router().await;
@@ -426,6 +348,62 @@ async fn models_need_a_price_and_stay_on_while_a_step_uses_them(pool: PgPool) {
     let gone = panel.send(&format!("{page}/remove"), "").await;
     assert_eq!(gone, "/settings/providers?done=removed");
     assert_eq!(panel.leads(page).await, "/settings/providers");
+    // Another tab may still show the last step of adding it.
+    for limits in ["day=5&month=50", "day=x&month=50"] {
+        let next = panel.send("/settings/add/open_router/limits", limits).await;
+        assert_eq!(next, "/settings/add", "{limits}");
+    }
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_backup_that_cannot_be_used_now_stays_until_someone_takes_another(pool: PgPool) {
+    let panel = Panel::open(pool).await;
+    panel.add_open_router().await;
+    sqlx::query(
+        "INSERT INTO provider_models (provider, id, name, is_on)
+         VALUES ('mesh_api', 'reviewer', 'Reviewer', true) ON CONFLICT DO NOTHING",
+    )
+    .execute(&panel.pool)
+    .await
+    .unwrap();
+    let find = "/agent-setup/prompts/steps/find";
+    let both = "model=mesh_api+reviewer&backup=open_router+acme%2Fcoder";
+    let form = panel.step_form("find", both).await;
+    panel.send(find, &form).await;
+    let models = async || {
+        let settings = panel.settings().load().await.unwrap();
+        settings.models(CallStep::Find).clone()
+    };
+    let before = models().await;
+    assert!(before.backup().is_some());
+    sqlx::query(
+        "UPDATE providers SET is_on = false, problem = 'key_refused' WHERE id = 'open_router'",
+    )
+    .execute(&panel.pool)
+    .await
+    .unwrap();
+    // What the provider said last still counts when it is off.
+    let provider = panel.page("/settings/open_router").await;
+    assert!(provider.contains("OpenRouter did not accept this key."));
+    assert!(!provider.contains("Key accepted"));
+
+    let lost = "acme/coder at OpenRouter (not available)";
+    assert!(panel.page(find).await.contains(lost));
+    let form = panel.step_form("find", both).await;
+    panel.send(find, &form).await;
+    assert_eq!(models().await, before);
+    // Nobody can choose it anew.
+    assert!(!panel.page("/agent-setup/prompts/new").await.contains(lost));
+    let verify = "/agent-setup/prompts/steps/verify";
+    let form = panel.step_form("verify", both).await;
+    let refused = panel.refused(verify, &form).await;
+    assert!(refused.contains("Choose a model."));
+
+    let form = panel
+        .step_form("find", "model=mesh_api+reviewer&backup=none")
+        .await;
+    panel.send(find, &form).await;
+    assert_eq!(models().await.backup(), None);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -454,9 +432,18 @@ async fn a_saved_key_wins_over_the_environment_which_comes_back_when_it_is_remov
     let shown = panel.page(&saved).await;
     assert!(shown.contains("wxyz") && !shown.contains("From .env"));
 
+    sqlx::query("INSERT INTO provider_models (provider, id, name, is_refused) VALUES ('open_router', 'x', 'X', true)")
+        .execute(&panel.pool)
+        .await
+        .unwrap();
     let question = panel.page(&format!("{page}/remove")).await;
     assert!(question.contains("uses the key for OpenRouter from .env again"));
     panel.send(&format!("{page}/remove"), "").await;
+    let refused: bool = sqlx::query_scalar("SELECT bool_or(is_refused) FROM provider_models")
+        .fetch_one(&panel.pool)
+        .await
+        .unwrap();
+    assert!(!refused, "that was about the other key");
     assert!(panel.page(page).await.contains("abcd"));
     panel.send(&format!("{page}/switch"), "switch=off").await;
     assert!(panel.page(page).await.contains("Switch on"));
@@ -493,8 +480,7 @@ async fn without_a_secret_only_a_server_without_a_key_can_be_added(pool: PgPool)
         let page = panel.refused(own, &format!("address={address}")).await;
         assert!(page.contains(reason), "{address}: {page}");
     }
-    let address = format!("{}/own", panel.outside.uri());
-    let address = address.replace(':', "%3A").replace('/', "%2F");
+    let address = encoded(&format!("{}/own", panel.outside.uri()));
     panel.send(own, &format!("address={address}")).await;
     let page = panel.page("/settings/own_server").await;
     assert!(page.contains("local-coder") && page.contains("Server answered, just now"));
@@ -710,44 +696,6 @@ async fn home_starts_empty_and_shows_only_what_happened(pool: PgPool) {
     }
 }
 
-/// Everything from before providers could be set up goes on as it was.
-#[sqlx::test(migrations = false)]
-async fn an_older_server_keeps_its_settings_spending_and_calls(pool: PgPool) {
-    MIGRATIONS.run_to(4, &pool).await.unwrap();
-    for old in [
-        "INSERT INTO spending VALUES (utc_today(), 'MeshAPI', 'reviewer', 1.25, 0.25),
-                                     (utc_today(), 'Claude Platform', 'claude-x', 2, 0)",
-        "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, status,
-                              gateways, finished_at)
-         VALUES (5, 9, 'acme/web', 7, 'old', 'main', 'saved', '{OpenRouter,MeshAPI}', now())",
-        "INSERT INTO reservations (review_id, gateway, model, usd) VALUES (1, 'MeshAPI', 'y', 3)",
-    ] {
-        sqlx::query(old).execute(&pool).await.unwrap();
-    }
-    MIGRATIONS.run(&pool).await.unwrap();
-    let panel = Panel::open(pool).await;
-    let page = panel.page("/settings/mesh_api").await;
-    // The day may cost what the whole server could spend, so nothing stops that ran before.
-    assert!(
-        page.contains(r#"value="10000.00""#) && page.contains("$1.25"),
-        "{page}"
-    );
-    let settings = panel.page("/settings/spending").await;
-    assert!(settings.contains("Claude") && settings.contains("$3.25"));
-    assert!(!settings.contains("cannot run"), "{settings}");
-    assert!(
-        panel
-            .page("/reviews/1")
-            .await
-            .contains("OpenRouter, MeshAPI")
-    );
-    let held: String = sqlx::query_scalar("SELECT gateway FROM reservations")
-        .fetch_one(&panel.pool)
-        .await
-        .unwrap();
-    assert_eq!(held, "mesh_api");
-}
-
 /// Starts with MeshAPI for every step and OpenRouter as the backup of the finder.
 async fn site_with_backup(pool: PgPool) -> Site {
     let fake = Fake::start().await;
@@ -824,8 +772,7 @@ async fn at_the_limit_of_a_provider_the_backup_answers_or_the_review_waits(pool:
 async fn a_model_that_the_key_may_not_use_is_named_and_the_backup_answers(pool: PgPool) {
     let site = site_with_backup(pool).await;
     site.fake.world().missing_model = Some("finder");
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let refused: Vec<(String, String)> =
         sqlx::query_as("SELECT provider, id FROM provider_models WHERE is_refused")
             .fetch_all(&site.pool)

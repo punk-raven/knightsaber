@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 use super::{Answer, Rejection, Reply, Unread, whole_output};
 use crate::client::{Prompt, Usage};
 use crate::error::LlmError;
+use crate::listing::amount;
 
 /// Text and code have about three or four bytes for a token. A server that counts far fewer tokens
 /// than that has cut the prompt.
@@ -83,16 +84,17 @@ pub(super) fn read(style: &Style, reply: &Reply<'_>) -> Result<Answer, Unread> {
     let from_header = reply.headers.get("x-litellm-response-cost");
     let from_header = from_header.and_then(|cost| cost.to_str().ok()?.parse().ok());
     let through_vercel = &choice.message.provider_metadata["gateway"]["gatewayCost"];
-    let cost = [counted.charged(), from_header, dollars(through_vercel)]
+    let cost = [counted.charged(), from_header, amount(through_vercel)]
         .into_iter()
         .flatten()
         .filter(|cost: &f64| cost.is_finite() && *cost >= 0.0)
         .reduce(f64::max);
-    let mut thinking = counted.completion_tokens_details.reasoning_tokens;
+    let output = counted.completion_tokens_details.unwrap_or_default();
+    let mut thinking = output.reasoning_tokens;
     if style.hides_unknown_thinking {
         thinking.take_if(|thinking| *thinking == 0);
     }
-    let input = &counted.prompt_tokens_details;
+    let input = counted.prompt_tokens_details.unwrap_or_default();
     let usage = Usage {
         input_tokens: counted.prompt_tokens,
         cached_tokens: input
@@ -192,37 +194,26 @@ struct ReplyUsage {
     prompt_tokens: u64,
     completion_tokens: u64,
     total_tokens: Option<u64>,
-    #[serde(deserialize_with = "or_default")]
-    prompt_tokens_details: InputDetails,
+    prompt_tokens_details: Option<InputDetails>,
     /// Where some models at Together put it.
     cached_tokens: Option<u64>,
-    #[serde(deserialize_with = "or_default")]
-    completion_tokens_details: OutputDetails,
+    completion_tokens_details: Option<OutputDetails>,
     cost: Option<f64>,
     is_byok: bool,
-    #[serde(deserialize_with = "or_default")]
-    cost_details: CostDetails,
-}
-
-fn or_default<'de, D, T>(source: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de> + Default,
-{
-    Option::deserialize(source).map(Option::unwrap_or_default)
+    cost_details: Option<CostDetails>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct InputDetails {
-    cached_tokens: Option<u64>,
-    cache_write_tokens: Option<u64>,
+pub(super) struct InputDetails {
+    pub cached_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct OutputDetails {
-    reasoning_tokens: Option<u64>,
+pub(super) struct OutputDetails {
+    pub reasoning_tokens: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -235,14 +226,9 @@ impl ReplyUsage {
     /// With a provider key of your own at OpenRouter, the provider charges you on top of its fee.
     fn charged(&self) -> Option<f64> {
         if self.is_byok {
-            Some(self.cost? + self.cost_details.upstream_inference_cost?)
+            Some(self.cost? + self.cost_details.as_ref()?.upstream_inference_cost?)
         } else {
             self.cost
         }
     }
-}
-
-/// An amount that can come as a number or as a text.
-fn dollars(value: &Value) -> Option<f64> {
-    value.as_f64().or_else(|| value.as_str()?.parse().ok())
 }

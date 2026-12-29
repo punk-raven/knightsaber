@@ -94,7 +94,6 @@ impl Assessment {
         }
     }
 
-    /// The risk of merging.
     pub fn risk(&self) -> &'static str {
         match self.score() {
             5 => "Minimal",

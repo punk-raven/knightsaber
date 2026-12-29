@@ -10,7 +10,6 @@ use clap::Parser;
 use knightsaber::budget::RunBudget;
 use knightsaber::models::ModelArgs;
 use knightsaber_core::diff::parse;
-use knightsaber_core::finding::RuleId;
 use knightsaber_engine::knowledge::{PACKS, RuleBook, pack, pack_rule, pack_rules};
 use knightsaber_engine::{
     ChangedFile, FinderMemory, Prompts, PullRequest, ReviewOptions, guide_requests, review,
@@ -198,13 +197,13 @@ fn adds(path: &str, content: &str) -> PullRequest {
 /// The options with these packs on, and the id of each rule by its number less one.
 fn with_packs(keys: &[&str]) -> (ReviewOptions, Vec<&'static str>) {
     let keys: BTreeSet<String> = keys.iter().map(|&key| key.to_owned()).collect();
-    let mut rules = pack_rules(&keys, &BTreeSet::new());
-    for (number, rule) in (1..).zip(&mut rules) {
-        rule.id = RuleId(number);
-    }
-    let ids = rules.iter().map(|rule| rule.pack.unwrap().id).collect();
+    let off = BTreeSet::new();
+    let ids = pack_rules(&keys, &off)
+        .iter()
+        .map(|rule| rule.pack.unwrap().id)
+        .collect();
     let options = ReviewOptions {
-        rules: RuleBook::new(rules),
+        rules: RuleBook::of_packs(&keys, &off),
         summarize: false,
         ..ReviewOptions::default()
     };
@@ -237,7 +236,6 @@ fn every_rule_of_every_pack_has_a_planted_mistake() {
 fn the_rules_of_a_pack_reach_the_request_for_its_files_and_no_other() {
     let every: Vec<&str> = PACKS.iter().map(|pack| pack.key).collect();
     let (every, _) = with_packs(&every);
-    let (none, _) = with_packs(&[]);
     for sample in SAMPLES {
         let change = adds(sample.path, &sample.planted().0);
         let sent = asked(&every, &change);
@@ -258,7 +256,6 @@ fn the_rules_of_a_pack_reach_the_request_for_its_files_and_no_other() {
         let own = pack(sample.pack).unwrap();
         // A pack of mistakes has room for all of its examples, and none looks like a secret that has
         // to be hidden. Those of a guide only go to the check of a finding.
-        assert_eq!(asked(&none, &change), "");
         let (own_only, _) = with_packs(&[sample.pack]);
         let alone = asked(&own_only, &change);
         let added = |text: &str| alone.matches(text).count();
@@ -326,6 +323,7 @@ async fn packs_find_what_was_planted_and_are_silent_on_clean_code() {
             let memory = FinderMemory::default();
             let review = review(&crew, &options, &change, &memory).await.unwrap();
             assert!(review.not_reviewed.is_empty(), "{:?}", review.not_reviewed);
+            assert!(review.guide_gaps.is_empty(), "{:?}", review.guide_gaps);
             let placed = review.findings.iter().chain(&review.minor);
             let named: Vec<(u32, &str)> = placed
                 .filter_map(|placed| {

@@ -3,16 +3,14 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use aws_lc_rs::rand;
 use knightsaber_github::{CreatedApp, GitHubApp, GitHubError, fetch_created_app};
 use secrecy::{ExposeSecret, SecretString};
-use sha2::{Digest, Sha256};
-use sqlx::PgConnection;
+use sqlx::PgExecutor;
 
 use super::{GitHubLink, Identity, WEBHOOK_PATH, public_address};
 use crate::look::PublicUrl;
 use crate::panics::without_message;
-use crate::vault::AppSecret;
+use crate::vault::{AppSecret, hash, random_secret};
 
 /// GitHub hands out the keys of a new App for one hour.
 const CREATION_MINUTES: i32 = 60;
@@ -22,10 +20,6 @@ const CLAIM_SECONDS: i32 = 60;
 const SAVE_TRIES: u32 = 4;
 const SAVE_DELAY: Duration = Duration::from_secs(1);
 const CHECK_TIME: Duration = Duration::from_secs(20);
-
-fn hash(text: &str) -> [u8; 32] {
-    Sha256::digest(text).into()
-}
 
 /// What someone wants GitHub to create.
 pub(crate) struct NewCreation<'a> {
@@ -99,9 +93,7 @@ impl GitHubLink {
     /// Remembers that this session wants an App, and returns the state that has to come back with
     /// it. Only its hash is kept.
     pub async fn begin_creation(&self, new: NewCreation<'_>) -> Result<String> {
-        let mut state = [0_u8; 32];
-        rand::fill(&mut state)?;
-        let state = hex::encode(state);
+        let state = random_secret()?;
         let pool = &self.0.pool;
         sqlx::query("DELETE FROM github_app_creations WHERE expires_at < now() - interval '1 day'")
             .execute(pool)
@@ -260,9 +252,8 @@ impl GitHubLink {
         let webhook_secret = match given {
             Some(secret) => secret,
             None => {
-                let mut secret = [0_u8; 32];
-                rand::fill(&mut secret).expect("the system has random numbers");
-                let secret = SecretString::from(hex::encode(secret));
+                let secret = random_secret().expect("the system has random numbers");
+                let secret = SecretString::from(secret);
                 let url = address
                     .as_ref()
                     .map(|address| format!("{}{WEBHOOK_PATH}", address.as_str()));
@@ -299,7 +290,7 @@ impl GitHubLink {
         let ask = async {
             let info = client.info().await?;
             // Only to show the address and to find it again. GitHub never tells the secret.
-            let url = client.webhook_url().await.ok().flatten();
+            let url = client.webhook_url().await;
             Ok::<_, GitHubError>((info, url))
         };
         let (info, url) = match tokio::time::timeout(CHECK_TIME, ask).await {
@@ -319,12 +310,22 @@ impl GitHubLink {
         if !lacks.is_empty() {
             return Ok(Err(OwnProblem::Lacks(lacks)));
         }
-        let address = url
-            .as_deref()
-            .and_then(|url| url.strip_suffix(WEBHOOK_PATH));
+        let address = match url {
+            Ok(url) => {
+                let url = url.as_deref();
+                let address = url.and_then(|url| url.strip_suffix(WEBHOOK_PATH));
+                address.and_then(|address| public_address(address).ok())
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not read the address of the webhook");
+                // For the same App, the saved one is as good as before.
+                let is_same = self.saved_client_id().as_ref() == Some(&info.client_id);
+                self.state().address.filter(|_| is_same)
+            }
+        };
         let new = NewApp {
             identity: Identity::from(&info),
-            address: address.and_then(|address| public_address(address).ok()),
+            address,
             client_id: info.client_id,
             private_key: own.private_key,
             webhook_secret: own.webhook_secret,
@@ -387,12 +388,29 @@ impl GitHubLink {
         sqlx::query("LOCK TABLE github_app IN SHARE ROW EXCLUSIVE MODE")
             .execute(&mut *transaction)
             .await?;
-        let current: Option<String> = sqlx::query_scalar("SELECT client_id FROM github_app")
-            .fetch_optional(&mut *transaction)
-            .await?;
-        // An earlier try may have been saved without its answer getting through.
-        let is_there = creation.is_some() && current.as_ref() == Some(&new.client_id);
-        if current.as_deref() != replaces || is_there {
+        let current: Option<(String, Vec<u8>, Vec<u8>)> =
+            sqlx::query_as("SELECT client_id, private_key, webhook_secret FROM github_app")
+                .fetch_optional(&mut *transaction)
+                .await?;
+        // An earlier try may have been saved without its answer getting through. The keys of a new
+        // App are told only once, but anyone can have entered others for one that exists.
+        let has = |kind, sealed: &[u8], secret: &SecretString| {
+            let saved = vault.open_app(kind, &new.client_id, sealed);
+            saved.is_ok_and(|saved| saved.expose_secret() == secret.expose_secret())
+        };
+        let is_overtaken = current.as_ref().map(|(id, ..)| id.as_str()) != replaces;
+        let is_there = current.is_some_and(|(id, private_key, webhook_secret)| {
+            id == new.client_id
+                && (creation.is_some()
+                    || is_overtaken
+                        && has(AppSecret::PrivateKey, &private_key, &new.private_key)
+                        && has(
+                            AppSecret::WebhookSecret,
+                            &webhook_secret,
+                            &new.webhook_secret,
+                        ))
+        });
+        if is_overtaken || is_there {
             return Ok(is_there);
         }
         sqlx::query(
@@ -420,8 +438,9 @@ impl GitHubLink {
             .bind(new.address.as_ref().map(PublicUrl::as_str))
             .execute(&mut *transaction)
             .await?;
+        // The account that an App belongs to needs no further question.
         if let Some(owner) = owner {
-            allow(&mut transaction, owner).await?;
+            allow(&mut *transaction, owner).await?;
         }
         if let Some(state) = creation {
             sqlx::query(
@@ -436,11 +455,46 @@ impl GitHubLink {
     }
 }
 
-/// The account that an App belongs to needs no further question.
-async fn allow(database: &mut PgConnection, account: &str) -> sqlx::Result<()> {
+pub(super) async fn allow(database: impl PgExecutor<'_>, account: &str) -> sqlx::Result<()> {
     sqlx::query("INSERT INTO allowed_accounts (name) VALUES ($1) ON CONFLICT DO NOTHING")
         .bind(account.to_lowercase())
         .execute(database)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use sqlx::PgPool;
+
+    use super::super::GitHubUrls;
+    use super::*;
+    use crate::vault::Vault;
+
+    #[sqlx::test(migrator = "crate::MIGRATIONS")]
+    async fn a_second_try_finds_what_the_first_one_has_saved(pool: PgPool) {
+        let vault = Vault::new(&"a".repeat(32).into()).unwrap();
+        let urls = GitHubUrls::parse("http://127.0.0.1:9", "https://github.com").unwrap();
+        let link = GitHubLink::load(pool, Some(vault), urls, None, None, Arc::default());
+        let link = link.await.unwrap();
+        let app = |webhook_secret: &str| NewApp {
+            client_id: "Iv1.a".into(),
+            identity: Identity {
+                name: "Mine".into(),
+                slug: "mine".into(),
+                owner: None,
+                owned_by_organization: false,
+            },
+            private_key: "key".into(),
+            webhook_secret: webhook_secret.into(),
+            address: None,
+        };
+        let mut saved = Vec::new();
+        for secret in ["hush", "hush", "another"] {
+            saved.push(link.try_to_save(&app(secret), None, None).await.unwrap());
+        }
+        assert_eq!(saved, [true, true, false]);
+    }
 }

@@ -75,10 +75,28 @@ impl FileDiff {
         })
     }
 
+    /// The shown lines of all hunks.
+    pub fn lines(&self) -> impl Iterator<Item = &DiffLine> {
+        self.hunks.iter().flat_map(|hunk| &hunk.lines)
+    }
+
+    /// The numbers of the lines that the change adds.
+    pub fn added_lines(&self) -> impl Iterator<Item = u32> {
+        self.lines()
+            .filter(|line| line.kind == LineKind::Added)
+            .filter_map(|line| line.new_line)
+    }
+
+    /// What the change shows of the new version.
+    #[must_use]
+    pub fn new_text(&self) -> String {
+        let lines = self.lines().filter(|line| line.kind != LineKind::Removed);
+        let lines: Vec<&str> = lines.map(|line| line.text.as_str()).collect();
+        lines.join("\n")
+    }
+
     pub fn changed_lines(&self) -> usize {
-        self.hunks
-            .iter()
-            .flat_map(|hunk| &hunk.lines)
+        self.lines()
             .filter(|line| line.kind != LineKind::Context)
             .count()
     }
@@ -384,18 +402,11 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_hunks_of_one_file() {
-        let patch = "@@ -1 +1 @@\n-a\n+b\n@@ -9,0 +10 @@ fn f()\n+c\n\\ No newline at end of file";
-        let file =
-            FileDiff::from_hunks("a".into(), "b".into(), FileStatus::Renamed, patch).unwrap();
-        assert_eq!(file.hunks.len(), 2);
-        assert_eq!(file.hunks[1].lines[0].new_line, Some(10));
-    }
-
-    #[test]
     fn decodes_quoted_paths() {
         let files = parse("diff --git \"a/caf\\303\\251.py\" \"b/caf\\303\\251.py\"\n").unwrap();
         assert_eq!(files[0].path, "café.py");
+        let files = parse("diff --git \"a/bell\\a\\v.py\" \"b/bell\\a\\v.py\"\n").unwrap();
+        assert_eq!(files[0].path, "bell\u{7}\u{b}.py");
     }
 
     #[test]

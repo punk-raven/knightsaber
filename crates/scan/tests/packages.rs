@@ -61,7 +61,6 @@ impl Repo {
 
     async fn check_without(&self, osv: &Osv, private: &PrivateNames) -> PackageReport {
         let files = self.files();
-        let files: Vec<&FileDiff> = files.iter().collect();
         check_packages(&files, self, private, osv).await
     }
 }
@@ -76,6 +75,10 @@ impl FileTexts for Repo {
             Side::New => &self.new,
         };
         Ok(side.get(path).cloned())
+    }
+
+    async fn files(&self) -> Result<Vec<String>, NoText> {
+        Ok(self.new.keys().cloned().collect())
     }
 }
 
@@ -557,7 +560,7 @@ const GO_MOD: &str = "module github.com/acme/shop
 go 1.22
 
 require (
-	example.org/left-pad v1.0.0 // indirect
+	example.org/left-pad v1.0.0 // indirect; pinned for a fix
 	example.org/old v1.0.0
 	example.org/local v1.0.0
 )
@@ -590,7 +593,6 @@ struct Expected {
     left_out: usize,
 }
 
-const BY_ANOTHER: &str = "Another package brings it in. ";
 const BY_ANOTHER_FOR_DEVELOPMENT: &str = "Another package brings it in, and only for development.";
 
 #[tokio::test]
@@ -774,7 +776,10 @@ async fn every_lock_file_is_understood() {
             ),
         )])
         .await;
-        let report = Repo::changing(path, "", case.text).check(&fake.osv).await;
+        let report = Repo::changing(path, "", case.text)
+            .with("requirements/base.txt", "# empty", "# empty")
+            .check(&fake.osv)
+            .await;
         assert_eq!(fake.names().await, case.asked, "{path}");
         assert_eq!(report.left_out, case.left_out, "{path}");
         assert_eq!(report.checked, case.asked.len(), "{path}");
@@ -837,7 +842,6 @@ async fn a_finding_explains_the_hole_and_links_to_it() {
          Another package brings it in. If that one has no update, set the version with \
          \"overrides\" or \"resolutions\" in package.json."
     );
-    assert!(found.explanation.contains(BY_ANOTHER));
     let url = &found.advisories[0].url;
     assert_eq!(url, "https://osv.dev/vulnerability/GHSA-aaaa-bbbb-cccc");
     assert!(report.is_complete() && report.notes().is_empty());
@@ -900,34 +904,15 @@ async fn many_holes_and_places_become_one_finding() {
         record["aliases"] = json!([alias]);
         record
     };
-    let fake = FakeOsv::new(vec![
-        (
-            "a",
-            &["1.0.0"],
-            alias("GHSA-1", "CVE-1", "LOW", Some("1.1.0")),
-        ),
-        (
-            "a",
-            &["1.0.0"],
-            alias("PYSEC-1", "CVE-1", "LOW", Some("1.1.0")),
-        ),
-        (
-            "a",
-            &["1.0.0"],
-            alias("GHSA-2", "CVE-2", "CRITICAL", Some("1.3.0")),
-        ),
-        (
-            "a",
-            &["1.0.0"],
-            alias("GHSA-3", "CVE-3", "MODERATE", Some("1.2.0")),
-        ),
-        (
-            "a",
-            &["1.0.0"],
-            alias("GHSA-4", "CVE-4", "MODERATE", Some("1.2.0")),
-        ),
-    ])
-    .await;
+    let holes = [
+        alias("GHSA-1", "CVE-1", "LOW", Some("1.1.0")),
+        alias("PYSEC-1", "CVE-1", "LOW", Some("1.1.0")),
+        alias("GHSA-2", "CVE-2", "CRITICAL", Some("1.3.0")),
+        alias("GHSA-3", "CVE-3", "MODERATE", Some("1.2.0")),
+        alias("GHSA-4", "CVE-4", "MODERATE", Some("1.2.0")),
+    ];
+    let known = holes.map(|hole| -> Known { ("a", &["1.0.0"], hole) });
+    let fake = FakeOsv::new(known.into()).await;
     let new = npm(&[("a", "1.0.0")]);
     let repo =
         Repo::changing("x/package-lock.json", "", &new).with("y/package-lock.json", "", &new);
@@ -1023,6 +1008,150 @@ async fn private_names_never_leave_the_server() {
 }
 
 #[tokio::test]
+async fn a_scope_stays_private_after_an_empty_line_or_a_comment() {
+    let scope = "  '@acme': https://npm.acme.test/\n";
+    for settings in [
+        format!("registries:\n  default: https://registry.npmjs.org/\n\n{scope}"),
+        format!("registries:\n  default: https://registry.npmjs.org/\n  # ours\n{scope}"),
+        format!("registries:\n  default: https://registry.npmjs.org/\n# ours\n{scope}"),
+        format!("registries: # all of them\n{scope}"),
+    ] {
+        let fake = osv_with_hole("npm", "left-pad").await;
+        let repo = Repo::changing("pnpm-lock.yaml", "", PNPM);
+        let repo = repo.with("pnpm-workspace.yaml", &settings, &settings);
+        repo.check(&fake.osv).await;
+        let names = fake.names().await;
+        assert!(!names.is_empty(), "{settings}");
+        let is_private = |name: &String| name.starts_with("@acme/");
+        assert!(!names.iter().any(is_private), "{settings}: {names:?}");
+    }
+}
+
+/// Checks `requirements/prod.txt` beside other files, and returns which packages OSV was asked for.
+async fn asked_beside(prod: &str, others: &[(&str, &str)]) -> Vec<String> {
+    let fake = osv_with_hole("PyPI", "left-pad").await;
+    let text = format!("{prod}\nacme-billing==1.2.0\n");
+    let mut repo = Repo::changing("requirements/prod.txt", "", &text);
+    for (path, text) in others {
+        repo = repo.with(path, text, text);
+    }
+    // An unreadable file is named like this.
+    repo.broken.push("requirements/broken.txt");
+    let report = repo.check(&fake.osv).await;
+    let names = fake.names().await;
+    let own = usize::from(names.iter().any(|name| name.starts_with("acme-billing")));
+    assert_eq!(own + report.left_out, 1, "{prod}");
+    names
+}
+
+#[tokio::test]
+async fn an_included_file_can_name_a_private_source_for_all_packages() {
+    let private = "--extra-index-url https://pypi.acme.test/simple\n";
+    for include in [
+        "-r base.txt",
+        "-rbase.txt",
+        "-c base.txt",
+        "--requirement base.txt",
+        "--requirement=./base.txt",
+        "--constraint ../requirements/base.txt",
+        "-r base.txt  # the rest",
+    ] {
+        let names = asked_beside(include, &[("requirements/base.txt", private)]).await;
+        assert!(names.is_empty(), "{include}: {names:?}");
+    }
+    let nested = [
+        ("requirements/base.txt", "-r ../common/all.txt\n"),
+        ("common/all.txt", "-c limits.txt\n"),
+        ("common/limits.txt", "-ihttps://pypi.acme.test/simple\n"),
+    ];
+    assert_eq!(asked_beside("-r base.txt", &nested).await.len(), 0);
+}
+
+#[tokio::test]
+async fn a_file_that_includes_this_one_can_name_the_private_source() {
+    let private = "--index-url https://pypi.acme.test/simple\n";
+    let including = format!("{private}-r requirements/prod.txt\n");
+    let beside = format!("{private}-r all.txt\n");
+    let other = format!("{private}-r other.txt\n");
+    for (files, is_sent) in [
+        (vec![("requirements.txt", including.as_str())], false),
+        (
+            vec![
+                ("requirements/dev.txt", beside.as_str()),
+                ("requirements/all.txt", "-r prod.txt\n"),
+            ],
+            false,
+        ),
+        // It can be anywhere.
+        (
+            vec![(
+                "tools/ci/requirements.txt",
+                "--index-url https://pypi.acme.test/simple\n-r ../../requirements/prod.txt\n",
+            )],
+            false,
+        ),
+        // It has nothing to do with this one.
+        (
+            vec![
+                ("requirements/dev.txt", other.as_str()),
+                ("requirements/other.txt", "left-pad==0.9.0\n"),
+            ],
+            true,
+        ),
+        // What it includes could include this one.
+        (vec![("requirements.txt", "-r missing.txt\n")], false),
+    ] {
+        let names = asked_beside("", &files).await;
+        let is_asked = names.iter().any(|name| name.starts_with("acme-billing"));
+        assert_eq!(is_asked, is_sent, "{files:?}: {names:?}");
+    }
+}
+
+#[tokio::test]
+async fn no_name_is_sent_when_an_included_file_cannot_be_read() {
+    for include in [
+        "-r missing.txt",
+        "-r broken.txt",
+        "-r ../../outside.txt",
+        "-r /etc/requirements.txt",
+        "-r https://acme.test/base.txt",
+        "-r ${FOLDER}/base.txt",
+        "-r",
+    ] {
+        let names = asked_beside(include, &[]).await;
+        assert!(names.is_empty(), "{include}: {names:?}");
+    }
+}
+
+/// Too many to read, so any of them could name a private source.
+#[tokio::test]
+async fn no_name_is_sent_from_a_repository_with_a_great_many_files_for_pip() {
+    // The file that includes them and the changed one count too.
+    for (count, is_sent) in [(58, true), (59, false)] {
+        let paths: Vec<String> = (0..count).map(|at| format!("limits/{at}.txt")).collect();
+        let includes: Vec<String> = paths.iter().map(|path| format!("-c {path}")).collect();
+        let includes = includes.join("\n");
+        let mut others: Vec<_> = paths
+            .iter()
+            .map(|path| (path.as_str(), "# empty"))
+            .collect();
+        others.push(("requirements.txt", &includes));
+        let names = asked_beside("", &others).await;
+        assert_eq!(!names.is_empty(), is_sent, "{count}");
+    }
+}
+
+#[tokio::test]
+async fn harmless_included_files_hold_nothing_back() {
+    let files = [
+        ("requirements/base.txt", "-r prod.txt\n-r base.txt\n"),
+        ("limits.txt", "--index-url https://pypi.org/simple\n"),
+    ];
+    let names = asked_beside("-r base.txt\n-c ../limits.txt", &files).await;
+    assert_eq!(names, ["acme-billing 1.2.0"]);
+}
+
+#[tokio::test]
 async fn a_lock_file_cannot_hide_what_it_really_loads() {
     let fake = osv_with_hole("npm", "left-pad").await;
     let text = NPM
@@ -1032,13 +1161,34 @@ async fn a_lock_file_cannot_hide_what_it_really_loads() {
     assert!(only(&report).title.starts_with("`left-pad` 1.0.0"));
 }
 
+/// The dependency has the same last name as the scoped package that needs it.
+#[tokio::test]
+async fn a_scope_is_no_folder_of_its_own_in_a_lock_file_of_bun() {
+    let fake = osv_with_hole("npm", "left-pad").await;
+    let lock = json!({
+        "workspaces": {"": {
+            "dependencies": {"@acme/left-pad": "1"}, "devDependencies": {"left-pad": "1"},
+        }},
+        "packages": {
+            "@acme/left-pad": ["@acme/left-pad@2.0.0", "", {"dependencies": {"left-pad": "1"}}, ""],
+            "left-pad": ["left-pad@1.0.0", "", {}, ""],
+        },
+    });
+    let report = Repo::changing("bun.lock", "", &lock.to_string());
+    let report = report.check(&fake.osv).await;
+    assert_eq!(only(&report).severity, Severity::MustFix);
+}
+
 #[tokio::test]
 async fn go_sum_counts_only_where_go_mod_is_not_enough() {
     let fake = osv_with_hole("Go", "example.org/left-pad").await;
     let go_mod = |version: &str| format!("module x\n\ngo {version}\n");
     let repo =
         |version: &str| Repo::changing("go.sum", "", GO_SUM).with("go.mod", "", &go_mod(version));
-    assert_eq!(repo("1.22").check(&fake.osv).await.checked, 0);
+    for lists_all in ["1.22", "1.22.3", "1.23rc1", "1.22 // as in CI"] {
+        let checked = repo(lists_all).check(&fake.osv).await.checked;
+        assert_eq!(checked, 0, "{lists_all}");
+    }
     assert_eq!(repo("1.16").check(&fake.osv).await.checked, 1);
 }
 

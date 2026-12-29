@@ -59,24 +59,52 @@
     });
   }
 
-  document.addEventListener('change', (event) => {
-    event.target.closest('[data-auto-submit]')?.requestSubmit();
-  });
+  // Counting all marks takes a while, so they load when their box is opened for the first time.
+  const marks = document.querySelector('#marks');
+  if (marks) {
+    let isLoading = false;
+    const load = async () => {
+      const totals = marks.querySelector('#mark-totals');
+      const link = totals.querySelector('a');
+      if (!marks.open || !link || isLoading) {
+        return;
+      }
+      isLoading = true;
+      totals.setAttribute('aria-busy', 'true');
+      try {
+        const page = await read(link.href);
+        totals.replaceWith(page.getElementById('mark-totals'));
+      } catch {
+        // The link stays, and opening the box again tries again.
+        totals.removeAttribute('aria-busy');
+      } finally {
+        isLoading = false;
+      }
+    };
+    marks.addEventListener('toggle', load);
+    // It may have been opened before this ran.
+    load();
+  }
 
-  // Shows another step of a run without moving the page.
+  // Shows another step of a run without moving the page. Only the last one that was picked counts.
+  let picking;
   document.addEventListener('click', async (event) => {
     const step = event.target.closest('[data-pick]');
     if (!step || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) {
       return;
     }
     event.preventDefault();
+    picking?.abort();
+    const request = (picking = new AbortController());
     try {
-      const page = await read(step.href);
+      const page = await read(step.href, request.signal);
       document.getElementById('trace').replaceWith(page.getElementById('trace'));
       history.replaceState(null, '', step.href);
       document.getElementById(step.id)?.focus({ preventScroll: true });
     } catch {
-      location.assign(step.href);
+      if (!request.signal.aborted) {
+        location.assign(step.href);
+      }
     }
   });
 

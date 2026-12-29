@@ -6,6 +6,7 @@ use knightsaber_proof::{
 use knightsaber_ui::components::{Badge, BadgeVariant, Card};
 use knightsaber_ui::parts::{CodeText, Dot, Fold, FoldLook, StatTile, StatTone};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
+use serde::Deserialize;
 use sqlx::types::Json;
 use time::OffsetDateTime;
 
@@ -14,17 +15,21 @@ use super::agent_setup::{
     entry_switch, guard, mark,
 };
 use super::columns::{DetailHead, Question, Row, SmallBox, tag_of};
+use super::knowledge::files;
 use super::on_github::OnGitHub;
 use super::settings::PageAlert;
-use super::{age, dollars, link_button, words};
+use super::starts::CopyCommand;
+use super::{age, dollars, link_button, main_button, words};
 use crate::admin::agent_setup::{PROOFS, Place, RESULTS, Repos};
 use crate::admin::notice::Refusal;
+use crate::admin::proof_setup::SETUP;
 use crate::admin::proofs::Spot;
 use crate::art::{ICON_SIZE, Picture};
 use crate::draft::Refused;
 use crate::proofs::{
     MAX_TEXT_CHARS, Proof, ProofField, ProofRow, ProofStatus, StoredOwn, ci_row, clock, short, word,
 };
+use crate::repos::KnownRepo;
 
 const WHEN_IT_RUNS: &str =
     "Together with every proof of a matching pull request. It never blocks a merge.";
@@ -40,16 +45,11 @@ pub(in crate::admin) fn result_page(id: i64) -> String {
 
 pub(in crate::admin) fn own_row(own: &StoredOwn, current: Option<i64>, repos: &Repos) -> Row {
     let page = own_page(own.id);
-    let files = if own.patterns.is_empty() {
-        "All files".to_owned()
-    } else {
-        own.patterns.join(", ")
-    };
     let verdict = own.last_result.as_ref().map(|Json(last)| last.verdict);
     Row {
         name: words::name(&own.name).into_owned(),
         mark: mark(&own.repos, repos),
-        about: files,
+        about: files(&own.patterns),
         tag: Some(last_tag(verdict)),
         switch: Some(entry_switch(&page, own.is_on, &own.repos, repos.place)),
         is_current: current == Some(own.id),
@@ -96,13 +96,129 @@ pub(in crate::admin) fn result_row(
         } else {
             format!("{} · {ago}", proof.repo)
         },
-        tag: Some(if proof.never_ran {
-            NOT_STARTED
-        } else {
-            state(proof.status, result)
-        }),
+        tag: Some(state(proof.never_ran, proof.status, result)),
         is_current: current == Some(proof.id),
         ..Row::default()
+    }
+}
+
+/// A repository in the list of those that can be set up.
+pub(in crate::admin) fn setup_row(repo: &KnownRepo, current: Option<i64>, place: Place) -> Row {
+    Row {
+        href: place.at(&format!("{SETUP}/{}", repo.repo_id)),
+        name: repo.repo.clone(),
+        is_current: current == Some(repo.repo_id),
+        ..Row::default()
+    }
+}
+
+/// Where the page tells what came of the button.
+pub(in crate::admin) fn setup_page(
+    repo: &KnownRepo,
+    place: Place,
+    news: SetupNews,
+    pull: Option<i64>,
+) -> String {
+    let page = place.at(&format!("{SETUP}/{}", repo.repo_id));
+    let separator = if page.contains('?') { '&' } else { '?' };
+    let news = match news {
+        SetupNews::Opened => "opened",
+        SetupNews::StillOpen => "still_open",
+        SetupNews::UpToDate => "up_to_date",
+        SetupNews::Empty => "empty",
+    };
+    let pull = pull.map(|pull| format!("&pull={pull}")).unwrap_or_default();
+    format!("{page}{separator}news={news}{pull}")
+}
+
+/// What came of asking for a setup pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::admin) enum SetupNews {
+    Opened,
+    StillOpen,
+    UpToDate,
+    Empty,
+}
+
+impl SetupNews {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Opened => {
+                "The pull request is open. Check .knightsaber/PROOF.md there before you merge it."
+            }
+            Self::StillOpen => {
+                "An earlier pull request is still open. Merge or close it first. It was not changed."
+            }
+            Self::UpToDate => "Everything is there and up to date.",
+            Self::Empty => "The repository is empty. Push a first commit, then try again.",
+        }
+    }
+}
+
+/// Prepares one repository for proofs.
+pub(in crate::admin) struct SetupDetail {
+    pub repo: KnownRepo,
+    pub place: Place,
+    pub news: Option<SetupNews>,
+    /// Number and address.
+    pub pull: Option<(i64, String)>,
+    pub problem: Option<String>,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for SetupDetail {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let name = &self.repo.repo;
+        let action = self.place.at(&format!("{SETUP}/{}", self.repo.repo_id));
+        let action = format!("{action}#detail");
+        let command = format!("knightsaber setup-proofs {name}");
+        html_sync! {
+            {DetailHead { title: name, children: () }}
+            {self.problem.as_deref().map(|text| PageAlert { text, is_error: true })}
+            {self.news.map(|news| Came { news, pull: self.pull.as_ref() })}
+            <p class="tc-quiet">"Proofs need a workflow, the program that it runs, and .knightsaber/PROOF.md, which says how the app starts. This opens a pull request with what is missing or out of date. PROOF.md is only written when there is none, and nothing is merged for you."</p>
+            <form class="tc-form" method="post" action={action}>
+                {main_button("Open the pull request")}
+            </form>
+            {SmallBox {
+                title: "What the button needs",
+                children: html_sync! {
+                    <p class="tc-quiet">"The GitHub App needs the repository permissions Contents and Workflows, both Read and write. Reviews never use them, and the server only asks for that access while it opens the pull request. Running a proof needs Actions: Read and write."</p>
+                },
+            }}
+            {SmallBox {
+                title: "Without more permissions",
+                children: html_sync! {
+                    <p class="tc-quiet">"This command does the same with your own sign-in on GitHub:"</p>
+                    <p>{CopyCommand(&command)}</p>
+                },
+            }}
+        }
+        .render(cx)
+    }
+}
+
+/// The answer to the button.
+struct Came<'a> {
+    news: SetupNews,
+    pull: Option<&'a (i64, String)>,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for Came<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let text = self.news.text();
+        let link = self
+            .pull
+            .map(|(number, _)| format!("Open #{number} on GitHub"));
+        let address = self.pull.map_or("", |(_, address)| address);
+        html_sync! {
+            <section class="tc-box pb-cut">
+                <h3>"Result"</h3>
+                <p>{text}</p>
+                {link.as_deref().map(|link| html_sync! { <div>{link_button(address, link, None)}</div> })}
+            </section>
+        }
+        .render(cx)
     }
 }
 
@@ -124,6 +240,7 @@ pub(in crate::admin) fn ask_delete(own: &StoredOwn, place: Place) -> Question {
 pub(in crate::admin) enum ProofDetail {
     Own(Box<OwnDetail>),
     Result(Box<ResultDetail>),
+    Setup(Box<SetupDetail>),
     Explained(Explained),
 }
 
@@ -132,6 +249,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProofDetail {
         match self {
             Self::Own(detail) => detail.render(cx),
             Self::Result(detail) => detail.render(cx),
+            Self::Setup(detail) => detail.render(cx),
             Self::Explained(detail) => detail.render(cx),
         }
     }
@@ -317,11 +435,7 @@ impl<L: DataLoader> WebRenderSync<L> for ResultDetail {
         let Self { proof, files } = &self;
         let result = proof.result.as_ref().map(|Json(result)| result);
         let never_ran = proof.never_ran();
-        let (variant, status) = if never_ran {
-            NOT_STARTED
-        } else {
-            state(proof.status, result)
-        };
+        let (variant, status) = state(never_ran, proof.status, result);
         let title = format!("#{} {}", proof.number, CodeText(&proof.title).plain());
         let full = format!("{}/full", result_page(proof.id));
         let ago = age(OffsetDateTime::now_utc() - proof.created_at);
@@ -345,15 +459,22 @@ impl<L: DataLoader> WebRenderSync<L> for ResultDetail {
             {if let Some(result) = result {
                 Summary { proof: proof.id, result, files }.render(cx)?;
             } else {
-                html_sync! { <p class="tc-quiet" role="status">{SOON}</p> }.render(cx)?;
+                html_sync! { <p class="tc-quiet" role="status">{no_result(proof)}</p> }.render(cx)?;
             }}
         }
         .render(cx)
     }
 }
 
-const NOT_STARTED: (BadgeVariant, &str) = (BadgeVariant::Secondary, "Not started");
-const SOON: &str = "This page shows the result as soon as there is one.";
+/// What stands where the result would be.
+fn no_result(proof: &Proof) -> &'static str {
+    match proof.status {
+        ProofStatus::Replaced => {
+            "A newer commit or proof took its place before there was a result."
+        }
+        _ => "This page shows the result as soon as there is one.",
+    }
+}
 
 struct Summary<'a> {
     proof: i64,
@@ -438,8 +559,15 @@ fn counts(result: &ProofResult) -> String {
     .join(", ")
 }
 
-fn state(status: ProofStatus, result: Option<&ProofResult>) -> (BadgeVariant, &'static str) {
+fn state(
+    never_ran: bool,
+    status: ProofStatus,
+    result: Option<&ProofResult>,
+) -> (BadgeVariant, &'static str) {
     const ACTIVE: BadgeVariant = BadgeVariant::Default;
+    if never_ran {
+        return (BadgeVariant::Secondary, "Not started");
+    }
     match status {
         ProofStatus::Queued => (ACTIVE, "Planning"),
         ProofStatus::Starting => (ACTIVE, "Starting"),
@@ -475,11 +603,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProofPage {
         let nothing = ProofResult::default();
         let result = proof.result.as_ref().map(|Json(result)| result);
         let never_ran = proof.never_ran();
-        let (variant, status) = if never_ran {
-            NOT_STARTED
-        } else {
-            state(proof.status, result)
-        };
+        let (variant, status) = state(never_ran, proof.status, result);
         let is_done = result.is_some() && !never_ran;
         let result = result.unwrap_or(&nothing);
         let pull = on_github.pull(&proof.repo, proof.number);
@@ -540,7 +664,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProofPage {
                 }.render(cx)?;
             } else if !never_ran {
                 html_sync! {
-                    <p class="pb-lead" role="status">{SOON}</p>
+                    <p class="pb-lead" role="status">{no_result(proof)}</p>
                 }.render(cx)?;
             }}
             {result.problem.as_deref().map(|text| PageAlert { text, is_error: false })}
@@ -774,7 +898,6 @@ impl<L: DataLoader> WebRenderSync<L> for Recording<'_> {
 }
 
 /// A recording, or the last picture of it. Nothing when there is neither.
-#[derive(Clone, Copy)]
 struct Player<'a> {
     proof: i64,
     judged: &'a Judged,

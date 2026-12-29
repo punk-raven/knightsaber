@@ -17,12 +17,13 @@ use knightsaber_engine::{
 use knightsaber_github::{
     ArchiveError, ArchivedFile, BranchFile, GitHubError, PatchFile, PullRequestInfo, RepoClient,
 };
-use knightsaber_llm::{CallStep, GatewayConfig, ModelClient, PromptId};
+use knightsaber_llm::{CallLog, CallStep, GatewayConfig, ModelClient, PromptId};
 
-use super::{CODEBASE_LIMITS, DOWNLOADED_BYTES, REVIEW_MIB, Reviewer};
+use super::{CODEBASE_LIMITS, DOWNLOADED_BYTES, REVIEW_MIB, Reviewer, give_back};
 use crate::answers::{Decisions, settled_elsewhere};
 use crate::calls::{AttemptLog, Payer, Work};
 use crate::knowledge::{Known, knowledge_for_review};
+use crate::markdown::more;
 use crate::memory::{Embedder, Found, Question};
 use crate::open::{add_repeated, already_known, still_open};
 use crate::panics::without_message;
@@ -139,17 +140,28 @@ impl Reviewer {
         Ok((providers, settings.with_models_of(current)))
     }
 
+    /// Records what is asked for a piece of work, with these providers and the prompts of these settings.
+    pub(crate) fn call_log(
+        &self,
+        list: &[Provider],
+        payer: Payer,
+        claim: i32,
+        settings: &Settings,
+    ) -> Arc<dyn CallLog> {
+        let (pool, providers) = (self.pool.clone(), self.providers.clone());
+        let asked = list
+            .iter()
+            .filter_map(|provider| provider.connection.clone());
+        let prompts = settings.prompts.used();
+        AttemptLog::start(pool, providers, asked.collect(), payer, claim, prompts)
+    }
+
     /// Finds the models of an attempt, which begins now.
     pub(super) async fn crew(&self, job: &Job, settings: &Settings) -> Result<(Crew, Instant)> {
         let start = Instant::now();
-        let log = AttemptLog::start(
-            self.pool.clone(),
-            self.providers.clone(),
-            Payer::Work(Work::Review(job.id)),
-            job.claim,
-            settings.prompts.used(),
-        );
         let (providers, settings) = self.current_models(settings, job.repo_id).await?;
+        let payer = Payer::Work(Work::Review(job.id));
+        let log = self.call_log(&providers, payer, job.claim, &settings);
         let client = |step, gateways| {
             let budget = self.spending.budget(job.id, settings.limits, step);
             let client = ModelClient::new(self.http.clone(), gateways);
@@ -224,7 +236,6 @@ impl Reviewer {
             .acquire_many_owned(REVIEW_MIB)
             .await?;
         let mut notes = Vec::new();
-        let docs = settings.docs;
         let paths = listed.iter().map(|file| file.diff.path.as_str());
         let question = Question::new(job, &info.title, &info.description, paths);
         let (read, known, merged) = future::try_join3(
@@ -266,7 +277,7 @@ impl Reviewer {
         let changed = changed_since(repo, job, &history, files).await?;
         let texts = files.iter().filter_map(|file| file.content.as_ref());
         let held = pull_request.codebase.size() + texts.map(String::len).sum::<usize>();
-        drop(room.split(room.num_permits().saturating_sub(held.div_ceil(1 << 20))));
+        give_back(&mut room, held);
         // A minor finding whose code has changed may be reported again.
         let mut open = still_open(history.listed, &pull_request.files, is_reviewed);
         let mut already_reported: HashSet<Fingerprint> = history.reported.keys().cloned().collect();
@@ -297,7 +308,7 @@ impl Reviewer {
             already_reported,
             earlier,
             merged: merged.changes,
-            docs,
+            docs: settings.docs,
             shows_callers: settings.shows_callers,
             finds_copies: settings.finds_copies,
             looks_up: settings.looks_up,
@@ -418,9 +429,9 @@ pub(super) fn complete(
     notes: &mut Vec<String>,
 ) -> Missing {
     remove_nul(review);
-    if unlisted > 0 {
+    if let Some(path) = more(unlisted, "file") {
         review.not_reviewed.push(NotReviewed {
-            path: format!("{unlisted} more files"),
+            path,
             reason: "GitHub does not list them",
         });
     }
@@ -556,8 +567,7 @@ async fn fetch_users(
     let reads = Codebase::reader(&paths.collect::<Vec<_>>(), true);
     let changed = tokio::task::spawn_blocking(move || ChangedNames::of(&files, &skipped).filter());
     let has_use = changed.await.map_err(|error| unreadable(&error))?;
-    let limits = CODEBASE_LIMITS;
-    let found = repo.files_with(commit, limits, reads, has_use);
+    let found = repo.files_with(commit, CODEBASE_LIMITS, reads, has_use);
     let codebase = index(found.await?).await?;
     notes.push(
         "The repository is over the size limit, so only files that can use the changed code were \

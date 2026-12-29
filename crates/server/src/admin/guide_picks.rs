@@ -81,7 +81,6 @@ impl Admin {
             stay: GUIDES.to_owned(),
             show: None,
             repos,
-            mode: settings.mode,
             starts: self.starts(&settings).await?,
             refresh_seconds: None,
             alerts: Vec::new(),

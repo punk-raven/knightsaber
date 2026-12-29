@@ -8,10 +8,9 @@ use std::io::{Cursor, Read};
 
 use thiserror::Error;
 use zip::ZipArchive;
-use zip::result::ZipError;
 
 use crate::clean::{clean_line, clean_text};
-use crate::script::Item;
+use crate::script::{Item, MAX_PATH_BYTES};
 use crate::wire::{Attempt, FORMAT, Moment, Report, Side, SideReport};
 
 /// Of the archive as it arrives. Videos hardly get smaller in it.
@@ -82,7 +81,9 @@ impl Evidence {
             return Err(Refused::TooLarge);
         }
         let mut wanted = wanted_names(expected.items);
-        let mut archive = ZipArchive::new(Cursor::new(archive)).map_err(explain)?;
+        // The words of a `ZipError` can quote the archive.
+        let unreadable = |_| Refused::Unreadable;
+        let mut archive = ZipArchive::new(Cursor::new(archive)).map_err(unreadable)?;
         if archive.len() > wanted.len() {
             return Err(Refused::UnexpectedFile);
         }
@@ -90,8 +91,8 @@ impl Evidence {
         let mut report = None;
         let mut files = BTreeMap::new();
         for index in 0..archive.len() {
-            let entry = archive.by_index(index).map_err(explain)?;
-            let name = entry.name().map_err(explain)?.into_owned();
+            let entry = archive.by_index(index).map_err(unreadable)?;
+            let name = entry.name().map_err(unreadable)?.into_owned();
             // Each name counts once, so a second file cannot replace the first.
             if !entry.is_file() || entry.is_symlink() || !wanted.remove(&name) {
                 return Err(Refused::UnexpectedFile);
@@ -104,7 +105,11 @@ impl Evidence {
             } else {
                 MAX_VIDEO_BYTES
             };
-            let bytes = read_at_most(entry, limit.min(left))?;
+            let bytes = match read_at_most(entry, limit.min(left)) {
+                // One long recording must not cost the whole proof. Its item then has none.
+                Err(Refused::TooLarge) if limit == MAX_VIDEO_BYTES => continue,
+                bytes => bytes?,
+            };
             left -= bytes.len() as u64;
             if name == REPORT_NAME {
                 report = Some(bytes);
@@ -147,12 +152,6 @@ fn wanted_names(items: &[Item]) -> HashSet<String> {
         }
     }
     names
-}
-
-fn explain(error: ZipError) -> Refused {
-    // Its own words can quote the archive.
-    drop(error);
-    Refused::Unreadable
 }
 
 /// Does not trust the size that the archive names.
@@ -209,16 +208,16 @@ fn fits(attempt: &Attempt, item: &Item) -> bool {
                 && attempt.steps_ms.len() == stopped.step
                 && attempt.checks.is_empty()
         }
-        // An attempt whose page could not be read has no checks, and then nothing is shown.
+        // A page can break at any check. Without all of them nothing is shown.
         None => {
-            attempt.steps_ms.len() <= item.steps.len()
-                && (attempt.checks.is_empty() || attempt.checks.len() == item.checks.len())
+            attempt.steps_ms.len() <= item.steps.len() && attempt.checks.len() <= item.checks.len()
         }
     }
 }
 
 fn tidy(attempt: &mut Attempt) {
-    attempt.address = clean_line(&attempt.address, MAX_ERROR_CHARS);
+    // Whole, because a check compares it with a path.
+    attempt.address = clean_line(&attempt.address, MAX_PATH_BYTES);
     attempt.text = clean_text(&attempt.text, MAX_PAGE_CHARS);
     attempt.outline = clean_text(&attempt.outline, MAX_PAGE_CHARS);
     for errors in [&mut attempt.page_errors, &mut attempt.server_errors] {

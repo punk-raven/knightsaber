@@ -5,14 +5,14 @@ use knightsaber_ui::components::{Badge, BadgeVariant, ButtonSize};
 use knightsaber_ui::parts::{ActionButton, CodeText, Fold, FoldLook};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
-use super::answers::FindingAnswers;
+use super::answers::{FindingAnswers, badge};
 use super::calls::{CallRow, CallsTable, Share, call_name};
 use super::list::WeightTag;
 use super::review::{ReviewView, Tab};
-use super::{upper_first, words};
+use super::{counted, upper_first, words};
 use crate::finding_text::{MAX_ADVISORIES, plain_prompt_to_fix};
 use crate::record::{FindingKind, Mark, StoredDrop, StoredFinding, StoredList};
-use crate::runs::{Call, Weight};
+use crate::runs::{Call, ReviewDetails, Weight};
 use knightsaber_core::finding::Severity;
 
 /// The stored place of a mark. An open finding of an earlier review keeps its mark there.
@@ -180,7 +180,6 @@ impl<L: DataLoader> WebRenderSync<L> for FindingCard<'_> {
                     {shown.target.map(|target| MarkForm {
                         review: view.page.review.id,
                         tab,
-                        list: StoredList::Findings,
                         index: shown.index,
                         target,
                         mark: shown.mark,
@@ -212,11 +211,7 @@ impl<L: DataLoader> WebRenderSync<L> for FindingCard<'_> {
 }
 
 pub(super) fn tag(text: &str) -> Badge<&str> {
-    Badge {
-        variant: BadgeVariant::Secondary,
-        class: Some("is-small"),
-        children: Some(text),
-    }
+    badge(BadgeVariant::Secondary, text)
 }
 
 /// The three buttons under a finding. Pressing one again takes the mark back.
@@ -224,11 +219,33 @@ pub(super) struct MarkForm<'a> {
     /// The review whose page this is.
     pub review: i64,
     pub tab: Tab,
-    pub list: StoredList,
     pub index: usize,
     pub target: MarkTarget,
     pub mark: Option<Mark>,
     pub title: &'a str,
+}
+
+impl<'a> MarkForm<'a> {
+    pub fn dropped(
+        review: &ReviewDetails,
+        position: usize,
+        mark: Option<Mark>,
+        title: &'a str,
+    ) -> Self {
+        Self {
+            review: review.id,
+            tab: Tab::Findings,
+            index: position,
+            target: MarkTarget {
+                review: review.id,
+                claim: review.claim,
+                list: StoredList::Dropped,
+                position,
+            },
+            mark,
+            title,
+        }
+    }
 }
 
 fn list_name(list: StoredList) -> &'static str {
@@ -243,13 +260,12 @@ impl<L: DataLoader> WebRenderSync<L> for MarkForm<'_> {
         let Self {
             review,
             tab,
-            list,
             index,
             target,
             mark,
             title,
         } = self;
-        let list = list_name(list);
+        let list = list_name(target.list);
         let id = format!("mark-{list}-{index}");
         let label = format!("Mark: {}", CodeText(title).plain());
         let to = |tab: Tab| {
@@ -270,7 +286,7 @@ impl<L: DataLoader> WebRenderSync<L> for MarkForm<'_> {
             >
                 <input type="hidden" name="review" value={target.review} />
                 <input type="hidden" name="claim" value={target.claim} />
-                <input type="hidden" name="list" value={list_name(target.list)} />
+                <input type="hidden" name="list" value={list} />
                 <input type="hidden" name="position" value={target.position} />
                 {for (choice, value) in [
                     (Mark::Useful, "useful"),
@@ -313,7 +329,7 @@ impl<L: DataLoader> WebRenderSync<L> for FindingLog<'_> {
         }
         let share = Share::of(&calls);
         let turns: i32 = calls.iter().map(|(call, _)| call.turns).sum();
-        let turns = words::count(turns.into(), "turn", "turns");
+        let turns = counted(turns, "turn", "turns");
         let own: Vec<_> = page.own_calls().collect();
         let rows = calls.iter().map(|(call, shared_by)| CallRow {
             call,
@@ -390,20 +406,7 @@ impl<L: DataLoader> WebRenderSync<L> for DroppedCard<'_> {
                 </div>
                 <h3>{CodeText(&title)}</h3>
                 <p class="rv-text">{CodeText(&reason)}</p>
-                {review.is_finished.then(|| MarkForm {
-                    review: review.id,
-                    tab: Tab::Findings,
-                    list: StoredList::Dropped,
-                    index,
-                    target: MarkTarget {
-                        review: review.id,
-                        claim: review.claim,
-                        list: StoredList::Dropped,
-                        position: index,
-                    },
-                    mark: dropped.mark,
-                    title: &title,
-                })}
+                {review.is_finished.then(|| MarkForm::dropped(review, index, dropped.mark, &title))}
             </article>
         }
         .render(cx)

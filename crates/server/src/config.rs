@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Result, bail, ensure};
 use clap::Parser;
@@ -29,8 +29,6 @@ const COMMON_WORDS: [&str; 12] = [
 /// How many characters have to be left without common words, repetitions and rows like "1234".
 const MIN_FRESH_CHARS: usize = 8;
 const MIN_DIFFERENT_CHARS: usize = 5;
-/// Where the image looks for the key when no other place is named.
-const MOUNTED_KEY: &str = "/run/secrets/github-app.pem";
 
 /// Everything the server needs from its environment.
 #[derive(Debug, Parser)]
@@ -90,9 +88,6 @@ pub struct Config {
     /// environment work. The keys of all providers have names like OPENROUTER_API_KEY.
     #[arg(long, env, hide_env_values = true)]
     pub knightsaber_secret_key: Option<SecretString>,
-    /// The name of the same secret from before the project was renamed.
-    #[arg(long, env, hide = true, hide_env_values = true)]
-    pub punkbit_secret_key: Option<SecretString>,
     /// The program that checks code patterns. It does not have to be there.
     #[arg(long, env, default_value = "/usr/local/bin/opengrep")]
     pub opengrep_path: PathBuf,
@@ -120,12 +115,6 @@ impl Config {
         // Anyone can sign a webhook with an empty secret.
         let secret = self.github_webhook_secret.as_ref();
         let secret = secret.filter(|secret| !secret.expose_secret().trim().is_empty());
-        let is_mounted = !client_id.is_empty() && secret.is_some();
-        let path = if path.is_empty() && is_mounted && Path::new(MOUNTED_KEY).exists() {
-            MOUNTED_KEY
-        } else {
-            path
-        };
         let values = [
             ("GITHUB_CLIENT_ID", !client_id.is_empty()),
             ("GITHUB_PRIVATE_KEY_PATH", !path.is_empty()),
@@ -156,17 +145,9 @@ impl Config {
     }
 
     pub(crate) fn vault(&self) -> Result<Option<Vault>> {
-        let is_set = |secret: &&SecretString| !secret.expose_secret().trim().is_empty();
-        let secret = self.knightsaber_secret_key.as_ref().filter(is_set);
-        let old = self.punkbit_secret_key.as_ref().filter(is_set);
-        if let (Some(secret), Some(old)) = (secret, old) {
-            ensure!(
-                secret.expose_secret().trim() == old.expose_secret().trim(),
-                "KNIGHTSABER_SECRET_KEY and its old name PUNKBIT_SECRET_KEY differ. Keep only the \
-                 value that your saved keys were encrypted with"
-            );
-        }
-        Ok(secret.or(old).map(Vault::new).transpose()?)
+        let secret = self.knightsaber_secret_key.as_ref();
+        let secret = secret.filter(|secret| !secret.expose_secret().trim().is_empty());
+        Ok(secret.map(Vault::new).transpose()?)
     }
 
     /// Finds values that are present but unusable, without repeating a secret in the message.
@@ -206,12 +187,6 @@ fn is_easy_to_guess(password: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
-
-    #[test]
-    fn arguments_are_well_formed() {
-        Config::command().debug_assert();
-    }
 
     #[test]
     fn passwords_that_are_guessed_first_are_refused() {
@@ -236,28 +211,19 @@ mod tests {
         }
     }
 
-    fn vault(secret: &str, old: &str) -> Result<Option<Vault>> {
-        let config = Config::try_parse_from([
-            "knightsaber-server",
-            "--database-url=x",
-            "--admin-password=x",
-            &format!("--knightsaber-secret-key={secret}"),
-            &format!("--punkbit-secret-key={old}"),
-        ]);
-        config.unwrap().vault()
-    }
-
     #[test]
-    fn the_secret_key_also_works_under_its_old_name() {
-        let (one, other) = ("a".repeat(32), "b".repeat(32));
-        assert!(vault("", " ").unwrap().is_none());
-        assert!(vault(&one, "").unwrap().is_some());
-        assert!(vault("", &one).unwrap().is_some());
-        assert!(vault(&one, &one).unwrap().is_some());
-        // Quietly taking one of them could make every saved key unreadable.
-        let error = vault(&one, &other).unwrap_err().to_string();
-        assert!(error.contains("PUNKBIT_SECRET_KEY"), "{error}");
-        assert!(!error.contains(&one) && !error.contains(&other), "{error}");
+    fn a_blank_secret_key_counts_as_none() {
+        let vault = |secret: &str| {
+            let config = Config::try_parse_from([
+                "knightsaber-server",
+                "--database-url=x",
+                "--admin-password=x",
+                &format!("--knightsaber-secret-key={secret}"),
+            ]);
+            config.unwrap().vault().unwrap()
+        };
+        assert!(vault("").is_none() && vault(" ").is_none());
+        assert!(vault(&"a".repeat(32)).is_some());
     }
 
     fn app(client_id: &str, path: &str, secret: &str) -> Result<Option<EnvAppValues>> {

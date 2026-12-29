@@ -48,7 +48,7 @@ A new server is in Silent mode: it saves reviews and posts nothing. Open a few p
 
 ## Settings
 
-Put these into `.env`, then run `docker compose up -d`. [.env.example](../.env.example) lists all of them. Values from there win over what was entered in the setup.
+Put these into `.env`, then run `docker compose up -d`. [.env.example](../.env.example) lists all of them. Values from there win over what was entered in the setup, except for keys of model providers: a key that is saved in the panel wins over the one in `.env`, so replace a saved key under Settings > Providers.
 
 | Setting | Meaning | Default |
 |---|---|---|
@@ -61,6 +61,8 @@ Put these into `.env`, then run `docker compose up -d`. [.env.example](../.env.e
 | `GITHUB_CLIENT_ID`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_PRIVATE_KEY_PATH` | [An App from the environment](#an-app-from-the-environment). Set all of them or none | None. The setup makes an App |
 | `ALLOWED_ACCOUNTS` | GitHub users and organizations to work for, with commas in between, besides those allowed in the panel. Change it when an account is renamed | None. Required with an App from the environment |
 | `OPENROUTER_API_KEY` and [others](providers.md#model-providers) | Keys of model providers, if you do not want to save them in the panel | None |
+| `OPENROUTER_URL` and others | Another address for a provider, such as that of a [proxy](providers.md#model-providers) | The address of the provider |
+| `GITHUB_API_URL`, `GITHUB_WEB_URL` | Where GitHub is, for programs and in a browser | `https://api.github.com`, `https://github.com` |
 | `PRICE_CATALOG_URL` | Prices for providers that do not tell theirs. Asked once a day, and again within minutes when it fails. Leave it empty to do without | `https://models.dev/api.json` |
 | `REVIEW_BOTS` | `true` also reviews pull requests of bots like Dependabot and Renovate without being asked | `false` |
 | `FIRST_START_REVIEWS` | How many open pull requests the first search of an account reviews, newest first. It finds only those that changed after the App was installed | `5` |
@@ -72,6 +74,8 @@ Put these into `.env`, then run `docker compose up -d`. [.env.example](../.env.e
 | `LISTEN_ADDR` | | `0.0.0.0:8080` in the image, else `127.0.0.1:8080` |
 
 The server reports its health at `/health`.
+
+It sends pages, styles and scripts compressed with gzip, so a proxy in front does not have to.
 
 With an address, GitHub loads the pictures in comments from `/art/v1/`. That folder needs no sign-in and holds only those pictures, so a proxy that limits who can reach the server has to let it through, like `/webhooks/github`. Comments that are already posted need the pictures too, so keep the address working. Previews of proofs come from `/proof-preview/` and need the same, once you allow them. Changing the address changes the comments written from then on and posts no finding again.
 
@@ -144,7 +148,7 @@ On a hosting service, pgvector has to be available, and the user in `DATABASE_UR
 
 ## On a server or a hosting service
 
-With an https address, GitHub tells the server about a new pull request at once.
+With an https address, GitHub tells the server about a new pull request at once. The panel needs https too: over plain http, nobody can sign in except at `localhost`.
 
 - **Your own machine or a virtual one.** The port is open to that machine alone. Put your HTTPS proxy or tunnel in front of `http://127.0.0.1:8080`, and enter its address in the setup. If the App already exists, set `PUBLIC_URL` instead, then follow the steps under Settings > GitHub to switch on the webhook of the App.
 - **A service that runs containers.** Start the image `ghcr.io/punk-raven/knightsaber` with a Postgres 18 database. Set `ADMIN_PASSWORD`, `KNIGHTSABER_SECRET_KEY`, `DATABASE_URL`, `PUBLIC_URL` and `TRUSTED_PROXIES`, and send traffic to port 8080. Run one copy of it that never sleeps.

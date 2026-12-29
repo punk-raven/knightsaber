@@ -55,6 +55,33 @@ fn render_within(file: &ChangedFile, max_chars: usize) -> Option<String> {
         .find(|text| text.len() <= max_chars)
 }
 
+/// Puts items into one request until one of the limits is reached. An item that is over a limit by
+/// itself gets a request of its own.
+pub(crate) fn in_requests<T, const N: usize>(
+    items: impl IntoIterator<Item = T>,
+    limits: [usize; N],
+    size_of: impl Fn(&T) -> [usize; N],
+) -> Vec<Vec<T>> {
+    let mut requests: Vec<Vec<T>> = Vec::new();
+    let mut sizes = [0; N];
+    for item in items {
+        let own = size_of(&item);
+        for (size, own) in sizes.iter_mut().zip(own) {
+            *size += own;
+        }
+        match requests.last_mut() {
+            Some(request) if sizes.iter().zip(limits).all(|(size, most)| *size <= most) => {
+                request.push(item);
+            }
+            _ => {
+                sizes = own;
+                requests.push(vec![item]);
+            }
+        }
+    }
+    requests
+}
+
 /// Every file left out is reported, so a partial review never looks like a complete one.
 ///
 /// Files that belong together share a batch where they fit. That never takes more batches, or leaves
@@ -321,11 +348,7 @@ mod tests {
             file("e", 300),
         ];
         let plan = plan(&files, 800, 2);
-        let batches: Vec<Vec<&str>> = plan
-            .batches
-            .iter()
-            .map(|batch| batch.files.iter().map(|f| f.diff.path.as_str()).collect())
-            .collect();
+        let batches = paths_of(&plan);
         assert_eq!(batches, [["a", "b"], ["c", "d"]]);
         let left_out: Vec<_> = plan.not_reviewed.iter().map(|n| n.path.as_str()).collect();
         assert_eq!(left_out, ["huge", "e"]);
@@ -361,29 +384,6 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(paths_of(&plan(&files, 900, 9)), expected);
         }
-    }
-
-    #[test]
-    fn imported_files_of_typed_languages_share_a_batch() {
-        let importing = |path: &str, import: &str| {
-            let mut file = file(path, 300);
-            file.content = Some(format!("{import}\n{}", "x".repeat(300)));
-            file
-        };
-        let files = [
-            importing("shop/till.go", "import \"acme.test/shop/tax\""),
-            importing("src/page.rs", "use crate::cart::Cart;"),
-            importing("a/com/Till.java", "import com.cart.Item;"),
-            file("tax/rate.go", 300),
-            file("src/cart.rs", 300),
-            file("a/com/cart/Item.java", 300),
-        ];
-        let expected = [
-            ["shop/till.go", "tax/rate.go"],
-            ["src/page.rs", "src/cart.rs"],
-            ["a/com/Till.java", "a/com/cart/Item.java"],
-        ];
-        assert_eq!(paths_of(&plan(&files, 900, 9)), expected);
     }
 
     #[test]

@@ -249,9 +249,12 @@ fn secret_in(found: &Captures<'_>) -> Option<std::ops::Range<usize>> {
         && ["pass", "secret", "key"]
             .iter()
             .any(|word| text.to_lowercase().contains(word));
+    // Without a plain letter or digit, nothing is left that could repeat the name.
+    let value = plain(text);
+    let repeats_name = !value.is_empty() && plain(name).ends_with(&value);
     let is_secret = text.len() >= 3
         && !mentions_itself
-        && !plain(name).ends_with(&plain(text))
+        && !repeats_name
         && (found.name("env").is_none() || text.contains(|c: char| c.is_ascii_digit()))
         && !(is_bare && (CALL_OR_FIELD.is_match(text) || is_type_or_constant(text)));
     is_secret.then_some(range)
@@ -412,6 +415,11 @@ mod tests {
             (r#"password=SecretStr("hunter2")"#, "hunter2"),
             (r#"const PASSWORD: &str = "hunter2";"#, "hunter2"),
             ("<password>hunter2</password>", "hunter2"),
+            (r##"password = "!@#$%^&*""##, "!@#$%^&*"),
+            (
+                "password = \"\u{43f}\u{430}\u{440}\u{43e}\u{43b}\u{44c}\"",
+                "\u{43f}\u{430}\u{440}\u{43e}\u{43b}\u{44c}",
+            ),
             ("# DB_PASSWORD=hunter2 make run", "hunter2"),
             ("run(\"tool --password hunter2\")", "hunter2"),
             ("curl -u admin:hunter2 https://x.test", "hunter2"),

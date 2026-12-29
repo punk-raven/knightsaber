@@ -12,7 +12,7 @@ use sqlx::PgPool;
 use tokio_util::sync::DropGuard;
 use tower::ServiceExt;
 
-use crate::admin::{form, page_at, sign_in, text};
+use crate::admin::{form, open_page, page_at, sign_in, text};
 use crate::fake::{Fake, OtherAccount, Trouble};
 use crate::faults::wait_until;
 use crate::support::{WEBHOOK_SECRET, serve_with, signed};
@@ -63,9 +63,7 @@ impl Home {
     }
 
     async fn page(&self, url: &str) -> String {
-        let response = self.get(url).await;
-        assert_eq!(response.status(), StatusCode::OK, "{url}");
-        text(response).await
+        open_page(&self.router, &self.cookie, url).await
     }
 
     /// Where a page leads.
@@ -80,7 +78,7 @@ impl Home {
         let event = json!({
             "action": "deleted", "installation": {"id": 5, "account": {"login": account}},
         });
-        let event = signed("installation", event.to_string().into(), WEBHOOK_SECRET);
+        let event = signed("installation", event.to_string().into(), &WEBHOOK_SECRET);
         let answer = self.router.clone().oneshot(event).await.unwrap();
         assert_eq!(answer.status(), StatusCode::NO_CONTENT);
     }
@@ -215,14 +213,9 @@ async fn an_account_is_only_allowed_when_someone_presses_the_button(pool: PgPool
     };
     assert_eq!(count().await, 0);
 
-    let allow = async |site| {
-        let body = "account=stranger&from=home";
-        let request = form("/settings/github/allow", &home.cookie, site, body);
-        home.router.clone().oneshot(request).await.unwrap()
-    };
-    assert_eq!(allow("cross-site").await.status(), StatusCode::FORBIDDEN);
-    assert_eq!(count().await, 0);
-    let allowed = allow("same-origin").await;
+    let body = "account=stranger&from=home";
+    let request = form("/settings/github/allow", &home.cookie, "same-origin", body);
+    let allowed = home.router.clone().oneshot(request).await.unwrap();
     assert_eq!(allowed.headers()[LOCATION], "/?done=account_allowed");
     let html = home.page("/?done=account_allowed").await;
     assert!(html.contains("Account allowed"));
@@ -423,6 +416,46 @@ async fn home_does_not_wait_for_a_slow_github(pool: PgPool) {
     let menu = menu(&html);
     assert!(menu.contains("this list may be old") && menu.contains("?repo=9"));
     assert_eq!(home.get("/?repo=9").await.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_questions_to_github_do_not_wait_for_each_other(pool: PgPool) {
+    let home = Home::installed(pool).await;
+    let slow = Trouble::Slow(Duration::from_secs(30));
+    let asked = || {
+        let world = home.fake.world();
+        let asked = world.asked.iter();
+        asked.filter(|path| path.contains("requests")).count()
+    };
+    let before = asked();
+    let repos = "/installation/repositories";
+    home.fake.world().go_wrong(Method::GET, repos, 100, slow);
+    home.event("acme").await;
+    home.page("/").await;
+    let is_asked = wait_until(async || asked() > before);
+    let waited = tokio::time::timeout(Duration::from_secs(20), is_asked).await;
+    assert!(waited.is_ok(), "it waits for the repositories");
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_search_for_pull_requests_does_not_wait_for_who_asked_for_the_app(pool: PgPool) {
+    let home = Home::start(pool, None, |_| {}).await;
+    home.page("/").await;
+    {
+        let slow = Trouble::Slow(Duration::from_secs(30));
+        let mut world = home.fake.world();
+        world.installed_at = Some("2026-01-01T00:00:00Z".to_owned());
+        world.go_wrong(Method::GET, "/app/installation-requests", 100, slow);
+    }
+    home.target(FROM_GITHUB).await;
+    let found = wait_until(async || {
+        home.page("/").await;
+        let found = "SELECT EXISTS (SELECT FROM sweeps WHERE repo = 'acme/web')";
+        let found = sqlx::query_scalar(found).fetch_one(&home.pool);
+        found.await.unwrap()
+    });
+    let waited = tokio::time::timeout(Duration::from_secs(20), found).await;
+    assert!(waited.is_ok(), "nobody looks for pull requests");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

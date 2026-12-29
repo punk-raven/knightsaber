@@ -30,7 +30,6 @@ cvss = { version = "3.0.0", default-features = false, features = ["std", "v3", "
 flate2 = "1.1"
 gif = { version = "0.14", default-features = false, features = ["std"] }
 globset = "0.4.22"
-heapless = "0.9.4"
 hex = "0.4"
 hmac = "0.13.0"
 httpdate = "1"
@@ -38,11 +37,11 @@ ipnet = "2.12"
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 png = "0.18"
 # Its optional RSJS would link only in a build by Proa's own tool.
-proa = { version = "0.4.4", default-features = false, features = ["actions"] }
+proa = { version = "0.4.4", default-features = false }
 proptest = { version = "1", default-features = false, features = ["std"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
-reqwest = { version = "0.13.5", features = ["json", "query"] }
+reqwest = { version = "0.13.5", features = ["gzip", "json", "query"] }
 rmcp = { version = "3.16.0", default-features = false, features = ["macros", "server", "transport-io"] }
 rustix = { version = "1.1.6", features = ["process"] }
 schemars = "1.2.3"
@@ -54,7 +53,6 @@ serde_urlencoded = "0.7"
 sha2 = "0.11.3"
 similar = { version = "3.2.1", default-features = false, features = ["std"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["json", "macros", "migrate", "postgres", "runtime-tokio", "time", "tls-rustls-aws-lc-rs"] }
-subtle = "2.6.1"
 tar = { version = "0.4", default-features = false }
 tempfile = "3.27.0"
 thiserror = "2.0.24"
@@ -63,6 +61,7 @@ tokio = { version = "1.55.0", features = ["io-util", "macros", "net", "process",
 tokio-util = "0.7"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6.11", default-features = false, features = ["compression-gzip"] }
 tracing = "0.1.45"
 tree-sitter = "0.27.3"
 tree-sitter-go = "0.25.0"
@@ -71,6 +70,7 @@ tree-sitter-python = "0.25.0"
 tree-sitter-rust = "0.24.2"
 tree-sitter-typescript = "0.23.2"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+url = "2.5.9"
 wiremock = "0.6.5"
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

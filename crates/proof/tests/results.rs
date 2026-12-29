@@ -243,6 +243,84 @@ fn a_claim_needs_an_old_version_without_it() {
     }
 }
 
+/// The outlines are as Playwright writes them.
+#[test]
+fn a_field_check_looks_at_its_own_field() {
+    const USD: &str = "- combobox \"Currency\":\n  - option \"USD\" [selected]\n  - option \"EUR\"";
+    const EUR: &str = "- combobox \"Currency\":\n  - option \"USD\"\n  - option \"EUR\" [selected]";
+    let claim = |label: &str, value: &str, old: &str, new: (bool, &str)| {
+        let seen = |held: bool, outline: &str| {
+            let mut seen = seen(held, "Prices in EUR", 1);
+            seen["outline"] = json!(outline);
+            seen
+        };
+        let mut items = items();
+        items[0].checks = vec![Check::Field {
+            label: label.into(),
+            value: value.into(),
+        }];
+        let tries = if new.0 { 1 } else { 3 };
+        let c1 = (vec![seen(false, old); 2], vec![seen(new.0, new.1); tries]);
+        let mut files = files(&report(c1, works()));
+        files.retain(|(name, _)| !name.contains("start") && !name.starts_with("f1"));
+        let evidence = Evidence::read(pack(&files), expected(&items)).unwrap();
+        judge(&items, &evidence)[0].verdict
+    };
+    // The value also stands among the options and elsewhere on the page.
+    assert_eq!(claim("Currency", "EUR", USD, (true, EUR)), Verdict::Proven);
+    assert_eq!(claim("Currency", "EUR", USD, (false, USD)), Verdict::Failed);
+
+    let named = "- textbox \"Name *\" [disabled]: Ann";
+    let empty = "- textbox \"Name *\"\n- text: Ann";
+    let hinted = "- textbox \"Name\":\n  - /placeholder: Bob\n  - text: Ann";
+    assert_eq!(claim("Name", "", named, (true, empty)), Verdict::Proven);
+    assert_eq!(claim("Name", "", named, (false, named)), Verdict::Failed);
+    assert_eq!(claim("Name", "", named, (false, hinted)), Verdict::Failed);
+    assert_eq!(
+        claim("name", "Bob", named, (false, hinted)),
+        Verdict::Failed
+    );
+    let odd = "- 'textbox \"Say: \\\"hi\\\"\"': Ann\n- text: Bob";
+    assert_eq!(
+        claim("Say: \"hi\"", "Bob", odd, (false, odd)),
+        Verdict::Failed
+    );
+
+    for (label, value, unclear) in [
+        // The runner denies what the page shows.
+        ("Currency", "EUR", EUR),
+        ("Name", "Ann", hinted),
+        ("Name", "", empty),
+        // One of two fields holds it, and nobody can say which one was meant.
+        (
+            "Name",
+            "Ann",
+            "- textbox \"Name\": Bob\n- textbox \"Last name\": Ann",
+        ),
+        // The outline does not say what the field holds, or does not name the field.
+        (
+            "Currency",
+            "EUR",
+            "- combobox \"Currency\": Euro\n- text: EUR",
+        ),
+        (
+            "Currency",
+            "EUR",
+            "- combobox \"Currency\":\n  - option \"Euro\" [selected]\n- text: EUR",
+        ),
+        (
+            "Currency",
+            "EUR",
+            "- combobox \"Currency\":\n  - option \"USD\"\n  - option \"EUR\"",
+        ),
+        ("Colour", "EUR", USD),
+        ("Colour", "", USD),
+    ] {
+        let verdict = claim(label, value, unclear, (false, unclear));
+        assert_eq!(verdict, Verdict::NotChecked, "{label} {value} {unclear}");
+    }
+}
+
 #[test]
 fn an_own_proof_has_to_hold_in_the_new_version_whatever_the_old_one_did() {
     let holds = seen(true, "Northwind", 2);
@@ -418,6 +496,26 @@ fn a_result_that_does_not_fit_the_plan_is_refused() {
     }
 }
 
+/// The page crashed between two checks, so the runner could only do the first one.
+#[test]
+fn a_crash_between_two_checks_only_loses_its_own_attempt() {
+    let mut items = items();
+    let link = Check::Element {
+        role: Role::Link,
+        name: "Northwind".into(),
+    };
+    items[0].checks.push(link);
+    let mut crashed = seen(true, "", 1);
+    crashed["address"] = json!("");
+    crashed["checked_ms"] = json!(null);
+    crashed["page_errors"] = json!(["The page could not be read: locator.all: Target crashed"]);
+    let report = report((vec![crashed.clone(); 2], vec![crashed; 3]), works());
+    let evidence = Evidence::read(pack(&files(&report)), expected(&items)).unwrap();
+    let judged = judge(&items, &evidence);
+    assert_eq!(judged[0].verdict, Verdict::NotChecked);
+    assert_eq!(judged[1].verdict, Verdict::Same);
+}
+
 #[test]
 fn an_archive_with_anything_else_is_refused_as_a_whole() {
     for name in [
@@ -456,11 +554,18 @@ fn an_archive_with_anything_else_is_refused_as_a_whole() {
 #[test]
 fn a_small_archive_cannot_fill_the_memory() {
     let mut files = only_report(&good());
-    files[0].1 = vec![b' '; 100 << 20];
+    files[0].1 = vec![b' '; (6 << 20) + 1];
     let archive = pack(&files);
     assert!(archive.len() < 1 << 20);
     let read = Evidence::read(archive, expected(&items()));
     assert!(matches!(read, Err(Refused::TooLarge)));
+    // A recording that is too large only takes itself away.
+    let mut files = only_report(&good());
+    let long = [webm(), vec![0; 16 << 20]].concat();
+    files.insert(0, ("c1-new.webm".to_owned(), long));
+    files.insert(1, ("c1-old.webm".to_owned(), webm()));
+    let kept = self::read(&files).unwrap().files;
+    assert_eq!(kept.keys().collect::<Vec<_>>(), ["c1-old.webm"]);
     let huge = Evidence::read(vec![0; (48 << 20) + 1], expected(&items()));
     assert!(matches!(huge, Err(Refused::TooLarge)));
 }
@@ -506,6 +611,8 @@ fn only_real_pictures_and_videos_are_kept() {
 fn text_from_a_page_is_cleaned() {
     let mut noisy = good();
     noisy["items"]["f1"]["new"][0]["server_errors"] = json!(vec!["a\u{202e}\n\u{1b}[2Jb"; 50]);
+    let address = format!("/{}", "a".repeat(499));
+    noisy["items"]["f1"]["new"][0]["address"] = json!(address);
     noisy["items"]["f1"]["new"][0]["target"] = json!([-5, 99999]);
     noisy["items"]["f1"]["new"][0]["text"] = json!("x".repeat(90_000));
     noisy["new"]["log"] = json!("line\r\n\u{7}next");
@@ -513,6 +620,7 @@ fn text_from_a_page_is_cleaned() {
     let shown = evidence.shown("f1", Side::New).unwrap();
     assert_eq!(shown.server_errors, ["a [2Jb"; 5]);
     assert_eq!(shown.target, None);
+    assert_eq!(shown.address, address, "as long as a check can name it");
     assert_eq!(shown.text.len(), 20_000);
     assert_eq!(evidence.report.new.unwrap().log, "line\nnext");
 }
@@ -545,4 +653,22 @@ fn the_preview_is_a_small_moving_picture() {
     assert!(whole_pages <= 5, "{whole_pages}");
     clip.end = b"<svg/>";
     assert!(preview(&clip).is_none());
+}
+
+#[test]
+fn a_caption_of_wide_letters_is_no_reason_to_fail() {
+    let judged = result(&good()).items;
+    for letter in ["W", "m", "@"] {
+        let caption = letter.repeat(70);
+        let clip = Clip {
+            start: &PICTURE,
+            end: &PICTURE,
+            start_caption: &caption,
+            end_caption: &caption,
+            target: None,
+            times: judged[0].new_times.unwrap(),
+            tone: Tone::Good,
+        };
+        assert!(preview(&clip).is_some(), "{letter}");
+    }
 }

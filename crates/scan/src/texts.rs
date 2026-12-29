@@ -36,6 +36,12 @@ pub trait FileTexts: Sync {
         path: &str,
         side: Side,
     ) -> impl Future<Output = Result<Option<String>, NoText>> + Send;
+
+    /// Lists the paths of all files at the newest commit. Without a complete list, the scanners take
+    /// the worst for true.
+    fn files(&self) -> impl Future<Output = Result<Vec<String>, NoText>> + Send {
+        async { Err(NoText::Failed) }
+    }
 }
 
 /// Gives a file the added lines that GitHub left out because its patch is too long.

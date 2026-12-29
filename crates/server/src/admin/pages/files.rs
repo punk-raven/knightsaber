@@ -13,12 +13,14 @@ use knightsaber_ui::parts::{Checkbox, CodeText};
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
+use super::counted;
 use super::file_icon::icon_of;
 use super::file_tree::{Branch, Tree, TreeFile};
 use super::finding::{FindingCard, Shown, anchor};
 use super::highlight::{Language, Paint, paint};
-use super::list::{Notice, weight_value};
+use super::list::weight_value;
 use super::review::{ReviewView, Tab};
+use super::settings::PageAlert;
 use super::words::{self, number};
 use crate::diffs::{Diff, DiffState, Gap, gaps};
 
@@ -85,7 +87,7 @@ impl<L: DataLoader> WebRenderSync<L> for FilesOf<'_> {
             }
             .render(cx),
             DiffState::Missing(problem) => html_sync! {
-                {Notice { text: problem.text(), is_error: false }}
+                {PageAlert { text: problem.text(), is_error: false }}
                 <div class="rv-cards">
                     {for shown in &view.shown {
                         FindingCard { view, shown: *shown, tab: Tab::Files }.render(cx)?;
@@ -346,7 +348,7 @@ impl<L: DataLoader> WebRenderSync<L> for Changes<'_> {
         let in_tree: Vec<_> = files.iter().map(FileView::in_tree).collect();
         let has_findings = in_tree.iter().any(|file| file.findings.is_some());
         html_sync! {
-            {diff.is_cut_off.then_some(Notice {
+            {diff.is_cut_off.then_some(PageAlert {
                 text: "GitHub does not list all files of this change, so some are missing here.",
                 is_error: false,
             })}
@@ -446,7 +448,7 @@ impl<L: DataLoader> WebRenderSync<L> for Bar<'_> {
                     {StaticRaw(icons::SIDE_LIST)}
                 </button>
                 <p class="rv-total">
-                    <span>{words::count(files.len() as i64, "file", "files")} <span> " changed"</span></span>
+                    <span>{counted(files.len(), "file", "files")} <span> " changed"</span></span>
                     {all}
                 </p>
                 {(!findings.is_empty()).then(|| html_sync! {
@@ -570,7 +572,7 @@ impl<L: DataLoader> WebRenderSync<L> for FileSection<'_> {
         let id = format!("file-{}", file.index);
         let title = file.title();
         let fold = format!("Fold {title}");
-        let path = words::name(&diff.path);
+        let path = words::whole_path(&diff.path);
         // The name of the file stays readable when there is no room for its folders.
         let (folder, name) = path.split_at(path.rfind('/').map_or(0, |slash| slash + 1));
         let status = match diff.status {
@@ -797,7 +799,7 @@ impl<L: DataLoader> WebRenderSync<L> for GapRow<'_> {
             "{whole}#L{new_start}-L{}",
             new_start.saturating_add(length - 1),
         );
-        let lines = words::count(length.into(), "unchanged line", "unchanged lines");
+        let lines = counted(length, "unchanged line", "unchanged lines");
         html_sync! {
             <tr class="rv-more">
                 <td colspan={layout.columns()}>
@@ -932,7 +934,7 @@ pub(in crate::admin) struct LinesFragment {
     pub file: usize,
     pub gap: Gap,
     /// The whole file. Missing when GitHub does not hand it out.
-    pub text: Option<String>,
+    pub text: Option<Arc<str>>,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for LinesFragment {

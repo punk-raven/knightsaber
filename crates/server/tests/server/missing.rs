@@ -3,15 +3,17 @@
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
-use knightsaber_server::{MIGRATIONS, Mode};
+use knightsaber_server::Mode;
 use serde_json::json;
 use sqlx::PgPool;
 use tokio_util::sync::DropGuard;
 use tower::ServiceExt;
 
 use crate::admin::{form, page_at, sign_in, text};
-use crate::fake::{Fake, Trouble, World, file};
+use crate::fake::{Fake, Trouble, World};
 use crate::faults::{hours_ago, swept, wait_until};
+use crate::knowledge::number;
+use crate::strangers::{open_eight, with_status};
 use crate::support::{serve, serve_with};
 
 /// Rows of repositories 8 and 9 in every table that belongs to a repository.
@@ -40,8 +42,8 @@ const OWN: &str = r#"
     INSERT INTO repo_prompts (repo_id, installation_id, step, models, is_on)
     SELECT repo, 5, 'summarize', '[["open_router", "x"], null]', false FROM unnest(ARRAY[8, 9]) AS repo;
     INSERT INTO rule_guides (repo_id, installation_id, source_id, source, path, followed, commit_sha,
-                             content, patterns, is_private, added_by)
-    SELECT repo, 5, 70, 'other/guides', 'go.md', 'heads/main', 'aaa', 'Be brief.', '{}', false, 'admin'
+                             content, patterns, is_private)
+    SELECT repo, 5, 70, 'other/guides', 'go.md', 'heads/main', 'aaa', 'Be brief.', '{}', false
     FROM unnest(ARRAY[8, 9]) AS repo;
     INSERT INTO secret_searches
     SELECT repo, 5, 7, ARRAY['aaa'], '[]', '{}' FROM unnest(ARRAY[8, 9]) AS repo;
@@ -79,10 +81,6 @@ const OWN: &str = r#"
     SELECT id, repo, '{"repo": "acme/web", "number": 7, "verdict": "proven", "reason": "Seen."}'
     FROM own_proofs, unnest(ARRAY[8, 9]) AS repo WHERE name = 'Both'"#;
 const TABLES: i64 = 19;
-
-async fn number(pool: &PgPool, query: &'static str) -> i64 {
-    sqlx::query_scalar(query).fetch_one(pool).await.unwrap()
-}
 
 async fn run(pool: &PgPool, change: &'static str) {
     sqlx::raw_sql(change).execute(pool).await.unwrap();
@@ -274,6 +272,26 @@ async fn a_repository_is_deleted_after_seven_days_without_it(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_repository_far_down_a_long_list_is_not_missing(pool: PgPool) {
+    let fake = known(&pool).await;
+    {
+        let mut world = fake.world();
+        let web = world.repos.pop().unwrap();
+        // Archived ones are not searched, which keeps this fast.
+        for id in 10_000..13_000 {
+            world.repos.push((id, "acme/old"));
+            world.archived.push(id);
+        }
+        world.repos.push(web);
+    }
+    look(&pool, &fake).await;
+    assert_eq!(number(&pool, MARKS).await, 0);
+    missed_for(&pool, "7 days", "1 hour").await;
+    look(&pool, &fake).await;
+    assert_eq!(kept(&pool, 9).await, TABLES);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn an_account_is_deleted_after_seven_days_without_it(pool: PgPool) {
     let fake = known(&pool).await;
     fake.world().installed_at = None;
@@ -348,31 +366,8 @@ async fn rules_survive_a_new_installation_of_the_app(pool: PgPool) {
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_repository_that_comes_back_is_not_flooded(pool: PgPool) {
     let fake = known(&pool).await;
-    for number in 1..=8 {
-        let mut world = fake.world();
-        world.open(
-            number,
-            &format!("head-{number}"),
-            vec![file("a.py", "fine()")],
-        );
-        let pull = world.pulls.get_mut(&number).unwrap();
-        pull.created_at = hours_ago(number);
-        pull.updated_at = hours_ago(0);
-    }
+    open_eight(&fake, &hours_ago(0));
     fake.world().repos = vec![(9, "acme/web")];
-    let few = async || {
-        let start = serve_with(pool.clone(), Mode::Silent, &fake.url, |app| {
-            app.first_start_reviews = 2;
-        });
-        start.await.1
-    };
-    let with = async |status: &str| -> Vec<i64> {
-        sqlx::query_scalar("SELECT number FROM reviews WHERE status::text = $1 ORDER BY number")
-            .bind(status)
-            .fetch_all(&pool)
-            .await
-            .unwrap()
-    };
     // The oldest one was reviewed before.
     run(
         &pool,
@@ -394,11 +389,14 @@ async fn a_repository_that_comes_back_is_not_flooded(pool: PgPool) {
             })
         })
         .into();
-    let _server = few().await;
-    wait_until(async || with("saved").await == [1, 2]).await;
+    let (_, _server) = serve_with(pool.clone(), Mode::Silent, &fake.url, |app| {
+        app.first_start_reviews = 2;
+    })
+    .await;
+    wait_until(async || with_status(&pool, "saved").await == [1, 2]).await;
     wait_until(async || swept(&pool).await).await;
-    assert_eq!(with("waiting").await, [3, 4, 5, 6, 7]);
-    assert_eq!(with("posted").await, [8]);
+    assert_eq!(with_status(&pool, "waiting").await, [3, 4, 5, 6, 7]);
+    assert_eq!(with_status(&pool, "posted").await, [8]);
     let asked = "SELECT (SELECT count(*) FROM review_requests)
                       + (SELECT count(*) FROM proofs WHERE comment_id IS NOT NULL)";
     assert_eq!(
@@ -455,25 +453,4 @@ async fn no_work_goes_on_for_a_missing_repository(pool: PgPool) {
         let page = router.clone().oneshot(page).await.unwrap();
         assert_eq!(page.status(), expected, "{repo}");
     }
-}
-
-#[sqlx::test(migrations = false)]
-async fn an_upgrade_keeps_what_is_known(pool: PgPool) {
-    MIGRATIONS.run_to(8, &pool).await.unwrap();
-    run(&pool, KNOWN).await;
-    run(
-        &pool,
-        "INSERT INTO sweeps SELECT repo, 5, now() - interval '1 hour', true, 'acme/web'
-         FROM unnest(ARRAY[8, 9]) AS repo",
-    )
-    .await;
-    MIGRATIONS.run(&pool).await.unwrap();
-    run(&pool, OWN).await;
-    let fake = Fake::start().await;
-    look(&pool, &fake).await;
-    assert_eq!(
-        (kept(&pool, 8).await, kept(&pool, 9).await),
-        (TABLES, TABLES)
-    );
-    assert_eq!(number(&pool, MARKS).await, 2);
 }

@@ -1,9 +1,13 @@
 #![expect(clippy::unwrap_used, reason = "a failed unwrap fails the test")]
 
+use std::io::Write;
+
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use knightsaber_core::diff::PatchKind;
 use knightsaber_github::test_util::private_key;
 use knightsaber_github::{
-    CommentId, GitHubApp, GitHubError, InstallationId, RepoClient, ReviewComment,
+    ArchiveLimits, CommentId, GitHubApp, GitHubError, InstallationId, RepoClient, ReviewComment,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{body_partial_json, header, method, path, query_param};
@@ -73,17 +77,43 @@ async fn answers(server: &MockServer, url: &str, page: &str, body: Value) {
 }
 
 #[tokio::test]
+async fn a_list_that_is_cut_off_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/app/installations/5/access_tokens"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"token": "all"})))
+        .mount(&server)
+        .await;
+    // Every page is full, so the list never ends.
+    let repos = vec![json!({"id": 1, "full_name": "acme/web"}); 100];
+    answer(
+        &server,
+        "/installation/repositories",
+        json!({"repositories": repos}),
+    )
+    .await;
+    let app = GitHubApp::new(server.uri(), "client", &private_key().unwrap()).unwrap();
+    let listed = app.installed_repos(InstallationId(5)).await;
+    let count = listed.map(|repos| repos.len());
+    assert!(count.is_err(), "{count:?} repositories look like all");
+}
+
+#[tokio::test]
+async fn files_are_only_asked_for_as_far_as_github_lists_them() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    let names = (0..100).map(|index| format!("{index}.py"));
+    answer(&server, "/repos/acme/web/pulls/7/files", changed(names)).await;
+    assert_eq!(repo.changed_files(7).await.unwrap().len(), 3_000);
+}
+
+#[tokio::test]
 async fn reads_every_page_of_files_and_flags_missing_patches() {
     let server = MockServer::start().await;
     let repo = repo(&server).await;
     let url = "/repos/acme/web/pulls/7/files";
-    let small: Vec<Value> = (0..100)
-        .map(|index| {
-            json!({"filename": format!("{index}.py"), "status": "modified", "sha": "s",
-                   "changes": 2, "patch": "@@ -1 +1 @@\n-a\n+b"})
-        })
-        .collect();
-    answers(&server, url, "1", json!(small)).await;
+    let small = changed((0..100).map(|index| format!("{index}.py")));
+    answers(&server, url, "1", small).await;
     answers(
         &server,
         url,
@@ -127,6 +157,13 @@ async fn notes_only_its_own_outdated_comments() {
         .expect(1)
         .mount(&server)
         .await;
+    // A refusal is ignored, so an attempt at another comment would not show otherwise.
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(200))
+        .with_priority(9)
+        .expect(0)
+        .mount(&server)
+        .await;
 
     let comments = repo.marked_line_comments(7, "<mark>").await.unwrap();
     repo.note_outdated_comments(&comments, "<mark>", "Changed.")
@@ -155,6 +192,7 @@ async fn an_outdated_comment_is_noted_despite_odd_neighbors() {
             .respond_with(ResponseTemplate::new(status))
             .expect(times)
     };
+    edit(1, 200, 0).mount(&server).await;
     edit(2, 403, 1).mount(&server).await;
     edit(3, 200, 1).mount(&server).await;
 
@@ -272,12 +310,7 @@ async fn only_people_who_can_push_count_as_writers() {
         ("stranger", "none"),
     ] {
         let url = format!("{collaborators}/{login}/permission");
-        Mock::given(path(url))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"permission": permission})),
-            )
-            .mount(&server)
-            .await;
+        answer(&server, &url, json!({"permission": permission})).await;
     }
     for (login, may_write) in [
         ("boss", true),
@@ -333,6 +366,12 @@ async fn the_default_branch_is_read_without_knowing_its_name() {
         .mount(&server)
         .await;
     assert!(repo.folder("gone").await.unwrap().is_empty());
+    let file = json!({"path": "now-a-file", "sha": "s2", "type": "file", "content": ""});
+    get("/repos/acme/web/contents/now-a-file")
+        .respond_with(ResponseTemplate::new(200).set_body_json(file))
+        .mount(&server)
+        .await;
+    assert!(repo.folder("now-a-file").await.unwrap().is_empty());
 }
 
 fn pull(head: &str, base: &str, files: usize) -> Value {
@@ -397,11 +436,8 @@ async fn an_older_commit_or_another_base_is_compared() {
 async fn lists_the_folders_of_the_default_branch_at_every_depth() {
     let server = MockServer::start().await;
     let repo = repo(&server).await;
-    Mock::given(method("GET"))
-        .and(path("/repos/acme/web/commits"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"sha": "c0ffee"}])))
-        .mount(&server)
-        .await;
+    let commits = json!([{"sha": "c0ffee"}]);
+    answer(&server, "/repos/acme/web/commits", commits).await;
     Mock::given(method("GET"))
         .and(path("/repos/acme/web/git/trees/c0ffee"))
         .and(query_param("recursive", "1"))
@@ -419,6 +455,65 @@ async fn lists_the_folders_of_the_default_branch_at_every_depth() {
         .mount(&server)
         .await;
     assert_eq!(repo.all_folders().await.unwrap(), ["src", "src/api"]);
+}
+
+fn packed(content: &[u8]) -> Vec<u8> {
+    let mut packed = GzEncoder::new(Vec::new(), Compression::fast());
+    packed.write_all(content).unwrap();
+    packed.finish().unwrap()
+}
+
+#[tokio::test]
+async fn the_list_of_files_is_downloaded_compressed() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    let tree = json!({"tree": [{"path": "a.py", "type": "blob", "sha": "s"}]}).to_string();
+    let response = ResponseTemplate::new(200)
+        .insert_header("content-encoding", "gzip")
+        .set_body_raw(packed(tree.as_bytes()), "application/json");
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/web/git/trees/c0ffee"))
+        .and(header("accept-encoding", "gzip"))
+        .respond_with(response)
+        .mount(&server)
+        .await;
+
+    let versions = repo.versions("c0ffee", |_| true).await.unwrap();
+
+    assert!(versions.is_complete);
+    assert_eq!(versions.files.len(), 1);
+}
+
+#[tokio::test]
+async fn an_archive_is_unpacked_only_once() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    let mut archive = tar::Builder::new(Vec::new());
+    let mut entry = tar::Header::new_gnu();
+    entry.set_size(4);
+    archive
+        .append_data(&mut entry, "acme-web-c0ffee/a.py", &b"text"[..])
+        .unwrap();
+    // GitHub names no encoding for it, because the file itself is a compressed one.
+    let archive = packed(&archive.into_inner().unwrap());
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/web/tarball/c0ffee"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(archive, "application/x-gzip"))
+        .mount(&server)
+        .await;
+    let limits = ArchiveLimits {
+        compressed_bytes: 10_000,
+        unpacked_bytes: 100_000,
+        file_bytes: 1_000,
+        files: 10,
+        kept_bytes: 1_000,
+    };
+
+    let files = repo.source_files("c0ffee", limits, |_| true).await.unwrap();
+
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "a.py");
+    assert_eq!(files[0].content, "text");
 }
 
 fn line_comment(id: i64, replies_to: Option<i64>, login: &str) -> Value {

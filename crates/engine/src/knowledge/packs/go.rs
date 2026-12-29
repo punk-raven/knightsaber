@@ -43,7 +43,7 @@ pub(super) static PACK: Pack = Pack {
             reason: "One bad request or file ends the whole process, callers cannot react, and an exit also skips every deferred cleanup.",
             bad: "func load(path string) Config {\n\tdata, err := os.ReadFile(path)\n\tif err != nil {\n\t\tlog.Fatal(err)\n\t}",
             good: "func load(path string) (Config, error) {\n\tdata, err := os.ReadFile(path)\n\tif err != nil {\n\t\treturn Config{}, err\n\t}",
-            needs: &["panic(", "Exit(", "Fatal", "Must"],
+            needs: &["panic(", "Panic", "Exit(", "Fatal", "Must"],
             source: None,
         },
         PackRule {

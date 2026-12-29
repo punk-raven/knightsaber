@@ -1,7 +1,6 @@
 //! What is stored about the calls of a review, whatever happens to it.
 
 use axum::http::Method;
-use knightsaber_server::MIGRATIONS;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -29,7 +28,7 @@ impl StoredCall {
     }
 }
 
-async fn stored_findings(pool: &PgPool, head_sha: &str) -> Value {
+pub async fn stored_findings(pool: &PgPool, head_sha: &str) -> Value {
     sqlx::query_scalar("SELECT findings FROM reviews WHERE head_sha = $1")
         .bind(head_sha)
         .fetch_one(pool)
@@ -41,8 +40,7 @@ async fn stored_findings(pool: &PgPool, head_sha: &str) -> Value {
 async fn a_review_keeps_its_calls_and_every_finding_names_its_own(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     site.fake.world().reported_cost = Some(0.5);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
 
     let calls = StoredCall::all(&site.pool).await;
     let id_of = |step: &str| {
@@ -77,8 +75,7 @@ async fn a_review_keeps_its_calls_and_every_finding_names_its_own(pool: PgPool) 
     let listed = vec![file("a.py", "wrong()"), file("b.py", "fine()")];
     world().open(7, "bbb", listed);
     world().findings = self::findings(&[]);
-    site.push("bbb").await;
-    assert_eq!(site.outcome("bbb").await, "posted");
+    assert_eq!(site.review("bbb").await, "posted");
     let later = stored_findings(&site.pool, "bbb").await;
     assert_eq!(later[0]["carried"], true, "{later}");
     assert_eq!(later[0]["calls"], findings[0]["calls"]);
@@ -92,8 +89,7 @@ async fn failed_and_repeated_calls_are_counted_and_quote_nobody(pool: PgPool) {
     site.fake
         .world()
         .go_wrong(Method::POST, "/chat/completions", 9, down);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
 
     let calls = StoredCall::all(&site.pool).await;
     let failed: Vec<_> = calls.iter().filter(|call| call.problem.is_some()).collect();
@@ -115,24 +111,4 @@ async fn failed_and_repeated_calls_are_counted_and_quote_nobody(pool: PgPool) {
     for text in ["secret words", "wrong()", "Wrong total", "Drops tax"] {
         assert!(!rows.concat().contains(text), "{rows:?}");
     }
-}
-
-#[sqlx::test(migrations = false)]
-async fn a_review_from_before_calls_were_recorded_is_continued(pool: PgPool) {
-    MIGRATIONS.run_to(3, &pool).await.unwrap();
-    let old = r#"INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref,
-                                      status, findings, reviewed_files, finished_at)
-        VALUES (5, 9, 'acme/web', 7, 'old', 'main', 'posted',
-                '[{"fingerprint": "f", "kind": "minor", "uncertain": false, "path": "gone.py",
-                   "start_line": 1, "end_line": 1, "severity": "suggestion",
-                   "category": "design", "title": "Old", "explanation": "e"}]', '{}', now())"#;
-    sqlx::query(old).execute(&pool).await.unwrap();
-    MIGRATIONS.run(&pool).await.unwrap();
-
-    let site = Site::with_finding(pool).await;
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
-    assert_eq!(StoredCall::all(&site.pool).await.len(), 5);
-    let findings = stored_findings(&site.pool, "aaa").await;
-    assert_eq!(findings[0]["title"], "Wrong total");
 }

@@ -142,7 +142,6 @@ pub async fn scan(
         if !options.packages {
             return None;
         }
-        let files: Vec<&FileDiff> = files.iter().collect();
         let check = check_packages(&files, texts, &options.private, osv);
         let report = caught("packages", check).await;
         Some(report.unwrap_or_else(PackageReport::failed))

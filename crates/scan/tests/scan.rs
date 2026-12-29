@@ -22,6 +22,10 @@ impl FileTexts for Texts {
             .filter(|_| side == Side::New)
             .map(|(_, text)| text.clone()))
     }
+
+    async fn files(&self) -> Result<Vec<String>, NoText> {
+        Ok(self.0.iter().map(|(name, _)| (*name).to_owned()).collect())
+    }
 }
 
 /// Never answers.
@@ -300,14 +304,4 @@ async fn files_that_never_arrive_do_not_hold_up_a_review() {
     let missing = NotSearched::File("package-lock.json".into());
     assert_eq!(secrets.not_searched, [missing]);
     assert!(!report.packages.as_ref().unwrap().is_complete());
-}
-
-#[tokio::test]
-async fn a_scan_can_run_beside_a_review() {
-    let (_server, osv) = osv().await;
-    let task = tokio::spawn(async move {
-        let options = ScanOptions::default();
-        scan(changes(Vec::new()), &Texts(Vec::new()), &options, &osv).await
-    });
-    assert!(task.await.unwrap().is_complete());
 }

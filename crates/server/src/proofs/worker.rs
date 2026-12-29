@@ -24,12 +24,12 @@ use tokio_util::sync::CancellationToken;
 use super::budget::ProofBudget;
 use super::comment::{MARKER, Report, running, write};
 use super::runner::{fallback, pick};
-use super::secret;
 use super::store::{Proof, ProofStatus, ProofStore};
 use crate::panics::without_message;
 use crate::prompts::{EditedPrompts, explained};
-use crate::reviewer::{LEASE, Reviewer, retry_wait};
+use crate::reviewer::{LEASE, Reviewer, lose_lease, retry_wait};
 use crate::settings::{MissingModel, Mode};
+use crate::vault::random_secret;
 
 const GUIDE: &str = ".knightsaber/PROOF.md";
 const WORKFLOW: &str = "knightsaber-proof.yml";
@@ -106,7 +106,7 @@ impl Prover {
         let claimed = proof.clone();
         let result = tokio::select! {
             result = self.step(&mut proof) => result,
-            () = self.lose_lease(&claimed) => {
+            () = lose_lease(LEASE_CHECK, || self.store.renew(&claimed, LEASE)) => {
                 tracing::info!("the proof was replaced");
                 return;
             }
@@ -142,19 +142,6 @@ impl Prover {
         }
     }
 
-    /// Resolves when the proof was replaced or taken over.
-    async fn lose_lease(&self, proof: &Proof) {
-        let mut check = tokio::time::interval(LEASE_CHECK);
-        loop {
-            check.tick().await;
-            match self.store.renew(proof, LEASE).await {
-                Ok(true) => {}
-                Ok(false) => return,
-                Err(error) => tracing::warn!(%error, "could not renew the lease of a proof"),
-            }
-        }
-    }
-
     async fn fail(&self, mut proof: Proof, error: &anyhow::Error) -> sqlx::Result<()> {
         proof.attempts += 1;
         let reason = error.downcast_ref::<Unprovable>();
@@ -178,16 +165,14 @@ impl Prover {
             ProofStatus::Posting => proof.status = ProofStatus::Done,
             _ => {
                 let problem = reason.map_or_else(|| explain(error), |reason| reason.0.clone());
-                let mut result = proof.result.take().map(|Json(result)| result);
                 // What the first run has shown is not lost with the second one.
-                if result.is_none() {
+                if proof.result.is_none() {
                     let gaps = std::mem::take(&mut proof.plan.gaps);
-                    result = Some(ProofResult {
+                    proof.result = Some(Json(ProofResult {
                         gaps,
                         ..ProofResult::failed(problem)
-                    });
+                    }));
                 }
-                proof.result = result.map(Json);
                 proof.status = if is_unasked {
                     ProofStatus::Done
                 } else {
@@ -200,9 +185,10 @@ impl Prover {
     }
 
     async fn repo(&self, proof: &Proof) -> Result<RepoClient> {
-        let installation = InstallationId(proof.installation_id);
-        let github = self.reviewer.github.client()?;
-        Ok(github.repo(installation, proof.repo.parse()?).await?)
+        let github = &self.reviewer.github;
+        github
+            .repo(proof.installation_id, proof.repo.parse()?)
+            .await
     }
 
     pub(super) async fn workflows(&self, proof: &Proof) -> Result<WorkflowClient> {
@@ -261,7 +247,7 @@ impl Prover {
             );
             return Ok(Next::Forget);
         }
-        let change = repo.proposed_change(proof.number).await?;
+        let change = repo.pull_request(proof.number).await?;
         proof.title = knightsaber_proof::clean_line(&change.title, 300);
         if proof.is_automatic && !self.may_start_alone(proof, &repo, &change).await? {
             return Ok(Next::Forget);
@@ -348,7 +334,7 @@ impl Prover {
             .await?;
         if has_workflow == BranchFile::Missing {
             return Err(unprovable(format!(
-                "The default branch has no {workflow} yet. The README of knightsaber says how to add it."
+                "The default branch has no {workflow} yet. Proofs > Set up in the panel opens a pull request that adds it."
             )));
         }
         let file = match repo.branch_file(commit, GUIDE, MAX_GUIDE_BYTES).await? {
@@ -395,13 +381,18 @@ impl Prover {
             if let Some(run) = found {
                 return Ok(accept(proof, run.id));
             }
-            if proof.dispatched_at.is_some_and(|at| now - at < LOST_AFTER) {
+            let waited = proof
+                .dispatched_at
+                .map_or(time::Duration::ZERO, |at| now - at);
+            if proof.dispatched_at.is_some() && waited < LOST_AFTER {
                 return Ok(Next::After(LOOK_AGAIN));
             }
+            // Nothing ran since the last try to start it, so that time does not count.
+            proof.deadline = proof.deadline.map(|deadline| deadline + waited);
         }
         // Every run gets values of its own, so that no result fits another run.
-        proof.run_name = secret()?.chars().take(16).collect();
-        proof.nonce = secret()?;
+        proof.run_name = random_secret()?.chars().take(16).collect();
+        proof.nonce = random_secret()?;
         proof.run_id = None;
         proof.dispatching = true;
         proof.dispatched_at = Some(now);
@@ -472,15 +463,15 @@ impl Prover {
         }
         proof.run_url = run.html_url.starts_with("https://").then_some(run.html_url);
         let now = OffsetDateTime::now_utc();
+        let waited = proof
+            .dispatched_at
+            .map_or(time::Duration::ZERO, |at| now - at);
         if run.status == RunStatus::Completed {
             proof.run_open = false;
             let was_given_up = run.conclusion.as_deref() == Some("cancelled");
             if std::mem::take(&mut proof.falling_back) && was_given_up {
                 proof.runner = fallback(&proof.runner).unwrap_or(&proof.runner).to_owned();
                 // Waiting for a runner does not count.
-                let waited = proof
-                    .dispatched_at
-                    .map_or(time::Duration::ZERO, |at| now - at);
                 proof.deadline = proof.deadline.map(|deadline| deadline + waited);
                 proof.status = ProofStatus::Starting;
             } else {
@@ -492,9 +483,6 @@ impl Prover {
             self.stop_run(proof, &workflows).await?;
             return Ok(Next::After(LOOK_AGAIN));
         }
-        let waited = proof
-            .dispatched_at
-            .map_or(time::Duration::ZERO, |at| now - at);
         if run.status == RunStatus::Waiting {
             if fallback(&proof.runner).is_some() {
                 if waited > BLACKSMITH_WAIT {
@@ -735,7 +723,7 @@ impl Prover {
                 .await?;
         }
         let repo = self.repo(proof).await?;
-        let change = repo.proposed_change(proof.number).await?;
+        let change = repo.pull_request(proof.number).await?;
         if change.is_open && change.head_sha != proof.head_sha && !change.is_fork {
             // The event about the push did not arrive. What was seen is about an old commit.
             self.store
@@ -767,7 +755,7 @@ impl Prover {
 
     /// Writes the one comment about proofs. Returns false in silent mode, which posts nothing.
     async fn comment(&self, proof: &Proof, repo: &RepoClient, text: &str) -> Result<bool> {
-        if self.reviewer.settings.load().await?.mode == Mode::Silent {
+        if self.reviewer.settings.load_stored().await?.mode == Mode::Silent {
             return Ok(false);
         }
         let known = match self.store.comment(proof).await? {

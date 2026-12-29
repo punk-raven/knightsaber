@@ -20,13 +20,15 @@ use serde::{Deserialize, Serialize};
 use self::code::sample;
 use self::count::{Count, count, names_in};
 use super::Repository;
-use super::call::{Asker, Step, is_limit};
+use super::call::{Asker, is_limit};
 use super::check::{Label, Verdict, blocking};
 use super::extract::tidy;
 use super::look::Shown;
+use super::prompt::{CHECK_UNWRITTEN, FIND_UNWRITTEN};
 use super::rule_file::RuleFiles;
 use super::scope::{Matcher, Scope, is_valid};
 use super::search::{Found, Place, Spot};
+use crate::batch::in_requests;
 use crate::crew::Crew;
 use crate::redact::show_line;
 
@@ -142,6 +144,8 @@ pub struct Unwritten {
     pub usage: Usage,
     /// The spending limit that kept it from being finished.
     pub stopped_by: Option<LlmError>,
+    /// Any other error of a second look. What the others found and cost is still here.
+    pub failed_by: Option<LlmError>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -229,7 +233,8 @@ impl Repository {
     /// Looks for rules that are in none of the rule files and not in `known`, the newest of which
     /// come first. Makes no call when there is no code.
     ///
-    /// Reaching a spending limit is not an error. What was not looked at a second time is left out.
+    /// Reaching a spending limit is not an error, and nor is a second look that fails. What was not
+    /// looked at a second time is left out.
     pub async fn find_unwritten(
         &self,
         crew: &Crew,
@@ -252,7 +257,7 @@ impl Repository {
         let user = format!(
             "Overview of the repository:\n{overview}\nKnown rules:\n{known_texts}\nCode:\n{sample}"
         );
-        let answer = asker(1).ask::<Proposals>(Step::FindUnwritten, &user);
+        let answer = asker(1).ask::<Proposals>(&FIND_UNWRITTEN, &user);
         let proposals = match answer.await {
             Ok(answer) => {
                 found.usage += answer.usage;
@@ -267,13 +272,13 @@ impl Repository {
 
         let proposals = distinct(proposals, known, &mut found.dropped);
         let candidates = self.measure(proposals, &mut found.dropped).await;
-        let groups = group(candidates);
+        let groups = in_requests(candidates, [GROUP_CHARS], |own| [own.size()]);
         let looks = (1..).zip(&groups).map(|(part, group)| {
             let user = second_look(group, &known_texts, &self.rule_files);
             async move {
                 let asker = asker(part);
                 asker
-                    .ask_leniently::<SecondLooks>(Step::CheckUnwritten, &user)
+                    .ask_leniently::<SecondLooks>(&CHECK_UNWRITTEN, &user)
                     .await
             }
         });
@@ -287,7 +292,10 @@ impl Repository {
                     found.stopped_by = Some(error);
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    found.failed_by.get_or_insert(error);
+                    continue;
+                }
             };
             for (number, candidate) in (1..).zip(group) {
                 let look = looks.iter().find(|look| look.rule == number);
@@ -443,23 +451,6 @@ fn choose(code: &super::look::Code, count: Count) -> Result<Vec<Looked>, String>
 
 fn order(spot: &Spot) -> (usize, usize) {
     (spot.file, spot.line)
-}
-
-/// Puts rules into one request until it is full.
-fn group(candidates: Vec<Candidate>) -> Vec<Vec<Candidate>> {
-    let mut groups: Vec<Vec<Candidate>> = Vec::new();
-    let mut size = 0;
-    for candidate in candidates {
-        size += candidate.size();
-        match groups.last_mut() {
-            Some(group) if size <= GROUP_CHARS => group.push(candidate),
-            _ => {
-                size = candidate.size();
-                groups.push(vec![candidate]);
-            }
-        }
-    }
-    groups
 }
 
 /// Lists as many as fit, the first ones first.

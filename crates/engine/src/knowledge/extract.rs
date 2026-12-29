@@ -9,11 +9,13 @@ use knightsaber_llm::{CallId, GatewayKind, LlmError, Usage};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::call::{Asker, Step};
+use super::call::Asker;
 use super::claim::{Claim, Kind, Topic};
+use super::prompt::EXTRACT;
 use super::rationale::{MAX_EXAMPLE_CHARS, MAX_REASON_CHARS, Rationale};
 use super::rule_file::{RuleFile, line_numbers};
 use super::scope::is_valid;
+use crate::batch::in_requests;
 use crate::redact::{hide_tokens, show_line};
 
 /// Little enough that the list of rules fits into one answer.
@@ -21,7 +23,8 @@ const MAX_CHUNK_CHARS: usize = 6_000;
 /// Beyond this, a code example that never ends no longer keeps a part from being cut.
 const MAX_UNCUT_CHARS: usize = 4 * MAX_CHUNK_CHARS;
 const MAX_CLAIMS: usize = 60;
-const MIN_QUOTE_CHARS: usize = 8;
+/// In bytes, because a few characters say more in a script such as Chinese.
+const MIN_QUOTE_BYTES: usize = 8;
 const MAX_QUOTE_CHARS: usize = 600;
 const MAX_TEXT_CHARS: usize = 240;
 const MAX_NAME_CHARS: usize = 60;
@@ -39,22 +42,8 @@ pub(super) struct Section<'a> {
 /// Collects the parts of the files with blocks that are not in `known`, in groups that fit into one
 /// request.
 pub(super) fn chunks<'a>(files: &'a [RuleFile], known: &HashSet<String>) -> Vec<Vec<Section<'a>>> {
-    let mut chunks = Vec::new();
-    let mut chunk = Vec::new();
-    let mut size = 0;
-    for section in files.iter().flat_map(|file| sections(file, known)) {
-        let own = section.size();
-        if size + own > MAX_CHUNK_CHARS && !chunk.is_empty() {
-            chunks.push(std::mem::take(&mut chunk));
-            size = 0;
-        }
-        size += own;
-        chunk.push(section);
-    }
-    if !chunk.is_empty() {
-        chunks.push(chunk);
-    }
-    chunks
+    let sections = files.iter().flat_map(|file| sections(file, known));
+    in_requests(sections, [MAX_CHUNK_CHARS], |section| [section.size()])
 }
 
 fn sections<'a>(file: &'a RuleFile, known: &HashSet<String>) -> Vec<Section<'a>> {
@@ -166,11 +155,20 @@ pub(super) async fn extract(
         above.iter().cloned().for_each(&mut show);
         show(section.file.lines_of(&section.blocks));
     }
-    let answer = asker.ask::<Rules>(Step::Extract, &user).await?;
+    let answer = asker.ask::<Rules>(&EXTRACT, &user).await?;
     let mut claims: Vec<Claim> = Vec::new();
-    for proposal in answer.output.rules.into_iter().take(MAX_CLAIMS) {
+    let mut proposals = answer.output.rules;
+    proposals.truncate(MAX_CLAIMS);
+    let quotes = proposals.iter().map(|own| (own.file, words(&own.quote)));
+    let quotes: Vec<_> = quotes.collect();
+    for (at, proposal) in proposals.into_iter().enumerate() {
+        let count = |own: &[_]| own.iter().filter(|own| **own == quotes[at]).count();
+        let turn = Turn {
+            before: count(&quotes[..at]),
+            all: count(&quotes),
+        };
         let section = proposal.file.checked_sub(1).and_then(|at| sections.get(at));
-        let claim = section.and_then(|section| section.claim(proposal));
+        let claim = section.and_then(|section| section.claim(proposal, turn));
         if let Some(claim) = claim
             && !claims.iter().any(|earlier| earlier.text == claim.text)
         {
@@ -183,6 +181,14 @@ pub(super) async fn extract(
         gateway: Some(answer.gateway),
         call: answer.call,
     })
+}
+
+/// Tells rules with the same quote apart. They come in the order of the file.
+#[derive(Clone, Copy)]
+struct Turn {
+    /// How many rules with this quote came before.
+    before: usize,
+    all: usize,
 }
 
 impl Section<'_> {
@@ -201,12 +207,8 @@ impl Section<'_> {
     }
 
     /// Returns `None` for a rule that is not written here or that an earlier reading has seen.
-    fn claim(&self, proposal: Proposal) -> Option<Claim> {
-        let lines = self.find(&proposal.quote)?;
-        let blocks = self.file.blocks_at(&lines, &self.blocks)?;
-        if !blocks.clone().any(|block| self.new.contains(&block)) {
-            return None;
-        }
+    fn claim(&self, proposal: Proposal, turn: Turn) -> Option<Claim> {
+        let (lines, blocks) = self.find(&proposal.quote, turn)?;
         let text = tidy(&proposal.rule, MAX_TEXT_CHARS);
         if text.is_empty() {
             return None;
@@ -276,23 +278,39 @@ impl Section<'_> {
     fn copied(&self, text: Option<String>, max_chars: usize) -> Option<String> {
         let fits = |text: &String| text.chars().count() <= max_chars;
         let text = Some(words(&text?)).filter(fits)?;
-        let lines = self.place_of(&text)?;
+        let lines = self.places_of(&text).into_iter().next()?;
         let whole = self.file.lines()[lines].join("\n");
         let is_whole = fits(&whole) && words(&whole) == text;
         Some(if is_whole { whole } else { text })
     }
 
-    /// The lines that contain the quote, however its words are wrapped.
-    fn find(&self, quote: &str) -> Option<Range<usize>> {
+    /// The lines and blocks of the quote. When it stands in more places than there are rules with
+    /// it, the new places count first. `None` when this one was read before.
+    fn find(&self, quote: &str, turn: Turn) -> Option<(Range<usize>, Range<usize>)> {
         let quote = words(quote);
-        let fits = quote.len() <= MAX_QUOTE_CHARS;
-        fits.then(|| self.place_of(&quote)).flatten()
+        if quote.chars().count() > MAX_QUOTE_CHARS {
+            return None;
+        }
+        let places = self.places_of(&quote).into_iter().filter_map(|lines| {
+            let blocks = self.file.blocks_at(&lines, &self.blocks)?;
+            let is_new = blocks.clone().any(|block| self.new.contains(&block));
+            Some((is_new, lines, blocks))
+        });
+        let mut places: Vec<_> = places.collect();
+        places.sort_by_key(|(is_new, ..)| !is_new);
+        places.truncate(turn.all);
+        places.sort_by_key(|(_, lines, _)| lines.start);
+        // One sentence can also hold several rules.
+        let at = turn.before.min(places.len().checked_sub(1)?);
+        let (is_new, lines, blocks) = places.swap_remove(at);
+        is_new.then_some((lines, blocks))
     }
 
-    /// Like [`Self::find`], for words with single spaces between them.
-    fn place_of(&self, quote: &str) -> Option<Range<usize>> {
-        if quote.len() < MIN_QUOTE_CHARS {
-            return None;
+    /// The lines of each place that has these words, however they are wrapped. They come with single
+    /// spaces between them.
+    fn places_of(&self, quote: &str) -> Vec<Range<usize>> {
+        if quote.len() < MIN_QUOTE_BYTES {
+            return Vec::new();
         }
         let mut text = String::new();
         let mut starts = Vec::new();
@@ -303,12 +321,15 @@ impl Section<'_> {
                 text.push(' ');
             }
         }
-        let start = text.find(quote)?;
         let line_at = |offset: usize| {
             let after = starts.partition_point(|(start, _)| *start <= offset);
             starts[after - 1].1
         };
-        Some(line_at(start)..line_at(start + quote.len() - 1) + 1)
+        let places = text.match_indices(quote);
+        let places = places.map(|(at, _)| line_at(at)..line_at(at + quote.len() - 1) + 1);
+        let mut places: Vec<_> = places.collect();
+        places.dedup();
+        places
     }
 
     /// Whether the text really names this tool.
@@ -358,6 +379,11 @@ mod tests {
         }
     }
 
+    fn claim_of(section: &Section<'_>, proposal: Proposal) -> Option<Claim> {
+        let turn = Turn { before: 0, all: 1 };
+        section.claim(proposal, turn)
+    }
+
     fn only_section<'a>(file: &'a RuleFile, known: &HashSet<String>) -> Section<'a> {
         let mut chunks = chunks(std::slice::from_ref(file), known);
         assert_eq!((chunks.len(), chunks[0].len()), (1, 1));
@@ -371,11 +397,14 @@ mod tests {
     fn a_rule_needs_a_quote_from_the_file_and_gets_its_lines() {
         let file = file(TEXT);
         let section = only_section(&file, &HashSet::new());
-        let claim = section.claim(proposal("a service, never  the database."));
+        let claim = claim_of(&section, proposal("a service, never  the database."));
         assert_eq!(claim.unwrap().lines, (3, 4));
-        assert_eq!(section.claim(proposal("Use tabs.")).unwrap().lines, (5, 5));
+        assert_eq!(
+            claim_of(&section, proposal("Use tabs.")).unwrap().lines,
+            (5, 5)
+        );
         for invented in ["Handlers call the database.", "", "tabs", &"x".repeat(601)] {
-            assert_eq!(section.claim(proposal(invented)), None, "{invented}");
+            assert_eq!(claim_of(&section, proposal(invented)), None, "{invented}");
         }
     }
 
@@ -387,12 +416,15 @@ mod tests {
         let section = only_section(&file, &HashSet::new());
         let quote = "Handlers call a service, because tests replace it.";
         let with = |[reason, bad, good]: [&str; 3]| {
-            let claim = section.claim(Proposal {
-                reason: Some(reason.into()),
-                bad_example: Some(bad.into()),
-                good_example: Some(good.into()),
-                ..proposal(quote)
-            });
+            let claim = claim_of(
+                &section,
+                Proposal {
+                    reason: Some(reason.into()),
+                    bad_example: Some(bad.into()),
+                    good_example: Some(good.into()),
+                    ..proposal(quote)
+                },
+            );
             let own = claim.unwrap().rationale;
             [own.reason, own.bad_example, own.good_example]
         };
@@ -414,7 +446,7 @@ mod tests {
         assert_eq!(with([invented, "db.delete()", ""]), [None, None, None]);
         assert_eq!(with([quote, "db.get()", "db.get()"]), [None, None, None]);
         assert_eq!(
-            section.claim(proposal(quote)).unwrap().rationale,
+            claim_of(&section, proposal(quote)).unwrap().rationale,
             Rationale::default()
         );
     }
@@ -426,10 +458,13 @@ mod tests {
         let section = only_section(&file, &HashSet::new());
         let with = |reason: String| {
             let reason = Some(reason);
-            let claim = section.claim(Proposal {
-                reason,
-                ..proposal("Use tabs.")
-            });
+            let claim = claim_of(
+                &section,
+                Proposal {
+                    reason,
+                    ..proposal("Use tabs.")
+                },
+            );
             claim.unwrap().rationale.reason
         };
         assert_eq!(with(long.clone()), Some(long.clone()));
@@ -437,15 +472,30 @@ mod tests {
     }
 
     #[test]
+    fn a_long_rule_counts_in_every_script() {
+        for letter in ["e", "\u{e9}", "\u{8a9e}"] {
+            let longest = letter.repeat(MAX_QUOTE_CHARS);
+            let file = file(&format!("- {longest}{letter}\n"));
+            let section = only_section(&file, &HashSet::new());
+            assert!(claim_of(&section, proposal(&longest)).is_some(), "{letter}");
+            let longer = longest + letter;
+            assert!(claim_of(&section, proposal(&longer)).is_none(), "{letter}");
+        }
+    }
+
+    #[test]
     fn only_a_tool_that_the_text_names_enforces_a_rule() {
         let file = file(TEXT);
         let section = only_section(&file, &HashSet::new());
         let by = |tool: Option<&str>| {
-            let claim = section.claim(Proposal {
-                kind: ProposedKind::Enforced,
-                enforced_by: tool.map(Into::into),
-                ..proposal("Use tabs.")
-            });
+            let claim = claim_of(
+                &section,
+                Proposal {
+                    kind: ProposedKind::Enforced,
+                    enforced_by: tool.map(Into::into),
+                    ..proposal("Use tabs.")
+                },
+            );
             claim.unwrap().kind
         };
         assert_eq!(by(Some("Ruff")), Kind::Enforced("Ruff".into()));
@@ -458,10 +508,13 @@ mod tests {
         let file = file(TEXT);
         let section = only_section(&file, &HashSet::new());
         let with = |globs: &[&str]| {
-            let claim = section.claim(Proposal {
-                applies_to: globs.iter().map(|glob| (*glob).into()).collect(),
-                ..proposal("Use tabs.")
-            });
+            let claim = claim_of(
+                &section,
+                Proposal {
+                    applies_to: globs.iter().map(|glob| (*glob).into()).collect(),
+                    ..proposal("Use tabs.")
+                },
+            );
             claim.map(|claim| (claim.kind, claim.scope.globs)).unwrap()
         };
         assert_eq!(
@@ -481,8 +534,8 @@ mod tests {
         let after = file(&format!("{TEXT}- Never log tokens.\n"));
         let section = only_section(&after, &known);
         assert_eq!(section.new.len(), 1);
-        assert_eq!(section.claim(proposal("Use tabs.")), None);
-        assert!(section.claim(proposal("Never log tokens.")).is_some());
+        assert_eq!(claim_of(&section, proposal("Use tabs.")), None);
+        assert!(claim_of(&section, proposal("Never log tokens.")).is_some());
     }
 
     #[test]

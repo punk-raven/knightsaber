@@ -1,7 +1,5 @@
 //! The order of versions, which decides what the smallest repaired one is.
 
-use std::cmp::Ordering;
-
 use semver::{BuildMetadata, Version as Semver};
 
 use super::Ecosystem;
@@ -43,7 +41,8 @@ fn semver(text: &str) -> Option<Semver> {
 }
 
 /// Follows PEP 440, without the local part, which does not matter for advisories.
-#[derive(Debug, Clone, PartialEq, Eq)]
+// The order of the fields is the order of the versions.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct PythonVersion {
     epoch: u64,
     /// Without zeros at the end, because 1.0 and 1.0.0 are the same.
@@ -88,7 +87,6 @@ impl PythonVersion {
             post: 0,
             dev: NO_DEV,
         };
-        let mut has_pre = false;
         while !suffix.is_empty() {
             let (label, number, rest) = segment(suffix)?;
             match label {
@@ -99,10 +97,9 @@ impl PythonVersion {
                 "dev" => version.dev = number,
                 _ => return None,
             }
-            has_pre |= version.pre != PRE_NONE;
             suffix = rest;
         }
-        if version.dev != NO_DEV && !has_pre && version.post == 0 {
+        if version.dev != NO_DEV && version.pre == PRE_NONE && version.post == 0 {
             version.pre = PRE_ONLY_DEV;
         }
         Some(version)
@@ -135,22 +132,6 @@ fn segment(text: &str) -> Option<(&str, u64, &str)> {
         number.parse().ok()?
     };
     Some((label, number, rest))
-}
-
-impl Ord for PythonVersion {
-    fn cmp(&self, other: &Self) -> Ordering {
-        (self.epoch.cmp(&other.epoch))
-            .then_with(|| self.release.cmp(&other.release))
-            .then_with(|| self.pre.cmp(&other.pre))
-            .then_with(|| self.post.cmp(&other.post))
-            .then_with(|| self.dev.cmp(&other.dev))
-    }
-}
-
-impl PartialOrd for PythonVersion {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
 }
 
 #[cfg(test)]

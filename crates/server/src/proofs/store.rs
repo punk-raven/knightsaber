@@ -14,8 +14,8 @@ use tokio::sync::Notify;
 
 use super::automatic::AutomaticProofs;
 use super::runner::RunnerChoice;
-use super::secret;
 use crate::queue::NewReview;
+use crate::vault::random_secret;
 
 const KEPT_DAYS: i32 = 30;
 /// Of all recordings together. The oldest ones go first.
@@ -185,7 +185,7 @@ impl ProofStore {
         .bind(&request.repo)
         .bind(request.number)
         .bind(&request.commenter)
-        .bind(secret()?)
+        .bind(random_secret()?)
         .execute(&self.pool)
         .await?;
         self.changed.notify_one();
@@ -210,7 +210,7 @@ impl ProofStore {
         .bind(review.number)
         .bind(knightsaber_proof::clean_line(title, 300))
         .bind(&review.head_sha)
-        .bind(secret()?)
+        .bind(random_secret()?)
         .execute(&self.pool)
         .await?;
         self.changed.notify_one();
@@ -240,7 +240,7 @@ impl ProofStore {
         .bind(repo_id)
         .bind(number)
         .bind(head_sha)
-        .bind(secret()?)
+        .bind(random_secret()?)
         .execute(&self.pool)
         .await?;
         if replaced.rows_affected() > 0 {
@@ -425,7 +425,6 @@ impl ProofStore {
         transaction.commit().await
     }
 
-    /// Returns the names of the stored files.
     pub async fn file_names(&self, proof_id: i64) -> sqlx::Result<Vec<String>> {
         sqlx::query_scalar("SELECT name FROM proof_files WHERE proof_id = $1 ORDER BY name")
             .bind(proof_id)

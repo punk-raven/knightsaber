@@ -42,7 +42,7 @@ pub(super) enum Certainty {
 }
 
 impl Certainty {
-    fn of(is_sure: bool) -> Self {
+    pub(super) fn of(is_sure: bool) -> Self {
         if is_sure { Self::Sure } else { Self::Likely }
     }
 }
@@ -156,7 +156,7 @@ impl<'a> Search<'a> {
             .map(|altered| self.target(altered, *by_path.get(altered.path.as_str())?))
             .collect();
         let mut uses: Vec<Use> = Vec::new();
-        let mut done: HashSet<(usize, usize)> = HashSet::new();
+        let mut done: HashSet<(usize, usize, &str)> = HashSet::new();
         for _ in 0..MAX_ROUNDS {
             let mut other_names: Vec<(usize, String)> = Vec::new();
             for (file, words) in self.mentioned(&targets) {
@@ -165,8 +165,13 @@ impl<'a> Search<'a> {
                     let Some(target) = target else { continue };
                     let is_same_language =
                         Family::of(&self.files[file].path) == Family::of(&target.altered.path);
-                    let has_word = words.iter().any(|word| target.words.contains(*word));
-                    if !is_same_language || !has_word || !done.insert((index, file)) {
+                    if !is_same_language {
+                        continue;
+                    }
+                    // A file is read again for each further name that it has.
+                    let own = words.iter().filter(|word| target.words.contains(**word));
+                    let new = own.filter(|word| done.insert((index, file, **word)));
+                    if new.count() == 0 {
                         continue;
                     }
                     if mentions.is_none() {
@@ -181,6 +186,8 @@ impl<'a> Search<'a> {
                         outline,
                         mentions,
                     };
+                    // With more names known, it finds the earlier uses too.
+                    uses.retain(|own| (own.target, own.file) != (index, file));
                     uses.extend(place.uses(index, target));
                     let names = place.other_names(target);
                     other_names.extend(names.map(|name| (index, name)));
@@ -755,13 +762,10 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::fixtures::source;
 
     #[test]
     fn uses_are_no_longer_looked_for_when_the_time_is_over() {
-        let source = |path: &str, content: &str| SourceFile {
-            path: path.to_owned(),
-            content: content.to_owned(),
-        };
         let cart = source("cart.py", "def total(price):\n    return price\n");
         let user = source("user.py", "from cart import total\ntotal(1)\n");
         let files = [&cart, &user];

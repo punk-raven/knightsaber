@@ -7,6 +7,7 @@ use knightsaber_core::placement::Placement;
 use knightsaber_engine::{Fingerprint, PlacedFinding, Review};
 use knightsaber_github::{LineComment, ReviewComment};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::finding_text::prompt_to_fix;
 use crate::look::Look;
@@ -182,6 +183,16 @@ pub(crate) fn remove_nul(review: &mut Review) {
     }
 }
 
+/// The same for every text in an answer that is only kept.
+pub(crate) fn remove_nul_in(value: &mut Value) {
+    match value {
+        Value::String(text) => text.retain(|character| character != '\0'),
+        Value::Array(values) => values.iter_mut().for_each(remove_nul_in),
+        Value::Object(fields) => fields.values_mut().for_each(remove_nul_in),
+        _ => {}
+    }
+}
+
 fn inline_body(finding: &StoredFinding, placed: &PlacedFinding, look: &Look) -> String {
     let mut body = format!(
         "{}\n\n**{}**\n\n{}",
@@ -254,8 +265,8 @@ pub(crate) fn outdated_note(head_sha: &str) -> String {
 #[cfg(test)]
 mod tests {
     use knightsaber_core::finding::{Finding, RuleId, Severity};
+    use knightsaber_engine::FindingCalls;
     use knightsaber_engine::knowledge::{ConfirmedRule, Rationale, RuleBook, Scope};
-    use knightsaber_engine::{FindingCalls, Summary};
     use knightsaber_github::CommentId;
     use proptest::prelude::*;
 
@@ -309,7 +320,6 @@ mod tests {
 
     fn draft_under(rules: &RuleBook, findings: Vec<PlacedFinding>, look: &Look) -> Draft {
         let review = Review {
-            summary: Summary::default(),
             findings,
             ..Review::default()
         };

@@ -7,43 +7,11 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 
-use super::prompt::{CHECK_UNWRITTEN, DOUBT, EXTRACT, FIND_UNWRITTEN, JUDGE, SEARCH, WEIGH};
 use crate::crew::Crew;
-use crate::docs::prompt::{CHECK_COMMENTS, DOUBT_COMMENTS};
 use crate::prompts::DefaultPrompt;
 use crate::redact::hide_tokens;
 
 const MAX_OUTPUT_TOKENS: u32 = 16_000;
-
-/// The steps of a reading that a model does, and those that compare a change with its texts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Step {
-    Extract,
-    Search,
-    Judge,
-    Doubt,
-    Weigh,
-    FindUnwritten,
-    CheckUnwritten,
-    CheckComments,
-    DoubtComments,
-}
-
-impl Step {
-    fn prompt(self) -> &'static DefaultPrompt {
-        match self {
-            Self::Extract => &EXTRACT,
-            Self::Search => &SEARCH,
-            Self::Judge => &JUDGE,
-            Self::Doubt => &DOUBT,
-            Self::Weigh => &WEIGH,
-            Self::FindUnwritten => &FIND_UNWRITTEN,
-            Self::CheckUnwritten => &CHECK_UNWRITTEN,
-            Self::CheckComments => &CHECK_COMMENTS,
-            Self::DoubtComments => &DOUBT_COMMENTS,
-        }
-    }
-}
 
 pub(crate) const PARALLEL_CALLS: u32 = 6;
 
@@ -71,10 +39,10 @@ impl Asker<'_> {
     /// Asks once more when the answer does not end. That is chance with models that think first.
     pub async fn ask<T: DeserializeOwned + JsonSchema>(
         self,
-        step: Step,
+        prompt: &DefaultPrompt,
         user: &str,
     ) -> Result<Completion<T>, LlmError> {
-        let answer = self.ask_once(step, user, 1, self.asked_again).await;
+        let answer = self.ask_once(prompt, user, 1, self.asked_again).await;
         let permits = match &answer {
             Err(LlmError::Incomplete { .. }) => 1,
             // Running calls hold back more money than they cost, so this one may fit after them.
@@ -82,16 +50,16 @@ impl Asker<'_> {
             _ => return answer,
         };
         let problem = answer.err().map(|error| error.problem());
-        self.ask_once(step, user, permits, problem).await
+        self.ask_once(prompt, user, permits, problem).await
     }
 
     /// Goes on without an answer that does not end, so that it costs only a few rules.
     pub async fn ask_leniently<T: DeserializeOwned + JsonSchema + Default>(
         self,
-        step: Step,
+        prompt: &DefaultPrompt,
         user: &str,
     ) -> Result<(T, Usage), LlmError> {
-        match self.ask(step, user).await {
+        match self.ask(prompt, user).await {
             Ok(answer) => Ok((answer.output, answer.usage)),
             Err(error) if error.is_cut_off() => Ok(Default::default()),
             Err(error) => Err(error),
@@ -101,14 +69,13 @@ impl Asker<'_> {
     /// With all permits, it waits until no other call is running.
     async fn ask_once<T: DeserializeOwned + JsonSchema>(
         self,
-        step: Step,
+        prompt: &DefaultPrompt,
         user: &str,
         permits: u32,
         asked_again: Option<CallProblem>,
     ) -> Result<Completion<T>, LlmError> {
         // Nobody closes the semaphore, and without a permit the call would only come early.
         let _permit = self.room.acquire_many(permits).await.ok();
-        let prompt = step.prompt();
         let name = prompt.step;
         let start = Instant::now();
         let answer = self

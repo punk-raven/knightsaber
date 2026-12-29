@@ -1,7 +1,7 @@
 //! What a comment asks for, as far as no model is needed to tell.
 
 use knightsaber_engine::answer::own_words;
-use knightsaber_github::{CommentId, ThreadComment};
+use knightsaber_github::{CodeComment, CommentId};
 
 use super::text::answered_by;
 
@@ -18,12 +18,11 @@ impl Command {
     pub fn read(comment: &str) -> Option<Self> {
         let words = own_words(comment).replace('\u{2019}', "'").to_lowercase();
         let first = words.lines().find(|line| !line.trim().is_empty())?;
-        let end = first.find(['.', '!', '?']).unwrap_or(first.len());
-        if first[end..].starts_with('?') {
+        let (sentence, is_question) = first_sentence(first);
+        if is_question {
             return None;
         }
-        let sentence =
-            first[..end].trim_matches(|c: char| c.is_whitespace() || "*_`\"".contains(c));
+        let sentence = sentence.trim_matches(is_around);
         let starts = |start: &str| {
             let rest = sentence.strip_prefix(start);
             rest.is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
@@ -49,13 +48,50 @@ impl Command {
     }
 }
 
+/// Whether a character only stands around words, such as the marks for bold text.
+fn is_around(c: char) -> bool {
+    c.is_whitespace() || "*_`\"".contains(c)
+}
+
+/// Whether a word ends with a dot because it is short for something, such as `e.g.` or `vs.`.
+fn is_abbreviation(word: &str) -> bool {
+    let Some(word) = word.strip_suffix('.') else {
+        return false;
+    };
+    let word = word.trim_start_matches(|c: char| !c.is_alphanumeric());
+    ["approx", "cf", "etc", "incl", "resp", "vs"].contains(&word)
+        || word.contains('.')
+            && word
+                .split('.')
+                .all(|own| own.len() == 1 && own.chars().all(char::is_alphabetic))
+}
+
+/// Returns the first sentence without its end, and whether it is a question. A dot inside a word is
+/// not an end, as in `2.0` or `guard.py`, and neither is anything inside a link.
+fn first_sentence(line: &str) -> (&str, bool) {
+    let mut start = 0;
+    for word in line.split_inclusive(char::is_whitespace) {
+        let bare = word.trim_end_matches(|c: char| is_around(c) || c == ')');
+        let without_end = bare.trim_end_matches(['.', '!', '?']).len();
+        let end = match bare.find(['!', '?']) {
+            Some(mark) if !bare.contains("://") => mark.min(without_end),
+            _ => without_end,
+        };
+        if end < bare.len() && !is_abbreviation(bare) {
+            return (&line[..start + end], bare[end..].contains('?'));
+        }
+        start += word.len();
+    }
+    (line, false)
+}
+
 /// The slug of our own App, by which its comments are recognized.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Us<'a>(pub &'a str);
 
 impl Us<'_> {
     /// Another App can quote our markers, so the name counts too.
-    pub fn wrote(self, comment: &ThreadComment) -> bool {
+    pub fn wrote(self, comment: &CodeComment) -> bool {
         let name = comment.author.strip_suffix("[bot]");
         comment.is_bot && name.is_some_and(|name| name.eq_ignore_ascii_case(self.0))
     }
@@ -71,7 +107,7 @@ impl Us<'_> {
 
     /// Whether the comment talks to us: it follows a text of ours, or it names us. What the same
     /// person wrote in between does not count.
-    pub fn is_addressed(self, thread: &[ThreadComment], at: usize) -> bool {
+    pub fn is_addressed(self, thread: &[CodeComment], at: usize) -> bool {
         let Some(comment) = thread.get(at) else {
             return false;
         };
@@ -81,7 +117,7 @@ impl Us<'_> {
     }
 
     /// Whether one of our answers covers this comment already.
-    pub fn has_answered(self, thread: &[ThreadComment], comment: CommentId) -> bool {
+    pub fn has_answered(self, thread: &[CodeComment], comment: CommentId) -> bool {
         let own = thread.iter().filter(|other| self.wrote(other));
         own.filter_map(|own| answered_by(&own.body))
             .any(|newest| newest.0 >= comment.0)
@@ -90,16 +126,21 @@ impl Us<'_> {
 
 #[cfg(test)]
 mod tests {
+    use time::OffsetDateTime;
+
     use super::*;
 
     const US: Us<'_> = Us("knightsaber");
 
-    fn comment(id: i64, author: &str, body: &str) -> ThreadComment {
-        ThreadComment {
+    fn comment(id: i64, author: &str, body: &str) -> CodeComment {
+        CodeComment {
             id: CommentId(id),
+            first: CommentId(1),
+            path: "src/till.py".into(),
             author: author.into(),
             is_bot: author.ends_with("[bot]"),
             body: body.into(),
+            created_at: OffsetDateTime::UNIX_EPOCH,
         }
     }
 
@@ -119,7 +160,23 @@ mod tests {
             ("Reopen, please", Some(Command::Reopen)),
             ("Fixed!", Some(Command::SaysFixed)),
             ("done", Some(Command::SaysFixed)),
+            ("Won't fix in 2.0, see guard.py.", Some(Command::SetAside)),
+            ("Won't fix... It runs once.", Some(Command::SetAside)),
+            (
+                "Won't fix, see https://example.com/list?page=2",
+                Some(Command::SetAside),
+            ),
+            ("Reopen for 2.0.", Some(Command::Reopen)),
+            ("**Fixed.** Thanks!", Some(Command::SaysFixed)),
             ("won't fix?", None),
+            ("**Won't fix?**", None),
+            ("Won't fix?!", None),
+            ("Won't fix in 2.0?", None),
+            ("Won't fix in guard.py? It fails.", None),
+            ("Reopen for v1.2?", None),
+            ("Won't fix, e.g. in 2.0?", None),
+            ("Won't fix (i.e. never)?", None),
+            ("Won't fix, e.g. in 2.0. OK?", Some(Command::SetAside)),
             ("Would you say won't fix here?", None),
             ("> won't fix", None),
             ("```\nwon't fix\n```", None),

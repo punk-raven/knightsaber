@@ -7,6 +7,7 @@ mod assigned;
 mod judge;
 mod path;
 mod private_key;
+mod test_code;
 mod token;
 
 use std::collections::{HashMap, HashSet};
@@ -26,6 +27,7 @@ use crate::finding::{FindingKind, ScanFinding};
 use crate::scan::History;
 use crate::texts::{FileTexts, with_added_lines};
 use crate::words::{count, list};
+use test_code::TestCode;
 
 pub(crate) use path::{FileKind, is_test_or_example};
 
@@ -202,10 +204,11 @@ static IGNORE_NEXT: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)pragma:\s?(?:allow|white)list\snextline|ggignore-start|secretlint-disable-next-line",
     )
 });
-/// Words around a value that say that it is made up.
+/// Words around a value that say that it is made up. A name can go on after them, as in "mockKey" and
+/// "FAKE_KEY", but "mockups" is another word.
 static EXAMPLE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(?i)\bplaceholder\b|\bexamples?\b|\be\.g\.|\bdummy\b|\bfake|\bnot.?real\b|\bmock|\bfor (?:testing|tests)\b|\btests? only\b",
+        r"(?i)\bplaceholder\b|\bexamples?\b|\be\.g\.|\bdummy\b|\bnot.?real\b|\bfor (?:testing|tests)\b|\btests? only\b|\b(?:fake|mock)(?:s|d|r|ed|er|ing)?(?:_|\d|\b)|\b(?-i:[fF]ake|[mM]ock)(?-i:[A-Z])",
     )
 });
 /// The settings of a Firebase app, whose key is made to be public.
@@ -315,7 +318,7 @@ struct Spot<'a> {
     kind: &'a FileKind,
     hunk: &'a Hunk,
     index: usize,
-    /// Among the tests at the end of a file.
+    /// In code that only the tests of a Rust file see.
     is_in_tests: bool,
     /// Whether the pull request as a whole still adds it.
     is_current: bool,
@@ -331,11 +334,10 @@ impl Search {
             self.skip(&file.path, is_current);
             return;
         }
-        let mut is_in_tests = false;
+        let mut test_code = TestCode::default();
         for hunk in &file.hunks {
-            is_in_tests |= begins_tests(&hunk.section);
+            let is_test = test_code.lines_of(hunk);
             for (index, line) in hunk.lines.iter().enumerate() {
-                is_in_tests |= begins_tests(&line.text);
                 if line.kind == LineKind::Added {
                     if self.deadline.is_some_and(|end| Instant::now() >= end) {
                         self.skip(&file.path, is_current);
@@ -346,7 +348,7 @@ impl Search {
                         kind,
                         hunk,
                         index,
-                        is_in_tests,
+                        is_in_tests: is_test[index],
                         is_current,
                     });
                 }
@@ -406,8 +408,21 @@ impl Search {
         }
         let report = &mut self.report;
         let mut index = None;
-        if report.findings.len() + report.quiet.len() >= MAX_FINDINGS {
+        let mut has_room = report.findings.len() + report.quiet.len() < MAX_FINDINGS;
+        if !has_room {
             report.more += 1;
+            // A quiet one makes room for one that somebody should see.
+            if why.is_none() && report.quiet.pop().is_some() {
+                has_room = true;
+                let last = Some(report.quiet.len());
+                let mut quiet = self.seen.iter_mut().filter(|((_, is_quiet), _)| *is_quiet);
+                if let Some((_, place)) = quiet.find(|(_, place)| place.index == last) {
+                    place.index = None;
+                }
+            }
+        }
+        if !has_room {
+            // It is only counted.
         } else if let Some(why) = why {
             index = Some(report.quiet.len());
             let finding = finding(path, number, found);
@@ -488,12 +503,6 @@ impl Spot<'_> {
             .any(|name| self.file.path.ends_with(name))
             || lines[near].iter().any(|line| FIREBASE.is_match(&line.text))
     }
-}
-
-/// Whether the rest of the file are its tests, as in Rust.
-fn begins_tests(line: &str) -> bool {
-    let line = line.trim_start();
-    line.starts_with("#[cfg(test)]") || line.starts_with("mod tests ")
 }
 
 /// How the explanation begins for a secret that the newest commit has.

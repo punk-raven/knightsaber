@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock};
 
 use regex::{Regex, RegexBuilder};
 
-use crate::docs::Language;
+use crate::docs::{Language, blank};
 use crate::knowledge::search::is_comment;
 use crate::redact::{Syntax, show_line, show_lines};
 use crate::related::{SourceFile, is_test};
@@ -47,17 +47,7 @@ pub(super) fn is_product(path: &str) -> bool {
 /// it is the easiest place to talk to a model.
 pub(super) fn without_comments(path: &str, content: &str) -> String {
     let mut text = match Language::of(path) {
-        Some(language) => {
-            let mut text = String::with_capacity(content.len());
-            let mut end = 0;
-            for comment in language.comments(content) {
-                text.push_str(&content[end..comment.span.start]);
-                let hidden = content[comment.span.clone()].chars();
-                text.extend(hidden.filter(|own| *own == '\n'));
-                end = comment.span.end;
-            }
-            text + &content[end..]
-        }
+        Some(language) => blank(content, &language.comments(content)),
         None => {
             let lines = content.lines().map(|line| {
                 if is_comment(line) {
@@ -69,11 +59,17 @@ pub(super) fn without_comments(path: &str, content: &str) -> String {
             lines.collect::<Vec<_>>().join("\n")
         }
     };
-    // Rust keeps the tests of a file at its end.
-    if path.ends_with(".rs")
-        && let Some(tests) = text.find("\n#[cfg(test)]\nmod ")
-    {
-        text.truncate(tests);
+    // Rust keeps the tests of a file at its end. A module with a file of its own is only named, and
+    // code can follow.
+    if path.ends_with(".rs") {
+        let mut modules = text.match_indices("\n#[cfg(test)]\nmod ");
+        let has_body = |(at, mark): &(usize, &str)| {
+            let name = text[at + mark.len()..].lines().next();
+            name.is_some_and(|name| !name.trim_end().ends_with(';'))
+        };
+        if let Some((tests, _)) = modules.find(has_body) {
+            text.truncate(tests);
+        }
     }
     text
 }

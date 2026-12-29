@@ -150,20 +150,33 @@ fn completion(content: &Value) -> ResponseTemplate {
     }))
 }
 
-struct Clients(Crew);
-
-impl Clients {
-    /// The answers carry their own price.
-    fn setup(&self) -> Setup<'_> {
-        Setup {
-            steps: Steps::All(&self.0),
-            prices: StepPrices::default(),
-        }
-    }
+/// Reviews every case of the manifest that has no result yet.
+async fn attempt(
+    shop: &Shop,
+    manifest: &Manifest,
+    models: &Crew,
+    max_usd: f64,
+    results: &RunDir,
+) -> Progress {
+    // The answers carry their own price.
+    let setup = Setup {
+        steps: Steps::All(models),
+        prices: StepPrices::default(),
+    };
+    run(
+        whole(&shop.repo()),
+        manifest,
+        setup,
+        &options(),
+        limits(max_usd),
+        results,
+    )
+    .await
+    .unwrap()
 }
 
 /// Reports the lost tax in every change, so it is not grounded in the clean one.
-async fn fake_models() -> (MockServer, Clients) {
+async fn fake_models() -> (MockServer, Crew) {
     let server = MockServer::start().await;
     let summary = json!({"overview": "Changes a shop.", "walkthrough": [], "focus": []});
     answer(&server, "summarizer", summary).await;
@@ -209,12 +222,8 @@ async fn fake_models() -> (MockServer, Clients) {
         ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
             .with_retry_delay(Duration::from_millis(1))
     };
-    let clients = Clients(Crew::new(
-        client("reviewer"),
-        client("verifier"),
-        client("summarizer"),
-    ));
-    (server, clients)
+    let crew = Crew::new(client("reviewer"), client("verifier"), client("summarizer"));
+    (server, crew)
 }
 
 #[tokio::test]
@@ -306,40 +315,28 @@ fn a_run_from_before_callers_could_be_shown_can_go_on() {
 #[tokio::test]
 async fn preview_counts_every_call() {
     let shop = Shop::new("preview");
-    let options = options();
-    let previews = preview(whole(&shop.repo()), &shop.manifest(2), &options, usize::MAX)
-        .await
-        .unwrap();
-    assert_eq!(previews.iter().map(|p| p.calls).collect::<Vec<_>>(), [4, 4]);
+    // With lookups, the verifier can be asked twice more.
+    for (looks_up, calls) in [(false, 4), (true, 6)] {
+        let options = ReviewOptions {
+            looks_up,
+            ..options()
+        };
+        let previews = preview(whole(&shop.repo()), &shop.manifest(2), &options, usize::MAX)
+            .await
+            .unwrap();
+        let counted: Vec<_> = previews.iter().map(|preview| preview.calls).collect();
+        assert_eq!(counted, [calls; 2]);
+    }
 }
 
 #[tokio::test]
 async fn a_run_stops_at_the_limit_resumes_and_is_scored() {
     let shop = Shop::new("run");
     let (server, models) = fake_models().await;
-    let (repo, manifest, results) = (shop.repo(), shop.manifest(2), shop.results());
-    let options = options();
+    let (manifest, results) = (shop.manifest(2), shop.results());
 
-    let first = run(
-        whole(&repo),
-        &manifest,
-        models.setup(),
-        &options,
-        limits(4.0),
-        &results,
-    )
-    .await
-    .unwrap();
-    let second = run(
-        whole(&repo),
-        &manifest,
-        models.setup(),
-        &options,
-        limits(5.0),
-        &results,
-    )
-    .await
-    .unwrap();
+    let first = attempt(&shop, &manifest, &models, 4.0, &results).await;
+    let second = attempt(&shop, &manifest, &models, 5.0, &results).await;
 
     // Each case reserves four calls at 1.00. Then the bug costs 1.00, and the clean one has nothing
     // to verify or sort.
@@ -393,38 +390,146 @@ async fn a_run_stops_at_the_limit_resumes_and_is_scored() {
     assert!(report.to_judge.is_empty());
 }
 
+/// The till takes longer than the tax, so it is still under way when the third case is loaded.
+#[tokio::test]
+async fn a_case_that_cannot_be_loaded_loses_no_review_that_is_under_way() {
+    let shop = Shop::new("lost");
+    let (server, models) = fake_models().await;
+    Mock::given(body_partial_json(json!({"model": "reviewer"})))
+        .and(body_string_contains("till.py"))
+        .respond_with(
+            completion(&json!({"findings": [], "missing_tests": []}))
+                .set_delay(Duration::from_secs(1)),
+        )
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let (whole_manifest, results) = (shop.manifest(2), shop.results());
+    let mut manifest = shop.manifest(2);
+    let mut gone = shop.manifest(2).cases.remove(1);
+    gone.id = "gone".into();
+    gone.head = "0123456789abcdef0123456789abcdef01234567".into();
+    manifest.cases.push(gone);
+    let setup = Setup {
+        steps: Steps::All(&models),
+        prices: StepPrices::default(),
+    };
+    let ended = run(
+        whole(&shop.repo()),
+        &manifest,
+        setup,
+        &options(),
+        limits(20.0),
+        &results,
+    )
+    .await;
+    assert!(ended.is_err(), "the missing commit is reported");
+
+    let asked = server.received_requests().await.unwrap().len();
+    let later = attempt(&shop, &whole_manifest, &models, 20.0, &results).await;
+    assert_eq!(
+        later,
+        Progress {
+            already_reviewed: 2,
+            charged_usd: 1.5,
+            ..Progress::default()
+        }
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), asked, "nothing is paid for twice");
+}
+
+#[tokio::test]
+async fn a_run_that_is_stopped_still_counts_what_was_under_way() {
+    let shop = Shop::new("stopped");
+    let (server, models) = fake_models().await;
+    let slow = completion(&json!({"findings": [], "missing_tests": []}));
+    Mock::given(body_partial_json(json!({"model": "reviewer"})))
+        .respond_with(slow.set_delay(Duration::from_secs(600)))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let (manifest, results) = (shop.manifest(2), shop.results());
+    let is_saved = |case| results.result(case).unwrap().is_some();
+    let asks = async {
+        while server.received_requests().await.unwrap().is_empty()
+            || !manifest.cases.iter().all(is_saved)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        ended = attempt(&shop, &manifest, &models, 9.0, &results) => panic!("{ended:?}"),
+        () = asks => {}
+    }
+    // Four calls at 1.00 for each case, so there is no room for another review.
+    let later = attempt(&shop, &manifest, &models, 9.0, &results).await;
+    assert_eq!((later.not_started, later.charged_usd), (2, 8.0));
+}
+
 #[tokio::test]
 async fn failed_reviews_are_charged_and_tried_again() {
     let shop = Shop::new("failed");
-    let (repo, manifest, results) = (shop.repo(), shop.manifest(2), shop.results());
-    let options = options();
+    let (manifest, results) = (shop.manifest(2), shop.results());
     let nowhere = ModelClient::new(HttpClient::new().unwrap(), Vec::new());
-    let offline = Clients(Crew::from(nowhere));
-    let failed = run(
-        whole(&repo),
-        &manifest,
-        offline.setup(),
-        &options,
-        limits(9.0),
-        &results,
-    )
-    .await
-    .unwrap();
+    let offline = Crew::from(nowhere);
+    let failed = attempt(&shop, &manifest, &offline, 9.0, &results).await;
     assert_eq!((failed.failed, failed.charged_usd), (2, 8.0));
     assert_eq!(score(&manifest, &results, 0).unwrap().failed, 2);
 
     let (_server, models) = fake_models().await;
-    let retried = run(
-        whole(&repo),
-        &manifest,
-        models.setup(),
-        &options,
-        limits(16.0),
-        &results,
-    )
-    .await
-    .unwrap();
+    let retried = attempt(&shop, &manifest, &models, 16.0, &results).await;
     assert_eq!((retried.reviewed, retried.charged_usd), (2, 9.5));
+}
+
+#[tokio::test]
+async fn a_recheck_without_an_earlier_review_costs_nothing() {
+    let shop = Shop::new("recheck");
+    let (server, models) = fake_models().await;
+    let (manifest, results) = (shop.manifest(2), shop.results());
+    let found_in = [RunDir::new(shop.folder.join("earlier"))];
+    found_in[0].start(&settings("reviewer")).unwrap();
+    let recheck = async || {
+        let setup = Setup {
+            steps: Steps::Recheck {
+                crew: &models,
+                found_in: &found_in,
+            },
+            prices: StepPrices::default(),
+        };
+        let repo = shop.repo();
+        let limits = limits(8.0);
+        run(whole(&repo), &manifest, setup, &options(), limits, &results)
+            .await
+            .unwrap()
+    };
+    for _ in 0..2 {
+        let missing = recheck().await;
+        assert_eq!((missing.failed, missing.charged_usd), (2, 0.0));
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+
+    attempt(&shop, &manifest, &models, 8.0, &found_in[0]).await;
+    let checked = recheck().await;
+    // The bug is checked and sorted, and there is nothing to check in the clean case.
+    assert_eq!((checked.reviewed, checked.charged_usd), (2, 0.5));
+}
+
+#[tokio::test]
+async fn a_case_without_anything_to_review_costs_nothing() {
+    let mut shop = Shop::new("nothing");
+    shop.commit("Cargo.lock", "version = 4\n", "Lock the versions");
+    let (server, models) = fake_models().await;
+    let [.., base, head] = &shop.commits[..] else {
+        panic!("expected more commits");
+    };
+    let case = json!({"id": "lock", "base": base, "head": head});
+    let path = shop.folder.join("manifest.json");
+    std::fs::write(&path, json!({"cases": [case]}).to_string()).unwrap();
+    let manifest = Manifest::load(&path).unwrap();
+    let ended = attempt(&shop, &manifest, &models, 8.0, &shop.results()).await;
+    assert_eq!((ended.failed, ended.charged_usd), (1, 0.0));
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
 }
 
 #[test]

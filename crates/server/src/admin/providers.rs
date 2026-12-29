@@ -11,7 +11,7 @@ use serde::Deserialize;
 use super::agent_setup::{Fields, refused};
 use super::leaving::Origin;
 use super::notice::{Done, Refusal};
-use super::pages::add_provider::Dialog;
+use super::pages::add_provider::{self as add, Dialog};
 use super::pages::provider::{HIGHEST_MONTH_USD, ModelFilter, ProviderPage};
 use super::pages::settings::providers_page;
 use super::pages::{Nav, Page};
@@ -19,7 +19,7 @@ use super::settings::{Extra, Section, dollars, done, open_in};
 use super::{Admin, PageError};
 use crate::providers::{KeySource, Promise, Provider, ProviderLimits, Switched};
 use crate::replace::{How, Leaving};
-use crate::settings::{Limits, Mode, Settings};
+use crate::settings::{Limits, Settings};
 
 /// The provider that the address names.
 pub(super) struct Kind(GatewayKind);
@@ -280,6 +280,8 @@ pub(super) async fn switch_model(
         }
         _ => return Ok(StatusCode::BAD_REQUEST.into_response()),
     };
+    // Prompts may be given this model, so nothing is switched when that cannot be saved.
+    admin.settings.load_stored().await?;
     let providers = &admin.providers;
     let database = providers.pool();
     match providers.switch_model(database, kind, &model, true).await? {
@@ -360,7 +362,8 @@ pub(super) async fn choose(
             && kind.name().to_lowercase().contains(&wanted)
     });
     let offered = offered.collect();
-    admin.dialog(Dialog::Choose { offered, q }).await
+    let dialog = Dialog::Choose(add::Choose { offered, q });
+    admin.dialog(dialog).await
 }
 
 pub(super) async fn show_connect(
@@ -401,13 +404,13 @@ pub(super) async fn show_models(
     let used = settings.used_models(kind).map(str::to_owned).collect();
     let mut models = admin.providers.models(kind).await?;
     models.retain(|model| model.is_listed || model.is_on);
-    let dialog = Dialog::Models {
+    let dialog = Dialog::Models(add::Models {
         kind,
         models,
         used,
         promise,
         is_first: admin.is_first(kind).await? && admin.has_no_models().await?,
-    };
+    });
     admin.dialog(dialog).await
 }
 
@@ -418,7 +421,7 @@ pub(super) async fn choose_models(
 ) -> Result<Response, PageError> {
     let fields = fields.into_iter().filter(|(name, _)| name == "model");
     let chosen: Vec<_> = fields.map(|(_, model)| model).collect();
-    let settings = admin.settings.load().await?;
+    let settings = admin.settings.load_stored().await?;
     let used: Vec<_> = settings.used_models(kind).collect();
     admin.providers.choose_models(kind, &chosen, &used).await?;
     admin.start_with(kind).await?;
@@ -439,9 +442,13 @@ pub(super) async fn finish(
     Form(form): Form<LimitsForm>,
 ) -> Result<Response, PageError> {
     let Some(limits) = form.read() else {
-        let page = admin.limits_dialog(kind, Some(Refusal::Amount)).await?;
-        return Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response());
+        return Ok(refused(
+            admin.limits_dialog(kind, Some(Refusal::Amount)).await?,
+        ));
     };
+    if admin.providers.find(kind).await?.is_none() {
+        return Ok(Redirect::to("/settings/add").into_response());
+    }
     admin.set_limits(kind, limits).await?;
     Ok(done(Section::Providers.page(), Done::Added))
 }
@@ -516,7 +523,7 @@ impl Admin {
             return Ok(Err(refusal));
         }
         self.providers.save(&connection).await?;
-        self.providers.note_key(kind, problem).await?;
+        self.providers.note_key(&connection, problem).await?;
         if let Err(error) = self.providers.update_models(&connection).await? {
             // The key works, and the list can be fetched again on the page of the provider.
             tracing::warn!(provider = %kind, %error, "could not get the list of models");
@@ -583,12 +590,12 @@ impl Admin {
         refusal: Option<Refusal>,
     ) -> Result<Response, PageError> {
         let can_save_keys = self.providers.can_save_keys();
-        let dialog = Dialog::Key {
+        let dialog = Dialog::Key(add::Key {
             kind,
             address,
             can_save_keys,
             refusal,
-        };
+        });
         self.dialog(dialog).await
     }
 
@@ -600,11 +607,11 @@ impl Admin {
         let Some(Provider { limits, .. }) = self.providers.find(kind).await? else {
             return Ok(Redirect::to("/settings/add").into_response());
         };
-        let dialog = Dialog::Limits {
+        let dialog = Dialog::Limits(add::LimitsForm {
             kind,
             limits,
             refusal,
-        };
+        });
         self.dialog(dialog).await
     }
 
@@ -627,10 +634,7 @@ impl Admin {
         let page = self
             .provider_page(kind, query, filter, Some(refusal), None)
             .await?;
-        if page.status().is_redirection() {
-            return Ok(page);
-        }
-        Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
+        Ok(refused(page))
     }
 
     pub(super) async fn provider_page(
@@ -648,7 +652,6 @@ impl Admin {
         let spent = self.spending.by_provider().await?;
         Page {
             nav: Nav::Settings,
-            is_live: settings.mode == Mode::Live,
             refresh_seconds: None,
             starts: self.starts(&settings).await?,
             content: ProviderPage {

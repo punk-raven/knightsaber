@@ -2,40 +2,25 @@
 //! change.
 #![expect(clippy::unwrap_used, reason = "a panic is how a test helper fails")]
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+mod support;
 
-use knightsaber_core::diff::parse;
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use knightsaber_core::finding::Severity;
 use knightsaber_engine::knowledge::Scope;
 use knightsaber_engine::{
-    ChangedFile, Crew, CustomPrompt, DropCause, FinderMemory, Fingerprint, MAX_PROMPT_FINDINGS,
+    Crew, CustomPrompt, DropCause, FinderMemory, Fingerprint, MAX_PROMPT_FINDINGS,
     MAX_PROMPT_PARTS, Prompts, PullRequest, Review, ReviewError, ReviewOptions, custom_text,
     review,
 };
-use knightsaber_llm::{
-    CallId, CallLog, CallRecord, CallStep, Connection, GatewayConfig, GatewayKind, HttpClient,
-    ModelClient, Pending, PromptId, Retention,
-};
+use knightsaber_llm::{CallId, CallLog, CallStep, HttpClient, ModelClient, PromptId};
 use serde_json::{Value, json};
+use support::{Log, added, client, reply};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 const PURPOSE: &str = "Styles belong in the stylesheet, never in the markup.";
-
-#[derive(Debug, Default)]
-struct Log(Mutex<Vec<CallRecord>>);
-
-impl CallLog for Log {
-    fn record(&self, call: CallRecord) -> Pending<'_, Option<CallId>> {
-        Box::pin(async move {
-            let mut calls = self.0.lock().unwrap();
-            calls.push(call);
-            Some(CallId(calls.len() as i64))
-        })
-    }
-}
 
 /// Models that answer by the step they are asked for. The one for custom prompts is named `look`.
 struct Fake {
@@ -119,12 +104,7 @@ impl Fake {
                 } else {
                     json!({"findings": found, "missing_tests": []})
                 };
-                ResponseTemplate::new(200).set_body_json(json!({
-                    "choices": [{
-                        "message": {"content": content.to_string()}, "finish_reason": "stop",
-                    }],
-                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01},
-                }))
+                reply(&content, 0.01)
             })
             .mount(&server)
             .await;
@@ -135,21 +115,7 @@ impl Fake {
     }
 
     fn model(&self, name: &str) -> ModelClient {
-        let gateway = GatewayConfig {
-            connection: Connection {
-                kind: GatewayKind::OpenRouter,
-                base_url: self.server.uri(),
-                api_key: Some("key".into()),
-            },
-            model: name.into(),
-            price: None,
-            max_output_tokens: None,
-            context: None,
-            retention: Retention::Any,
-        };
-        ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
-            .with_retry_delay(Duration::from_millis(1))
-            .with_log(Arc::clone(&self.log) as Arc<dyn CallLog>)
+        client(&self.server, name, None).with_log(Arc::clone(&self.log) as Arc<dyn CallLog>)
     }
 
     fn custom(&self, id: i64, glob: &str) -> CustomPrompt {
@@ -198,19 +164,6 @@ fn finding(path: &str, evidence: &str) -> Value {
         "explanation": "It is hard to change.", "example": "", "evidence": evidence,
         "replacement": null,
     })
-}
-
-fn added(path: &str, content: &str) -> ChangedFile {
-    let count = content.lines().count();
-    let lines: String = content.lines().map(|line| format!("+{line}\n")).collect();
-    let diff = format!(
-        "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{count} @@\n{lines}"
-    );
-    ChangedFile {
-        diff: parse(&diff).unwrap().remove(0),
-        content: Some(content.into()),
-        already_reviewed: false,
-    }
 }
 
 /// Two pages and a file on the server.
@@ -332,6 +285,47 @@ async fn a_custom_prompt_that_fails_never_fails_the_review_and_the_review_says_s
     );
 }
 
+#[tokio::test]
+async fn what_was_checked_for_a_custom_prompt_stays_when_a_later_check_fails() {
+    let look = |_: &Sent| {
+        Some(vec![
+            finding("web/page.tsx", "<p style='color:red'>"),
+            finding("web/card.tsx", "<b style='top:0'>"),
+        ])
+    };
+    let fake = Fake::start(Vec::new(), look).await;
+    // The check of both is cut off, and then that of the second one fails.
+    let has_second = |request: &Request| {
+        let sent = Sent::from(request);
+        sent.is("verify") && sent.user.contains("A style in web/card.tsx")
+    };
+    Mock::given(has_second)
+        .respond_with(|request: &Request| {
+            if !Sent::from(request).user.contains("A style in web/page.tsx") {
+                return ResponseTemplate::new(400);
+            }
+            ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{"message": {"content": "{"}, "finish_reason": "length"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01},
+            }))
+        })
+        .with_priority(1)
+        .mount(&fake.server)
+        .await;
+    let crew = fake.crew().with_custom(vec![fake.custom(1, "web/**")]);
+    let review = fake.review(&crew, &change()).await;
+
+    let kept = review.findings.iter().chain(&review.minor);
+    let kept: Vec<_> = kept.map(|own| own.finding.path.as_str()).collect();
+    assert_eq!(kept, ["web/page.tsx"]);
+    let gaps = review.prompt_gaps.iter().map(|gap| (gap.files, gap.reason));
+    let gaps: Vec<_> = gaps.collect();
+    assert_eq!(gaps, [(2, "the model gave no usable answer")]);
+    assert_eq!(review.cut_off, 1);
+    // The half that was checked.
+    assert_eq!(review.usage_by_step.verifier.cost_usd, 0.01);
+}
+
 /// Without its template, a prompt can lead to answers that mean nothing. That is not "no findings".
 #[tokio::test]
 async fn a_custom_prompt_with_an_edited_template_says_when_it_found_nothing_real() {
@@ -381,9 +375,10 @@ async fn one_prompt_cannot_flood_a_review_with_code_or_findings() {
     change.files = vec![added("web/big.tsx", &lines)];
     let crew = fake.crew().with_custom(vec![fake.custom(1, "web/**")]);
     let review = fake.review(&crew, &change).await;
-    let over = review.dropped.iter().filter(|own| {
-        own.cause == DropCause::OverLimit && own.prompt.is_some() && own.calls.verified_by.is_none()
-    });
+    let over = review
+        .dropped
+        .iter()
+        .filter(|own| own.cause == DropCause::OverLimit && own.calls.verified_by.is_none());
     assert_eq!(over.count(), 9 - MAX_PROMPT_FINDINGS);
 
     let wide = "x".repeat(20_000);

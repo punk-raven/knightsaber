@@ -1,13 +1,13 @@
 //! The button at the top of Home that connects GitHub, or chooses one of its repositories.
 
 use knightsaber_ui::assets::Asset;
-use knightsaber_ui::components::{ButtonColor, ButtonSize, ButtonVariant};
 use knightsaber_ui::icons::{CHECK, CHEVRON, GITHUB, PLUS};
 use knightsaber_ui::parts::{ButtonLink, TextField, TextKind};
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::github::{AccountState, allow_on_home};
+use super::small_link;
 use crate::admin::agent_setup::Place;
 use crate::admin::setup::APP;
 
@@ -194,7 +194,7 @@ impl<L: DataLoader> WebRenderSync<L> for ConnectionButton {
 }
 
 /// Where the repositories of an account are changed.
-fn manage(account: &str) -> String {
+pub(super) fn manage(account: &str) -> String {
     let query = serde_urlencoded::to_string([("account", account)]).unwrap_or_default();
     format!("{OPEN}?{query}")
 }
@@ -259,8 +259,7 @@ impl<L: DataLoader> WebRenderSync<L> for Menu {
         let Self { picker, place } = self;
         let account = picker.account(place.repo);
         let others = picker.accounts.len() - 1;
-        let first = account.or(picker.accounts.first());
-        let title = first.map_or("GitHub", |account| account.name.as_str());
+        let title = account.unwrap_or(&picker.accounts[0]).name.as_str();
         let add = account.map_or_else(|| OPEN.to_owned(), |account| manage(&account.name));
         let has_groups = others > 0;
         let is_all = place.repo.is_none();
@@ -394,15 +393,8 @@ impl<L: DataLoader> WebRenderSync<L> for OtherAccount<'_> {
                 {if state == AccountState::NotAllowed {
                     allow_on_home(name).render(cx)?;
                 } else {
-                    ButtonLink {
-                        id: None,
-                        href: &manage(name),
-                        size: Some(ButtonSize::Sm),
-                        color: Some(ButtonColor::Secondary),
-                        variant: Some(ButtonVariant::Outline),
-                        aria_label: Some(&format!("Open {name} on GitHub")),
-                        children: "Open",
-                    }.render(cx)?;
+                    let label = format!("Open {name} on GitHub");
+                    small_link(&manage(name), "Open", Some(&label)).render(cx)?;
                 }}
             </div>
         }

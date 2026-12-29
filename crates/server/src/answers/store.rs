@@ -7,6 +7,7 @@ use sqlx::PgPool;
 use tokio::sync::Notify;
 
 use super::Verdict;
+use crate::locks::begin_locked;
 use crate::queue::PullId;
 
 /// People often write several comments in a row. They get one answer.
@@ -64,6 +65,9 @@ pub(crate) struct Trial<'a> {
     pub question: &'a str,
 }
 
+/// Why a comment has no answer of its own.
+const COVERED: &str = "It was answered together with a newer comment.";
+
 /// An answer that one worker is making.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct Job {
@@ -82,6 +86,8 @@ pub(crate) struct Job {
     pub status: AnswerStatus,
     pub reply: Option<String>,
     pub covers: Option<i64>,
+    /// The comment that the stored answer is for.
+    pub asked_id: Option<i64>,
     /// It has waited long enough for a review that is under way.
     pub is_late: bool,
 }
@@ -122,16 +128,21 @@ pub(super) struct Finished<'a> {
     pub fingerprint: &'a str,
     pub commenter: &'a str,
     pub question: &'a str,
-    pub head_sha: &'a str,
     pub reply: &'a str,
     /// The newest comment that it answers too.
     pub covers: Option<CommentId>,
+    /// The comment that `question` is the text of. Missing when it is only tried in the panel.
+    pub asked: Option<CommentId>,
+    /// Every comment of people that it read or covers.
+    pub read: &'a [CommentId],
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct Answers {
     pool: PgPool,
     added: Arc<Notify>,
+    /// Wakes whoever learns from the comments of merged pull requests.
+    pub(super) merged: Arc<Notify>,
 }
 
 impl Answers {
@@ -139,6 +150,7 @@ impl Answers {
         Self {
             pool,
             added: Arc::default(),
+            merged: Arc::default(),
         }
     }
 
@@ -173,11 +185,13 @@ impl Answers {
         Ok(())
     }
 
-    /// Notes that a comment has changed. Until it is answered, its newest text counts anyway.
+    /// Notes that a comment has changed. Until it is answered, its newest text counts anyway. The
+    /// answer can stand in the row of another comment of its conversation.
     pub async fn edited(&self, comment_id: i64) -> sqlx::Result<()> {
         sqlx::query(
             "UPDATE answers SET was_edited = true
-             WHERE comment_id = $1 AND status IN ('posting', 'posted', 'saved')",
+             WHERE thread_id = (SELECT thread_id FROM answers WHERE comment_id = $1)
+               AND COALESCE(asked_id, comment_id) = $1 AND status IN ('posting', 'posted', 'saved')",
         )
         .bind(comment_id)
         .execute(&self.pool)
@@ -185,18 +199,31 @@ impl Answers {
         Ok(())
     }
 
-    /// Forgets the text of a comment that was deleted. What was decided because of it stays.
-    pub async fn deleted(&self, comment_id: i64) -> sqlx::Result<()> {
+    /// Forgets the text of a comment that was deleted, and every answer that read or covers it. What
+    /// was decided because of it stays.
+    ///
+    /// What a running answer has read is not known yet, so [`Self::finish`] looks at `deleted_ids`.
+    /// An answer from before migration 31 does not say whose text it holds. It loses all texts.
+    pub async fn deleted(&self, comment_id: i64, thread_id: Option<i64>) -> sqlx::Result<()> {
         sqlx::query(
             "UPDATE answers
-             SET question = '', was_deleted = true,
+             SET question = CASE WHEN asked_id <> $1 THEN question ELSE '' END,
+                 was_deleted = was_deleted OR comment_id = $1,
+                 deleted_ids = array_append(deleted_ids, $1),
                  reply = CASE WHEN status = 'posting' THEN reply END,
                  note = CASE WHEN status = 'queued' THEN 'The comment was deleted.' ELSE note END,
                  finished_at = CASE WHEN status = 'queued' THEN now() ELSE finished_at END,
                  status = CASE WHEN status = 'queued' THEN 'ignored' ELSE status END
-             WHERE comment_id = $1",
+             WHERE comment_id = $1
+                OR thread_id = COALESCE(
+                    (SELECT thread_id FROM answers WHERE comment_id = $1), $2
+                ) AND (
+                    status = 'running' OR $1 = ANY(read_ids)
+                    OR read_ids IS NULL AND covers >= $1
+                )",
         )
         .bind(comment_id)
+        .bind(thread_id)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -232,11 +259,7 @@ impl Answers {
     /// Takes the next answer. A pull request gets one at a time, so that every answer knows what
     /// the one before has decided.
     pub async fn claim(&self, lease: Duration) -> sqlx::Result<Option<Job>> {
-        let mut transaction = self.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(CLAIM_LOCK)
-            .execute(&mut *transaction)
-            .await?;
+        let mut transaction = begin_locked(&self.pool, CLAIM_LOCK).await?;
         let job = sqlx::query_as(
             "UPDATE answers
              SET status = CASE WHEN status = 'posting' THEN status ELSE 'running' END,
@@ -257,7 +280,7 @@ impl Answers {
                  LIMIT 1
              )
              RETURNING id, claim, attempts, comment_id, thread_id, installation_id, repo_id, repo,
-                       number, fingerprint, question, status, reply, covers,
+                       number, fingerprint, question, status, reply, covers, asked_id,
                        created_at < now() - interval '15 minutes' AS is_late",
         )
         .bind(lease.as_secs_f64())
@@ -281,6 +304,17 @@ impl Answers {
         Ok(renewed.rows_affected() > 0)
     }
 
+    /// Which attempt this is. Storing the answer counts from the start again, for posting it.
+    pub(super) async fn attempts(&self, job: &Job) -> sqlx::Result<i32> {
+        let stored: Option<i32> =
+            sqlx::query_scalar("SELECT attempts FROM answers WHERE id = $1 AND claim = $2")
+                .bind(job.id)
+                .bind(job.claim)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(stored.unwrap_or(job.attempts).max(1))
+    }
+
     /// Lists the comments of a conversation that wait for an answer.
     pub(super) async fn waiting(&self, job: &Job) -> sqlx::Result<Vec<CommentId>> {
         let ids: Vec<i64> = sqlx::query_scalar(
@@ -300,7 +334,7 @@ impl Answers {
     pub(super) async fn cover(&self, job: &Job, newest: CommentId) -> sqlx::Result<()> {
         sqlx::query(
             "UPDATE answers SET status = 'ignored', finished_at = now(), over_limit = false,
-                                note = 'It was answered together with a newer comment.'
+                                note = $5
              WHERE repo_id = $1 AND thread_id = $2 AND id <> $3 AND comment_id <= $4
                AND status = 'queued'",
         )
@@ -308,8 +342,44 @@ impl Answers {
         .bind(job.thread_id)
         .bind(job.id)
         .bind(newest.0)
+        .bind(COVERED)
         .execute(&self.pool)
         .await?;
+        Ok(())
+    }
+
+    /// Drops an answer that nobody has seen, because its comment is gone. The other comments that it
+    /// covers wait for an answer again, as far as they are among those on GitHub.
+    pub(super) async fn take_back(&self, job: &Job, there: &[CommentId]) -> sqlx::Result<()> {
+        sqlx::query(
+            "WITH own AS (
+                 UPDATE answers
+                 SET status = CASE WHEN comment_id = ANY($3) THEN 'queued'::answer_status
+                                   ELSE 'ignored' END,
+                     note = CASE WHEN comment_id = ANY($3) THEN NULL
+                                 ELSE 'The comment was deleted.' END,
+                     finished_at = CASE WHEN comment_id = ANY($3) THEN NULL ELSE now() END,
+                     was_deleted = NOT comment_id = ANY($3),
+                     outcome = NULL, question = '', reply = NULL, covers = NULL, asked_id = NULL,
+                     read_ids = NULL, attempts = 0, available_at = now(), leased_until = NULL
+                 WHERE id = $1 AND claim = $2
+                 RETURNING id, repo_id, thread_id
+             )
+             UPDATE answers SET status = 'queued', note = NULL, finished_at = NULL,
+                                available_at = now()
+             FROM own
+             WHERE answers.repo_id = own.repo_id AND answers.thread_id = own.thread_id
+               AND answers.id <> own.id AND answers.comment_id = ANY($3)
+               AND answers.comment_id <= $4 AND answers.status = 'ignored' AND answers.note = $5",
+        )
+        .bind(job.id)
+        .bind(job.claim)
+        .bind(there.iter().map(|comment| comment.0).collect::<Vec<_>>())
+        .bind(job.covers)
+        .bind(COVERED)
+        .execute(&self.pool)
+        .await?;
+        self.added.notify_one();
         Ok(())
     }
 
@@ -336,23 +406,31 @@ impl Answers {
         Ok(())
     }
 
-    /// Notes that the answer waits for money. Returns whether this is the first one of its pull
-    /// request, so that people are told only once.
-    pub(super) async fn hold(&self, job: &Job) -> sqlx::Result<bool> {
+    /// Whether no answer of the pull request waits for money yet, this one included, so that people
+    /// are told only once. False when this worker no longer holds the answer.
+    pub(super) async fn is_first_to_wait(&self, job: &Job) -> sqlx::Result<bool> {
         sqlx::query_scalar(
-            "UPDATE answers AS own SET over_limit = true WHERE id = $1 AND claim = $2
-             RETURNING NOT EXISTS (
-                 SELECT FROM answers AS other
-                 WHERE other.repo_id = own.repo_id AND other.number = own.number
-                   AND other.over_limit AND (other.id <> own.id OR other.claim < $2)
-                   AND other.comment_id IS NOT NULL
+            "SELECT EXISTS (SELECT FROM answers WHERE id = $1 AND claim = $2) AND NOT EXISTS (
+                 SELECT FROM answers WHERE repo_id = $3 AND number = $4
+                    AND over_limit AND finished_at IS NULL AND comment_id IS NOT NULL
              )",
         )
         .bind(job.id)
         .bind(job.claim)
-        .fetch_optional(&self.pool)
+        .bind(job.repo_id)
+        .bind(job.number)
+        .fetch_one(&self.pool)
         .await
-        .map(Option::unwrap_or_default)
+    }
+
+    /// Notes that the answer waits for money.
+    pub(super) async fn hold(&self, job: &Job) -> sqlx::Result<()> {
+        sqlx::query("UPDATE answers SET over_limit = true WHERE id = $1 AND claim = $2")
+            .bind(job.id)
+            .bind(job.claim)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Leaves a comment without an answer. Its text is not kept.
@@ -366,7 +444,9 @@ impl Answers {
 
     async fn end(&self, job: &Job, status: AnswerStatus, note: &str) -> sqlx::Result<()> {
         sqlx::query(
-            "UPDATE answers SET status = $3, note = $4, finished_at = now(), leased_until = NULL
+            "UPDATE answers SET status = $3, note = $4, finished_at = now(), leased_until = NULL,
+                                reply = CASE WHEN was_deleted OR deleted_ids IS NOT NULL
+                                             THEN NULL ELSE reply END
              WHERE id = $1 AND claim = $2",
         )
         .bind(job.id)
@@ -446,7 +526,12 @@ impl Answers {
         let stored = sqlx::query(
             "UPDATE answers
              SET status = $3, outcome = $4, fingerprint = $5, commenter = $6,
-                 question = CASE WHEN was_deleted THEN '' ELSE $7 END, head_sha = $8, reply = $9, covers = $10,
+                 question = CASE WHEN $10 = ANY(deleted_ids) OR was_deleted AND $10 = comment_id
+                                 THEN '' ELSE $7 END,
+                 reply = CASE WHEN (was_deleted OR deleted_ids && $11) AND $3 <> 'posting'
+                              THEN NULL ELSE $8 END,
+                 covers = $9, asked_id = $10, read_ids = $11,
+                 deleted_ids = CASE WHEN deleted_ids && $11 THEN deleted_ids END,
                  is_silent = $3 <> 'posting', over_limit = false, attempts = 0,
                  finished_at = CASE WHEN $3 = 'posting' THEN NULL ELSE now() END,
                  leased_until = CASE WHEN $3 = 'posting' THEN leased_until END
@@ -459,9 +544,10 @@ impl Answers {
         .bind(finished.fingerprint)
         .bind(finished.commenter)
         .bind(hide_tokens(finished.question).replace('\0', ""))
-        .bind(finished.head_sha)
         .bind(finished.reply)
         .bind(finished.covers.map(|newest| newest.0))
+        .bind(finished.asked.map(|asked| asked.0))
+        .bind(finished.read.iter().map(|read| read.0).collect::<Vec<_>>())
         .execute(database)
         .await?;
         Ok(stored.rows_affected() > 0)
@@ -471,8 +557,9 @@ impl Answers {
     pub(super) async fn posted(&self, job: &Job, reply: CommentId) -> sqlx::Result<()> {
         sqlx::query(
             "UPDATE answers SET status = 'posted', reply_id = $3, finished_at = now(),
-                                leased_until = NULL, reply = CASE WHEN was_deleted THEN NULL
-                                                                  ELSE reply END
+                                leased_until = NULL,
+                                reply = CASE WHEN was_deleted OR deleted_ids IS NOT NULL
+                                             THEN NULL ELSE reply END
              WHERE id = $1 AND claim = $2",
         )
         .bind(job.id)
@@ -487,7 +574,12 @@ impl Answers {
     pub async fn of_pull(&self, pull: PullId) -> sqlx::Result<Vec<StoredAnswer>> {
         sqlx::query_as(
             "SELECT fingerprint, comment_id IS NULL AS is_trial, commenter, question, is_silent,
-                    status, outcome, reply, note, was_edited, was_deleted,
+                    status, outcome, note, was_edited,
+                    -- It stays until it is posted, but nobody has to see it here.
+                    CASE WHEN was_deleted OR deleted_ids IS NOT NULL THEN NULL
+                         ELSE reply END AS reply,
+                    COALESCE((SELECT asked.was_deleted FROM answers AS asked
+                              WHERE asked.comment_id = answers.asked_id), was_deleted) AS was_deleted,
                     COALESCE(calls, 0) AS calls, COALESCE(tokens, 0)::int8 AS tokens,
                     spent_usd AS usd
              FROM answers LEFT JOIN LATERAL (

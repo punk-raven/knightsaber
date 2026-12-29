@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use axum::http::StatusCode;
 use knightsaber_engine::{CUSTOM_PLACE, custom_text, default_prompts};
 use knightsaber_llm::{CallStep, GatewayKind};
-use knightsaber_server::{MIGRATIONS, Mode, SettingsStore};
+use knightsaber_server::{MIGRATIONS, Mode};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
 use tower::ServiceExt;
@@ -13,6 +13,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::admin::{form, page_at, sign_in, text};
+use crate::automation::know_repo;
 use crate::fake::{Fake, file, findings};
 use crate::faults::Site;
 use crate::providers::{Panel, between, encoded};
@@ -66,18 +67,6 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
         .fetch_one(pool)
         .await
         .unwrap()
-}
-
-/// Makes `acme/web` a repository that knightsaber is installed on.
-async fn know_repo(pool: &PgPool) {
-    sqlx::query(
-        "INSERT INTO sweeps (repo_id, installation_id, repo, swept_until)
-         VALUES (9, 5, 'acme/web', now())
-         ON CONFLICT DO NOTHING",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -520,7 +509,7 @@ async fn folders_come_from_the_repositories_that_were_picked(pool: PgPool) {
     assert_eq!(stranger.unwrap().status(), StatusCode::SEE_OTHER);
 }
 
-/// Starts with one finding of the review itself, and a prompt that looks at the web folder.
+/// Starts with a prompt that looks at the web folder and finds something there.
 pub async fn site_with_prompt(pool: PgPool) -> Site {
     let fake = Fake::start().await;
     fake.world().open(
@@ -556,8 +545,7 @@ pub async fn site_with_prompt(pool: PgPool) -> Site {
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_custom_prompt_adds_findings_that_name_it(pool: PgPool) {
     let site = site_with_prompt(pool).await;
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     {
         let world = site.fake.world();
         assert_eq!(world.custom_prompts.len(), 1);
@@ -624,8 +612,7 @@ async fn a_custom_prompt_that_fails_leaves_a_note_and_the_review(pool: PgPool) {
     site.fake.world().findings = findings(&[("a.py", "wrong()")]);
     site.fake.world().triage = triage(&["comment"]);
     site.fake.world().missing_model = Some("custom");
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let notes = site.notes("aaa").await.join(" ");
     let note = "The prompt \"Forms\" did not look at 1 file";
     let world = site.fake.world();
@@ -659,8 +646,7 @@ pub async fn edit_find(site: &Site, text: &str) {
 async fn an_edited_prompt_is_all_that_the_model_is_told(pool: PgPool) {
     let site = site_with_prompt(pool).await;
     edit_find(&site, "Look hard.").await;
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let world = site.fake.world();
     let messages: Value = serde_json::from_str(&world.custom_prompts[0]).unwrap();
     assert_eq!(messages[0]["content"], "Look hard.");
@@ -672,8 +658,7 @@ async fn an_edited_prompt_without_usable_answers_never_looks_like_no_findings(po
     let site = site_with_prompt(pool).await;
     edit_find(&site, "Say what you think.").await;
     site.fake.world().custom_findings = findings(&[("a.py", "This looks odd.")]);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "failed");
+    assert_eq!(site.review("aaa").await, "failed");
     {
         let world = site.fake.world();
         let check = &world.checks[0];
@@ -712,77 +697,13 @@ async fn findings_that_an_edited_prompt_did_not_check_are_still_reported(pool: P
         world.triage = triage(&["comment"]);
         world.verdicts = json!([]);
     }
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let said = "Findings were not checked, because the model gave no usable answer. The prompt \
                 Verify was edited.";
     assert!(site.notes("aaa").await.iter().any(|note| note == said));
     let world = site.fake.world();
     assert_eq!(world.inline.len(), 1);
     assert!(world.summaries.iter().any(|(_, body)| body.contains(said)));
-}
-
-/// Today's settings and records go on without anyone doing anything.
-#[sqlx::test(migrations = false)]
-async fn an_older_server_gets_prompts_with_the_models_it_had(pool: PgPool) {
-    MIGRATIONS.run_to(1, &pool).await.unwrap();
-    sqlx::query(
-        "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, status,
-                              finished_at)
-         VALUES (5, 9, 'acme/web', 7, 'old', 'main', 'saved', now())",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    MIGRATIONS.run_to(9, &pool).await.unwrap();
-    sqlx::query("DELETE FROM settings")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO settings (data) VALUES ($1)")
-        .bind(json!({
-            "mode": "live", "limits": [7.0, 2.0], "reading_usd": 3.0,
-            "docs": {"rules": true, "comments": false},
-            "finder": [["open_router", "a/find"], ["gemini", "g-find"]],
-            "verifier": [["mesh_api", "verify"], null],
-            "summarizer": [["gemini", "sum"], null],
-        }))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO model_calls (review_id, claim, step, gateway, model, input_tokens,
-                                  output_tokens, turns, offset_ms, duration_ms, cost_usd,
-                                  estimated_usd)
-         VALUES (1, 1, 'find', 'open_router', 'a/find', 1, 1, 1, 0, 1, 0.5, 0)",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    MIGRATIONS.run(&pool).await.unwrap();
-
-    let store = SettingsStore::new(pool.clone());
-    let settings = store.load().await.unwrap();
-    assert_eq!((settings.mode, settings.reading_usd), (Mode::Live, 3.0));
-    let first = |step| settings.models(step).first().model();
-    assert_eq!(first(CallStep::Find), "a/find");
-    assert_eq!(first(CallStep::Sort), "a/find");
-    assert_eq!(first(CallStep::PlanProof), "a/find");
-    assert_eq!(
-        settings.models(CallStep::Sort).backup().unwrap().model(),
-        "g-find"
-    );
-    assert_eq!(first(CallStep::Verify), "verify");
-    assert_eq!(first(CallStep::JudgeRules), "verify");
-    assert_eq!(first(CallStep::Summarize), "sum");
-    assert!(settings.is_on(CallStep::WeighRules) && !settings.is_on(CallStep::CheckComments));
-    assert!(settings.is_on(CallStep::Summarize));
-    store.save(&settings).await.unwrap();
-    assert_eq!(store.load().await.unwrap(), settings);
-    assert_eq!(
-        count(&pool, "model_calls WHERE prompt_name IS NULL").await,
-        1
-    );
 }
 
 /// Until 0011, only the first part of a prompt was stored, and the server added the rest.

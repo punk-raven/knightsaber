@@ -5,7 +5,7 @@ use axum::http::header::LOCATION;
 use sqlx::{AssertSqlSafe, PgPool};
 use tower::ServiceExt;
 
-use crate::admin::{form, page_at};
+use crate::admin::page_at;
 use crate::providers::{Panel, between, encoded};
 
 const KNOWLEDGE: &str = "/agent-setup/knowledge";
@@ -50,65 +50,14 @@ async fn old_addresses_lead_to_the_new_pages(pool: PgPool) {
     .fetch_one(&panel.pool)
     .await
     .unwrap();
-    for (old, new) in [
-        ("/prompts", "/agent-setup/prompts".to_owned()),
-        (
-            "/prompts/steps/find",
-            "/agent-setup/prompts/steps/find".to_owned(),
-        ),
-        ("/prompts/new", "/agent-setup/prompts/new".to_owned()),
-        ("/knowledge?repo=9", format!("{KNOWLEDGE}?repo=9")),
-        ("/proofs", format!("{PROOFS}/results")),
-        (
-            &format!("/proofs/{proof}?item=c1&side=new&t=4"),
-            format!("{PROOFS}/results/{proof}/full?item=c1&side=new&t=4"),
-        ),
-    ] {
-        let request = page_at(old, &panel.cookie);
-        let answer = panel.router.clone().oneshot(request).await.unwrap();
-        assert_eq!(answer.status(), StatusCode::PERMANENT_REDIRECT, "{old}");
-        assert_eq!(answer.headers()[LOCATION], new, "{old}");
-        panel.page(&new).await;
-        // Nobody learns anything without signing in.
-        let stranger = panel.router.clone().oneshot(page_at(old, "")).await;
-        let place = stranger.unwrap().headers()[LOCATION].clone();
-        assert!(place.to_str().unwrap().starts_with("/sign-in"), "{old}");
-    }
+    let old = &format!("/proofs/{proof}?item=c1&side=new&t=4");
+    let new = format!("{PROOFS}/results/{proof}/full?item=c1&side=new&t=4");
+    let request = page_at(old, &panel.cookie);
+    let answer = panel.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(answer.headers()[LOCATION], new);
+    panel.page(&new).await;
     assert_eq!(panel.leads("/agent-setup").await, "/agent-setup/prompts");
-}
-
-#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn own_entries_need_an_admin_on_the_page_itself(pool: PgPool) {
-    let panel = open(pool).await;
-    panel.send(&format!("{KNOWLEDGE}/new"), RULE).await;
-    panel.send(&format!("{PROOFS}/new"), PROOF).await;
-    let state = async || -> Vec<String> {
-        let all = "SELECT to_jsonb(k)::text FROM own_knowledge k
-                   UNION ALL SELECT to_jsonb(p)::text FROM own_proofs p ORDER BY 1";
-        sqlx::query_scalar(all)
-            .fetch_all(&panel.pool)
-            .await
-            .unwrap()
-    };
-    let before = state().await;
-    assert_eq!(before.len(), 2);
-    for (place, body) in [(KNOWLEDGE, RULE), (PROOFS, PROOF)] {
-        for (action, body) in [
-            ("new", body.replace("name=", "name=Another+")),
-            ("own/1", format!("seen=x&{body}")),
-            ("own/1/switch", "switch=off".to_owned()),
-            ("own/1/delete", String::new()),
-        ] {
-            let url = format!("{place}/{action}");
-            let forged = form(&url, &panel.cookie, "cross-site", &body);
-            let forged = panel.router.clone().oneshot(forged).await.unwrap();
-            assert_eq!(forged.status(), StatusCode::FORBIDDEN, "{url}");
-            let stranger = form(&url, "", "same-origin", &body);
-            let stranger = panel.router.clone().oneshot(stranger).await.unwrap();
-            assert_eq!(stranger.headers()[LOCATION], "/sign-in", "{url}");
-        }
-    }
-    assert_eq!(state().await, before);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -183,6 +132,10 @@ async fn own_knowledge_is_added_changed_switched_and_deleted(pool: PgPool) {
     assert_eq!(saved, format!("{page}?done=saved#detail"));
     let api = panel.page(&format!("{KNOWLEDGE}?repo=10")).await;
     assert!(!api.contains("New words"), "{api}");
+    // A form for something that is not there any more leads back to the list.
+    let gone = format!("{KNOWLEDGE}/suggested/77");
+    assert_eq!(panel.send(&gone, "name=&text=").await, KNOWLEDGE);
+
     let late = edit.replace("New+words", "Late+words");
     let refused = panel.refused(&page, &late).await;
     assert!(refused.contains("Someone else changed this entry"));

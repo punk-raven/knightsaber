@@ -12,8 +12,9 @@ use knightsaber_llm::{
     PromptId, Purpose, Usage,
 };
 use schemars::JsonSchema;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio::sync::Semaphore;
 
 use crate::again::Earlier;
 use crate::batch::{Batch, BatchPlan, NotReviewed, TOO_LARGE, plan};
@@ -223,7 +224,6 @@ pub struct Summary {
     /// Missing in summaries from before it was asked for.
     pub change_type: Option<ChangeType>,
     /// One entry per group of related files.
-    #[serde(deserialize_with = "read_walkthrough")]
     pub walkthrough: Vec<WalkthroughGroup>,
     /// What a human reviewer should look at first, most important first.
     pub focus: Vec<String>,
@@ -255,27 +255,6 @@ pub struct WalkthroughGroup {
     pub files: Vec<String>,
     /// One sentence on what changed there.
     pub summary: String,
-}
-
-/// Also reads summaries from before the files were grouped, which have one line of text per group.
-fn read_walkthrough<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<WalkthroughGroup>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Saved {
-        Line(String),
-        Group(WalkthroughGroup),
-    }
-    let saved = Vec::<Saved>::deserialize(deserializer)?;
-    let groups = saved.into_iter().map(|saved| match saved {
-        Saved::Line(summary) => WalkthroughGroup {
-            summary,
-            ..WalkthroughGroup::default()
-        },
-        Saved::Group(group) => group,
-    });
-    Ok(groups.collect())
 }
 
 impl Summary {
@@ -356,12 +335,6 @@ pub(crate) struct RuleBreak {
     rule: RuleId,
 }
 
-impl From<RuledCandidates> for Candidates {
-    fn from(answer: RuledCandidates) -> Self {
-        Self::with_rules(answer.findings, answer.missing_tests, answer.rule_breaks)
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MissingTest {
@@ -419,8 +392,6 @@ pub struct DroppedFinding {
     pub reason: String,
     pub ruling: Ruling,
     pub impact: Impact,
-    /// The custom prompt that found it.
-    pub prompt: Option<PromptId>,
     pub calls: FindingCalls,
 }
 
@@ -616,21 +587,34 @@ async fn review_batches(
     } else {
         Callers::default()
     };
-    let compared = Compared::look_up(pull_request, options.finds_copies).await;
+    let mut compared = Compared::look_up(pull_request, options.finds_copies).await;
+    let copies = compared.copies_aside(pull_request);
+    let first_parts = plan.batches.len().min(PARALLEL_BATCHES);
+    let has_context = Semaphore::new(0);
     let task = Task {
         options,
         pull_request,
         callers: &callers,
         compared: &compared,
+        has_context: &has_context,
     };
     let calls: Vec<_> = (1..)
         .zip(plan.batches)
         .map(|(part, batch)| review_batch(finder, crew, task, part, batch))
         .collect();
-    let reviews = stream::iter(calls)
-        .buffered(PARALLEL_BATCHES)
-        .try_collect::<Vec<_>>()
-        .await?;
+    let reviews = async {
+        let reviews = stream::iter(calls).buffered(PARALLEL_BATCHES);
+        let reviews = reviews.try_collect::<Vec<_>>().await;
+        has_context.close();
+        reviews
+    };
+    let copies = async {
+        // Looking up the code for a finder has a time limit, and the search would slow it down. An
+        // error only says that all parts are done, with or without a finder.
+        let _ = has_context.acquire_many(first_parts as u32).await;
+        Ok(copies.await)
+    };
+    let (reviews, copies) = futures_util::try_join!(reviews, copies)?;
     let mut merged = BatchReview {
         not_reviewed: plan.not_reviewed,
         ..BatchReview::default()
@@ -638,7 +622,7 @@ async fn review_batches(
     for review in reviews {
         merged.add(review);
     }
-    merged.clarity = compared.clarity;
+    merged.clarity = compared.clarity.and(copies);
     Ok(merged)
 }
 
@@ -661,9 +645,17 @@ async fn find_and_sort(
             Finder::Earlier(_) => BatchReview::default(),
         })
     };
-    let (mut merged, looks) = futures_util::try_join!(
+    let docs = async {
+        Ok(match source {
+            Finder::Model(_) => docs::check(crew, options.docs, pull_request).await,
+            Finder::Earlier(_) => docs::Found::default(),
+        })
+    };
+    // The search for bugs goes first, so that it has the first claim on the money.
+    let (mut merged, looks, docs) = futures_util::try_join!(
         review_batches(plan, source, crew, options, pull_request),
         looks,
+        docs,
     )?;
     if let Some(limit_usd) = merged.over_limit_usd
         && merged.reviewed.is_empty()
@@ -674,11 +666,11 @@ async fn find_and_sort(
         return Err(ReviewError::EditedPrompt(CallStep::Find));
     }
     merged.add_looks(looks);
-    // Only now, so that the search for bugs has the first claim on the money.
-    if matches!(source, Finder::Model(_)) {
-        let found = docs::check(crew, options.docs, pull_request).await;
-        merged.add_docs(found, options);
+    // Before those about texts are added, whose lines were looked up.
+    for finding in &mut merged.repeated {
+        take_quoted_lines(finding, &pull_request.files);
     }
+    merged.add_docs(docs, options);
     merged
         .untested
         .retain(|(missing, _)| options.earlier.may_want_test(&missing.finding));
@@ -753,7 +745,7 @@ async fn label_again(
             merged.gateways.insert(answer.gateway);
             for (checked, label) in candidates.iter_mut().zip(answer.output) {
                 checked.calls.doubted_by = answer.call;
-                let Some((_, label)) = label else {
+                let Some(label) = label else {
                     merged.go_without(CallStep::DoubtMustFix);
                     continue;
                 };
@@ -780,9 +772,6 @@ async fn conclude(
     sorted: Sorted,
     pull_request: &PullRequest,
 ) -> Review {
-    for finding in &mut merged.repeated {
-        take_quoted_lines(finding, &pull_request.files);
-    }
     let place_all = |findings: Vec<Checked>| -> Vec<PlacedFinding> {
         let diffs = || pull_request.files.iter().map(|file| &file.diff);
         let findings = findings.into_iter().map(|mut checked| {
@@ -869,7 +858,7 @@ async fn conclude(
 
 #[derive(Default)]
 pub(crate) struct BatchReview {
-    candidates: Candidates,
+    pub(crate) candidates: Candidates,
     /// The missing tests among them, with the calls that named them.
     untested: Vec<(MissingTest, Option<CallId>)>,
     pub(crate) findings: Vec<Checked>,
@@ -915,10 +904,6 @@ impl BatchReview {
         self.usage += other.usage;
         self.gateways.extend(other.gateways);
         self.finder_models.extend(other.finder_models);
-    }
-
-    pub(crate) fn keep_candidates(&mut self, candidates: &Candidates) {
-        self.candidates.extend(candidates.clone());
     }
 
     /// Adds what a call of the verifier used.
@@ -1008,6 +993,8 @@ struct Task<'a> {
     /// Empty unless the options ask for them.
     callers: &'a Callers,
     compared: &'a Compared,
+    /// Gets a permit whenever the code for a finder was looked up.
+    has_context: &'a Semaphore,
 }
 
 /// A part of the change that is still to be asked about.
@@ -1201,6 +1188,7 @@ pub fn finder_requests(
         pull_request,
         callers: &callers,
         compared: &compared,
+        has_context: &Semaphore::new(0),
     };
     let changed_files = file_list(pull_request);
     let plan = plan_new_files(options, pull_request).unwrap_or_default();
@@ -1297,6 +1285,7 @@ impl Searcher<'_> {
             let related = codebase.look_used_by(diffs, &batch.text, room).await;
             Elsewhere { related, callers }
         };
+        task.has_context.add_permits(1);
         let FinderRequest { system, user } =
             finder_request(&crew.prompts, task, batch, rules, changed_files, &elsewhere);
         if let Some(answer) = memory.recall(&system, &user) {
@@ -1313,7 +1302,15 @@ impl Searcher<'_> {
             model.complete::<Candidates>(&prompt).await?
         } else {
             let answer = model.complete::<RuledCandidates>(&prompt).await?;
-            answer.map(Candidates::from)
+            answer.map(
+                |RuledCandidates {
+                     findings,
+                     missing_tests,
+                     rule_breaks,
+                 }| {
+                    Candidates::with_rules(findings, missing_tests, rule_breaks)
+                },
+            )
         };
         memory.keep(&system, &user, &answer);
         Ok(answer)
@@ -1400,7 +1397,6 @@ pub(crate) fn unchecked(finding: &Finding, cause: DropCause, reason: &str) -> Dr
         reason: reason.to_owned(),
         ruling: Ruling::Unclear,
         impact: Impact::Low,
-        prompt: None,
         calls: FindingCalls::default(),
     }
 }

@@ -119,7 +119,6 @@ pub struct Attempt {
     pub steps_ms: Vec<u32>,
     pub checks: Vec<bool>,
     pub checked_ms: Option<u32>,
-    #[serde(default)]
     pub length_ms: u32,
     pub address: String,
     pub text: String,

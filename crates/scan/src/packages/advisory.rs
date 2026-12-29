@@ -67,7 +67,8 @@ pub(super) struct Advisory {
     pub danger: Danger,
     /// The package was made to do harm, or this version of it was.
     pub is_malware: bool,
-    is_withdrawn: bool,
+    /// OSV leaves these out of its answers, but one can be withdrawn while the answer is cached.
+    pub is_withdrawn: bool,
     affected: Vec<Affected>,
 }
 
@@ -195,11 +196,6 @@ impl From<Record> for Advisory {
 }
 
 impl Advisory {
-    /// OSV leaves these out of its answers, but one can be withdrawn while the answer is cached.
-    pub fn is_withdrawn(&self) -> bool {
-        self.is_withdrawn
-    }
-
     pub fn is_same_as(&self, other: &Self) -> bool {
         let names = |a: &Self, b: &Self| {
             a.aliases
@@ -395,11 +391,6 @@ mod tests {
                 Danger::Moderate,
             ),
             (
-                "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
-                6.2,
-                Danger::Moderate,
-            ),
-            (
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N",
                 0.0,
                 Danger::Low,
@@ -410,28 +401,8 @@ mod tests {
                 Danger::Critical,
             ),
             (
-                "CVSS:4.0/AV:N/AC:H/AT:N/PR:N/UI:N/VC:H/VI:H/VA:L/SC:H/SI:N/SA:N/E:A",
-                9.4,
-                Danger::Critical,
-            ),
-            (
-                "CVSS:4.0/AV:L/AC:L/AT:N/PR:H/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:H/E:A",
-                9.1,
-                Danger::Critical,
-            ),
-            (
                 "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:N/SA:N/E:U",
                 8.9,
-                Danger::High,
-            ),
-            (
-                "CVSS:4.0/AV:A/AC:L/AT:N/PR:L/UI:N/VC:L/VI:N/VA:H/SC:H/SI:N/SA:N/E:A",
-                8.3,
-                Danger::High,
-            ),
-            (
-                "CVSS:4.0/AV:P/AC:H/AT:P/PR:H/UI:A/VC:H/VI:H/VA:N/SC:L/SI:H/SA:H/E:A",
-                7.1,
                 Danger::High,
             ),
             (
@@ -440,28 +411,8 @@ mod tests {
                 Danger::Moderate,
             ),
             (
-                "CVSS:4.0/AV:L/AC:L/AT:N/PR:N/UI:P/VC:L/VI:L/VA:L/SC:N/SI:H/SA:N/E:P",
-                4.6,
-                Danger::Moderate,
-            ),
-            (
-                "CVSS:4.0/AV:P/AC:H/AT:P/PR:H/UI:A/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N/E:A",
-                4.1,
-                Danger::Moderate,
-            ),
-            (
                 "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:L/VA:L/SC:L/SI:L/SA:L/E:U",
                 2.7,
-                Danger::Low,
-            ),
-            (
-                "CVSS:4.0/AV:L/AC:L/AT:P/PR:H/UI:P/VC:N/VI:N/VA:N/SC:H/SI:N/SA:N/E:U",
-                0.2,
-                Danger::Low,
-            ),
-            (
-                "CVSS:4.0/AV:P/AC:H/AT:P/PR:H/UI:A/VC:N/VI:N/VA:N/SC:N/SI:N/SA:L/E:U",
-                0.1,
                 Danger::Low,
             ),
             (

@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use knightsaber_engine::knowledge::default_packs;
 use knightsaber_engine::{DocChecks, Role};
@@ -63,7 +65,6 @@ impl ReviewStart {
 
 /// Whether the review comments that people write themselves are learned from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
 pub struct CommentLearning {
     pub is_on: bool,
     /// When it was last switched on, as a Unix time. Nobody agreed to it for older comments.
@@ -362,12 +363,7 @@ pub struct InvalidLimits;
 
 impl fmt::Display for InvalidLimits {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "Enter amounts between {} and {} dollars, and no more for one review or one reading than for a day.",
-            Limits::LOWEST_USD,
-            Limits::HIGHEST_USD
-        )
+        formatter.write_str("a limit is out of range, or higher for one review than for a day")
     }
 }
 
@@ -387,10 +383,7 @@ impl Limits {
             Err(InvalidLimits)
         }
     }
-}
 
-impl Limits {
-    /// What one review may cost.
     #[must_use]
     pub fn review_usd(&self) -> f64 {
         self.review_usd
@@ -426,8 +419,6 @@ pub struct Settings {
     pub mode: Mode,
     #[serde(default)]
     pub review_start: ReviewStart,
-    /// Settings from before there were limits have none.
-    #[serde(default)]
     pub limits: Limits,
     /// The most that one reading of the rules of a repository may cost, in US dollars.
     #[serde(default = "default_reading_usd")]
@@ -488,13 +479,10 @@ pub struct Settings {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MemorySettings {
     /// Whether merged changes are kept and shown to the search for bugs.
-    #[serde(default)]
     pub is_on: bool,
     /// Turns them into vectors, so that they are also found by what they mean. Without one, files and
     /// words have to be the same.
-    #[serde(default)]
     pub embedding: Option<ModelChoice>,
-    #[serde(default)]
     pub comments: CommentLearning,
 }
 
@@ -651,11 +639,9 @@ impl Settings {
         self.model_users().filter(|user| user.is_on)
     }
 
-    /// Names what uses a model of this provider, or this one of its models.
-    pub(crate) fn users_of(&self, provider: GatewayKind, model: Option<&str>) -> Vec<String> {
-        let uses = |choice: &ModelChoice| {
-            choice.provider == provider && model.is_none_or(|model| choice.model == model)
-        };
+    /// Names what uses this model of a provider.
+    pub(crate) fn users_of(&self, provider: GatewayKind, model: &str) -> Vec<String> {
+        let uses = |choice: &ModelChoice| choice.provider == provider && choice.model == model;
         let users = self.users().filter(|user| user.models.choices().any(uses));
         users.map(|user| user.name.into_owned()).collect()
     }
@@ -807,24 +793,76 @@ impl ModelChoice {
     }
 }
 
+/// Nothing may be saved then, because the defaults would replace what is stored.
+#[derive(Debug, thiserror::Error)]
+#[error("the stored settings cannot be read")]
+pub(crate) struct UnreadableSettings(#[source] serde_json::Error);
+
 #[derive(Debug, Clone)]
 pub struct SettingsStore {
     pool: PgPool,
+    /// Whether they could be read when somebody last looked. Work waits until they can.
+    were_readable: Arc<AtomicBool>,
+    /// Whether the log already says why they cannot.
+    was_told: Arc<AtomicBool>,
 }
 
 impl SettingsStore {
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            were_readable: Arc::default(),
+            was_told: Arc::default(),
+        }
     }
 
-    /// The common settings, with what single repositories have besides.
+    /// The common settings, with what single repositories have besides. The defaults count when they
+    /// cannot be read.
     pub async fn load(&self) -> sqlx::Result<Settings> {
         load(&self.pool, None).await
     }
 
-    /// What counts for one repository. Everything that works for one begins with this.
+    /// The same, but fails with [`UnreadableSettings`] when they cannot be read. For changes, and for
+    /// all that the defaults could do against the will of the owner.
+    pub(crate) async fn load_stored(&self) -> sqlx::Result<Settings> {
+        only_readable(read(&self.pool, None).await?)
+    }
+
+    pub(crate) async fn are_readable(&self) -> sqlx::Result<bool> {
+        Ok(read(&self.pool, None).await?.1.is_none())
+    }
+
+    /// Whether work can begin. With the defaults, code could go to a provider that was not chosen, or
+    /// files that are to be ignored. Asks the database only until the settings can be read.
+    pub(crate) async fn allow_work(&self) -> sqlx::Result<bool> {
+        if self.were_readable.load(Ordering::Relaxed) {
+            return Ok(true);
+        }
+        let (_, problem) = read(&self.pool, None).await?;
+        let is_readable = problem.is_none();
+        self.were_readable.store(is_readable, Ordering::Relaxed);
+        let was_told = self.was_told.swap(!is_readable, Ordering::Relaxed);
+        if let Some(error) = problem
+            && !was_told
+        {
+            tracing::error!(%error, "all work waits, because the stored settings are unreadable");
+        }
+        Ok(is_readable)
+    }
+
+    /// What counts for one repository. Everything that works for one begins with this, and fails with
+    /// [`UnreadableSettings`] when they cannot be read. Then no other work begins until they can.
     pub(crate) async fn load_for(&self, repo_id: i64) -> sqlx::Result<Settings> {
+        let settings = only_readable(read(&self.pool, Some(repo_id)).await?);
+        if settings.is_err() {
+            self.were_readable.store(false, Ordering::Relaxed);
+        }
+        Ok(settings?.in_repo(repo_id))
+    }
+
+    /// The same to show it. The defaults count when they cannot be read.
+    pub(crate) async fn show_for(&self, repo_id: i64) -> sqlx::Result<Settings> {
         let settings = load(&self.pool, Some(repo_id)).await?;
         Ok(settings.in_repo(repo_id))
     }
@@ -842,13 +880,14 @@ impl SettingsStore {
         transaction.commit().await
     }
 
-    /// Keeps all others from changing the settings or the prompts until the transaction ends.
+    /// Keeps all others from changing the settings or the prompts until the transaction ends. Fails
+    /// with [`UnreadableSettings`] when they cannot be read.
     pub(crate) async fn lock(&self) -> sqlx::Result<(PgTransaction<'static>, Settings)> {
         let mut transaction = self.pool.begin().await?;
         sqlx::query("LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE")
             .execute(&mut *transaction)
             .await?;
-        let settings = load(&mut *transaction, None).await?;
+        let settings = only_readable(read(&mut *transaction, None).await?)?;
         Ok((transaction, settings))
     }
 
@@ -857,9 +896,27 @@ impl SettingsStore {
     }
 }
 
+/// The settings, and why they are the defaults when the stored ones cannot be read.
+type Read = (Settings, Option<serde_json::Error>);
+
+fn only_readable((settings, problem): Read) -> sqlx::Result<Settings> {
+    match problem {
+        None => Ok(settings),
+        Some(error) => Err(sqlx::Error::Decode(Box::new(UnreadableSettings(error)))),
+    }
+}
+
+async fn load(database: impl PgExecutor<'_>, repo_id: Option<i64>) -> sqlx::Result<Settings> {
+    let (settings, problem) = read(database, repo_id).await?;
+    if let Some(error) = problem {
+        tracing::error!(%error, "stored settings are unreadable, using the defaults");
+    }
+    Ok(settings)
+}
+
 /// Reads everything in one statement, so that a review never sees half of a change. With a repository,
 /// what is only for others is left out.
-async fn load(database: impl PgExecutor<'_>, repo_id: Option<i64>) -> sqlx::Result<Settings> {
+async fn read(database: impl PgExecutor<'_>, repo_id: Option<i64>) -> sqlx::Result<Read> {
     type Rows = Json<Vec<Value>>;
     let (stored, steps, custom, versions): (Option<Json<Value>>, Rows, Rows, Rows) =
         sqlx::query_as(
@@ -877,13 +934,13 @@ async fn load(database: impl PgExecutor<'_>, repo_id: Option<i64>) -> sqlx::Resu
         .fetch_one(database)
         .await?;
     let settings = stored.map(|Json(data)| serde_json::from_value(data));
-    let settings = settings.unwrap_or_else(|| Ok(Settings::default()));
-    let mut settings = settings.unwrap_or_else(|error| {
-        tracing::error!(%error, "stored settings are unreadable, using the defaults");
-        Settings::default()
-    });
+    let (mut settings, problem) = match settings {
+        None => (Settings::default(), None),
+        Some(Ok(settings)) => (settings, None),
+        Some(Err(error)) => (Settings::default(), Some(error)),
+    };
     settings.prompts = OwnPrompts::read(steps.0, custom.0, versions.0);
-    Ok(settings)
+    Ok((settings, problem))
 }
 
 pub(crate) async fn store(database: impl PgExecutor<'_>, settings: &Settings) -> sqlx::Result<()> {
@@ -899,7 +956,6 @@ pub(crate) async fn store(database: impl PgExecutor<'_>, settings: &Settings) ->
 
 #[cfg(test)]
 mod tests {
-    use knightsaber_llm::Connection;
     use serde_json::json;
 
     use super::*;
@@ -1151,7 +1207,7 @@ mod tests {
             [format!("Find, Check the guides and 15 more {reason}")]
         );
         let first = settings.finder.first();
-        let users = settings.users_of(first.provider(), Some(first.model()));
+        let users = settings.users_of(first.provider(), first.model());
         assert_eq!(names(&users[..3]), "Find, Sort and Plan the proof");
     }
 }

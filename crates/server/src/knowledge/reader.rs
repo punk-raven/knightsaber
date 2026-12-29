@@ -7,18 +7,19 @@ use futures_util::StreamExt;
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_engine::knowledge::{LeftOut, Repository, RuleFiles, Unwritten};
 use knightsaber_engine::{Crew, SourceFile};
-use knightsaber_github::{InstallationId, RepoName};
+use knightsaber_github::RepoName;
 use knightsaber_llm::{LlmError, ModelClient};
 use tokio_util::sync::CancellationToken;
 
-use super::guides::GuideTexts;
+use super::guides::{GuideTexts, GuideVersions};
 use super::store::{KnowledgeStore, Outline, ReadingJob, ReadingKind};
-use crate::calls::{AttemptLog, Payer, Work};
+use crate::calls::{Payer, Work};
 use crate::panics::without_message;
 use crate::prompts::explained;
 use crate::queue::Failure;
 use crate::reviewer::{
-    AccountNotAllowed, CODEBASE_LIMITS, LEASE, REVIEW_MIB, Reviewer, retry_wait,
+    AccountNotAllowed, CODEBASE_LIMITS, LEASE, REVIEW_MIB, Reviewer, give_back, lose_lease,
+    retry_wait,
 };
 use crate::settings::MissingModel;
 
@@ -49,7 +50,7 @@ impl Reader {
         tracing::info!("reading the rules");
         let result = tokio::select! {
             result = self.read(job) => result,
-            () = self.lose_lease(job) => {
+            () = lose_lease(LEASE_CHECK, || self.store.renew(job, LEASE)) => {
                 tracing::info!("the reading was cancelled");
                 return Ok(());
             }
@@ -74,22 +75,8 @@ impl Reader {
         }
     }
 
-    /// Resolves when the reading was cancelled or taken over.
-    async fn lose_lease(&self, job: &ReadingJob) {
-        let mut check = tokio::time::interval(LEASE_CHECK);
-        loop {
-            check.tick().await;
-            match self.store.renew(job, LEASE).await {
-                Ok(true) => {}
-                Ok(false) => return,
-                Err(error) => tracing::warn!(%error, "could not renew the lease"),
-            }
-        }
-    }
-
     async fn read(&self, job: &ReadingJob) -> Result<()> {
         let Reviewer {
-            pool,
             accounts,
             github,
             settings,
@@ -108,13 +95,10 @@ impl Reader {
         let providers_on = providers.list().await?;
         let settings = settings.load_for(job.repo_id).await?;
         let budget = spending.reading_budget(job.id, job.limit_usd, settings.limits);
-        let log = AttemptLog::start(
-            pool.clone(),
-            providers.clone(),
-            Payer::Work(Work::Reading(job.id)),
-            job.claim,
-            settings.prompts.used(),
-        );
+        let payer = Payer::Work(Work::Reading(job.id));
+        let log = self
+            .reviewer
+            .call_log(&providers_on, payer, job.claim, &settings);
         let client = |step| -> Result<ModelClient, MissingModel> {
             let gateways = settings.gateways(step, &providers_on)?;
             Ok(ModelClient::new(http.clone(), gateways)
@@ -129,16 +113,14 @@ impl Reader {
         }
         let crew = crew.with_prompts(settings.prompts.texts());
 
-        let repo = github
-            .client()?
-            .repo(InstallationId(job.installation_id), name)
-            .await?;
+        let repo = github.repo(job.installation_id, name).await?;
         let Some(commit) = repo.default_commit().await? else {
             match job.kind {
                 ReadingKind::Written => {
                     let nothing = RuleFiles::default();
                     let outline = Outline::default();
-                    self.store.finish(job, &nothing, &outline).await?;
+                    let guides = GuideVersions::default();
+                    self.store.finish(job, &nothing, &outline, &guides).await?;
                 }
                 ReadingKind::Unwritten => {
                     let nothing = Unwritten::default();
@@ -148,7 +130,7 @@ impl Reader {
             return Ok(());
         };
         let commit = self.store.pin_commit(job, &commit).await?;
-        let _room = Arc::clone(memory).acquire_many_owned(REVIEW_MIB).await?;
+        let mut room = Arc::clone(memory).acquire_many_owned(REVIEW_MIB).await?;
         let filter = ReviewFilter::new(&[])?;
         let files = repo
             .source_files(&commit, CODEBASE_LIMITS, move |path| {
@@ -159,29 +141,24 @@ impl Reader {
             path: file.path,
             content: file.content,
         });
-        let files = files.collect();
+        let files: Vec<SourceFile> = files.collect();
         let mut texts = GuideTexts::default();
         if job.kind == ReadingKind::Written {
             texts = self.store.guide_texts(job).await?;
         }
-        let GuideTexts {
-            ids,
-            commits,
-            guides,
-        } = texts;
+        let GuideTexts { versions, guides } = texts;
+        let held = files.iter().map(|file| file.content.len()).sum::<usize>()
+            + guides.iter().map(|guide| guide.text.len()).sum::<usize>();
         let read = || Repository::new(files).with_guides(guides);
         let repository = tokio::task::spawn_blocking(read)
             .await
             .map_err(|error| without_message(&error))
             .context("could not look through the repository")?;
+        // Only now, because looking through it takes the most memory.
+        give_back(&mut room, held);
 
         match job.kind {
-            ReadingKind::Written => {
-                if self.read_written(job, &crew, &repository).await? {
-                    self.store.guides_were_read(&ids, &commits).await?;
-                }
-                Ok(())
-            }
+            ReadingKind::Written => self.read_written(job, &crew, &repository, &versions).await,
             ReadingKind::Unwritten => self.find_unwritten(job, &crew, &repository, &commit).await,
         }
     }
@@ -195,11 +172,23 @@ impl Reader {
     ) -> Result<()> {
         let known = self.store.known_rules(job).await?;
         let found = repository.find_unwritten(crew, &known).await;
-        let found = found.map_err(|error| explained(&crew.prompts, job.kind.steps(), error))?;
+        let explained = |error| explained(&crew.prompts, job.kind.steps(), error);
+        let mut found = found.map_err(explained)?;
+        let failure = found.failed_by.take().map(explained);
         for (rule, reason) in &found.dropped {
             tracing::debug!(rule, reason, "an unwritten rule did not hold");
         }
-        let cut_short = found.stopped_by.as_ref().map(explain);
+        let failure = match failure {
+            // Nothing is lost by trying again.
+            Some(error) if found.rules.is_empty() => return Err(error),
+            Some(error) => {
+                let message = format!("{error:#}");
+                tracing::warn!(error = message, "not every unwritten rule was checked");
+                Some(message)
+            }
+            None => None,
+        };
+        let cut_short = found.stopped_by.as_ref().map(explain).or(failure);
         let cut_short = cut_short.as_deref();
         self.store
             .finish_search(job, commit, &found, cut_short)
@@ -207,13 +196,13 @@ impl Reader {
         Ok(())
     }
 
-    /// Returns whether it came to the end.
     async fn read_written(
         &self,
         job: &ReadingJob,
         crew: &Crew,
         repository: &Repository,
-    ) -> Result<bool> {
+        guides: &GuideVersions,
+    ) -> Result<()> {
         let known = self.store.known_blocks(job).await?;
         let open = self.store.open_claims(job).await?;
         let mut outline = Outline::default();
@@ -239,7 +228,7 @@ impl Reader {
                 }
             };
             if !is_saved {
-                return Ok(false);
+                return Ok(());
             }
             outline
                 .left_out
@@ -252,9 +241,9 @@ impl Reader {
             }
         }
         self.store
-            .finish(job, repository.rule_files(), &outline)
+            .finish(job, repository.rule_files(), &outline, guides)
             .await?;
-        Ok(outline.cut_short.is_none())
+        Ok(())
     }
 }
 

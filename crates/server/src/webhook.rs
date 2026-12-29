@@ -81,6 +81,8 @@ struct Comment {
 #[derive(Deserialize)]
 struct Commenter {
     login: String,
+    #[serde(default)]
+    r#type: String,
 }
 
 /// A comment on a line of a pull request.
@@ -103,14 +105,7 @@ struct LineComment {
     id: i64,
     /// The first comment of the conversation. Missing when it is the first one itself.
     in_reply_to_id: Option<i64>,
-    user: Option<LineCommenter>,
-}
-
-#[derive(Deserialize)]
-struct LineCommenter {
-    login: String,
-    #[serde(default)]
-    r#type: String,
+    user: Option<Commenter>,
 }
 
 /// What an `edited` event says was different before.
@@ -232,47 +227,36 @@ impl Webhook {
     }
 }
 
-async fn receive(State(state): State<Arc<Webhook>>, headers: HeaderMap, body: Body) -> StatusCode {
+/// What GitHub gets as the answer to an event, whether it was taken in or not.
+type Answered = Result<StatusCode, StatusCode>;
+
+async fn receive(State(state): State<Arc<Webhook>>, headers: HeaderMap, body: Body) -> Answered {
     // Nobody can have signed anything yet, so nothing is read either.
     if state.github.app().is_none() {
-        return StatusCode::UNAUTHORIZED;
+        return Err(StatusCode::UNAUTHORIZED);
     }
-    let body = match tokio::time::timeout(BODY_TIMEOUT, state.read(body)).await {
-        Ok(Ok(body)) => body,
-        Ok(Err(status)) => return status,
-        Err(_) => return StatusCode::REQUEST_TIMEOUT,
-    };
+    let body = tokio::time::timeout(BODY_TIMEOUT, state.read(body))
+        .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT)??;
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
     // Asked again, because the App can have been replaced while the body arrived.
     let Some(app) = state.github.app() else {
-        return StatusCode::UNAUTHORIZED;
+        return Err(StatusCode::UNAUTHORIZED);
     };
     if !is_signed(
         &app.webhook_secret,
         header("x-hub-signature-256"),
         &body.bytes,
     ) {
-        return StatusCode::UNAUTHORIZED;
+        return Err(StatusCode::UNAUTHORIZED);
     }
     state.github.note_event(&app).await;
     match header("x-github-event") {
-        Some("pull_request") => match read(body) {
-            Ok(event) => state.pull_request(event).await,
-            Err(status) => status,
-        },
-        Some("issue_comment") => match read(body) {
-            Ok(event) => state.comment(event).await,
-            Err(status) => status,
-        },
-        Some("pull_request_review_comment") => match read(body) {
-            Ok(event) => state.line_comment(event).await,
-            Err(status) => status,
-        },
-        Some("installation" | "installation_repositories") => match read(body) {
-            Ok(event) => state.installed(event).await,
-            Err(status) => status,
-        },
-        _ => StatusCode::NO_CONTENT,
+        Some("pull_request") => state.pull_request(read(body)?).await,
+        Some("issue_comment") => state.comment(read(body)?).await,
+        Some("pull_request_review_comment") => state.line_comment(read(body)?).await,
+        Some("installation" | "installation_repositories") => state.installed(read(body)?).await,
+        _ => Ok(StatusCode::NO_CONTENT),
     }
 }
 
@@ -285,23 +269,21 @@ fn read<T: DeserializeOwned>(body: Received) -> Result<T, StatusCode> {
 
 impl Webhook {
     /// Looks for pull requests at once when an account gives the App new repositories.
-    async fn installed(&self, event: InstallationEvent) -> StatusCode {
+    async fn installed(&self, event: InstallationEvent) -> Answered {
         let account = event.installation.account.login;
         // The panel also shows accounts that are not allowed yet.
         self.github.outdate_overview();
         if self.github.accounts().allows(&account) {
             self.github.look_for_changes();
         }
-        StatusCode::NO_CONTENT
+        Ok(StatusCode::NO_CONTENT)
     }
 
     /// Only notes the merge. What it changed is read later.
-    async fn merged(&self, event: Event) -> StatusCode {
-        if let Err(status) = self.check(&event.repository) {
-            return status;
-        }
+    async fn merged(&self, event: Event) -> Answered {
+        self.check(&event.repository)?;
         let noted = async {
-            let memory = self.settings.load().await?.memory;
+            let memory = self.settings.load_stored().await?.memory;
             let merge = Merge {
                 installation_id: event.installation.id,
                 repo_id: event.repository.id,
@@ -323,7 +305,7 @@ impl Webhook {
         accepted(noted.await)
     }
 
-    async fn pull_request(&self, event: Event) -> StatusCode {
+    async fn pull_request(&self, event: Event) -> Answered {
         if event.action == "closed" && event.pull_request.merged {
             return self.merged(event).await;
         }
@@ -339,7 +321,7 @@ impl Webhook {
                 .await
         {
             tracing::error!(%error, "could not replace the proof of an older commit");
-            return StatusCode::INTERNAL_SERVER_ERROR;
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
         }
         let wants_review = match event.action.as_str() {
             "opened" | "reopened" | "synchronize" | "ready_for_review" => true,
@@ -348,11 +330,9 @@ impl Webhook {
             _ => false,
         };
         if !wants_review || event.pull_request.draft {
-            return StatusCode::NO_CONTENT;
+            return Ok(StatusCode::NO_CONTENT);
         }
-        if let Err(status) = self.check(&event.repository) {
-            return status;
-        }
+        self.check(&event.repository)?;
         if !self.github.is_ready() {
             // The review waits until the App was found on the repository.
             self.github.look_for_changes();
@@ -365,7 +345,7 @@ impl Webhook {
                 .await
         {
             tracing::error!(%error, "could not look again at a proof");
-            return StatusCode::INTERNAL_SERVER_ERROR;
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
         }
         let PullRequest {
             title,
@@ -392,7 +372,7 @@ impl Webhook {
     }
 
     async fn start_or_hold(&self, held: Held<'_>) -> sqlx::Result<()> {
-        if self.settings.load().await?.review_start.is_manual {
+        if self.settings.load_stored().await?.review_start.is_manual {
             self.queue.add_waiting(held).await
         } else {
             self.queue.push(held.review).await
@@ -400,24 +380,26 @@ impl Webhook {
     }
 
     /// Only stores that there is a reply. Its text is read when it is answered.
-    async fn line_comment(&self, event: LineCommentEvent) -> StatusCode {
+    async fn line_comment(&self, event: LineCommentEvent) -> Answered {
         let LineCommentEvent {
             comment,
             repository,
             ..
         } = event;
-        if let Err(status) = self.check(&repository) {
-            return status;
-        }
+        self.check(&repository)?;
         let stored = match event.action.as_str() {
             "edited" => self.answers.edited(comment.id).await,
-            "deleted" => self.answers.deleted(comment.id).await,
+            "deleted" => {
+                self.answers
+                    .deleted(comment.id, comment.in_reply_to_id)
+                    .await
+            }
             "created" => {
                 let (Some(thread_id), Some(user)) = (comment.in_reply_to_id, comment.user) else {
-                    return StatusCode::NO_CONTENT;
+                    return Ok(StatusCode::NO_CONTENT);
                 };
                 if user.r#type == "Bot" {
-                    return StatusCode::NO_CONTENT;
+                    return Ok(StatusCode::NO_CONTENT);
                 }
                 let reply = Reply {
                     comment_id: comment.id,
@@ -430,13 +412,13 @@ impl Webhook {
                 };
                 self.answers.add(&reply).await
             }
-            _ => return StatusCode::NO_CONTENT,
+            _ => return Ok(StatusCode::NO_CONTENT),
         };
         accepted(stored)
     }
 
     /// Only stores the request, because GitHub does not wait for longer answers.
-    async fn comment(&self, event: CommentEvent) -> StatusCode {
+    async fn comment(&self, event: CommentEvent) -> Answered {
         let CommentEvent {
             comment,
             issue,
@@ -444,7 +426,7 @@ impl Webhook {
             ..
         } = event;
         let Some(commenter) = comment.user else {
-            return StatusCode::NO_CONTENT;
+            return Ok(StatusCode::NO_CONTENT);
         };
         let asked = Asked::read(&comment.body);
         let wants_proof = asks_for_proof(&comment.body);
@@ -452,11 +434,9 @@ impl Webhook {
             || issue.pull_request.is_none()
             || !(asked.is_some() || wants_proof)
         {
-            return StatusCode::NO_CONTENT;
+            return Ok(StatusCode::NO_CONTENT);
         }
-        if let Err(status) = self.check(&repository) {
-            return status;
-        }
+        self.check(&repository)?;
         if wants_proof {
             let request = ProofRequest {
                 comment_id: comment.id,
@@ -468,11 +448,11 @@ impl Webhook {
             };
             if let Err(error) = self.proofs.ask(&request).await {
                 tracing::error!(%error, "could not store a request for a proof");
-                return StatusCode::INTERNAL_SERVER_ERROR;
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
             }
         }
         let Some(asked) = asked else {
-            return StatusCode::ACCEPTED;
+            return Ok(StatusCode::ACCEPTED);
         };
         let request = ReviewRequest {
             comment_id: comment.id,
@@ -501,14 +481,11 @@ impl Webhook {
     }
 }
 
-fn accepted(stored: sqlx::Result<()>) -> StatusCode {
-    match stored {
-        Ok(()) => StatusCode::ACCEPTED,
-        Err(error) => {
-            tracing::error!(%error, "could not store an event");
-            StatusCode::INTERNAL_SERVER_ERROR
-        }
-    }
+fn accepted(stored: sqlx::Result<()>) -> Answered {
+    stored.map(|()| StatusCode::ACCEPTED).map_err(|error| {
+        tracing::error!(%error, "could not store an event");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
 }
 
 fn is_signed(secret: &SecretString, signature: Option<&str>, body: &[u8]) -> bool {

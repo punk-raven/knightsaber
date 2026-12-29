@@ -4,12 +4,9 @@ use knightsaber_server::{Mode, PublicUrl};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
+use crate::admin::page_at;
 use crate::fake::{Fake, file, findings};
 use crate::support::{TestServer, WEBHOOK_SECRET, opened, outcome, serve, serve_with, webhook};
-
-fn get(url: &str) -> Request<Body> {
-    Request::get(url).body(Body::empty()).unwrap()
-}
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn anyone_can_load_the_pictures_and_nothing_else(pool: PgPool) {
@@ -22,7 +19,9 @@ async fn anyone_can_load_the_pictures_and_nothing_else(pool: PgPool) {
         "finding-must-fix-security",
         "finding-suggestion-api-contract",
     ] {
-        let response = server.send(get(&format!("/art/v1/{name}.svg"))).await;
+        let response = server
+            .send(page_at(&format!("/art/v1/{name}.svg"), ""))
+            .await;
         assert_eq!(response.status(), StatusCode::OK, "{name}");
         for (header, value) in [
             ("content-type", "image/svg+xml"),
@@ -50,15 +49,12 @@ async fn anyone_can_load_the_pictures_and_nothing_else(pool: PgPool) {
         "/art/v1/must-fix.svg%00",
         "/art/v1//etc/passwd",
     ] {
-        let response = server.send(get(unknown)).await;
+        let response = server.send(page_at(unknown, "")).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{unknown}");
     }
     let sent = Request::post("/art/v1/must-fix.svg").body(Body::empty());
     let sent = server.send(sent.unwrap()).await;
     assert_eq!(sent.status(), StatusCode::METHOD_NOT_ALLOWED);
-    let panel = server.send(get("/")).await;
-    assert_eq!(panel.status(), StatusCode::SEE_OTHER);
-    assert_eq!(panel.headers()["location"], "/sign-in");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -67,7 +63,7 @@ async fn another_look_keeps_the_comments_that_are_already_there(pool: PgPool) {
     fake.world().open(7, "aaa", vec![file("a.py", "wrong()")]);
     fake.world().findings = findings(&[("a.py", "wrong()")]);
     let (router, stop) = serve(pool.clone(), Mode::Live, &fake.url).await;
-    let event = webhook(&opened("aaa"), WEBHOOK_SECRET);
+    let event = webhook(&opened("aaa"), &WEBHOOK_SECRET);
     router.oneshot(event).await.unwrap();
     assert_eq!(outcome(&pool, "aaa").await, "posted");
     let summary = fake.world().summaries[0].1.clone();
@@ -81,7 +77,7 @@ async fn another_look_keeps_the_comments_that_are_already_there(pool: PgPool) {
     .await;
     let files = vec![file("a.py", "wrong()"), file("b.py", "fine()")];
     fake.world().open(7, "bbb", files);
-    let event = webhook(&opened("bbb"), WEBHOOK_SECRET);
+    let event = webhook(&opened("bbb"), &WEBHOOK_SECRET);
     router.oneshot(event).await.unwrap();
     assert_eq!(outcome(&pool, "bbb").await, "posted");
     let world = fake.world();

@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use reqwest::Method;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use time::OffsetDateTime;
@@ -154,22 +153,6 @@ impl OpenPullRequest {
 }
 
 impl GitHubApp {
-    /// Lists the events that GitHub sends to this App.
-    pub async fn events(self: &Arc<Self>) -> Result<Vec<String>, GitHubError> {
-        #[derive(Deserialize)]
-        struct App {
-            events: Vec<String>,
-        }
-        let client = self.client(Scope::App);
-        let request = client.request(Method::GET, "/app");
-        let app: App = client
-            .send("reading the App", request)
-            .await?
-            .json()
-            .await?;
-        Ok(app.events)
-    }
-
     /// Lists the accounts that installed this App, also suspended ones.
     pub async fn installations(self: &Arc<Self>) -> Result<Vec<Installation>, GitHubError> {
         self.client(Scope::App)

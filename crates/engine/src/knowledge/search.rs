@@ -39,13 +39,10 @@ pub struct Tally {
     /// Files the rule is about, whether or not anything was found in them.
     pub files: u32,
     /// Places that the searches found, and how many of them were looked at. Some turn out to have
-    /// nothing to do with the rule. Both are zero in what older versions stored.
-    #[serde(default)]
+    /// nothing to do with the rule.
     pub found: u32,
-    #[serde(default)]
     pub looked_at: u32,
     /// Places it applies to, but where other code decides whether they keep to it.
-    #[serde(default)]
     pub unclear: u32,
 }
 
@@ -191,11 +188,42 @@ pub(super) fn search(code: &[Arc<SourceFile>], scope: &Matcher, patterns: &[Stri
         }
     }
     let start = Instant::now();
+    loop {
+        found.files = look_through(code, scope, &mut searches, start);
+        let is_broad = |own: &Search<'_>| own.spots.len() > MAX_MATCHES;
+        let Some(broad) = searches.iter().position(is_broad) else {
+            break;
+        };
+        // It took places from the others, so they look again without it.
+        let pattern = searches.remove(broad).pattern.to_owned();
+        found.failed.push((pattern, SearchError::TooBroad));
+        for search in &mut searches {
+            search.spots.clear();
+        }
+    }
+    for search in searches {
+        match search.error {
+            Some(error) => found.failed.push((search.pattern.to_owned(), error)),
+            None => found.spots.push(search.spots),
+        }
+    }
+    found
+}
+
+/// Gives each place to the first pattern that finds it, and returns the number of files. Ends early
+/// when a pattern finds too much.
+fn look_through(
+    code: &[Arc<SourceFile>],
+    scope: &Matcher,
+    searches: &mut [Search<'_>],
+    start: Instant,
+) -> u32 {
+    let mut files = 0;
     for (file, source) in code.iter().enumerate() {
         if !scope.matches(&source.path) {
             continue;
         }
-        found.files += 1;
+        files += 1;
         let lines: Vec<&str> = source.content.lines().collect();
         // Shared by the patterns, so that no place is shown twice.
         let mut shown = vec![false; lines.len()];
@@ -203,8 +231,8 @@ pub(super) fn search(code: &[Arc<SourceFile>], scope: &Matcher, patterns: &[Stri
             if shown[line] || text.len() > MAX_LINE_CHARS {
                 continue;
             }
-            let open = searches.iter_mut().filter(|own| own.error.is_none());
-            let Some(search) = { open }.find(|own| own.regex.is_match(text)) else {
+            let mut all = searches.iter_mut();
+            let Some(search) = all.find(|own| own.regex.is_match(text)) else {
                 continue;
             };
             let excerpt = around(&lines, line);
@@ -215,23 +243,17 @@ pub(super) fn search(code: &[Arc<SourceFile>], scope: &Matcher, patterns: &[Stri
                 excerpt,
             });
             if search.spots.len() > MAX_MATCHES {
-                search.error = Some(SearchError::TooBroad);
+                return files;
             }
         }
         if start.elapsed() > MAX_TIME {
-            for search in &mut searches {
-                search.error.get_or_insert(SearchError::TooSlow);
+            for search in searches {
+                search.error = Some(SearchError::TooSlow);
             }
             break;
         }
     }
-    for search in searches {
-        match search.error {
-            Some(error) => found.failed.push((search.pattern.to_owned(), error)),
-            None => found.spots.push(search.spots),
-        }
-    }
-    found
+    files
 }
 
 struct Search<'a> {
@@ -265,15 +287,13 @@ mod tests {
 
     use super::super::scope::Scope;
     use super::*;
+    use crate::fixtures::source;
 
     fn code(files: &[(&str, &str)]) -> Vec<Arc<SourceFile>> {
-        let file = |(path, content): &(&str, &str)| {
-            Arc::new(SourceFile {
-                path: (*path).into(),
-                content: (*content).into(),
-            })
-        };
-        files.iter().map(file).collect()
+        files
+            .iter()
+            .map(|(path, content)| Arc::new(source(path, content)))
+            .collect()
     }
 
     fn run(code: &[Arc<SourceFile>], patterns: &[&str]) -> Found {
@@ -343,13 +363,6 @@ mod tests {
         assert!(shown.contains("src/old.py") && !shown.contains("src/tests/test_a.py"));
         assert!(!shown.contains("src/a.py"), "an import shows nothing");
         assert_eq!(found.sample(&code, 99).len(), 23);
-    }
-
-    #[test]
-    fn numbers_of_older_versions_still_load() {
-        let old = r#"{"follow": 3, "against": 1, "files": 9}"#;
-        let tally: Tally = serde_json::from_str(old).unwrap();
-        assert_eq!((tally.places(), tally.is_sample()), (4, false));
     }
 
     proptest! {

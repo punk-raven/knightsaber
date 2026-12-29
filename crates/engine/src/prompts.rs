@@ -133,109 +133,51 @@ mod tests {
     /// The texts were tuned with paid tests. Whoever changes one on purpose changes its hash here.
     #[test]
     fn a_prompt_that_nobody_edited_is_the_same_to_the_byte() {
-        for (step, plain, with_rules) in [
-            (
-                "find",
-                "2bc73562c2e3052fbcd191c5279b3b946505638bc2a554fa47c8749fc46e264c",
-                Some("10a7cc7a1d489590d54f1736ae0cfd7da4700945128f6c0c2a606980b7b573fa"),
-            ),
-            (
-                "verify",
-                "8d74a60996b303da42252658cef7ab19acf6cf18978a62ee9821233dcb7da28d",
-                Some("104134a01136da1c8c8dcdcb08a95eb9aa8c9abcf75a94eb33873d8a398e4ebd"),
-            ),
-            (
-                "sort",
-                "c82b5bc5da0609c34ed39a08c06890419c082f402670af1e1d4652bdffa2d6f6",
-                Some("5d8df94d8fbce9647c2eb23d59b7cf40b47f84b7a41bac391df4edec41878f59"),
-            ),
-            (
-                "doubt_must_fix",
-                "1c630c3be62bed26e73a4da30528c980e44ce05dabc4f7ce0c8a45b54fbdb2a0",
-                None,
-            ),
-            (
-                "summarize",
-                "120ba5a5b857d09a762cbb112fcf5900555817ba32aa1117bc8e364d8e147ad2",
-                None,
-            ),
-            (
-                "check_ticket",
-                "c7fbe30fde2e995de70ede1650aacd34dab7b37beaa3e98127f426d00b017570",
-                None,
-            ),
-            (
-                "weigh_rules",
-                "10d833ec1e058eceab393610e81a29f1150d92482bfd2374be92bf7cd26ce05c",
-                None,
-            ),
-            (
-                "check_comments",
-                "bd52407a1462bac84720ffa90dd6c55be4bfd82b1cd32596da405b800c42dfc9",
-                None,
-            ),
-            (
-                "doubt_comments",
-                "4d2d33de7f89ed8963dc62aab7c87cb128724d4f3fbdf7478bcfb217c846344c",
-                None,
-            ),
-            (
-                "extract_rules",
-                "b86a2829427021e797aabaadef43e2aed6bc6022b8aa8add0a0a0ee0ee7b8908",
-                None,
-            ),
-            (
-                "search_rules",
-                "d22ea29462c64c4d174d68abbbcd0b345640bc27e8915e16320fc8e9d670eeb1",
-                None,
-            ),
-            (
-                "judge_rules",
-                "4e83f3b12eb01396a8cbefa64a2e10ced7389895c76bd352922bd2e4a5a58c3a",
-                None,
-            ),
-            (
-                "doubt_breaks",
-                "e7abbaf4b48f5915f6f49e36417bde2c8e78cb5fe15bf3dec22bbff2a5599181",
-                None,
-            ),
-            (
-                "answer_comment",
-                "d291294226fd4e541e346abc28873c68b6541d3d979d72c3496885ef46e37e43",
-                None,
-            ),
-            (
-                "doubt_answer",
-                "c948a9555bcbe6e848d897b2d7a15a75b38c0af973c8023b421af73b904bf96a",
-                None,
-            ),
-            (
-                "find_unwritten",
-                "f0176db416ea7e20e1e5f03f171c7529b94c30a7f51aadd293cf1177d21bcba3",
-                None,
-            ),
-            (
-                "check_unwritten",
-                "35fa9132e8b991217caaeacf17b24c371e38ab3f3572041178dbf3c1e3c7d067",
-                None,
-            ),
-            (
-                "learn_from_comments",
-                "9c7313da62c92c638b9d181e85315233597ac39b63673ebcb060bc2881a7280b",
-                None,
-            ),
-        ] {
-            let mut all = default_prompts().into_iter();
-            let prompt = all.find(|own| own.step.name() == step).unwrap();
-            let prompts = Prompts::default();
-            assert_eq!(hash(&prompts.system(prompt)), plain, "{step}");
-            assert_eq!(hash(&prompts.system_with_rules(prompt, false)), plain);
-            if let Some(with_rules) = with_rules {
-                let system = prompts.system_with_rules(prompt, true);
-                assert_eq!(hash(&system), with_rules, "{step}");
-            }
-            assert_eq!(prompt.rules.is_some(), with_rules.is_some());
-        }
+        let prompts = Prompts::default();
+        let named = |prompt: &DefaultPrompt, system: &str| {
+            format!("{} {}", prompt.step.name(), hash(system))
+        };
+        let plain = default_prompts().map(|prompt| {
+            let system = prompts.system(prompt);
+            assert_eq!(prompts.system_with_rules(prompt, false), system);
+            named(prompt, &system)
+        });
+        assert_eq!(
+            plain,
+            [
+                "find 2bc73562c2e3052fbcd191c5279b3b946505638bc2a554fa47c8749fc46e264c",
+                "check_guides 67038b992a70d6769d50f9aa3e7f7e5fa49f18fb5e15e82b8f9587dd6d27b613",
+                "verify 8d74a60996b303da42252658cef7ab19acf6cf18978a62ee9821233dcb7da28d",
+                "sort c82b5bc5da0609c34ed39a08c06890419c082f402670af1e1d4652bdffa2d6f6",
+                "doubt_must_fix 1c630c3be62bed26e73a4da30528c980e44ce05dabc4f7ce0c8a45b54fbdb2a0",
+                "summarize 120ba5a5b857d09a762cbb112fcf5900555817ba32aa1117bc8e364d8e147ad2",
+                "check_ticket c7fbe30fde2e995de70ede1650aacd34dab7b37beaa3e98127f426d00b017570",
+                "weigh_rules 10d833ec1e058eceab393610e81a29f1150d92482bfd2374be92bf7cd26ce05c",
+                "check_comments bd52407a1462bac84720ffa90dd6c55be4bfd82b1cd32596da405b800c42dfc9",
+                "doubt_comments 4d2d33de7f89ed8963dc62aab7c87cb128724d4f3fbdf7478bcfb217c846344c",
+                "answer_comment d291294226fd4e541e346abc28873c68b6541d3d979d72c3496885ef46e37e43",
+                "doubt_answer c948a9555bcbe6e848d897b2d7a15a75b38c0af973c8023b421af73b904bf96a",
+                "extract_rules b86a2829427021e797aabaadef43e2aed6bc6022b8aa8add0a0a0ee0ee7b8908",
+                "search_rules d22ea29462c64c4d174d68abbbcd0b345640bc27e8915e16320fc8e9d670eeb1",
+                "judge_rules 4e83f3b12eb01396a8cbefa64a2e10ced7389895c76bd352922bd2e4a5a58c3a",
+                "doubt_breaks e7abbaf4b48f5915f6f49e36417bde2c8e78cb5fe15bf3dec22bbff2a5599181",
+                "find_unwritten f0176db416ea7e20e1e5f03f171c7529b94c30a7f51aadd293cf1177d21bcba3",
+                "check_unwritten 35fa9132e8b991217caaeacf17b24c371e38ab3f3572041178dbf3c1e3c7d067",
+                "learn_from_comments 9c7313da62c92c638b9d181e85315233597ac39b63673ebcb060bc2881a7280b",
+            ]
+        );
+        let with_rules = default_prompts()
+            .into_iter()
+            .filter(|own| own.rules.is_some());
+        let with_rules = with_rules.map(|own| named(own, &prompts.system_with_rules(own, true)));
+        assert_eq!(
+            with_rules.collect::<Vec<_>>(),
+            [
+                "find 10a7cc7a1d489590d54f1736ae0cfd7da4700945128f6c0c2a606980b7b573fa",
+                "verify 104134a01136da1c8c8dcdcb08a95eb9aa8c9abcf75a94eb33873d8a398e4ebd",
+                "sort 5d8df94d8fbce9647c2eb23d59b7cf40b47f84b7a41bac391df4edec41878f59",
+            ]
+        );
     }
 
     #[test]

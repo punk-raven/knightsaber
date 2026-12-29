@@ -11,8 +11,6 @@ mod pnpm;
 mod python;
 mod yarn;
 
-use thiserror::Error;
-
 use super::Ecosystem;
 
 /// Where a package comes from.
@@ -70,16 +68,15 @@ pub(super) struct Contents {
     pub packages: Vec<Package>,
     /// Entries that name no exact version.
     pub not_pinned: usize,
+    /// Other files that are read together with it, as they are written there. Only those of pip.
+    pub includes: Vec<String>,
+    /// Whether it names a source other than PyPI, which then counts for every package. Only for pip.
+    pub has_other_source: bool,
 }
 
-/// Why a lock file cannot be used. It never quotes the file, which can contain a password.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub(super) enum Unreadable {
-    #[error("its format is broken or unknown")]
-    Format,
-    #[error("it names too many packages")]
-    TooManyPackages,
-}
+/// A lock file that cannot be used. It never quotes the file, which can contain a password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Unreadable;
 
 /// Far more than any project has.
 const MAX_PACKAGES: usize = 100_000;
@@ -155,7 +152,7 @@ impl LockfileKind {
             Self::Yarn => yarn::read(text),
             Self::Pnpm => pnpm::read(text),
             Self::Bun => bun::read(text),
-            Self::BunBinary => Err(Unreadable::Format),
+            Self::BunBinary => Err(Unreadable),
             Self::Uv => python::read_uv(text),
             Self::Poetry => python::read_poetry(text),
             Self::Pipfile => python::read_pipfile(text),
@@ -165,7 +162,7 @@ impl LockfileKind {
             Self::GoSum => Ok(go::read_sum(text)),
         }?;
         if contents.packages.len() > MAX_PACKAGES {
-            return Err(Unreadable::TooManyPackages);
+            return Err(Unreadable);
         }
         Ok(contents)
     }
@@ -177,7 +174,7 @@ impl From<Vec<Package>> for Contents {
     fn from(packages: Vec<Package>) -> Self {
         Self {
             packages,
-            not_pinned: 0,
+            ..Self::default()
         }
     }
 }

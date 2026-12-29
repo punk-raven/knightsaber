@@ -97,11 +97,6 @@ impl Price {
             .map(|&(_, input, output)| Self::flat(input, output))
     }
 
-    #[must_use]
-    pub fn is_free(&self) -> bool {
-        self.rates.input == 0.0 && self.rates.output == 0.0
-    }
-
     /// Whether every number is one that can be counted with.
     #[must_use]
     pub fn is_valid(&self) -> bool {
@@ -277,6 +272,5 @@ mod tests {
         assert!(astra().is_valid());
         assert!(!Price::flat(-1.0, 1.0).is_valid());
         assert!(!Price::flat(f64::NAN, 1.0).is_valid());
-        assert!(Price::flat(0.0, 0.0).is_free());
     }
 }

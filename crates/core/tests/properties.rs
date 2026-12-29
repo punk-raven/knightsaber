@@ -113,6 +113,26 @@ fn finding(start_line: u32, end_line: u32) -> Finding {
     }
 }
 
+#[test]
+fn only_ranges_inside_one_hunk_are_inline() {
+    let files = parse(
+        "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@\n a\n+b\n c\n@@ -10,2 +11,2 @@\n-x\n+y\n z\n",
+    )
+    .unwrap();
+    let inline = |start_line, end_line| Placement::Inline {
+        start_line,
+        end_line,
+    };
+    assert_eq!(place(&finding(2, 3), &files), inline(2, 3));
+    assert_eq!(place(&finding(12, 12), &files), inline(12, 12));
+    assert_eq!(place(&finding(3, 11), &files), Placement::Summary);
+    assert_eq!(place(&finding(7, 7), &files), Placement::Summary);
+    assert_eq!(place(&finding(3, 2), &files), Placement::Summary);
+    let mut other = finding(2, 2);
+    other.path = "other".into();
+    assert_eq!(place(&other, &files), Placement::Summary);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 5_000,
@@ -143,10 +163,4 @@ proptest! {
         };
         prop_assert_eq!(place(&finding(start, end), [&file]), expected);
     }
-}
-
-#[test]
-fn reads_control_characters_in_quoted_paths() {
-    let files = parse("diff --git \"a/bell\\a\\v.py\" \"b/bell\\a\\v.py\"\n").unwrap();
-    assert_eq!(files[0].path, "bell\u{7}\u{b}.py");
 }

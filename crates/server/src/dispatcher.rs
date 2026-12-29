@@ -19,6 +19,9 @@ use crate::reviewer::{LEASE, Reviewer};
 
 /// Finds reviews queued by other processes, due retries and dead workers.
 const SWEEP_EVERY: Duration = Duration::from_secs(5);
+/// New merges and changed settings wake their loop at once. This finds retries, merges that another
+/// process has noted and a provider that works again.
+const MERGE_SWEEP_EVERY: Duration = Duration::from_secs(30);
 const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Costs one request per repository, so it stays far below the hourly quota.
 const CATCH_UP_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -31,6 +34,8 @@ const PROOF_SWEEP_EVERY: Duration = Duration::from_secs(2);
 /// How many replies are answered at once, each in another pull request.
 const PARALLEL_ANSWERS: usize = 3;
 const ANSWER_SWEEP_EVERY: Duration = Duration::from_secs(2);
+/// A new merge wakes the learner at once. This finds retries, the first of which waits as long.
+const COMMENT_SWEEP_EVERY: Duration = Duration::from_secs(30);
 /// Together these stay below the 10 seconds that Docker waits before it kills a container.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(6);
 const RELEASE_GRACE: Duration = Duration::from_secs(2);
@@ -113,6 +118,18 @@ impl Dispatcher {
         );
     }
 
+    /// Whether there is an App to work with, and settings that say how.
+    async fn can_work(&self) -> bool {
+        if !self.reviewer.github.is_ready() {
+            return false;
+        }
+        let is_allowed = self.reviewer.settings.allow_work().await;
+        is_allowed.unwrap_or_else(|error| {
+            tracing::error!(%error, "could not look whether the settings can be read");
+            false
+        })
+    }
+
     async fn review_queued(&self, stop: &CancellationToken) {
         let mut running = JoinSet::new();
         let mut sweep = tokio::time::interval(SWEEP_EVERY);
@@ -121,7 +138,7 @@ impl Dispatcher {
             self.fill(&mut running).await;
             tokio::select! {
                 () = stop.cancelled() => {}
-                Some(finished) = running.join_next() => log_panic(finished),
+                Some(finished) = running.join_next() => log_panic(finished, "a review"),
                 () = self.reviewer.queue.wait_for_push() => {}
                 _ = sweep.tick() => self.recover().await,
             }
@@ -140,7 +157,7 @@ impl Dispatcher {
         while !stop.is_cancelled() {
             let reader = Arc::clone(&self.reader);
             let interrupt = stop.clone();
-            let is_ready = self.reviewer.github.is_ready();
+            let is_ready = self.can_work().await;
             // In a task of its own, so that a crash ends only this reading.
             let work = tokio::spawn(async move {
                 Ok::<_, anyhow::Error>(is_ready && reader.work_on_next(&interrupt).await?)
@@ -152,9 +169,7 @@ impl Dispatcher {
                     let error = format!("{error:#}");
                     tracing::error!(error, "could not work on the queued readings");
                 }
-                Err(error) => {
-                    tracing::error!(error = %without_message(&error), "a reading stopped")
-                }
+                Err(error) => log_panic(Err(error), "a reading"),
             }
             tokio::select! {
                 () = stop.cancelled() => {}
@@ -174,7 +189,7 @@ impl Dispatcher {
         let mut running = JoinSet::new();
         let mut sweep = tokio::time::interval(PROOF_SWEEP_EVERY);
         while !stop.is_cancelled() {
-            while running.len() < PARALLEL_PROOFS && self.reviewer.github.is_ready() {
+            while running.len() < PARALLEL_PROOFS && self.can_work().await {
                 match self.prover.store.claim(LEASE).await {
                     Ok(Some(proof)) => {
                         let (prover, stop) = (Arc::clone(&self.prover), stop.clone());
@@ -189,7 +204,7 @@ impl Dispatcher {
             }
             tokio::select! {
                 () = stop.cancelled() => {}
-                Some(finished) = running.join_next() => log_panic(finished),
+                Some(finished) = running.join_next() => log_panic(finished, "a proof"),
                 () = self.prover.store.wait_for_one() => {}
                 _ = sweep.tick() => {}
             }
@@ -215,7 +230,7 @@ impl Dispatcher {
         let mut running = JoinSet::new();
         let mut sweep = tokio::time::interval(ANSWER_SWEEP_EVERY);
         while !stop.is_cancelled() {
-            while running.len() < PARALLEL_ANSWERS && self.reviewer.github.is_ready() {
+            while running.len() < PARALLEL_ANSWERS && self.can_work().await {
                 match self.answerer.store.claim(LEASE).await {
                     Ok(Some(job)) => {
                         let (answerer, stop) = (Arc::clone(&self.answerer), stop.clone());
@@ -230,7 +245,7 @@ impl Dispatcher {
             }
             tokio::select! {
                 () = stop.cancelled() => {}
-                Some(finished) = running.join_next() => log_panic(finished),
+                Some(finished) = running.join_next() => log_panic(finished, "an answer"),
                 () = self.answerer.store.wait_for_one() => {}
                 _ = sweep.tick() => {}
             }
@@ -251,7 +266,7 @@ impl Dispatcher {
     }
 
     async fn fill(&self, running: &mut JoinSet<()>) {
-        while running.len() < self.limit && self.reviewer.github.is_ready() {
+        while running.len() < self.limit && self.can_work().await {
             match self.reviewer.queue.claim(LEASE).await {
                 Ok(Some(job)) => {
                     let reviewer = Arc::clone(&self.reviewer);
@@ -300,7 +315,7 @@ impl Dispatcher {
     }
 
     async fn remember_merges(&self) {
-        let mut sweep = tokio::time::interval(SWEEP_EVERY);
+        let mut sweep = tokio::time::interval(MERGE_SWEEP_EVERY);
         let Reviewer {
             github, memories, ..
         } = &*self.reviewer;
@@ -326,18 +341,21 @@ impl Dispatcher {
     }
 
     async fn learn_from_comments(&self) {
-        let mut sweep = tokio::time::interval(ANSWER_SWEEP_EVERY);
+        let mut sweep = tokio::time::interval(COMMENT_SWEEP_EVERY);
         // In a task of its own, so that a crash ends nothing else. It stops together with this.
         let mut work = JoinSet::new();
         loop {
-            sweep.tick().await;
-            if !self.reviewer.github.is_ready() {
+            tokio::select! {
+                () = self.answerer.store.wait_for_merge() => {}
+                _ = sweep.tick() => {}
+            }
+            if !self.can_work().await {
                 continue;
             }
             let learner = Arc::clone(&self.learner);
             work.spawn(async move { learner.work_on_due().await });
             while let Some(finished) = work.join_next().await {
-                log_panic(finished);
+                log_panic(finished, "learning from comments");
             }
         }
     }
@@ -416,26 +434,19 @@ impl Dispatcher {
         loop {
             sweep.tick().await;
             let days = self.search.retention_days;
-            match self.reviewer.queue.forget_idle(days).await {
-                Ok(0) => {}
-                Ok(count) => tracing::info!(count, "deleted reviews of idle pull requests"),
-                Err(error) => tracing::error!(%error, "could not delete old reviews"),
-            }
-            match self.reviewer.knowledge.forget_old(days).await {
-                Ok(0) => {}
-                Ok(count) => tracing::info!(count, "deleted old readings"),
-                Err(error) => tracing::error!(%error, "could not delete old readings"),
-            }
-            match self.reviewer.memories.forget_old().await {
-                Ok(0) => {}
-                Ok(count) => tracing::info!(count, "deleted old merged changes"),
-                Err(error) => tracing::error!(%error, "could not delete old merged changes"),
-            }
-            match self.prover.store.forget_old().await {
-                Ok(0) => {}
-                Ok(count) => tracing::info!(count, "deleted old proofs"),
-                Err(error) => tracing::error!(%error, "could not delete old proofs"),
-            }
+            let Reviewer {
+                queue,
+                knowledge,
+                memories,
+                ..
+            } = &*self.reviewer;
+            log_deleted(
+                "reviews of idle pull requests",
+                queue.forget_idle(days).await,
+            );
+            log_deleted("old readings", knowledge.forget_old(days).await);
+            log_deleted("old merged changes", memories.forget_old().await);
+            log_deleted("old proofs", self.prover.store.forget_old().await);
             if let Err(error) = self.requests.forget_old().await {
                 tracing::error!(%error, "could not delete old requests for a review");
             }
@@ -443,18 +454,26 @@ impl Dispatcher {
     }
 }
 
+fn log_deleted(what: &str, deleted: sqlx::Result<u64>) {
+    match deleted {
+        Ok(0) => {}
+        Ok(count) => tracing::info!(count, "deleted {what}"),
+        Err(error) => tracing::error!(%error, "could not delete {what}"),
+    }
+}
+
 /// Returns false when work is left after `limit`.
 async fn drain(running: &mut JoinSet<()>, limit: Duration) -> bool {
     let finish = async {
         while let Some(finished) = running.join_next().await {
-            log_panic(finished);
+            log_panic(finished, "a review");
         }
     };
     tokio::time::timeout(limit, finish).await.is_ok()
 }
 
-fn log_panic(finished: Result<(), tokio::task::JoinError>) {
+fn log_panic(finished: Result<(), tokio::task::JoinError>, work: &str) {
     if let Err(error) = finished {
-        tracing::error!(error = %without_message(&error), "a review task stopped");
+        tracing::error!(error = %without_message(&error), "{work} stopped");
     }
 }

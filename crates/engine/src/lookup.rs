@@ -19,7 +19,7 @@ use crate::verify::{Shown, Verdict, Verdicts, verify};
 /// Most lookups for the findings of one call.
 pub(crate) const MAX_LOOKUPS: usize = 5;
 /// How often the verifier is asked again.
-const MAX_ROUNDS: usize = 2;
+pub const MAX_ROUNDS: usize = 2;
 /// For everything that is looked up for one call.
 const MAX_CHARS: usize = 8_000;
 /// Leaves room for the other lookups.
@@ -58,6 +58,18 @@ pub struct LookedUp {
 }
 
 impl LookedUp {
+    /// Adds the lookups of one round in their order, because each leaves less room for the next.
+    /// This does not hold up other work.
+    async fn add_all(mut self, codebase: &Codebase, lookups: Vec<Lookup>) -> Self {
+        let look = move |own: &Codebase| {
+            for lookup in lookups.iter().take_while(|_| own.is_wanted()) {
+                self.add(own, lookup);
+            }
+            self
+        };
+        codebase.aside(look).await
+    }
+
     fn add(&mut self, codebase: &Codebase, lookup: &Lookup) {
         let path = lookup.path.as_deref().map(|path| path.trim_matches('/'));
         let path = path.filter(|path| !path.is_empty());
@@ -88,12 +100,26 @@ impl LookedUp {
     }
 
     fn search(&mut self, codebase: &Codebase, text: &str, folder: Option<&str>) {
-        let place = folder.map_or_else(|| "the files that were read".to_owned(), show_line);
         let named = show_line(text);
         if text.chars().count() < MIN_TEXT_CHARS || text.contains('\n') {
             let _ = writeln!(self.text, "\n\"{named}\" cannot be searched for.");
             return;
         }
+        let mut folder = folder.map(str::to_owned);
+        if let Some(path) = &mut folder
+            && !codebase
+                .all()
+                .any(|file| is_at(&show_line(&file.path), path))
+        {
+            let Some(file) = find_file(codebase, path) else {
+                let path = show_line(path);
+                let _ = writeln!(self.text, "\n{path} was not read or does not exist.");
+                return;
+            };
+            *path = show_line(&file.path);
+        }
+        let folder = folder.as_deref();
+        let place = folder.map_or_else(|| "the files that were read".to_owned(), show_line);
         let is_inside =
             |file: &SourceFile| folder.is_none_or(|folder| is_at(&show_line(&file.path), folder));
         let (mut count, mut files) = (0, Vec::new());
@@ -116,6 +142,10 @@ impl LookedUp {
         let _ = writeln!(self.text, "\nLines in {place} with \"{named}\": {count}.");
         let (mut room, mut places) = (self.room(), 0);
         for (file, found) in files {
+            // Hiding the secrets of a whole file takes long.
+            if places == MAX_PLACES {
+                break;
+            }
             let lines = Lines::of(file);
             let (mut end, mut in_file) = (0, 0);
             for at in found {
@@ -229,9 +259,7 @@ impl Inquiry<'_> {
             if open.is_empty() {
                 break;
             }
-            for lookup in &lookups {
-                looked_up.add(self.codebase, lookup);
-            }
+            looked_up = looked_up.add_all(self.codebase, lookups).await;
             let asked: Vec<Finding> = open.iter().map(|(_, own)| (*own).clone()).collect();
             let shown = Shown {
                 looked_up: Some(&looked_up),
@@ -332,6 +360,17 @@ mod tests {
         assert!(all.code.contains("fn a() {") && all.code.contains("save(3)"));
         let one = look(&codebase, Some("api"), 1, Some("save("));
         assert!(one.code.contains("save(1)") && !one.code.contains("save(2)"));
+        // Like for reading, the first folders can be missing.
+        let short = look(&codebase, Some("a.rs"), 1, Some("save("));
+        assert!(short.text.contains("Lines in api/a.rs with \"save(\": 1."));
+        for (path, answer) in [
+            ("api", "No line in api has \"load(\"."),
+            ("gone", "gone was not read or does not exist."),
+        ] {
+            let seen = look(&codebase, Some(path), 1, Some("load("));
+            assert!(seen.text.contains(answer), "{}", seen.text);
+            assert_eq!(seen.code, "");
+        }
     }
 
     #[test]
@@ -343,6 +382,57 @@ mod tests {
             assert_eq!(seen.code, "", "{text}");
         }
         assert_eq!(look(&codebase, None, 1, None).text, "");
+    }
+
+    #[test]
+    fn shows_two_places_of_each_file_until_there_are_six() {
+        let twice = format!("save(1);\n{}save(2);\n", "\n".repeat(20));
+        let paths = ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"];
+        let codebase = codebase(&paths.map(|path| (path, twice.as_str())));
+        let seen = look(&codebase, None, 1, Some("save("));
+        assert!(seen.text.contains("with \"save(\": 10."), "{}", seen.text);
+        let shown = seen.code.lines().filter(|line| line.starts_with("==="));
+        let shown: Vec<_> = shown.collect();
+        let [a, b, c] = ["=== a.rs ===", "=== b.rs ===", "=== c.rs ==="];
+        assert_eq!(shown, [a, a, b, b, c, c]);
+    }
+
+    #[test]
+    fn a_round_of_lookups_leaves_the_thread_that_asks_and_finds_the_same() {
+        let many = "call(y);\n\n\n\n\n\n\n\n\n\n".repeat(500);
+        let codebase = codebase(&[("a.rs", "fn a() {}\n"), ("b.rs", &many), ("c.rs", &many)]);
+        let lookup = |path: Option<&str>, text: Option<&str>| Lookup {
+            finding: 1,
+            path: path.map(Into::into),
+            line: None,
+            text: text.map(Into::into),
+        };
+        let lookups = vec![
+            lookup(None, Some("call(")),
+            lookup(Some("a.rs"), None),
+            lookup(Some("gone.rs"), None),
+            lookup(Some("b.rs"), None),
+            lookup(Some("c.rs"), None),
+        ];
+        let mut direct = LookedUp::default();
+        for lookup in &lookups {
+            direct.add(&codebase, lookup);
+        }
+        // The only thread for such work is busy, so a round that needs it has to wait.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let (free, is_free) = std::sync::mpsc::channel::<()>();
+        runtime.spawn_blocking(move || is_free.recv());
+        let found = runtime.block_on(async {
+            let mut round = std::pin::pin!(LookedUp::default().add_all(&codebase, lookups));
+            assert!(futures_util::poll!(&mut round).is_pending());
+            free.send(()).unwrap();
+            round.await
+        });
+        assert!(!direct.code.is_empty());
+        assert_eq!((found.text, found.code), (direct.text, direct.code));
     }
 
     #[test]

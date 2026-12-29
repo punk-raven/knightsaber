@@ -72,6 +72,7 @@ fn log(pool: &PgPool, work: Work, claim: i32) -> Arc<dyn CallLog> {
     AttemptLog::start(
         pool.clone(),
         providers(pool),
+        Vec::new(),
         Payer::Work(work),
         claim,
         PromptsUsed::default(),
@@ -356,10 +357,9 @@ async fn a_review_shows_which_calls_its_findings_share(pool: PgPool) {
     assert!(runs.review(9_999).await.unwrap().is_none());
 }
 
-/// What a server from before calls were recorded left in the database.
-#[sqlx::test(migrations = false)]
-async fn old_rows_stay_and_say_that_they_know_nothing_about_calls(pool: PgPool) {
-    MIGRATIONS.run_to(3, &pool).await.unwrap();
+/// A review can end with totals before any of its calls was recorded.
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_run_without_recorded_calls_shows_its_own_totals(pool: PgPool) {
     for old in [
         r#"INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, status,
                                 findings, dropped, summary, input_tokens, output_tokens, spent_usd,
@@ -367,16 +367,17 @@ async fn old_rows_stay_and_say_that_they_know_nothing_about_calls(pool: PgPool) 
            VALUES (5, 9, 'acme/web', 7, 'aaa', 'main', 'posted',
                    '[{"fingerprint": "f", "kind": "bug", "uncertain": false, "path": "a.py",
                       "start_line": 1, "end_line": 1, "severity": "must_fix",
-                      "category": "security", "title": "t", "explanation": "e"}]',
-                   '[{"path": "a.py", "start_line": 1, "title": "x", "reason": "y"}]',
-                   '{"overview": "Old.", "walkthrough": ["Totals"], "focus": []}',
+                      "category": "security", "title": "t", "explanation": "e", "example": "",
+                      "carried": false, "calls": {}, "advisories": []}]',
+                   '[{"path": "a.py", "start_line": 1, "title": "x", "reason": "y", "calls": {}}]',
+                   '{"overview": "Old.", "focus": [],
+                     "walkthrough": [{"label": "", "files": [], "summary": "Totals"}]}',
                    700, 70, 0.5, now())"#,
         "INSERT INTO rule_readings (installation_id, repo_id, repo, status, limit_usd, finished_at)
          VALUES (5, 9, 'acme/web', 'done', 1, now())",
     ] {
         sqlx::query(old).execute(&pool).await.unwrap();
     }
-    MIGRATIONS.run(&pool).await.unwrap();
 
     let runs = Runs::new(pool);
     assert_eq!(works(&runs, RunFilter::default()).await.len(), 2);
@@ -422,9 +423,12 @@ async fn every_provider_of_a_call_is_recorded_and_judged_by_its_own_answer(pool:
     };
     providers.take_over(&settings).await.unwrap();
     let id = review(&pool, 7, "running", 0).await;
+    let list = providers.list().await.unwrap();
+    let asked = list.into_iter().filter_map(|provider| provider.connection);
     let log = AttemptLog::start(
         pool.clone(),
         providers.clone(),
+        asked.collect(),
         Payer::Work(Work::Review(id)),
         1,
         PromptsUsed::default(),

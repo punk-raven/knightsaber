@@ -1,30 +1,20 @@
 //! What outlives a pull request: what people ask to remember, and the changes that were merged.
 
+use std::time::Duration;
+
 use axum::http::StatusCode;
-use axum::http::header::LOCATION;
-use knightsaber_server::SettingsStore;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-use crate::admin::form;
 use crate::fake::{Trouble, file, findings};
 use crate::faults::{hours_ago, wait_until};
 use crate::knowledge::{Panel, number, write};
 use crate::providers::encoded;
-use crate::strangers::comment_on;
-use crate::support::{WEBHOOK_SECRET, opened, serve_saved, webhook};
+use crate::strangers::{comment, comment_on};
+use crate::support::{WEBHOOK_SECRET, change, opened, serve_saved, webhook};
 
 const RULE: &str = "Migrations may use raw SQL";
-
-fn comment(id: i64, login: &str, body: &str) -> Value {
-    json!({
-        "action": "created", "installation": {"id": 5},
-        "repository": {"id": 9, "full_name": "acme/web"},
-        "issue": {"number": 7, "pull_request": {}},
-        "comment": {"id": id, "body": body, "user": {"login": login, "type": "User"}},
-    })
-}
 
 /// Comments, and waits until the comment was answered.
 async fn say(panel: &Panel, comment: &Value) {
@@ -44,7 +34,7 @@ async fn what_people_ask_to_remember_counts_once_an_admin_has_added_it(pool: PgP
         world.people.insert("visitor".into(), "read".into());
     }
     let remember = format!("Good point.\n/remember {RULE}");
-    say(&panel, &comment(1, "visitor", &remember)).await;
+    say(&panel, &comment(1, 7, "visitor", &remember)).await;
     let lessons = "SELECT count(*) FROM lessons";
     assert_eq!(number(&panel.site.pool, lessons).await, 0);
     let kept = "SELECT count(*) FROM review_requests WHERE remember <> '{}'";
@@ -52,7 +42,7 @@ async fn what_people_ask_to_remember_counts_once_an_admin_has_added_it(pool: PgP
 
     // GitHub can send the same event twice, and people can say the same thing twice.
     for id in [2, 2, 3] {
-        say(&panel, &comment(id, "kim", &remember)).await;
+        say(&panel, &comment(id, 7, "kim", &remember)).await;
     }
     assert_eq!(number(&panel.site.pool, lessons).await, 1);
     let reviews = "SELECT count(*) FROM reviews";
@@ -77,7 +67,7 @@ async fn what_people_ask_to_remember_counts_once_an_admin_has_added_it(pool: PgP
     );
     panel.post(&address, &entry).await;
     assert!(panel.review("after").await.contains(RULE));
-    say(&panel, &comment(4, "kim", &remember)).await;
+    say(&panel, &comment(4, 7, "kim", &remember)).await;
     let open = "SELECT count(*) FROM lessons WHERE NOT is_settled";
     assert_eq!(number(&panel.site.pool, open).await, 0, "it was decided");
 }
@@ -92,11 +82,8 @@ struct Stage {
 
 impl Stage {
     async fn set(pool: PgPool) -> Self {
-        let store = SettingsStore::new(pool.clone());
         let panel = Panel::start(pool).await;
-        let mut settings = store.load().await.unwrap();
-        settings.memory.is_on = true;
-        store.save(&settings).await.unwrap();
+        change(&panel.site.pool, |settings| settings.memory.is_on = true).await;
         Self { panel }
     }
 
@@ -157,28 +144,19 @@ impl Stage {
         wait_until(async || self.number(waiting).await == 0).await;
     }
 
-    /// Sends a form and returns where the browser is sent next.
-    async fn send(&self, url: &str, body: &str) -> String {
-        let request = form(url, &self.panel.cookie, "same-origin", body);
-        let router = self.panel.site.router.clone();
-        let response = router.oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{url} {body}");
-        response.headers()[LOCATION].to_str().unwrap().to_owned()
-    }
-
     /// Connects a provider and switches the search by meaning on.
     async fn compare_meanings(&self) {
         self.panel.world().has_models = true;
         let address = encoded(&self.panel.site.fake.url);
         let add = format!("key=&address={address}");
-        self.send("/settings/add/own_server", &add).await;
+        self.panel.send("/settings/add/own_server", &add).await;
         let next = self.choose("vectors-1").await;
         assert_eq!(next, "/settings/memory?done=saved");
     }
 
     async fn choose(&self, model: &str) -> String {
         let form = format!("provider=own_server&model={model}");
-        self.send("/settings/memory/model", &form).await
+        self.panel.send("/settings/memory/model", &form).await
     }
 
     async fn vectors(&self, model: &'static str) -> i64 {
@@ -276,6 +254,14 @@ async fn what_no_longer_stands_is_marked_or_forgotten(pool: PgPool) {
     assert!(!reverted.contains("#40,"), "{reverted}");
     let texts = "SELECT count(*) FROM memories WHERE number IN (20, 40) AND summary IS NOT NULL";
     assert_eq!(stage.number(texts).await, 0);
+
+    // A revert on another branch leaves alone what still stands on this one.
+    stage.learn(50, 5, PRICES, "src/price.py").await;
+    stage.review(51, "Revert the cents", "undo.py").await;
+    stage.panel.world().pulls.get_mut(&51).unwrap().base = "release".into();
+    stage.merge(51, 6, Some("Reverts acme/web#50")).await;
+    let kept = stage.review(52, "Unrelated", "src/price.py").await;
+    assert!(kept.contains("#50,"), "{kept}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -309,21 +295,40 @@ async fn only_reviewed_merges_count_and_missed_ones_are_found(pool: PgPool) {
         .unwrap();
     let (router, _stop) = serve_saved(pool.clone(), &fake.url, |_| {}).await;
     wait_until(async || number(&pool, memories).await == 1).await;
+    // The server crosses the merge off only after it has kept the memory.
+    let waiting = "SELECT count(*) FROM merges";
+    wait_until(async || number(&pool, waiting).await == 0).await;
 
     // Switched off, nothing new is kept.
-    let store = SettingsStore::new(pool.clone());
-    let mut settings = store.load().await.unwrap();
-    settings.memory.is_on = false;
-    store.save(&settings).await.unwrap();
+    change(&pool, |settings| settings.memory.is_on = false).await;
     sqlx::query("DELETE FROM memories")
         .execute(&pool)
         .await
         .unwrap();
     event["pull_request"]["merged"] = json!(true);
-    let request = webhook(&event, WEBHOOK_SECRET);
+    let request = webhook(&event, &WEBHOOK_SECRET);
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::ACCEPTED);
-    assert_eq!(number(&pool, "SELECT count(*) FROM merges").await, 0);
+    assert_eq!(number(&pool, waiting).await, 0);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn many_merges_after_an_outage_are_taken_without_a_pause(pool: PgPool) {
+    let stage = Stage::set(pool.clone()).await;
+    stage.has_files(&[("src/price.py", "cents")]);
+    stage.review(20, "Cents", "src/price.py").await;
+    // GitHub does not know any of these, so nothing is kept of them.
+    sqlx::query(
+        "INSERT INTO merges (installation_id, repo_id, repo, number)
+         SELECT 5, 9, 'acme/web', number FROM generate_series(100, 199) AS number",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let taken = stage.merge(20, 1, None);
+    let waited = tokio::time::timeout(Duration::from_secs(20), taken).await;
+    assert!(waited.is_ok(), "the rest waits for the next sweep");
+    assert_eq!(stage.number("SELECT count(*) FROM memories").await, 1);
 }
 
 /// What a memory says may only lead to more findings. Whoever drops findings never sees it.
@@ -388,7 +393,7 @@ async fn a_change_is_found_by_what_it_means(pool: PgPool) {
     let forget = "/agent-setup/knowledge/merged/9/20/forget?show=merged";
     let (_, question) = stage.panel.get(forget).await;
     assert!(question.contains("Forget pull request #20?"), "{question}");
-    let next = stage.send(forget, "").await;
+    let next = stage.panel.send(forget, "").await;
     assert_eq!(next, "/agent-setup/knowledge?show=merged&done=forgotten");
     assert_eq!(stage.vectors("own_server/vectors-2").await, 1);
     let left = "SELECT count(*) FROM memories
@@ -397,7 +402,10 @@ async fn a_change_is_found_by_what_it_means(pool: PgPool) {
     let forgotten = stage.review(32, "Count money in integers", "new.py").await;
     assert!(!forgotten.contains(LIST), "{forgotten}");
 
-    stage.send("/settings/memory/model", "provider=none").await;
+    stage
+        .panel
+        .send("/settings/memory/model", "provider=none")
+        .await;
     wait_until(async || stage.vectors("own_server/vectors-2").await == 0).await;
 }
 
@@ -502,6 +510,18 @@ async fn the_panel_shows_what_is_remembered_and_what_can_go(pool: PgPool) {
         .unwrap();
     let (_, stale) = stage.panel.get(clean_up).await;
     assert!(stale.contains("Not used for 90 days"), "{stale}");
+    // Nothing could use one while it was off.
+    let id = stage
+        .number("SELECT id FROM own_knowledge WHERE title = 'Old'")
+        .await;
+    let switch = format!("/agent-setup/knowledge/own/{id}/switch");
+    for state in ["off", "on"] {
+        let form = format!("switch={state}&back={}", encoded(clean_up));
+        stage.panel.send(&switch, &form).await;
+    }
+    let unused =
+        "SELECT count(*) FROM own_knowledge WHERE counted_since < now() - interval '1 day'";
+    assert_eq!(stage.number(unused).await, 1);
 
     // Before something is added, the page shows what is there already.
     sqlx::query(
@@ -530,7 +550,7 @@ async fn the_hourly_search_looks_whether_the_files_of_a_rule_are_still_there(poo
     .execute(&pool)
     .await
     .unwrap();
-    let panel = Panel::start_with(pool.clone(), |world| {
+    let _panel = Panel::start_with(pool.clone(), |world| {
         write(world, "main", &[("here/a.py", "x")]);
     })
     .await;
@@ -542,7 +562,6 @@ async fn the_hourly_search_looks_whether_the_files_of_a_rule_are_still_there(poo
             .await
             .unwrap();
     assert_eq!(seen, ["here"]);
-    drop(panel);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -569,4 +588,14 @@ async fn merged_changes_are_forgotten_after_180_days_also_when_they_are_used(poo
         [2, 3],
         "3 was forgotten by somebody and must not come back"
     );
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_search_for_rules_can_begin_from_the_list_of_merged_changes(pool: PgPool) {
+    let stage = Stage::set(pool).await;
+    stage.learn(20, 1, PRICES, "src/price.py").await;
+    let search = "/agent-setup/knowledge/search?repo=9&show=merged";
+    let (_, html) = stage.panel.get(search).await;
+    assert!(html.contains(PRICES), "{html}");
+    assert!(html.contains("Find unwritten rules in acme/web?"), "{html}");
 }

@@ -2,16 +2,13 @@
 //! repository can reach.
 #![expect(clippy::unwrap_used, reason = "a panic is how a test helper fails")]
 
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+mod support;
 
-use knightsaber_engine::knowledge::{Area, KnownRule, Repository, Unwritten, UnwrittenRule};
-use knightsaber_engine::{Crew, SourceFile};
-use knightsaber_llm::{
-    Budget, Connection, Cost, GatewayConfig, GatewayKind, HttpClient, LlmError, ModelClient,
-    Pending, PlannedCall, ReservationId, Retention,
-};
+use knightsaber_engine::Crew;
+use knightsaber_engine::knowledge::{Area, KnownRule, Unwritten, UnwrittenRule};
+use knightsaber_llm::{LlmError, ModelClient};
 use serde_json::{Value, json};
+use support::{client, pays_for, reply, repository};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -65,28 +62,11 @@ impl Model {
                 } else {
                     json!({"rules": rules})
                 };
-                ResponseTemplate::new(200).set_body_json(json!({
-                    "choices": [{"message": {"content": content.to_string()},
-                                 "finish_reason": "stop"}],
-                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01},
-                }))
+                reply(&content, 0.01)
             })
             .mount(&server)
             .await;
-        let gateway = GatewayConfig {
-            connection: Connection {
-                kind: GatewayKind::OpenRouter,
-                base_url: server.uri(),
-                api_key: Some("key".into()),
-            },
-            model: "verifier".into(),
-            price: None,
-            max_output_tokens: None,
-            context: None,
-            retention: Retention::Any,
-        };
-        let client = ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
-            .with_retry_delay(Duration::from_millis(1));
+        let client = client(&server, "verifier", None);
         Self { server, client }
     }
 
@@ -107,14 +87,6 @@ impl Model {
         });
         bodies.collect()
     }
-}
-
-fn repository(files: &[(String, String)]) -> Repository {
-    let files = files.iter().map(|(path, content)| SourceFile {
-        path: path.clone(),
-        content: content.clone(),
-    });
-    Repository::new(files.collect())
 }
 
 fn proposal() -> Value {
@@ -175,6 +147,34 @@ async fn places_are_counted_in_the_whole_repository_and_exceptions_are_named() {
         sent[1]
     );
     assert!(!sent[1].contains("test_a.py") && !sent[1].contains("web/other.py"));
+}
+
+#[tokio::test]
+async fn rust_code_below_the_name_of_a_test_module_counts() {
+    let route = |name: &str, guard: &str| {
+        format!("#[get(\"/{name}\")]\nfn {name}(user: User) {{\n    {guard}(user);\n}}\n\n")
+    };
+    let code = route("a", "require_access") + &route("b", "require_access");
+    let mut files: Vec<_> = (0..20)
+        .map(|number| (format!("api/orders{number}.rs"), code.clone()))
+        .collect();
+    let start = "use db::load;\n\n#[cfg(test)]\nmod tests;\n\n";
+    let old = route("ok", "require_access") + &route("old", "load");
+    // Tests in the file itself still do not count.
+    let tests = format!(
+        "#[cfg(test)]\nmod more_tests {{\n{}}}\n",
+        route("x", "load")
+    );
+    files.push(("api/old.rs".into(), format!("{start}{old}{tests}")));
+    let mut rule = proposal();
+    rule["about"] = json!(r"#\[(get|post)\(");
+    let model = Model::start(json!([rule]), honest, "none").await;
+    let found = model.find(&files, &[]).await;
+    let [rule] = &found.rules[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(rule.following, 41);
+    assert_eq!(paths(rule), [("api/old.rs", 11)]);
 }
 
 #[tokio::test]
@@ -377,34 +377,49 @@ async fn a_huge_repository_is_counted_whole_and_shown_in_part() {
     }
 }
 
-/// Lets some calls through and refuses the others.
-#[derive(Debug)]
-struct Allowed(Mutex<usize>);
-
-impl Budget for Allowed {
-    fn reserve<'a>(
-        &'a self,
-        _call: PlannedCall<'a>,
-    ) -> Pending<'a, Result<ReservationId, LlmError>> {
-        Box::pin(async move {
-            let mut left = self.0.lock().unwrap();
-            let next = left.checked_sub(1);
-            *left = next.ok_or(LlmError::ReviewLimit { limit_usd: 1.0 })?;
-            Ok(ReservationId(1))
-        })
-    }
-
-    fn settle(&self, _reservation: ReservationId, _cost: Cost) -> Pending<'_, ()> {
-        Box::pin(async {})
-    }
+#[tokio::test]
+async fn what_was_found_stays_when_the_look_at_another_rule_fails() {
+    // Each rule comes with so much code that it gets a request of its own.
+    let filler = format!("    note(\"{}\")\n", "x".repeat(140)).repeat(35);
+    let files = (0..6).map(|number| {
+        let text = format!(
+            "@router.get(\"/a\")\ndef a(user=require_access()):\n{filler}    audit(user)\n"
+        );
+        (format!("api/orders{number}.py"), text)
+    });
+    let files: Vec<_> = files.collect();
+    let mut other = proposal();
+    other["rule"] = "Every route is logged.".into();
+    other["keeps"] = r"audit\(".into();
+    other["within"] = "function".into();
+    let model = Model::start(json!([proposal(), other]), |_| "follows", "none").await;
+    let is_about_other = |request: &Request| {
+        let body: Value = request.body_json().unwrap();
+        let user = body["messages"][1]["content"].as_str().unwrap();
+        user.contains("\nRule 1. Every route is logged.")
+    };
+    Mock::given(is_about_other)
+        .respond_with(ResponseTemplate::new(400))
+        .with_priority(1)
+        .expect(1)
+        .mount(&model.server)
+        .await;
+    let found = model.find(&files, &[]).await;
+    let rules: Vec<_> = found.rules.iter().map(|rule| rule.text.as_str()).collect();
+    assert_eq!(rules, [RULE], "{found:?}");
+    assert!(found.failed_by.is_some() && found.stopped_by.is_none());
+    // The search and the look that worked, each once.
+    assert_eq!(
+        (found.usage.input_tokens, found.usage.output_tokens),
+        (20, 10)
+    );
 }
 
 #[tokio::test]
 async fn nothing_is_shown_that_the_limit_kept_from_a_second_look() {
     for calls in [0, 1] {
         let model = Model::start(json!([proposal()]), honest, "none").await;
-        let budget = Arc::new(Allowed(Mutex::new(calls)));
-        let crew = Crew::from(model.client.clone().with_budget(budget));
+        let crew = Crew::from(model.client.clone().with_budget(pays_for(calls)));
         let repository = repository(&guarded(6));
         let found = repository.find_unwritten(&crew, &[]).await.unwrap();
         assert_eq!(found.rules, []);

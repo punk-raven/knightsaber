@@ -174,14 +174,31 @@ async fn code_from_another_repository_is_a_fork() {
         (3, Value::Null, true),
     ] {
         let pull = json!({
-            "title": "Title", "body": null, "state": "open",
-            "head": {"sha": "abc", "repo": head}, "base": {"sha": "def", "repo": own},
+            "title": "Title", "body": null, "state": "open", "draft": false, "changed_files": 1,
+            "head": {"sha": "abc", "ref": "change", "repo": head},
+            "base": {"sha": "def", "ref": "main", "repo": own},
         });
         get(&server, &format!("/repos/acme/web/pulls/{number}"), pull).await;
-        let change = repo.proposed_change(number).await.unwrap();
+        let change = repo.pull_request(number).await.unwrap();
         assert_eq!(change.is_fork, is_fork, "{number}");
         assert_eq!(change.default_branch, "main");
+        assert_eq!(change.base_sha, "def");
     }
+}
+
+#[tokio::test]
+async fn a_branch_with_odd_signs_in_its_name_can_be_compared() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    let comparison = json!({"merge_base_commit": {"sha": "def"}});
+    get(
+        &server,
+        "/repos/acme/web/compare/abc...release%231/100%25",
+        comparison,
+    )
+    .await;
+    let shared = repo.merge_base("abc", "release#1/100%").await.unwrap();
+    assert_eq!(shared, "def");
 }
 
 #[tokio::test]
@@ -189,7 +206,7 @@ async fn sums_up_what_other_checks_say() {
     let server = MockServer::start().await;
     let repo = repo(&server).await;
     let check = |name: &str, conclusion: Value| json!({"name": name, "conclusion": conclusion});
-    let ours = check("Knightsaber", json!("failure"));
+    let ours = check("knightsaber", json!("failure"));
     let good = check("ci", json!("success"));
     let cases = [
         (json!([]), 0, CiState::None),

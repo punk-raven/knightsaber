@@ -54,13 +54,14 @@ pub(crate) struct OwnPrompts {
 }
 
 /// The prompt that a repository has for a step instead of the common one, with all that belongs to it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub(crate) struct RepoVersion {
     pub repo_id: i64,
     /// Missing when knightsaber has not seen its name yet.
     pub repo: Option<String>,
     pub step: CallStep,
     /// Missing while it uses the default.
+    #[serde(flatten)]
     pub text: Option<StepText>,
     pub models: StepModels,
     pub is_on: bool,
@@ -108,28 +109,6 @@ impl OwnPrompts {
             #[serde(flatten)]
             text: StepText,
         }
-        #[derive(Deserialize)]
-        struct VersionRow {
-            repo_id: i64,
-            repo: Option<String>,
-            step: String,
-            text: Option<String>,
-            base: Option<String>,
-            models: StepModels,
-            is_on: bool,
-        }
-        let versions = versions.into_iter().filter_map(|row| {
-            let row: VersionRow = readable(row)?;
-            let text = row.text.zip(row.base);
-            Some(RepoVersion {
-                repo_id: row.repo_id,
-                repo: row.repo,
-                step: row.step.parse().ok()?,
-                text: text.map(|(text, base)| StepText { text, base }),
-                models: row.models,
-                is_on: row.is_on,
-            })
-        });
         let steps = steps.into_iter().filter_map(|row| {
             let row: StepRow = readable(row)?;
             Some((row.step.parse().ok()?, row.text))
@@ -137,12 +116,11 @@ impl OwnPrompts {
         Self {
             steps: steps.collect(),
             custom: custom.into_iter().filter_map(readable).collect(),
-            versions: versions.collect(),
+            versions: versions.into_iter().filter_map(readable).collect(),
             of_repo: BTreeSet::new(),
         }
     }
 
-    /// The texts for the engine.
     pub fn texts(&self) -> Prompts {
         let texts = self.steps.iter();
         texts.map(|(step, own)| (*step, own.text.clone())).collect()
@@ -152,13 +130,11 @@ impl OwnPrompts {
         self.custom.iter().find(|prompt| prompt.id == id)
     }
 
-    /// The prompt that a repository has for itself.
     pub fn version(&self, repo_id: i64, step: CallStep) -> Option<&RepoVersion> {
         let mut versions = self.versions.iter();
         versions.find(|version| version.repo_id == repo_id && version.step == step)
     }
 
-    /// Those that are on.
     pub fn active(&self) -> impl Iterator<Item = &CustomPrompt> {
         self.custom.iter().filter(|prompt| prompt.is_on)
     }
@@ -364,7 +340,8 @@ pub(crate) struct StepEdit {
 }
 
 /// What becomes of the text of a step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum DefaultChoice {
     /// Drops the own text.
     Take,

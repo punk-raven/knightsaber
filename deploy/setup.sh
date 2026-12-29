@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes the .env next to compose.yaml with random passwords, for a first start.
-# https://github.com/punk-raven/knightsaber#run-your-own-server
+# https://github.com/punk-raven/knightsaber#set-up-your-own-server
 # Values that are already there stay as they are.
 set -eu
 umask 077
@@ -54,8 +54,7 @@ database=$(random 24)
 secret=$(random 32)
 add ADMIN_PASSWORD "$password"
 add POSTGRES_PASSWORD "$database"
-# The name from before the project was renamed still works.
-has PUNKBIT_SECRET_KEY || add KNIGHTSABER_SECRET_KEY "$secret"
+add KNIGHTSABER_SECRET_KEY "$secret"
 cat <<END
 $made
 

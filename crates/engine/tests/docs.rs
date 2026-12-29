@@ -1,8 +1,10 @@
 //! Pull requests that leave rules, comments or docstrings in disagreement with the code.
 #![expect(clippy::unwrap_used, reason = "a panic is how a test helper fails")]
 
+mod support;
+
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use knightsaber_core::diff::{FileDiff, FileStatus};
@@ -11,11 +13,9 @@ use knightsaber_engine::{
     ChangedFile, Codebase, Crew, DocChecks, DropCause, FinderMemory, PullRequest, Review,
     ReviewOptions, SourceFile, review,
 };
-use knightsaber_llm::{
-    CallId, CallLog, CallRecord, CallStep, Connection, GatewayConfig, GatewayKind, HttpClient,
-    ModelClient, Pending, Retention,
-};
+use knightsaber_llm::{CallLog, CallStep, ModelClient};
 use serde_json::{Value, json};
+use support::{Log, client, reply};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -23,23 +23,14 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 /// second looks confirm everything that they are shown.
 type Answers = BTreeMap<&'static str, Value>;
 
+/// A step whose answer does not come while a test runs.
+const NEVER: Value = Value::Bool(true);
+
 /// The server and the steps that it was asked for.
 struct Models {
     server: MockServer,
     client: ModelClient,
     calls: Arc<Log>,
-}
-
-#[derive(Debug, Default)]
-struct Log(Mutex<Vec<CallStep>>);
-
-impl CallLog for Log {
-    fn record(&self, call: CallRecord) -> Pending<'_, Option<CallId>> {
-        let mut calls = self.0.lock().unwrap();
-        calls.push(call.purpose.step);
-        let id = i64::try_from(calls.len()).unwrap();
-        Box::pin(std::future::ready(Some(CallId(id))))
-    }
 }
 
 fn step(body: &Value) -> &'static str {
@@ -134,32 +125,14 @@ impl Models {
                 if answer == Some(Value::Null) {
                     return ResponseTemplate::new(400).set_body_string("no");
                 }
+                let delay = Duration::from_secs(if answer == Some(NEVER) { 3600 } else { 0 });
                 let content = answer.unwrap_or_else(|| usual_answer(step, user));
-                ResponseTemplate::new(200).set_body_json(json!({
-                    "choices": [{
-                        "message": {"content": content.to_string()}, "finish_reason": "stop",
-                    }],
-                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": cost},
-                }))
+                reply(&content, cost).set_delay(delay)
             })
             .mount(&server)
             .await;
-        let gateway = GatewayConfig {
-            connection: Connection {
-                kind: GatewayKind::OpenRouter,
-                base_url: server.uri(),
-                api_key: Some("key".into()),
-            },
-            model: "m".into(),
-            price: None,
-            max_output_tokens: None,
-            context: None,
-            retention: Retention::Any,
-        };
         let calls = Arc::new(Log::default());
-        let client = ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
-            .with_retry_delay(Duration::from_millis(1))
-            .with_log(Arc::clone(&calls) as Arc<dyn CallLog>);
+        let client = client(&server, "m", None).with_log(Arc::clone(&calls) as Arc<dyn CallLog>);
         Self {
             server,
             client,
@@ -191,6 +164,14 @@ impl Models {
             .collect()
     }
 
+    /// Every answer costs the same, so the review has to cost as much as all of them.
+    fn assert_all_is_counted(&self, review: &Review) {
+        let calls = self.calls.0.lock().unwrap();
+        let answered = calls.iter().filter(|call| call.problem.is_none());
+        let paid: u64 = answered.map(|_| 10).sum();
+        assert_eq!(review.usage.input_tokens, paid);
+    }
+
     /// The calls apart from those that every review makes.
     fn extra_calls(&self) -> Vec<CallStep> {
         let calls = self.calls.0.lock().unwrap();
@@ -202,7 +183,7 @@ impl Models {
         };
         calls
             .iter()
-            .copied()
+            .map(|call| call.purpose.step)
             .filter(|step| !is_usual(step))
             .collect()
     }
@@ -348,13 +329,25 @@ async fn a_changed_rule_that_the_code_breaks_is_one_finding_on_its_line() {
         asked.contains("- - Handlers may call the database."),
         "{asked}"
     );
-    // Only the changed rule is read.
     let (_, read) = &models.sent_to("rules").await[0];
-    assert!(
-        !read.contains("Log every error") || read.contains("Handlers call"),
-        "{read}"
-    );
+    assert!(read.contains("Handlers call a service."), "{read}");
     assert_eq!(review.unchecked, []);
+}
+
+#[tokio::test]
+async fn a_rule_under_a_changed_heading_stays_at_the_heading_when_it_is_found_again() {
+    let new = NEW_RULES.replace("# Rules", "# New rules");
+    let change = rules_change(NEW_RULES, &new);
+    let models = Models::start(broken_rule("architecture")).await;
+    let review = models.review(&change).await;
+    assert_eq!(places(&review), [("AGENTS.md", 1, 1)]);
+    let known = ReviewOptions {
+        already_reported: [review.findings[0].fingerprint.clone()].into(),
+        ..ReviewOptions::default()
+    };
+    let again = models.review_with(&known, &change).await;
+    assert!(places(&again).is_empty());
+    assert_eq!(again.repeated[0].start_line, 1);
 }
 
 #[tokio::test]
@@ -712,6 +705,58 @@ async fn a_failed_check_leaves_the_rest_of_the_review_alone() {
 }
 
 #[tokio::test]
+async fn what_was_compared_stays_when_the_check_of_other_rules_fails() {
+    let quotes = (1..=6).map(|number| format!("Handlers keep to habit {number}."));
+    let quotes: Vec<String> = quotes.collect();
+    let rules = quotes.iter().map(|quote| rule(quote, "other", "review"));
+    let search =
+        |number| json!({"rule": number, "patterns": [r"service\.", r"db\."], "is_ban": false});
+    let mut answers = broken_rule("other");
+    answers.insert("rules", json!({"rules": rules.collect::<Value>()}));
+    let searches = (1..=6).map(search).collect::<Value>();
+    answers.insert("searches", json!({"rules": searches}));
+    let models = Models::start(answers).await;
+    // Five rules share a request, so the sixth has one of its own.
+    let has_last = |request: &Request| {
+        let body: Value = request.body_json().unwrap();
+        let user = body["messages"][1]["content"].as_str().unwrap();
+        step(&body) == "judge" && user.contains("habit 6.")
+    };
+    Mock::given(has_last)
+        .respond_with(ResponseTemplate::new(400))
+        .with_priority(1)
+        .expect(1)
+        .mount(&models.server)
+        .await;
+    let new = OLD_RULES.to_owned() + "- " + &quotes.join("\n- ") + "\n";
+    let review = models.review(&rules_change(OLD_RULES, &new)).await;
+
+    assert_eq!(places(&review), [("AGENTS.md", 5, 5)]);
+    let reason = "the model gave no usable answer";
+    assert_eq!(unchecked(&review), [("AGENTS.md", reason)]);
+    models.assert_all_is_counted(&review);
+}
+
+#[tokio::test]
+async fn a_check_of_rules_that_fails_late_still_counts_what_it_paid() {
+    for (failing, paid) in [
+        ("searches", 1),
+        ("judge", 2),
+        ("doubt_breaks", 3),
+        ("weigh", 4),
+    ] {
+        let mut answers = broken_rule("architecture");
+        answers.insert(failing, Value::Null);
+        let models = Models::start(answers).await;
+        let review = models.review(&rules_change(OLD_RULES, NEW_RULES)).await;
+        let reason = "the model gave no usable answer";
+        assert_eq!(unchecked(&review), [("AGENTS.md", reason)], "{failing}");
+        assert_eq!(models.extra_calls().len(), paid + 1, "{failing}");
+        models.assert_all_is_counted(&review);
+    }
+}
+
+#[tokio::test]
 async fn the_checks_stop_at_their_own_part_of_the_money() {
     let models = Models::start_priced(broken_rule("architecture"), 0.6).await;
     let review = models.review(&rules_change(OLD_RULES, NEW_RULES)).await;
@@ -722,6 +767,39 @@ async fn the_checks_stop_at_their_own_part_of_the_money() {
         [("AGENTS.md", "the spending limit was reached")]
     );
     assert!(!review.is_cut_short);
+}
+
+#[tokio::test]
+async fn the_checks_leave_half_of_a_small_limit_to_the_search_for_bugs() {
+    let models = Models::start_priced(broken_rule("architecture"), 0.3).await;
+    let crew = Crew::from(models.client.clone()).sparing(0.5);
+    let change = rules_change(OLD_RULES, NEW_RULES);
+    let options = ReviewOptions::default();
+    let review = review(&crew, &options, &change, &FinderMemory::default()).await;
+    assert_eq!(models.sent_to("rules").await.len(), 1);
+    assert!(models.sent_to("searches").await.is_empty());
+    assert_eq!(
+        unchecked(&review.unwrap()),
+        [("AGENTS.md", "the spending limit was reached")]
+    );
+}
+
+#[tokio::test]
+async fn texts_are_compared_while_the_search_for_bugs_runs() {
+    let models = Models::start([("finder", NEVER)].into()).await;
+    let file = changed("src/fetch.py", FETCH, &FETCH.replace("=30", "=60"));
+    let change = change(vec![file], &[]);
+    let is_asked = async {
+        while models.sent_to("comments").await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        _ = models.review(&change) => panic!("the search never ends"),
+        asked = tokio::time::timeout(Duration::from_secs(20), is_asked) => {
+            assert!(asked.is_ok(), "the comments wait for the search");
+        }
+    }
 }
 
 #[tokio::test]

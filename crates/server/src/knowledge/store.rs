@@ -10,6 +10,7 @@ use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use tokio::sync::Notify;
 
+use super::guides::GuideVersions;
 use crate::queue::Failure;
 use crate::repos::KnownRepo;
 use crate::reviewer::MAX_ATTEMPTS;
@@ -436,18 +437,12 @@ impl KnowledgeStore {
         }
         sqlx::query(
             "INSERT INTO rule_blocks (repo_id, installation_id, block)
-             SELECT $1, $2, block FROM unnest($3::text[]) AS block
+             SELECT DISTINCT $1::int8, $2::int8, block FROM unnest($3::text[]) AS block
              ON CONFLICT (repo_id, block) DO UPDATE SET installation_id = excluded.installation_id",
         )
         .bind(job.repo_id)
         .bind(job.installation_id)
-        .bind(
-            part.blocks
-                .iter()
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>(),
-        )
+        .bind(&part.blocks)
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
@@ -455,18 +450,23 @@ impl KnowledgeStore {
     }
 
     /// Ends a reading and compares every rule with the files as they are now. A confirmed rule whose
-    /// text is gone is asked again as part of the new text, once all of that has been read.
+    /// text is gone is asked again as part of the new text, once all of that has been read. Then the
+    /// guides count as read too, at the same moment, so that nobody sees one without the other.
     pub(super) async fn finish(
         &self,
         job: &ReadingJob,
         files: &RuleFiles,
         outline: &Outline,
+        guides: &GuideVersions,
     ) -> sqlx::Result<()> {
         let mut transaction = self.pool.begin().await?;
         if !holds(&mut transaction, job).await? {
             return Ok(());
         }
         let is_complete = outline.cut_short.is_none();
+        if is_complete {
+            guides.were_read(&mut transaction).await?;
+        }
         let rules: Vec<(i64, Json<Claim>, Decision)> = sqlx::query_as(
             "SELECT id, claim, decision FROM rules
              WHERE repo_id = $1 AND installation_id = $2 FOR UPDATE",

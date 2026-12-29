@@ -5,14 +5,17 @@
 
 mod support;
 
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use knightsaber_llm::{
-    Budget, CATALOG_URL, Connection, Cost, GatewayKind, HttpClient, ListedModel, LlmError, Pending,
-    PlannedCall, Price, ReservationId, Usage,
+    Budget, Connection, Cost, GatewayKind, HttpClient, ListedModel, LlmError, Pending, PlannedCall,
+    Price, ReservationId, Usage,
 };
 use serde_json::{Value, json};
-use support::{Answer, PROMPT, client, connection, gateway, gateway_for};
+use support::{Answer, PROMPT, answers, client, connection, gateway, gateway_for};
 use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -432,10 +435,7 @@ fn good(kind: GatewayKind) -> Value {
 
 async fn ask(kind: GatewayKind, status: u16, body: &Value) -> (Result<Usage, LlmError>, usize) {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(status).set_body_json(body))
-        .mount(&server)
-        .await;
+    answers(&server, ResponseTemplate::new(status).set_body_json(body)).await;
     let answer = client(vec![gateway_for("coder", kind, &server)])
         .complete::<Answer>(&PROMPT)
         .await
@@ -571,7 +571,21 @@ async fn missing_credit_is_never_taken_for_a_rate_limit() {
             );
             assert_eq!(requests, 1, "{kind} {status} was asked again");
         }
-        let (status, body) = script(kind).busy;
+    }
+    let busy = GatewayKind::ALL.map(|kind| (kind, script(kind).busy));
+    // A spending limit of Anthropic comes with this status too.
+    let limited = json!({"type": "error", "error": {"type": "rate_limit_error", "message": "why"}});
+    let more = [
+        (Anthropic, (429, limited)),
+        (
+            Gemini,
+            (
+                503,
+                json!({"error": {"code": "unavailable", "message": "why"}}),
+            ),
+        ),
+    ];
+    for (kind, (status, body)) in busy.into_iter().chain(more) {
         let (answer, requests) = ask(kind, status, &body).await;
         let error = answer.unwrap_err();
         assert!(
@@ -594,19 +608,34 @@ async fn broken_and_cut_off_answers_are_errors_everywhere() {
         assert_eq!(requests, 3, "{kind}");
 
         let mut cut = good(kind);
-        match kind {
-            Anthropic => cut["stop_reason"] = "max_tokens".into(),
-            Gemini => cut["status"] = "incomplete".into(),
+        let half = r#"{"wo"#;
+        let expected = match kind {
+            Anthropic => {
+                cut["content"][0]["text"] = half.into();
+                cut["stop_reason"] = "max_tokens".into();
+                "max_tokens"
+            }
+            Gemini => {
+                cut["steps"][0]["content"][0]["text"] = half.into();
+                cut["status"] = "incomplete".into();
+                "incomplete"
+            }
             OpenAi | Mistral | Xai | DeepSeek => {
+                cut["output"][1]["content"][0]["text"] = half.into();
                 cut["status"] = "incomplete".into();
                 cut["incomplete_details"] = json!({"reason": "max_output_tokens"});
+                "max_output_tokens"
             }
-            _ => cut["choices"][0]["finish_reason"] = "length".into(),
-        }
+            _ => {
+                cut["choices"][0]["message"]["content"] = half.into();
+                cut["choices"][0]["finish_reason"] = "length".into();
+                "length"
+            }
+        };
         let (answer, requests) = ask(kind, 200, &cut).await;
         let error = answer.unwrap_err();
         assert!(
-            matches!(error, LlmError::Incomplete { .. }),
+            matches!(&error, LlmError::Incomplete { reason } if reason == expected),
             "{kind}: {error}"
         );
         assert_eq!(requests, 1, "{kind}");
@@ -622,12 +651,16 @@ async fn a_model_that_the_key_may_not_use_is_named_and_left_to_the_backup() {
         (Gemini, 404, &gone),
         (Mistral, 400, &unknown),
         (OpenAi, 404, &gone),
+        (OpenRouter, 404, &gone),
     ] {
         let (first, second) = (MockServer::start().await, MockServer::start().await);
-        for (server, status, body) in [(&first, status, body), (&second, 200, &good(Groq))] {
+        // The first is asked alone, and then again before the backup.
+        for (server, status, body, calls) in
+            [(&first, status, body, 2), (&second, 200, &good(Groq), 1)]
+        {
             Mock::given(method("POST"))
                 .respond_with(ResponseTemplate::new(status).set_body_json(body))
-                .expect(1)
+                .expect(calls)
                 .mount(server)
                 .await;
         }
@@ -638,11 +671,6 @@ async fn a_model_that_the_key_may_not_use_is_named_and_left_to_the_backup() {
                 if *gateway == kind && model == "vendor/model"),
             "{kind}: {error}"
         );
-        first.reset().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(status).set_body_json(body))
-            .mount(&first)
-            .await;
         let both = client(vec![gateway(kind, &first), gateway(Groq, &second)]);
         let answer = both.complete::<Answer>(&PROMPT).await.unwrap();
         assert_eq!(answer.gateway, Groq);
@@ -682,6 +710,57 @@ async fn open_ai_stores_nothing_and_is_not_paid_for_a_cache_that_nobody_reads() 
 }
 
 #[tokio::test]
+async fn open_router_only_caches_the_instructions_for_models_that_bill_it() {
+    let marked = json!([
+        {"type": "text", "text": "system", "prompt_cache_breakpoint": {"mode": "explicit"}},
+    ]);
+    for (model, is_marked) in [
+        ("openai/gpt-6.2-sol", true),
+        ("openai/gpt-6-luna", true),
+        ("openai/gpt-5.6", true),
+        ("openai/gpt-5.5", false),
+        ("openai/gpt-4o", false),
+        ("openai/gpt-oss-120b", false),
+        ("vendor/model", false),
+        ("vendor/gpt-6.2-sol", false),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(good(OpenRouter)))
+            .mount(&server)
+            .await;
+        let client = client(vec![gateway_for(model, OpenRouter, &server)]);
+        client.complete::<Answer>(&PROMPT).await.unwrap();
+        let mut sent: Value = server.received_requests().await.unwrap()[0]
+            .body_json()
+            .unwrap();
+        let format = sent["response_format"].take();
+        assert_eq!(format["json_schema"]["strict"], true, "{model}");
+
+        let system = if is_marked {
+            marked.clone()
+        } else {
+            json!("system")
+        };
+        let mut expected = json!({
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": "user"},
+            ],
+            "max_tokens": 100,
+            "response_format": null,
+            "provider": {"data_collection": "deny", "require_parameters": true},
+        });
+        if is_marked {
+            expected["prompt_cache_options"] = json!({"mode": "explicit"});
+        }
+        assert_eq!(sent, expected, "{model}");
+    }
+}
+
+#[tokio::test]
 async fn each_platform_gets_the_fields_that_it_needs() {
     for (kind, fields) in [
         (Groq, json!({"max_completion_tokens": 50})),
@@ -710,10 +789,8 @@ async fn each_platform_gets_the_fields_that_it_needs() {
             .unwrap();
     }
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(good(Together)))
-        .mount(&server)
-        .await;
+    let answer = ResponseTemplate::new(200).set_body_json(good(Together));
+    answers(&server, answer).await;
     client(vec![gateway(Together, &server)])
         .complete::<Answer>(&PROMPT)
         .await
@@ -780,10 +857,7 @@ async fn a_server_that_cuts_the_prompt_is_noticed() {
         let server = MockServer::start().await;
         let mut answer = good(OwnServer);
         answer["usage"] = json!({"prompt_tokens": counted, "completion_tokens": 5});
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
-            .mount(&server)
-            .await;
+        answers(&server, ResponseTemplate::new(200).set_body_json(answer)).await;
         let prompt = knightsaber_llm::Prompt {
             user: &long,
             ..PROMPT
@@ -822,7 +896,8 @@ async fn errors_inside_a_successful_response_are_found() {
     let failed = json!({"status": "failed", "output": [],
                         "error": {"code": "server_error", "message": "why"}});
     let empty = json!({"status": "failed", "output": [],
-                       "error": {"code": "credit_balance_exhausted", "message": "why"}});
+                       "error": {"code": "credit_balance_exhausted", "message": "why"},
+                       "usage": null});
     for (kind, body, calls, is_credit) in [
         (OpenRouter, in_choice, 3, false),
         (OpenRouter, unpaid, 1, true),
@@ -881,10 +956,7 @@ async fn a_cost_that_the_provider_reports_is_used() {
     let reply = ResponseTemplate::new(200)
         .set_body_json(good(OwnServer))
         .insert_header("x-litellm-response-cost", "0.25");
-    Mock::given(method("POST"))
-        .respond_with(reply)
-        .mount(&server)
-        .await;
+    answers(&server, reply).await;
     let answer = client(vec![gateway(OwnServer, &server)])
         .complete::<Answer>(&PROMPT)
         .await
@@ -975,7 +1047,6 @@ async fn a_list_that_is_none_is_an_error() {
 
 #[tokio::test]
 async fn the_catalog_is_only_replaced_by_a_real_one() {
-    assert!(CATALOG_URL.starts_with("https://"));
     for (status, body, is_good) in [
         (200, json!({"groq": {"models": {}}}), true),
         (200, json!({"something": "else"}), false),
@@ -989,6 +1060,52 @@ async fn the_catalog_is_only_replaced_by_a_real_one() {
             .await;
         assert_eq!(found.is_ok(), is_good, "{status} {body}");
     }
+}
+
+async fn serve_compressed(server: &MockServer, body: &[u8]) {
+    let mut packed = GzEncoder::new(Vec::new(), Compression::fast());
+    packed.write_all(body).unwrap();
+    let response = ResponseTemplate::new(200)
+        .insert_header("content-encoding", "gzip")
+        .set_body_raw(packed.finish().unwrap(), "application/json");
+    Mock::given(method("GET"))
+        .and(path("/api.json"))
+        .and(header("accept-encoding", "gzip"))
+        .respond_with(response)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn the_catalog_is_downloaded_compressed() {
+    let server = MockServer::start().await;
+    serve_compressed(&server, br#"{"groq": {"models": {}}}"#).await;
+    let url = format!("{}/api.json", server.uri());
+    http().fetch_catalog(&url).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_small_download_that_unpacks_to_far_too_much_is_refused() {
+    let server = MockServer::start().await;
+    serve_compressed(&server, &vec![b' '; 32 * 1024 * 1024 + 1]).await;
+    let url = format!("{}/api.json", server.uri());
+    let error = http().fetch_catalog(&url).await.unwrap_err();
+    assert!(matches!(error, LlmError::Incomplete { .. }), "{error}");
+}
+
+#[tokio::test]
+async fn an_answer_that_is_paid_for_is_not_compressed() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(header("accept-encoding", "identity"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(good(OpenAi)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client(vec![gateway_for("coder", OpenAi, &server)])
+        .complete::<Answer>(&PROMPT)
+        .await
+        .unwrap();
 }
 
 /// Refuses one provider the way the server does when its limit is reached.
@@ -1027,10 +1144,7 @@ impl Budget for Closed {
 async fn a_reached_limit_of_one_provider_leads_to_the_backup_or_to_waiting() {
     let server = MockServer::start().await;
     let answered = ResponseTemplate::new(200).set_body_json(good(Groq));
-    Mock::given(method("POST"))
-        .respond_with(answered)
-        .mount(&server)
-        .await;
+    answers(&server, answered).await;
     for may_use_backup in [true, false] {
         let budget = Arc::new(Closed {
             provider: OpenRouter,

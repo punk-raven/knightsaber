@@ -27,12 +27,6 @@
   font-size: 12px;
   color: var(--ink-3);
 }
-.rv-hint kbd {
-  padding: 1px 5px;
-  font: 11px var(--font-mono);
-  color: var(--ink-mid);
-  border: 1px solid var(--line-strong);
-}
 .rv-empty {
   padding: 28px 16px;
   font-size: 13px;
@@ -63,14 +57,12 @@
   display: none !important;
 }
 @media (scripting: none) {
-  .rv-script {
+  .rv-script,
+  .rv-copy {
     display: none !important;
   }
   .rv-no-script {
     display: inline-flex !important;
-  }
-  .rv-copy {
-    display: none !important;
   }
 }
 
@@ -143,10 +135,11 @@
   min-width: 130px;
   max-width: 240px;
 }
-[data-swap] {
+[data-swap],
+#mark-totals {
   transition: opacity 120ms ease;
 }
-[data-swap][aria-busy='true'] {
+:is([data-swap], #mark-totals)[aria-busy='true'] {
   opacity: 0.55;
 }
 .rv-table small {
@@ -623,7 +616,6 @@
   --cut: 4px;
   --edge: var(--line-strong);
   --face: var(--panel);
-  --rim: 1px;
   --slant: calc(var(--cut) * 0.7071);
   /* Harder than on large parts. Soft corners vanish at this size. */
   --half: transparent var(--slant), var(--edge) calc(var(--slant) + 0.2px),
@@ -892,7 +884,6 @@
 /* The letters are one column, and so are the numbers, also where a file has none. */
 .rv-tree a {
   grid-template-columns: 16px minmax(0, 1fr) auto auto 16px;
-  column-gap: 0;
   padding: 0 7px;
 }
 .rv-tree[data-findings] a {
@@ -1120,7 +1111,8 @@
   text-overflow: ellipsis;
 }
 .rv-file-head h2 > span:not(:last-child) {
-  flex-shrink: 1000;
+  /* So high that the name does not even lose a part of a pixel, which would cut its end. */
+  flex-shrink: 1000000;
   color: var(--ink-mid);
 }
 .rv-file-head small {
@@ -1205,6 +1197,7 @@
 }
 
 .rv-code {
+  container-type: inline-size;
   overflow-x: auto;
 }
 .rv-code:focus-visible {
@@ -1325,9 +1318,6 @@
   white-space: normal;
 }
 /* A finding stays in view when the code is scrolled sideways. */
-.rv-code {
-  container-type: inline-size;
-}
 .rv-card-row > td > div {
   position: sticky;
   left: 12px;
@@ -1415,10 +1405,7 @@ div.rv-step b {
 .rv-track line {
   stroke: var(--line);
 }
-.rv-track[data-tone='quiet'] {
-  fill: var(--ink-faint);
-}
-.rv-track[data-tone='line'] {
+.rv-track:is([data-tone='quiet'], [data-tone='line']) {
   fill: var(--ink-faint);
 }
 .rv-track[data-tone='bad'] {
@@ -1555,8 +1542,7 @@ div.rv-step b {
     height: 40px;
     margin: 0;
   }
-  .rv-file-head,
-  .rv-file:has(> .rv-file-head > .rv-fold:checked) > .rv-file-head {
+  .rv-file-head {
     flex-wrap: wrap;
     gap: 0 6px;
     height: auto;

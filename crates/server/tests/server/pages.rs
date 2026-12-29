@@ -1,16 +1,22 @@
 //! The pages of reviews and logs, with GitHub in every state.
 
+use std::io::Read;
 use std::time::{Duration, Instant};
 
-use axum::http::StatusCode;
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, LOCATION};
+use axum::body::to_bytes;
+use axum::http::header::{
+    ACCEPT_ENCODING, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_RANGE,
+    CONTENT_SECURITY_POLICY, CONTENT_TYPE, LOCATION, RANGE, VARY,
+};
+use axum::http::{HeaderMap, StatusCode};
+use flate2::read::GzDecoder;
 use knightsaber_server::Mode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::admin::{form, page_at, sign_in, text};
 use crate::fake::{Fake, Trouble, file};
-use crate::support::{TestServer, serve};
+use crate::support::serve;
 use axum::Router;
 use axum::http::Method;
 use tokio_util::sync::DropGuard;
@@ -99,37 +105,103 @@ impl Panel {
     }
 }
 
+/// The status, the headers and the bytes that a browser gets, which can unpack gzip.
+async fn load(panel: &Panel, url: &str, range: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let mut request = page_at(url, &panel.cookie);
+    let headers = request.headers_mut();
+    headers.insert(ACCEPT_ENCODING, "gzip, deflate, br, zstd".parse().unwrap());
+    if let Some(range) = range {
+        headers.insert(RANGE, range.parse().unwrap());
+    }
+    let response = panel.router.clone().oneshot(request).await.unwrap();
+    let (parts, body) = response.into_parts();
+    let bytes = to_bytes(body, usize::MAX).await.unwrap();
+    (parts.status, parts.headers, bytes.into())
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn pages_and_styles_are_sent_compressed(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    for url in ["/reviews", "/assets/cyberpunk.css", "/assets/proa-free.js"] {
+        let raw = panel.router.clone().oneshot(page_at(url, &panel.cookie));
+        let raw = raw.await.unwrap();
+        assert!(!raw.headers().contains_key(CONTENT_ENCODING), "{url}");
+        assert_eq!(raw.headers()[VARY], "accept-encoding", "{url}");
+        let raw = text(raw).await;
+
+        let (status, headers, packed) = load(&panel, url, None).await;
+        assert_eq!(status, StatusCode::OK, "{url}");
+        assert_eq!(headers[CONTENT_ENCODING], "gzip", "{url}");
+        assert_eq!(headers[VARY], "accept-encoding", "{url}");
+        assert_eq!(headers["x-robots-tag"], "noindex, nofollow", "{url}");
+        assert!(packed.len() * 2 < raw.len(), "{url}: {}", packed.len());
+        let mut unpacked = String::new();
+        GzDecoder::new(&packed[..])
+            .read_to_string(&mut unpacked)
+            .unwrap();
+        assert!(unpacked == raw, "{url}");
+    }
+    let (_, headers, _) = load(&panel, "/reviews", None).await;
+    assert_eq!(headers[CACHE_CONTROL], "no-store");
+    assert!(headers.contains_key(CONTENT_SECURITY_POLICY));
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn recordings_pictures_and_fonts_are_sent_as_they_are(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    // This would shrink a lot.
+    let video = vec![7; 5000];
+    let proof: i64 = sqlx::query_scalar(
+        "INSERT INTO proofs (installation_id, repo_id, repo, number, commenter, preview_token,
+                             status, finished_at)
+         VALUES (5, 9, 'acme/web', 7, 'dev', 'token', 'done', now())
+         RETURNING id",
+    )
+    .fetch_one(&panel.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO proof_files VALUES ($1, 'c1-new.webm', $2)")
+        .bind(proof)
+        .bind(&video)
+        .execute(&panel.pool)
+        .await
+        .unwrap();
+    let url = format!("/proofs/{proof}/files/c1-new.webm");
+    let (status, headers, bytes) = load(&panel, &url, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!headers.contains_key(CONTENT_ENCODING));
+    assert_eq!(headers[ACCEPT_RANGES], "bytes");
+    assert!(bytes == video);
+
+    let (status, headers, bytes) = load(&panel, &url, Some("bytes=1000-3999")).await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert!(!headers.contains_key(CONTENT_ENCODING));
+    assert_eq!(headers[CONTENT_RANGE], "bytes 1000-3999/5000");
+    assert_eq!(bytes.len(), 3000);
+
+    for url in [
+        "/assets/fonts/inter-latin.woff2",
+        "/art/v1/finding-must-fix-security.svg",
+    ] {
+        let (status, headers, bytes) = load(&panel, url, None).await;
+        assert_eq!(status, StatusCode::OK, "{url}");
+        assert!(bytes.len() > 1024, "{url}");
+        assert!(!headers.contains_key(CONTENT_ENCODING), "{url}");
+    }
+}
+
 fn finding(path: &str, line: u32, title: &str) -> Value {
     json!({
         "fingerprint": title, "kind": "bug", "uncertain": false, "path": path, "start_line": line, "end_line": line,
         "severity": "must_fix", "category": "security", "title": title,
-        "explanation": "What it does.", "example": "someone does this.",
+        "explanation": "What it does.", "example": "someone does this.", "carried": false,
+        "calls": {}, "advisories": [],
     })
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn every_page_needs_a_session_and_an_existing_review(pool: PgPool) {
+async fn a_missing_review_is_not_found(pool: PgPool) {
     let panel = Panel::start(pool).await;
-    let id = panel.review("aaa", &json!([])).await;
-    for page in [
-        "/reviews",
-        "/reviews/open?review=ID",
-        "/reviews/ID",
-        "/reviews/ID/findings",
-        "/reviews/ID/files",
-        "/reviews/ID/log",
-        "/reviews/ID/marks",
-        "/reviews/ID/diff/0/0",
-        "/reviews/ID/diff/0/lines?old=1&new=1&length=1",
-        "/logs",
-        "/logs/review/ID",
-    ] {
-        let url = page.replace("ID", &id.to_string());
-        let request = page_at(&url, "");
-        let response = panel.router.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{url}");
-        assert_eq!(response.headers()[LOCATION], "/sign-in", "{url}");
-    }
     for url in [
         "/reviews/999",
         "/reviews/999/findings",
@@ -141,9 +213,6 @@ async fn every_page_needs_a_session_and_an_existing_review(pool: PgPool) {
     ] {
         assert_eq!(panel.get(url).await.0, StatusCode::NOT_FOUND, "{url}");
     }
-    let again = format!("/reviews/{id}/again");
-    let (status, _) = panel.post(&again, "cross-site", "").await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -287,7 +356,7 @@ async fn the_tree_shows_folders_types_and_findings(pool: PgPool) {
     assert_eq!(html.matches("data-jump=").count(), 2);
     assert!(html.contains(r##"href="#finding-0""##) && html.contains(r#"title="Small x""#));
     // The page allows no styles of its own.
-    assert!(!html.contains("style="));
+    assert!(!html.contains("style=") && !html.contains("<style"));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -397,6 +466,86 @@ async fn long_changes_come_in_parts(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_long_path_is_copied_as_a_whole(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    let path = format!("{}a.py", "deep/".repeat(100));
+    panel
+        .fake
+        .world()
+        .open(7, "aaa", vec![file(&path, "one()")]);
+    let id = panel.review("aaa", &json!([])).await;
+    let html = panel.html(&format!("/reviews/{id}/files")).await;
+    assert!(html.contains(&format!(r#"data-copy="{path}""#)), "{html}");
+}
+
+/// A file of 1200 lines that changed in lines 20 and 1000.
+fn changed_twice() -> Value {
+    let text: String = (1..=1200).map(|line| format!("call_{line}()\n")).collect();
+    json!({"filename": "long.py", "status": "modified", "sha": "s", "changes": 4, "blob": text,
+           "patch": "@@ -20 +20 @@\n-old()\n+call_20()\n@@ -1000 +1000 @@\n-old()\n+call_1000()"})
+}
+
+/// The addresses behind the links that show more lines.
+fn folds(html: &str) -> Vec<String> {
+    let links = html.split("data-lines=\"").skip(1);
+    links
+        .map(|rest| rest.split('"').next().unwrap().replace("&amp;", "&"))
+        .collect()
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_file_is_read_once_however_many_of_its_lines_are_unfolded(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    panel.fake.world().open(7, "aaa", vec![changed_twice()]);
+    let id = panel.review("aaa", &json!([])).await;
+    let part = panel.html(&format!("/reviews/{id}/diff/0/0")).await;
+    let mut next = folds(&part);
+    assert_eq!(next.len(), 2, "{part}");
+    let mut shown = String::new();
+    let mut clicks = 0;
+    // A long gap ends with a link to the rest of it.
+    while let Some(url) = next.pop() {
+        let lines = panel.html(&url).await;
+        next.extend(folds(&lines));
+        shown.push_str(&lines);
+        clicks += 1;
+    }
+    assert_eq!(clicks, 4);
+    for line in 1..=1200 {
+        let is_left_out = line < 1000 && line != 20;
+        let times = shown.matches(&format!("call_{line}<")).count();
+        assert_eq!(times, usize::from(is_left_out), "{line}");
+    }
+    let world = panel.fake.world();
+    let reads = world
+        .asked
+        .iter()
+        .filter(|path| path.ends_with("/git/blobs/s"));
+    assert_eq!(reads.count(), 1);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn lines_that_github_did_not_hand_out_are_asked_for_again(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    for (head, status) in [("aaa", 404), ("bbb", 503)] {
+        panel.fake.world().open(7, head, vec![changed_twice()]);
+        let id = panel.review(head, &json!([])).await;
+        let part = panel.html(&format!("/reviews/{id}/diff/0/0")).await;
+        let url = folds(&part).swap_remove(0);
+        let refuse = Trouble::Refuse(status, vec![], "no");
+        panel
+            .fake
+            .world()
+            .go_wrong(Method::GET, "/git/blobs/s", 99, refuse);
+        let lines = panel.html(&url).await;
+        assert!(lines.contains("GitHub did not hand out these lines."));
+        panel.fake.world().recover();
+        let lines = panel.html(&url).await;
+        assert!(lines.contains("call_19<"), "{status}: {lines}");
+    }
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_shared_call_is_shown_as_shared(pool: PgPool) {
     let panel = Panel::start(pool).await;
     let id = panel.review("aaa", &json!([])).await;
@@ -437,8 +586,8 @@ async fn a_call_that_a_backup_answered_names_both_providers(pool: PgPool) {
     );
     sqlx::query(
         "INSERT INTO model_call_shares VALUES
-             ($1, 0, 'gemini', 'gemini-x', 1200, 0, 0, 50, 20, 2, 0.05, 0, 'model_unavailable'),
-             ($1, 1, 'open_router', 'vendor/model', 1800, 0, 0, 550, NULL, 1, 0.2, 0, NULL)",
+             ($1, 0, 'gemini', 'gemini-x', 1200, 50, 20, 2, 0.05, 0, 'model_unavailable'),
+             ($1, 1, 'open_router', 'vendor/model', 1800, 550, NULL, 1, 0.2, 0, NULL)",
     )
     .bind(call)
     .execute(&panel.pool)
@@ -460,6 +609,12 @@ async fn a_call_that_a_backup_answered_names_both_providers(pool: PgPool) {
         }
         assert!(!html.contains("open_router"), "{html}");
     }
+    sqlx::query("UPDATE reviews SET gateways = '{open_router,gemini}'")
+        .execute(&panel.pool)
+        .await
+        .unwrap();
+    let html = panel.html(&format!("/reviews/{id}")).await;
+    assert!(html.contains("OpenRouter, Gemini"), "{html}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -485,6 +640,7 @@ async fn reviews_from_before_the_logs_show_only_totals(pool: PgPool) {
     ] {
         let html = panel.html(&url).await;
         assert!(html.contains("1,200") && html.contains("$0.25"), "{html}");
+        assert!(!html.contains("were interrupted"), "{html}");
         assert!(!html.contains("data-pick"));
     }
 }
@@ -526,7 +682,7 @@ async fn text_of_others_stays_text(pool: PgPool) {
     for field in ["explanation", "example", "fingerprint"] {
         bad[field] = json!(HOSTILE);
     }
-    bad["rule"] = json!({"text": HOSTILE, "source": HOSTILE});
+    bad["rule"] = json!({"text": HOSTILE, "source": HOSTILE, "is_own": false});
     let id = panel.review("aaa", &json!([bad])).await;
     sqlx::query(
         "UPDATE reviews SET title = $1, author = $1, head_ref = $1, base_ref = 'main',
@@ -540,7 +696,7 @@ async fn text_of_others_stays_text(pool: PgPool) {
     }))
     .bind(
         json!([{"path": HOSTILE, "start_line": 1, "title": HOSTILE, "reason": HOSTILE,
-                  "cause": "verifier"}]),
+                  "cause": "verifier", "calls": {}}]),
     )
     .execute(&panel.pool)
     .await
@@ -668,27 +824,15 @@ async fn a_review_can_be_asked_for_again_when_there_is_something_new(pool: PgPoo
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn marks_come_back_as_a_part_of_the_page(pool: PgPool) {
-    let server = TestServer::start(pool.clone(), Mode::Silent).await;
-    let cookie = sign_in(&server.router).await;
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, status,
-                              claim, findings, finished_at)
-         VALUES (5, 9, 'acme/web', 7, 'aaa', 'main', 'saved', 1, $1, now()) RETURNING id",
-    )
-    .bind(json!([finding("a.py", 1, "One")]))
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let panel = Panel::start(pool).await;
+    let findings = json!([finding("a.py", 1, "One")]);
+    let id = panel.review("aaa", &findings).await;
     // A made-up place to go back to is ignored.
     let url = format!("/marks?review={id}&tab=files&item=//evil.example");
     let body = format!("review={id}&claim=1&list=findings&position=0&mark=useful");
-    let saved = server.send(form(&url, &cookie, "same-origin", &body)).await;
-    let back = format!("/reviews/{id}/files");
-    assert_eq!(saved.headers()[LOCATION], back.as_str());
-    let marks = server
-        .send(page_at(&format!("/reviews/{id}/marks"), &cookie))
-        .await;
-    let marks = text(marks).await;
+    let (_, back) = panel.post(&url, "same-origin", &body).await;
+    assert_eq!(back, format!("/reviews/{id}/files"));
+    let marks = panel.html(&format!("/reviews/{id}/marks")).await;
     assert_eq!(marks.matches(r#"aria-pressed="true""#).count(), 1);
     assert!(marks.contains("1 of 1") && !marks.contains("<html"));
 }

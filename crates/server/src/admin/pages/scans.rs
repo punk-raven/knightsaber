@@ -25,7 +25,7 @@ impl<L: DataLoader> WebRenderSync<L> for ScanBox<'_> {
                         <dl class="rv-values">
                             {for (scanner, scan) in scans.each() {
                                 html_sync! {
-                                    <div data-state={state(scan.state)}>
+                                    <div>
                                         <dt>{scanner.name()}</dt>
                                         <dd>{scan.result()}</dd>
                                     </div>
@@ -52,16 +52,6 @@ impl<L: DataLoader> WebRenderSync<L> for ScanBox<'_> {
             </section>
         }
         .render(cx)
-    }
-}
-
-fn state(state: ScanState) -> &'static str {
-    match state {
-        ScanState::Off => "off",
-        ScanState::Complete => "complete",
-        ScanState::Partial => "partial",
-        ScanState::Failed => "failed",
-        ScanState::NotInstalled => "not-installed",
     }
 }
 

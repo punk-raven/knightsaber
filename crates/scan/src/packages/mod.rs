@@ -15,6 +15,7 @@ use futures_util::{StreamExt, stream};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use knightsaber_core::diff::{FileDiff, FileStatus};
 use thiserror::Error;
+use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
 use crate::texts::{FileTexts, NoText, Side};
@@ -32,6 +33,8 @@ const PARALLEL_FILES: usize = 4;
 const MAX_LOCKFILES: usize = 50;
 /// Ten batches of OSV. A new project has a few thousand packages.
 const MAX_PACKAGES: usize = 10_000;
+/// Files for pip in the whole repository. Each takes a request.
+const MAX_PIP_FILES: usize = 60;
 
 /// Where packages come from, in the way that OSV groups them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -128,7 +131,7 @@ struct Place {
 ///
 /// `files` are all changed files of the pull request. Those that are no lock files are skipped.
 pub async fn check_packages(
-    files: &[&FileDiff],
+    files: &[FileDiff],
     texts: &impl FileTexts,
     private: &PrivateNames,
     osv: &Osv,
@@ -187,7 +190,7 @@ struct Versions {
 }
 
 async fn read_changes(
-    files: &[&FileDiff],
+    files: &[FileDiff],
     texts: &impl FileTexts,
     deadline: Instant,
     report: &mut PackageReport,
@@ -200,8 +203,10 @@ async fn read_changes(
     for (index, _) in lockfiles.drain(MAX_LOCKFILES.min(lockfiles.len())..) {
         report.skip_file(&files[index].path, WhyNotChecked::TooManyFiles);
     }
+    let pip_files = &OnceCell::new();
     let read = stream::iter(lockfiles).map(|(index, kind)| async move {
-        let versions = tokio::time::timeout_at(deadline, read_both(files, index, kind, texts));
+        let versions = read_both(files, index, kind, texts, pip_files);
+        let versions = tokio::time::timeout_at(deadline, versions);
         (
             index,
             versions.await.unwrap_or(Err(NoText::LimitReached.into())),
@@ -233,19 +238,20 @@ async fn read_changes(
             .packages
             .iter()
             .chain(gone.into_iter().flatten());
-        compare(files[versions.file], versions.kind, old, versions.new)
+        compare(&files[versions.file], versions.kind, old, versions.new)
     });
     changes.collect()
 }
 
 /// Returns `None` for a file that says nothing about the packages in use.
 async fn read_both(
-    files: &[&FileDiff],
+    files: &[FileDiff],
     index: usize,
     kind: LockfileKind,
     texts: &impl FileTexts,
+    pip_files: &OnceCell<Option<PipFiles>>,
 ) -> Result<Option<Versions>, WhyNotChecked> {
-    let file = files[index];
+    let file = &files[index];
     let folder = file.path.rsplit_once('/').map_or("", |(folder, _)| folder);
     let beside = |name: &str| {
         if folder.is_empty() {
@@ -302,7 +308,126 @@ async fn read_both(
             }
         }
     }
+    let is_pip = kind == LockfileKind::Requirements && !versions.new.packages.is_empty();
+    if is_pip
+        && pip_files
+            .get_or_init(|| PipFiles::read(texts))
+            .await
+            .as_ref()
+            .is_none_or(|all| all.has_other_source(&file.path))
+    {
+        // Every package can come from any of the sources.
+        for package in &mut versions.new.packages {
+            package.origin = Origin::Elsewhere;
+        }
+    }
     Ok(Some(versions))
+}
+
+/// All files for pip in the repository, with those that they include. Any of them can name the source
+/// for the others, wherever it is.
+struct PipFiles {
+    /// `None` for a file that is missing or cannot be read.
+    files: HashMap<String, Option<Contents>>,
+}
+
+impl PipFiles {
+    /// Returns `None` when the files cannot be listed or are too many. Any of them could then name
+    /// another source.
+    async fn read(texts: &impl FileTexts) -> Option<Self> {
+        let mut waiting = texts.files().await.ok()?;
+        waiting.retain(|path| LockfileKind::of(path) == Some(LockfileKind::Requirements));
+        let mut files = HashMap::new();
+        while !waiting.is_empty() {
+            if files.len() + waiting.len() > MAX_PIP_FILES {
+                return None;
+            }
+            let read = stream::iter(waiting).map(|path| async move {
+                let text = texts.text(&path, Side::New).await.ok().flatten();
+                let contents = text.and_then(|text| LockfileKind::Requirements.read(&text).ok());
+                (path, contents)
+            });
+            files.extend(
+                read.buffer_unordered(PARALLEL_FILES)
+                    .collect::<Vec<_>>()
+                    .await,
+            );
+            let included: HashSet<String> = files
+                .iter()
+                .filter_map(|(path, contents)| Some(included(path, contents.as_ref()?)))
+                .flatten()
+                .flatten()
+                .filter(|path| !files.contains_key(path))
+                .collect();
+            waiting = included.into_iter().collect();
+        }
+        Some(Self { files })
+    }
+
+    /// Whether the packages of a file can come from a source other than PyPI. The file itself, one
+    /// that it includes or one that includes it can name one. That is also assumed when any of them
+    /// cannot be read.
+    fn has_other_source(&self, path: &str) -> bool {
+        let names_one = |start: &String| {
+            let all = self.read_together(start);
+            all.is_unclear || (all.has_other_source && all.files.contains(path))
+        };
+        !self.files.contains_key(path) || self.files.keys().any(names_one)
+    }
+
+    fn read_together(&self, path: &str) -> Together {
+        let mut all = Together::default();
+        let mut waiting = vec![Some(path.to_owned())];
+        while let Some(path) = waiting.pop() {
+            let contents = path
+                .as_ref()
+                .and_then(|path| self.files.get(path)?.as_ref());
+            let (Some(path), Some(contents)) = (path, contents) else {
+                all.is_unclear = true;
+                break;
+            };
+            if all.files.contains(&path) {
+                continue;
+            }
+            all.has_other_source |= contents.has_other_source;
+            waiting.extend(included(&path, contents));
+            all.files.insert(path);
+        }
+        all
+    }
+}
+
+/// What pip reads when it is given one file.
+#[derive(Default)]
+struct Together {
+    files: HashSet<String>,
+    has_other_source: bool,
+    /// A file is outside of the repository or cannot be read.
+    is_unclear: bool,
+}
+
+/// Where the files are that this one includes, with `None` for each outside of the repository.
+fn included(path: &str, contents: &Contents) -> Vec<Option<String>> {
+    let includes = contents.includes.iter();
+    includes.map(|include| path_beside(path, include)).collect()
+}
+
+fn path_beside(path: &str, include: &str) -> Option<String> {
+    if include.is_empty() || include.starts_with('/') || include.contains([':', '$', '\\']) {
+        return None;
+    }
+    let mut parts: Vec<&str> = path.split('/').collect();
+    parts.pop();
+    for part in include.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            name => parts.push(name),
+        }
+    }
+    Some(parts.join("/"))
 }
 
 fn compare<'a>(

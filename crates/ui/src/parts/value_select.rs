@@ -1,12 +1,9 @@
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
-use super::flag;
-
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ValueOption<'a> {
     pub value: &'a str,
     pub label: &'a str,
-    pub disabled: bool,
 }
 
 /// Options under one heading, or without a heading when `label` is `None`.
@@ -26,9 +23,6 @@ pub struct ValueSelect<'a> {
     /// pick the first option, and saving the form would change the setting.
     pub value: Option<&'a str>,
     pub placeholder: Option<&'a str>,
-    pub disabled: bool,
-    pub required: bool,
-    pub invalid: bool,
     pub aria_label: Option<&'a str>,
     pub described_by: Option<&'a str>,
 }
@@ -43,7 +37,6 @@ impl<L: DataLoader> WebRenderSync<L> for Choice<'_> {
         html_sync! {
             <option
                 value={self.option.value}
-                disabled={self.option.disabled}
                 selected={self.selected}
             >
                 {self.option.label}
@@ -63,11 +56,8 @@ impl<L: DataLoader> WebRenderSync<L> for ValueSelect<'_> {
             <select
                 id={self.id}
                 name={self.name}
-                disabled={self.disabled}
-                required={self.required}
                 aria-label={self.aria_label}
                 aria-describedby={self.described_by}
-                aria-invalid={flag(self.invalid)}
                 data-select
                 data-slot="select"
             >

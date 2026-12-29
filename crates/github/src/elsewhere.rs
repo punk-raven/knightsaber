@@ -15,7 +15,7 @@ use crate::pull_request::in_address;
 
 const LIMITS: ReadLimits = ReadLimits {
     commits: 0,
-    requests: 20,
+    requests: 30,
     response_bytes: 512 * 1024,
     total_bytes: 1024 * 1024,
     time: Duration::from_secs(20),
@@ -215,6 +215,7 @@ fn is_commit(text: &str) -> bool {
 
 impl Elsewhere {
     /// Finds out where in an address the branch, tag or commit ends, and which commit it is now.
+    /// When several fit, the first counts that has the document, and otherwise the first of all.
     /// Returns `None` when the repository has none of them.
     pub async fn find(
         &self,
@@ -239,19 +240,28 @@ impl Elsewhere {
             ["refs", ..] => return Ok(None),
             all => (vec!["heads", "tags"], all),
         };
+        let mut without_document = None;
         for end in 1..parts.len().min(MAX_BRANCH_PARTS + 1) {
             for kind in &kinds {
                 let followed = format!("{kind}/{}", parts[..end].join("/"));
                 if let Some(commit) = reads.commit_of(&followed).await? {
-                    return Ok(Some(DocumentPlace {
+                    let place = DocumentPlace {
                         path: parts[end..].join("/"),
                         commit,
                         followed,
-                    }));
+                    };
+                    match reads.text(&place.commit, &place.path).await {
+                        Ok(None) => {
+                            without_document.get_or_insert(place);
+                        }
+                        // It is there. Whoever reads it says what is wrong with it.
+                        Ok(Some(_)) | Err(ReadError::Unusable) => return Ok(Some(place)),
+                        Err(error) => return Err(error),
+                    }
                 }
             }
         }
-        Ok(None)
+        Ok(without_document)
     }
 
     /// Returns the commit that a branch or tag has now, or `None` when it is gone.

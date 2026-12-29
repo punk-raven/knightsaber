@@ -30,10 +30,35 @@ static BARE_VALUE: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// Names that end like that of a secret, but stand for something that everyone may see.
+/// Names that end like that of a secret, but stand for something that everyone may see. They are
+/// compared as [`words`] gives them, so that "latest" is no test and "canonical" is not "anon".
 static HARMLESS_NAME: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(?i)public|publishable|anon|hash|digest|checksum|csrf|xsrf|fingerprint|integrity|etag|cache|idempot|(?:next|page|sync|continuation|cursor)[_-]?(?:page|token|key)|site[_-]?key|(?:^|[_.-])test|test(?:[_.-]|$)|example|fake|dummy|sample|mock|placeholder|encrypted|sealed|cipher|template|label|message|i18n|translat|sort[_-]?key|primary[_-]?key|foreign[_-]?key|partition[_-]?key|write[_-]?key|telemetry|analytics|challenge|verification",
+        r"(?x)
+        # No other word contains these.
+        csrf | xsrf | checksum | publishable | placeholder | idempoten
+        # What the value is, wherever the word stands. Some names join it to the next word.
+        | _(?: public | anon(?:ymous)? | hash(?:ed)? | digest | fingerprint | integrity | etag
+            | (?:unit|py|e2e|load|smoke)?test(?:ing|er)? | example | fake | dummy | sample
+            | mock(?:ed)? | encrypted | sealed | cipher(?:text)?
+          )(?:e?s)?\d*
+          (?: key | token | secret | pass(?:word|wd)? | pwd | auth | user | account | api | net
+            | db | data(?:base)? )*\d*_
+        # What a key or token is for. A password for the same purpose is a secret.
+        | (?: _(?: cache | next | page | sync | continuation | cursor | template | label | message
+                | i18n | translation | challenge
+                | (?:telemetry|analytics)(?:_api|_write|_instrumentation)?
+              )s?
+            | verification
+          )_?(?:key|token)_?\d*_$
+        | _(?:site|sort|primary|foreign|partition|write)_?key_?\d*_$",
+    )
+});
+
+/// Placeholders for the name of a computer. A real name can end in the same letters.
+static EXAMPLE_HOST: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"example|yourdomain|mydomain|(?:^|\.)(?:(?:my|your|some|the|remote|local)[_-]?)?(?:host\.|server\.|domain\.com$)",
     )
 });
 
@@ -111,8 +136,30 @@ fn assigned<'a>(captures: &Captures<'a>) -> Option<Found<'a>> {
         && !token::is_known(value.secret)
         // A hash looks the same, so the name has to leave no doubt.
         && (is_telling || !is_hex(value.secret))
-        && !HARMLESS_NAME.is_match(name);
+        && !HARMLESS_NAME.is_match(&words(name));
     is_secret.then_some(value)
+}
+
+/// The words of a name in small letters, with a `_` around each: "publicApiKey" is "_public_api_key_".
+fn words(name: &str) -> String {
+    let mut words = String::from("_");
+    let mut before = '_';
+    let mut rest = name.chars().peekable();
+    while let Some(c) = rest.next() {
+        let ends_capitals =
+            before.is_alphanumeric() && rest.peek().is_some_and(|next| next.is_lowercase());
+        if c.is_uppercase() && (before.is_lowercase() || ends_capitals) {
+            words.push('_');
+        }
+        if c.is_alphanumeric() {
+            words.extend(c.to_lowercase());
+        } else {
+            words.push('_');
+        }
+        before = c;
+    }
+    words.push('_');
+    words
 }
 
 fn password_in_address<'a>(captures: &Captures<'a>) -> Option<Found<'a>> {
@@ -123,7 +170,6 @@ fn password_in_address<'a>(captures: &Captures<'a>) -> Option<Found<'a>> {
         "mariadb",
         "mongodb",
         "redis",
-        "rediss",
         "amqp",
         "mssql",
         "sqlserver",
@@ -152,35 +198,29 @@ fn is_real_host(host: &str) -> bool {
     let host = host.to_ascii_lowercase();
     let host = host.trim_end_matches('.');
     let has_name = host.contains('.') && !host.contains(['$', '{', '}', '%', '*', '[', '\\', '(']);
-    let is_local = ["127.", "10.", "192.168.", "172.", "0.0.0.0"]
+    let is_local = ["127.", "10.", "192.168.", "0.0.0.0"]
         .iter()
-        .any(|start| host.starts_with(start));
+        .any(|start| host.starts_with(start))
+        || host.strip_prefix("172.").is_some_and(|rest| {
+            // Only this part of them is private. Without a number it is a placeholder.
+            let second = rest.split('.').next().unwrap_or_default();
+            second
+                .parse()
+                .is_ok_and(|second: u8| (16..32).contains(&second))
+                || second == "x"
+        });
     let is_reserved = [
         ".test",
         ".local",
         ".localhost",
         ".internal",
         ".invalid",
-        ".example",
         ".lan",
     ]
     .iter()
     .any(|end| host.ends_with(end));
     let last_label = host.rsplit('.').next().unwrap_or_default();
-    has_name
-        && !is_local
-        && !is_reserved
-        && !last_label.is_empty()
-        && ![
-            "example",
-            "yourdomain",
-            "mydomain",
-            "domain.com",
-            "host.",
-            "server.",
-        ]
-        .iter()
-        .any(|word| host.contains(word))
+    has_name && !is_local && !is_reserved && !last_label.is_empty() && !EXAMPLE_HOST.is_match(host)
 }
 
 /// Shorter than a generated key, but not a word either.

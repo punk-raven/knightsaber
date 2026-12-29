@@ -181,7 +181,6 @@ impl Checked {
             reason: reason.to_owned(),
             ruling: self.ruling,
             impact: self.impact,
-            prompt: self.prompt,
             calls: self.calls,
         }
     }
@@ -203,22 +202,13 @@ pub fn rank(findings: &mut [Checked]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use knightsaber_core::finding::{Category, Severity};
+    use crate::fixtures;
 
     #[test]
     fn a_fingerprint_survives_moved_lines_and_new_wording() {
-        let finding = |path: &str, line: u32, title: &str, evidence: &str| Finding {
-            path: path.into(),
-            start_line: line,
-            end_line: line,
-            severity: Severity::MustFix,
-            category: Category::FunctionalCorrectness,
+        let finding = |path, line, title: &str, evidence| Finding {
             title: title.into(),
-            explanation: String::new(),
-            example: String::new(),
-            evidence: evidence.into(),
-            replacement: None,
-            rule: None,
+            ..fixtures::finding(path, line, evidence)
         };
         let first = Fingerprint::of(&finding("a.py", 1, "Wrong", "return  x"));
         assert_eq!(

@@ -25,11 +25,10 @@ use crate::memory::FinderMemory;
 use crate::prompt::user_prompt;
 use crate::redact::hide_tokens;
 use crate::review::{
-    BatchReview, Candidates, DropCause, PullRequest, ReviewOptions, Suspects, TOO_LONG, check,
-    file_list, vet,
+    BatchReview, Candidates, DropCause, DroppedFinding, PullRequest, ReviewOptions, Suspects,
+    TOO_LONG, check, file_list, unchecked, vet,
 };
-use crate::verify::{Impact, Ruling};
-use crate::vet::{Checked, FindingCalls};
+use crate::vet::FindingCalls;
 
 /// The most findings of one prompt that are checked in one review.
 pub const MAX_PROMPT_FINDINGS: usize = 5;
@@ -209,33 +208,23 @@ impl Look<'_> {
         suspects.sort_by_key(|(_, finding)| Reverse(finding.severity));
         let over = MAX_PROMPT_FINDINGS.min(suspects.len());
         for (at, finding) in suspects.split_off(over) {
-            let checked = Checked {
-                finding,
-                ruling: Ruling::Unclear,
-                impact: Impact::Low,
-                is_checked: false,
-                prompt: Some(self.prompt.id),
-                is_from_docs: false,
-                must_stop: false,
-                label_reason: None,
+            review.dropped.push(DroppedFinding {
                 calls: FindingCalls {
                     found_by: calls[at],
                     ..FindingCalls::default()
                 },
-            };
-            review.dropped.push(checked.drop(DropCause::OverLimit, ""));
+                ..unchecked(&finding, DropCause::OverLimit, "")
+            });
         }
         let checks = plan.batches.iter().enumerate().map(|(at, batch)| {
             let own = suspects.iter().filter(|(part, _)| *part == at);
             let own = own.map(|(_, finding)| finding.clone()).collect();
             self.check(at, batch, own, calls[at])
         });
-        for (batch, checked) in plan.batches.iter().zip(join_all(checks).await) {
-            match checked {
-                Ok(checked) => review.add(checked),
-                Err(error) => {
-                    *gaps.entry(self.explain(&error, &share)).or_default() += batch.files.len();
-                }
+        for (batch, (checked, result)) in plan.batches.iter().zip(join_all(checks).await) {
+            review.add(checked);
+            if let Err(error) = result {
+                *gaps.entry(self.explain(&error, &share)).or_default() += batch.files.len();
             }
         }
         let gaps = gaps.into_iter().map(|(reason, files)| PromptGap {
@@ -278,13 +267,14 @@ impl Look<'_> {
         Ok(answer)
     }
 
+    /// Also returns what was checked and paid for before an error.
     async fn check(
         self,
         at: usize,
         batch: &Batch<'_>,
         findings: Vec<Finding>,
         found_by: Option<CallId>,
-    ) -> Result<BatchReview, LlmError> {
+    ) -> (BatchReview, Result<(), LlmError>) {
         let mut review = BatchReview::default();
         let suspects = Suspects {
             findings,
@@ -292,7 +282,7 @@ impl Look<'_> {
             found_by,
             asked_by: Some(self.prompt),
         };
-        check(
+        let result = check(
             self.crew,
             suspects,
             self.options,
@@ -301,8 +291,8 @@ impl Look<'_> {
             self.pull_request,
             &mut review,
         )
-        .await?;
-        Ok(review)
+        .await;
+        (review, result)
     }
 
     fn explain(self, error: &LlmError, share: &Share) -> &'static str {

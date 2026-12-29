@@ -6,7 +6,7 @@ use anyhow::Result;
 use knightsaber_engine::answer::{self, Answer, Lesson, Outcome, Said, Speaker, Talk};
 use knightsaber_engine::{ChangedFile, Codebase, Crew, Fingerprint, ReviewError};
 use knightsaber_github::{
-    CommentId, GitHubError, InstallationId, PullRequestInfo, RepoClient, RepoName, ThreadComment,
+    CodeComment, CommentId, GitHubError, PullRequestInfo, RepoClient, RepoName,
 };
 use knightsaber_llm::{CallStep, LlmError, ModelClient};
 use sqlx::types::Json;
@@ -20,14 +20,16 @@ use super::store::{AnswerStatus, Answers, Finished, Job};
 use super::text::{self, Facts};
 use super::triage::{Command, Us};
 use super::{Decision, DecisionKind, Decisions, Verdict, reopen};
-use crate::calls::{AttemptLog, Payer};
+use crate::calls::Payer;
 use crate::github_app::GitHubLink;
 use crate::knowledge::{Known, knowledge_for_review};
 use crate::open::still_open;
 use crate::publish::finding_of;
 use crate::queue::{History, ReviewStatus};
 use crate::record::{FindingKind, StoredFinding};
-use crate::reviewer::{LEASE, REVIEW_MIB, Reviewer, fetch_codebase, limit_wait, retry_wait};
+use crate::reviewer::{
+    LEASE, REVIEW_MIB, Reviewer, fetch_codebase, give_back, limit_wait, lose_lease, retry_wait,
+};
 use crate::scans::Scanner;
 use crate::settings::Settings;
 
@@ -58,11 +60,13 @@ enum Next {
 
 /// The comment that gets the answer.
 struct Asked<'a> {
-    comment: &'a ThreadComment,
+    comment: &'a CodeComment,
     /// The conversation up to it, without the comment about the finding.
-    before: &'a [ThreadComment],
+    before: &'a [CodeComment],
     /// The newest comment that is answered too.
     newest: CommentId,
+    /// Every comment of people up to that one.
+    read: Vec<CommentId>,
 }
 
 /// What everything is judged by, as it is right now.
@@ -173,7 +177,7 @@ impl Answerer {
     pub async fn work(&self, job: Job, stop: &CancellationToken) {
         let result = tokio::select! {
             result = self.step(&job) => result,
-            () = self.lose_lease(&job) => {
+            () = lose_lease(LEASE_CHECK, || self.store.renew(&job, LEASE)) => {
                 tracing::info!("another worker has taken over the answer");
                 return;
             }
@@ -191,25 +195,13 @@ impl Answerer {
         }
     }
 
-    async fn lose_lease(&self, job: &Job) {
-        let mut check = tokio::time::interval(LEASE_CHECK);
-        // The first tick comes at once, when the lease is still new.
-        check.tick().await;
-        loop {
-            check.tick().await;
-            match self.store.renew(job, LEASE).await {
-                Ok(true) => {}
-                Ok(false) => return,
-                Err(error) => tracing::warn!(%error, "could not renew the lease of an answer"),
-            }
-        }
-    }
-
     async fn fail(&self, job: &Job, error: &anyhow::Error) -> sqlx::Result<()> {
         let message = format!("{error:#}");
         tracing::warn!(error = message, "a reply could not be answered");
-        match retry_wait(error, job.attempts) {
-            Some(wait) if job.attempts < MAX_ATTEMPTS => self.store.release(job, wait, true).await,
+        // The job may still count what the answer needed. Posting it has attempts of its own.
+        let attempts = self.store.attempts(job).await?;
+        match retry_wait(error, attempts) {
+            Some(wait) if attempts < MAX_ATTEMPTS => self.store.release(job, wait, true).await,
             _ => self.store.fail(job, &message).await,
         }
     }
@@ -224,8 +216,7 @@ impl Answerer {
         if !self.reviewer.accounts.allows_repo(&name) {
             return self.ignore(job, "The account is not allowed.").await;
         }
-        let app = self.reviewer.github.client()?;
-        let repo = app.repo(InstallationId(job.installation_id), name).await?;
+        let repo = self.reviewer.github.repo(job.installation_id, name).await?;
         let Some(comment) = job.comment_id.map(CommentId) else {
             return self.try_out(job, &repo, &settings).await;
         };
@@ -234,8 +225,13 @@ impl Answerer {
         }
         let slug = self.reviewer.github.slug().await?;
         let us = Us(&slug);
-        let thread = repo.review_thread(job.number, comment).await?;
-        if job.status == AnswerStatus::Posting {
+        // The comment itself can be gone while its answer waits to be posted.
+        let is_waiting = job.status == AnswerStatus::Posting;
+        let first = job.thread_id.filter(|_| is_waiting).map(CommentId);
+        let thread = repo
+            .review_thread(job.number, first.unwrap_or(comment))
+            .await?;
+        if is_waiting {
             if !settings.answers_live() {
                 let note = "Answers were switched to silent before this one was posted.";
                 self.store.fail(job, note).await?;
@@ -283,6 +279,11 @@ impl Answerer {
             comment: &thread[at],
             before: &thread[1..at],
             newest: thread[newest].id,
+            read: thread[1..=newest]
+                .iter()
+                .filter(|other| !us.wrote(other))
+                .map(|other| other.id)
+                .collect(),
         };
         let case = self.open_case(job, &repo, pull, finding, is_listed).await?;
         let talk = conversation(us, &asked);
@@ -303,9 +304,10 @@ impl Answerer {
             fingerprint: &fingerprint.to_string(),
             commenter: &asked.comment.author,
             question: &asked.comment.body,
-            head_sha: &case.pull.head_sha,
             reply: &text,
             covers: Some(asked.newest),
+            asked: Some(asked.comment.id),
+            read: &asked.read,
         };
         if !settings.answers_live() {
             let pool = self.store.pool();
@@ -351,7 +353,7 @@ impl Answerer {
         job: &Job,
         repo: &RepoClient,
         us: Us<'_>,
-        thread: &[ThreadComment],
+        thread: &[CodeComment],
         newest: usize,
         settings: &Settings,
     ) -> Result<Next> {
@@ -370,9 +372,10 @@ impl Answerer {
             fingerprint: &fingerprint,
             commenter: &newest.author,
             question: "",
-            head_sha: "",
             reply: text::NO_ACCESS,
             covers: Some(newest.id),
+            asked: Some(newest.id),
+            read: &[newest.id],
         };
         let pool = self.store.pool();
         if !self
@@ -425,22 +428,31 @@ impl Answerer {
         Ok(true)
     }
 
-    /// Posts the stored answer, unless it is on GitHub already, and writes the summary again.
+    /// Posts the stored answer, unless it is on GitHub already or its comment is gone, and writes the
+    /// summary again.
     async fn post(
         &self,
         job: &Job,
         repo: &RepoClient,
         us: Us<'_>,
-        thread: &[ThreadComment],
+        thread: &[CodeComment],
     ) -> Result<Next> {
         let (Some(reply), Some(first)) = (&job.reply, thread.first()) else {
             self.store.fail(job, "The conversation is gone.").await?;
-            self.rewrite_summary(job, repo).await?;
+            self.reviewer.rewrite_summary(job.pull(), repo).await?;
             return Ok(Next::Done);
         };
         let covers = job.covers.map(CommentId);
         let mut own = thread.iter().filter(|other| us.wrote(other));
         let known = own.find(|own| covers.is_some() && text::answered_by(&own.body) == covers);
+        let is_there = |asked| thread.iter().any(|comment| comment.id.0 == asked);
+        if known.is_none() && !job.asked_id.is_none_or(is_there) {
+            let there: Vec<_> = thread.iter().map(|comment| comment.id).collect();
+            // What the comment has decided stays.
+            self.reviewer.rewrite_summary(job.pull(), repo).await?;
+            self.store.take_back(job, &there).await?;
+            return Ok(Next::Done);
+        }
         let posted = match known {
             Some(own) => Ok(own.id),
             None => {
@@ -453,7 +465,7 @@ impl Answerer {
                 .await
             }
         };
-        self.rewrite_summary(job, repo).await?;
+        self.reviewer.rewrite_summary(job.pull(), repo).await?;
         self.store.posted(job, posted?).await?;
         Ok(Next::Done)
     }
@@ -472,10 +484,6 @@ impl Answerer {
         let posted = repo.reply(number, first, body).await;
         *last = Some(Instant::now());
         posted
-    }
-
-    async fn rewrite_summary(&self, job: &Job, repo: &RepoClient) -> Result<()> {
-        self.reviewer.rewrite_summary(job.pull(), repo).await
     }
 
     async fn learn(&self, job: &Job, lesson: &Lesson, known: &[KnownLesson]) {
@@ -528,9 +536,10 @@ impl Answerer {
             fingerprint: &fingerprint.to_string(),
             commenter: "",
             question: &job.question,
-            head_sha: &case.pull.head_sha,
             reply: &case.write(&decided, &self.reviewer.github),
             covers: None,
+            asked: None,
+            read: &[],
         };
         let pool = self.store.pool();
         self.store
@@ -613,13 +622,14 @@ impl Answerer {
         let Some(wait) = limit_wait(&error) else {
             return Err(error);
         };
-        if self.store.hold(job).await?
-            && settings.answers_live()
+        if settings.answers_live()
             && let Some(first) = job.thread_id
+            && self.store.is_first_to_wait(job).await?
         {
             let body = text::with_marker(text::WAITS, None);
             self.say(repo, job.number, CommentId(first), &body).await?;
         }
+        self.store.hold(job).await?;
         Ok(Err(Next::After(wait)))
     }
 
@@ -632,7 +642,7 @@ impl Answerer {
         talk: &[Said],
     ) -> Result<(Answer, Vec<KnownLesson>)> {
         let crew = self.crew(job, settings).await?;
-        let _room = Arc::clone(&self.reviewer.memory)
+        let mut room = Arc::clone(&self.reviewer.memory)
             .acquire_many_owned(REVIEW_MIB)
             .await?;
         // The finding already says which rule of a pack it is about.
@@ -660,6 +670,8 @@ impl Answerer {
             tracing::warn!(error, "answering without the rest of the repository");
             Codebase::default()
         });
+        let text = case.file.as_ref().and_then(|file| file.content.as_ref());
+        give_back(&mut room, codebase.size() + text.map_or(0, String::len));
         let known = known?;
         let lessons: Vec<String> = known.iter().map(|own| own.text.clone()).collect();
         let finding = case.place.as_ref().unwrap_or(&case.finding).as_finding();
@@ -677,21 +689,10 @@ impl Answerer {
     }
 
     async fn crew(&self, job: &Job, settings: &Settings) -> Result<Crew> {
-        let Reviewer {
-            pool,
-            providers,
-            http,
-            spending,
-            ..
-        } = &*self.reviewer;
-        let log = AttemptLog::start(
-            pool.clone(),
-            providers.clone(),
-            Payer::Answer(job.id),
-            job.claim,
-            settings.prompts.used(),
-        );
+        let Reviewer { http, spending, .. } = &*self.reviewer;
         let (list, settings) = self.reviewer.current_models(settings, job.repo_id).await?;
+        let payer = Payer::Answer(job.id);
+        let log = self.reviewer.call_log(&list, payer, job.claim, &settings);
         let budget = spending.answer_budget(job.id, settings.answers_usd, settings.limits);
         let model = |step| -> Result<ModelClient> {
             let gateways = settings.gateways(step, &list)?;
@@ -725,13 +726,13 @@ fn look_up(history: History, fingerprint: &Fingerprint) -> Option<(StoredFinding
 /// Returns `None` when nobody of them has write access.
 async fn whom_to_answer(
     repo: &RepoClient,
-    thread: &[ThreadComment],
+    thread: &[CodeComment],
     open: &[usize],
 ) -> Result<Option<usize>, GitHubError> {
     let mut rights: HashMap<&str, bool> = HashMap::new();
     let mut newest = None;
     for at in open.iter().rev().copied() {
-        let ThreadComment { author, body, .. } = &thread[at];
+        let CodeComment { author, body, .. } = &thread[at];
         let may_write = match rights.get(author.as_str()) {
             Some(known) => *known,
             None => {

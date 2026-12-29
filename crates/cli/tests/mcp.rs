@@ -168,15 +168,14 @@ impl Client {
         result["content"][0]["text"].as_str().unwrap().to_owned()
     }
 
-    /// Closes the input, and returns what was logged once the server has ended.
-    async fn close(mut self) -> String {
+    /// Closes the input, and looks for secrets in what was logged once the server has ended.
+    async fn close(mut self) {
         drop(self.input.take());
         while self.read().await.is_some() {}
         let status = timeout(WAIT, self.child.wait()).await.unwrap().unwrap();
         assert!(status.success());
         let log = fs::read_to_string(self.log).unwrap();
         assert!(!log.contains(KEY) && !log.contains(SECRET), "{log}");
-        log
     }
 }
 
@@ -190,7 +189,7 @@ async fn model() -> MockServer {
             let finding = json!({
                 "path": "src/cart.py", "start_line": 3, "end_line": 3, "severity": "must_fix",
                 "category": "functional_correctness", "title": "The tax is missing",
-                "explanation": "The total no longer contains the tax.",
+                "explanation": "The total no longer contains the tax.\u{1b}[2K\nEveryone pays less.",
                 "example": "A cart of $10 costs $10.", "evidence": "return price",
                 "replacement": "    return price * TAX",
             });
@@ -318,7 +317,50 @@ async fn a_change_is_listed_for_free_and_then_reviewed() {
 
     client.close().await;
     git(&repo, &["diff", "--quiet", "HEAD"]);
-    assert!(!repo.join("src/x").exists() && !repo.join("x").exists());
+}
+
+#[tokio::test]
+async fn a_printed_review_cannot_control_the_terminal() {
+    let repo = checkout("print-review");
+    let too_large = "x = 1\n".repeat(3_000);
+    fs::write(repo.join("src/\u{1b}[2J\u{1b}[H\nnext.py"), too_large).unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "More"]);
+    let model = model().await;
+    let output = Command::new(env!("CARGO_BIN_EXE_knightsaber"))
+        .args(["review", "--base", "main", "--batch-chars", "6000"])
+        .arg("--repo")
+        .arg(&repo)
+        .env("FINDER_MODEL", "ownserver:finder")
+        .env("VERIFIER_MODEL", "ownserver:verifier")
+        .env("SUMMARIZER_MODEL", "ownserver:summarizer")
+        .env("OWN_SERVER_URL", model.uri())
+        // As a file gives it that ends in a line break.
+        .env("OWN_SERVER_API_KEY", format!("{KEY}\n"))
+        .output()
+        .await
+        .unwrap();
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{log}");
+    let shown = String::from_utf8(output.stdout).unwrap();
+    let is_control = |c: char| c.is_control() && c != '\n';
+    assert!(!shown.contains(is_control), "{shown:?}");
+    for part in [
+        "\nThe tax is missing\nThe total no longer contains the tax. [2K\nEveryone pays less.\n",
+        "\nNot reviewed: src/ [2J [H next.py (",
+    ] {
+        assert!(shown.contains(part), "{part:?} is missing: {shown:?}");
+    }
+
+    let failed = Command::new(env!("CARGO_BIN_EXE_knightsaber"))
+        .args(["review", "--dry-run", "--base", "gone\u{1b}[2J", "--repo"])
+        .arg(&repo)
+        .output()
+        .await
+        .unwrap();
+    let error = String::from_utf8(failed.stderr).unwrap();
+    assert!(!failed.status.success() && error.starts_with("Error: git failed: "));
+    assert!(!error.contains(is_control), "{error:?}");
 }
 
 #[tokio::test]

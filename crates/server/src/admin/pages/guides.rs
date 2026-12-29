@@ -1,17 +1,17 @@
 //! The page of a rule file of another repository, and the form to add one.
 
-use knightsaber_ui::components::{BadgeVariant, Button};
+use knightsaber_ui::components::BadgeVariant;
 use knightsaber_ui::parts::{TextField, TextKind};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use time::OffsetDateTime;
 
 use super::agent_setup::{FilesField, Problem, guard};
-use super::columns::{DetailHead, Question, Row, quiet_link, save_button, tag_of};
-use super::knowledge::{AboutRepo, Chosen, Entries, FactLine, Link, Linker, Spot, count};
+use super::columns::{DetailHead, Question, Row, tag_of};
+use super::knowledge::{AboutRepo, Chosen, Entries, FactLine, Link, Linker, Spot};
 use super::on_github::OnGitHub;
 use super::provider_parts::quiet_button;
 use super::settings::Labeled;
-use super::{age, dollars};
+use super::{age, counted, dollars, main_button, quiet_link};
 use crate::admin::notice::Refusal;
 use crate::draft::Invalid;
 use crate::knowledge::{Decision, GuideProblem, StoredGuide, StoredRule};
@@ -146,7 +146,7 @@ impl<L: DataLoader> WebRenderSync<L> for GuideDetail {
             guide.patterns.join(", ")
         };
         let state = if guide.was_read {
-            let rules = count(u32::try_from(rules).unwrap_or(u32::MAX), "rule");
+            let rules = counted(rules, "rule", "rules");
             format!("{rules} from it, {in_use} in use. Reviews use only those you confirmed.")
         } else if is_reading {
             "It is not read to its end yet.".to_owned()
@@ -187,7 +187,7 @@ impl<L: DataLoader> WebRenderSync<L> for GuideDetail {
                     <form method="post" action={action("take")}>
                         {AboutRepo { repo, place }}
                         <input type="hidden" name="commit" value={newer.as_str()} />
-                        {Button { children: Some("Read the newer version"), ..save_button() }}
+                        {main_button("Read the newer version")}
                     </form>
                 }.render(cx)?;
             }}
@@ -269,7 +269,7 @@ impl<L: DataLoader> WebRenderSync<L> for NewGuide {
                     invalid: bad_files,
                 }}
                 <div class="pb-form-end">
-                    {Button { children: Some("Add"), ..save_button() }}
+                    {main_button("Add")}
                     {quiet_link(&place.page(""), "Cancel")}
                 </div>
             </form>

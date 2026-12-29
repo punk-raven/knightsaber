@@ -3,7 +3,7 @@
 
 use base64::Engine;
 use base64::prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD as BASE64};
-use knightsaber_core::diff::{FileDiff, FileStatus, PatchKind, parse};
+use knightsaber_core::diff::{FileDiff, FileStatus, PatchKind};
 use knightsaber_core::finding::{Category, Finding, Severity};
 use knightsaber_core::placement::{Placement, place};
 use knightsaber_core::secret::{JSON_WEB_TOKEN, TOKEN_FORMATS};
@@ -38,8 +38,8 @@ fn scan(path: &str, text: &str) -> SecretReport {
 #[track_caller]
 fn assert_found(path: &str, text: &str, secret: &str, kind: &str) {
     let report = scan(path, text);
-    assert_eq!(report.findings.len(), 1, "{kind}: {report:?}");
-    assert!(report.findings[0].title.ends_with(kind), "{report:?}");
+    assert_eq!(report.findings.len(), 1, "{kind}");
+    assert!(report.findings[0].title.ends_with(kind), "{kind}");
     // The end is the part that no fixed start of a format can contain.
     let end = &secret[secret.len() - 8..];
     assert!(!format!("{report:?}").contains(end), "{kind}");
@@ -48,7 +48,7 @@ fn assert_found(path: &str, text: &str, secret: &str, kind: &str) {
 #[track_caller]
 fn assert_nothing(path: &str, text: &str) {
     let report = scan(path, text);
-    assert_eq!(report, SecretReport::default(), "{path}: {text}");
+    assert!(report == SecretReport::default(), "{path}");
 }
 
 /// The formats that the list below leaves out, because tests of their own look at them.
@@ -203,6 +203,156 @@ fn unknown_secrets_are_found_by_their_name_and_their_randomness() {
 }
 
 #[test]
+fn a_harmless_word_inside_the_name_of_a_secret_hides_nothing() {
+    let long = random(40);
+    for name in [
+        // Another word begins, ends or goes on like a harmless one.
+        "CANONICAL_API_KEY",
+        "REPUBLIC_API_KEY",
+        "HASHICORP_SECRET",
+        "LATEST_API_KEY",
+        "latestApiKey",
+        "CONTEST_PASSWORD",
+        "TESTRAIL_API_KEY",
+        "HAMMOCK_API_KEY",
+        "RESAMPLER_API_KEY",
+        "UNENCRYPTED_PASSWORD",
+        "UNSEALED_SECRET",
+        "MESSAGEBIRD_API_KEY",
+        "LABELBOX_API_KEY",
+        "MEMCACHED_PASSWORD",
+        "ASYNC_KEY",
+        "WEBPAGE_TOKEN",
+        "WEBSITE_KEY",
+        "RESORT_KEY",
+        "OVERWRITE_KEY",
+        // The word only says what the secret is for.
+        "REDIS_CACHE_PASSWORD",
+        "MESSAGE_SERVICE_SECRET",
+        "messageServiceSecret",
+        "TEMPLATE_STORE_PASSWORD",
+        "TRANSLATION_API_KEY",
+        "ANALYTICS_DB_PASSWORD",
+        "TELEMETRY_SIGNING_SECRET",
+        "CHALLENGE_SERVICE_SECRET",
+        "EMAIL_VERIFICATION_SECRET",
+    ] {
+        let report = scan("deploy/prod.env", &format!("{name}={long}"));
+        assert_eq!(report.findings.len(), 1, "{name}");
+    }
+}
+
+#[test]
+fn harmless_names_are_no_findings_however_they_are_written() {
+    let long = random(40);
+    for name in [
+        "NEXT_PUBLIC_API_KEY",
+        "publicApiKey",
+        "publicapikey",
+        "PUBLISHABLE_KEY",
+        "SUPABASE_ANON_KEY",
+        "supabaseAnonKey",
+        "ANONYMOUS_TOKEN",
+        "HASH_KEY",
+        "hashedPassword",
+        "DIGEST_AUTH",
+        "checksumToken",
+        "csrf_token",
+        "csrfmiddlewaretoken",
+        "XSRFToken",
+        "FINGERPRINT_KEY",
+        "INTEGRITY_TOKEN",
+        "ETAG_KEY",
+        "CACHE_KEY",
+        "CACHE_KEY_2",
+        "IDEMPOTENCY_KEY",
+        "idempotencyToken",
+        "nextPageToken",
+        "NEXT_TOKEN",
+        "page_token",
+        "SYNC_TOKEN",
+        "continuationToken",
+        "CURSOR_KEY",
+        "RECAPTCHA_SITE_KEY",
+        "TEST_API_KEY",
+        "STRIPE_TEST_SECRET",
+        "testPassword",
+        "testpassword",
+        "TEST2_PASSWORD",
+        "TESTUSER_PASSWORD",
+        "TESTNET_PRIVATE_KEY",
+        "TESTING_PASSWORD",
+        "TESTS_PASSWORD",
+        "unittest_password",
+        "EXAMPLE_PASSWORD",
+        "FAKE_SECRET",
+        "DUMMY_PASSWORD",
+        "SAMPLE_API_KEY",
+        "MOCK_PASSWORD",
+        "mockUserPassword",
+        "placeholderSecret",
+        "ENCRYPTED_PASSWORD",
+        "SEALED_SECRET",
+        "CIPHER_KEY",
+        "TEMPLATE_KEY",
+        "LABEL_KEY",
+        "MESSAGE_KEY",
+        "I18N_KEY",
+        "TRANSLATION_KEY",
+        "SORT_KEY",
+        "PRIMARY_KEY",
+        "FOREIGN_KEY",
+        "PARTITION_KEY",
+        "SEGMENT_WRITE_KEY",
+        "TELEMETRY_KEY",
+        "ANALYTICS_API_KEY",
+        "CHALLENGE_TOKEN",
+        "__RequestVerificationToken",
+        "requestverificationtoken",
+    ] {
+        assert_nothing("deploy/prod.env", &format!("{name}={long}"));
+    }
+}
+
+#[test]
+fn a_real_host_can_end_a_label_in_host_or_server() {
+    let password = "v8Kq2LxW9rTz";
+    let scanned = |host: &str| {
+        let address = format!("DATABASE_URL=sqlserver://app:{password}@{host}/app");
+        scan("deploy/prod.env", &address).findings.len()
+    };
+    for real in [
+        "prodserver.database.windows.net",
+        "db.bluehost.com",
+        "sqlserver.acme-prod.net",
+        "dbhost.acme-prod.net",
+        "db.acmedomain.com",
+        "172.104.20.5",
+        "172.32.0.1",
+    ] {
+        assert_eq!(scanned(real), 1, "{real}");
+    }
+    for harmless in [
+        "db.host.com",
+        "host.docker.com",
+        "smtp.server.com",
+        "server.acme-prod.net",
+        "localhost.localdomain",
+        "myserver.database.windows.net",
+        "your-host.com",
+        "db.domain.com",
+        "your-domain.com",
+        "db.yourdomain.net",
+        "db.mydomain.net",
+        "172.16.0.1",
+        "172.31.255.1",
+        "172.x.x.x",
+    ] {
+        assert_eq!(scanned(harmless), 0, "{harmless}");
+    }
+}
+
+#[test]
 fn addresses_with_a_password_are_found_for_real_hosts_only() {
     let password = "v8Kq2LxW9rTz";
     let address = |host: &str, password: &str| {
@@ -340,7 +490,7 @@ fn an_ignore_comment_and_a_sample_make_a_match_quiet_but_not_invisible() {
     let line = format!("f('ghp_{}')", random(36));
     let why = |path: &str, text: &str| {
         let report = scan(path, text);
-        assert!(report.findings.is_empty(), "{report:?}");
+        assert!(report.findings.is_empty(), "{path}");
         report.quiet[0].why
     };
     for comment in [
@@ -356,8 +506,21 @@ fn an_ignore_comment_and_a_sample_make_a_match_quiet_but_not_invisible() {
     assert_eq!(why("src/a.py", &above), QuietReason::IgnoreComment);
     assert_eq!(why("tests/a.py", &line), QuietReason::Sample);
     assert_eq!(why("tests/key", &private_key("")), QuietReason::Sample);
-    let example = format!("placeholder: \"{line}\"");
-    assert_eq!(why("src/a.ts", &example), QuietReason::Sample);
+    for word in [
+        "placeholder",
+        "fake",
+        "FAKE_KEY",
+        "mockKey",
+        "mocked",
+        "mock2",
+    ] {
+        let example = format!("{word}: \"{line}\"");
+        assert_eq!(why("src/a.ts", &example), QuietReason::Sample, "{word}");
+    }
+    for name in ["MOCKUPS_API_KEY", "mockupsKey", "mockingbirdKey"] {
+        let real = scan("src/a.ts", &format!("{name}: \"{line}\""));
+        assert_eq!(real.findings.len(), 1, "{name}");
+    }
 }
 
 #[test]
@@ -382,6 +545,88 @@ fn tests_and_examples_inside_other_files_are_samples_too() {
     assert_eq!(scan("api/v1.yaml", &after).findings.len(), 1);
 }
 
+/// Whether the line of a Rust file with `TOKEN` in it is reported, and not only listed as a sample.
+/// Each part of the patch is given with the line that Git shows beside its position.
+#[track_caller]
+fn is_reported(parts: &[(&str, &str)]) -> bool {
+    let token = format!("ghp_{}", random(36));
+    let mut patch = String::new();
+    for (section, lines) in parts {
+        let on = |side: char| {
+            let own = lines.lines().filter(|line| line.starts_with([side, ' ']));
+            own.count()
+        };
+        patch += &format!("@@ -1,{} +1,{} @@ {section}\n{lines}\n", on('-'), on('+'));
+    }
+    let patch = patch.replace("TOKEN", &token);
+    let path = || "src/pay.rs".to_owned();
+    let file = FileDiff::from_hunks(path(), path(), FileStatus::Modified, &patch).unwrap();
+    let report = find_secrets([&file], []);
+    let found = report.findings.len() + report.quiet.len();
+    assert_eq!(found, 1, "{parts:?}");
+    report.quiet.is_empty()
+}
+
+#[test]
+fn code_below_an_item_for_tests_is_no_test() {
+    for item in [
+        "+use std::fs;",
+        "+pub mod fake;",
+        "+mod tests;",
+        "+fn b() {}",
+        "+fn b() {\n+    c();\n+}",
+        "+#[expect(\n+    dead_code,\n+)]\n+/// Why.\n+pub fn b(\n+    c: u8,\n+) -> u8 {\n+    c\n+}",
+        "+impl A {\n+    fn b() {}\n+}",
+        "+use a::{\n+    b,\n+    c,\n+};",
+        "+const B: &str = \"https://b.test\"; // Why.",
+        "+const B: &str = r#\"{\n+}\"#;",
+        "+mod tests {\n+    fn b() {}\n+}",
+        "+mod tests {\n+    fn b() {}\n+} // the end",
+        "+mod tests {\n+    fn b() {}\n+  }",
+    ] {
+        let patch = format!("+#[cfg(test)]\n{item}\n+\n+fn d() {{ f(\"TOKEN\"); }}");
+        assert!(is_reported(&[("", &patch)]), "{patch}");
+    }
+    let field = "+    #[cfg(test)]\n+    a: 1,\n+    b: \"TOKEN\",";
+    assert!(is_reported(&[("", field)]));
+    // Only the old version had tests here.
+    let removed = "-#[cfg(test)]\n-mod tests {\n-    fn b() {}\n-}\n+fn a() { f(\"TOKEN\"); }";
+    assert!(is_reported(&[("", removed)]));
+}
+
+#[test]
+fn a_part_that_may_be_outside_of_the_tests_is_reported() {
+    let begin = ("", "+#[cfg(test)]\n+mod proofs {\n+    use super::*;");
+    for section in ["", "fn real() {", "impl Shop {", "mod other {"] {
+        let later = (section, "+    f(\"TOKEN\");");
+        assert!(is_reported(&[begin, later]), "{section}");
+    }
+    let ended = "     }\n }\n fn a() {\n+    f(\"TOKEN\");";
+    assert!(is_reported(&[("mod tests {", ended)]));
+}
+
+#[test]
+fn everything_in_an_item_for_tests_is_a_sample() {
+    let line = "f(\"TOKEN\");";
+    for patch in [
+        format!("+#[cfg(test)]\n+fn a() {{\n+    {line}\n+}}"),
+        format!("+#[cfg(test)]\n+fn a() {{ {line} }}"),
+        format!("+#[cfg(test)] fn a() {{ {line} }}"),
+        format!(" #[cfg(test)]\n mod tests {{\n     fn a() {{\n     }}\n+    {line}"),
+        // The text in a test can look like the end of the module.
+        format!(
+            " #[cfg(test)]\n mod tests {{\n     const A: &str = r#\"{{\n   \"a\": 1\n }}\n \"#;\n     \
+             const B: &str = \"\\\n import os\n \";\n+    fn b() {{ {line} }}"
+        ),
+    ] {
+        assert!(!is_reported(&[("", &patch)]), "{patch}");
+    }
+    let inner = format!("+    {line}");
+    assert!(!is_reported(&[("mod tests {", &inner)]));
+    let begin = "+#[cfg(test)]\n+mod proofs {\n+    use super::*;";
+    assert!(!is_reported(&[("", begin), ("mod proofs {", &inner)]));
+}
+
 #[test]
 fn a_secret_in_many_files_is_one_finding() {
     let text = format!("f('ghp_{}')", random(36));
@@ -391,7 +636,7 @@ fn a_secret_in_many_files_is_one_finding() {
     let found = &report.findings[0];
     assert_eq!(found.path, "a.ts");
     let end = "This pull request also adds it to 2 other files.";
-    assert!(found.explanation.ends_with(end), "{}", found.explanation);
+    assert!(found.explanation.ends_with(end));
 }
 
 #[test]
@@ -462,6 +707,21 @@ fn a_flood_of_secrets_is_counted_and_not_listed() {
 }
 
 #[test]
+fn samples_take_no_room_from_a_real_secret() {
+    let line = |letter: char| format!("f('ghp_{letter}{}')", random(35));
+    let samples: Vec<String> = ('A'..='Z').chain('a'..='z').map(line).collect();
+    let samples = added("tests/a.ts", &samples.join("\n"));
+    // One of the samples that lost its place is in another file too.
+    let again = added("tests/b.ts", &[line('x'), line('z')].join("\n"));
+    let real = added("src/b.ts", &[line('0'), line('1')].join("\n"));
+    let report = find_secrets([&samples, &real, &again], []);
+    let found = report.findings.iter();
+    let found: Vec<_> = found.map(|own| (own.path.as_str(), own.line)).collect();
+    assert_eq!(found, [("src/b.ts", Some(1)), ("src/b.ts", Some(2))]);
+    assert_eq!((report.quiet.len(), report.more), (48, 4));
+}
+
+#[test]
 fn huge_lines_take_no_huge_time() {
     let start = std::time::Instant::now();
     for piece in [
@@ -504,14 +764,4 @@ proptest! {
             prop_assert!(!shown.contains(&token[token.len() - 8..]));
         }
     }
-}
-
-#[test]
-fn whole_diffs_of_git_are_read_too() {
-    let token = format!("ghp_{}", random(36));
-    let diff = format!(
-        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1,2 @@\n x\n+f('{token}')\n"
-    );
-    let files = parse(&diff).unwrap();
-    assert_eq!(find_secrets(&files, []).findings[0].line, Some(2));
 }

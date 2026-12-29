@@ -145,8 +145,13 @@ impl ShownCode {
 /// Whether a secret stands in these lines, so that nobody may talk the finding away.
 #[must_use]
 pub fn hides_secret(file: &ChangedFile, start_line: u32, end_line: u32) -> bool {
-    let lines = BTreeSet::from_iter(start_line..=end_line.min(start_line.saturating_add(MARGIN)));
     let content = file.content.as_deref().unwrap_or_default();
+    let changed = file.diff.hunks.iter().flat_map(|hunk| &hunk.lines);
+    let changed = changed.filter_map(|line| line.new_line).max();
+    // A model can name an end far behind that of the file.
+    let last = u32::try_from(content.lines().count()).unwrap_or(u32::MAX);
+    let last = last.max(changed.unwrap_or(0));
+    let lines = BTreeSet::from_iter(start_line..=end_line.min(last));
     write_part(&ShownFile::new(&file.diff, content).part(&lines)).contains(HIDDEN)
 }
 

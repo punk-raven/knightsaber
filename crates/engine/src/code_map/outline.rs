@@ -13,6 +13,8 @@ use std::time::Instant;
 
 use tree_sitter::{Node, ParseOptions, ParseState, Parser, Tree};
 
+use super::numbers::is_function;
+
 /// A larger file is almost always generated, and its tree would take much memory.
 const MAX_PARSED_BYTES: usize = 512 << 10;
 /// How many parts of a file are read between two looks at the clock.
@@ -598,8 +600,11 @@ impl<'a> Reader<'a> {
             | "abstract_class_declaration"
             | "interface_declaration"
             | "function_declaration"
+            | "generator_function_declaration"
+            | "function_signature"
             | "method_definition"
             | "method_signature"
+            | "abstract_method_signature"
             | "public_field_definition"
             | "type_alias_declaration"
             | "enum_declaration"
@@ -613,13 +618,19 @@ impl<'a> Reader<'a> {
             .then(|| parent.child_by_field_name(object))
             .flatten()
             .filter(|owner| *owner != node);
-        self.mentions.push(Mention {
-            name: self.text(node),
-            receiver: owner.map_or(Receiver::Nothing, |owner| self.receiver(owner)),
-            line: node.start_position().row,
-            at: node.start_byte(),
-            is_type: node.kind() == "type_identifier" || parent.kind() == "type",
-        });
+        let receiver = owner.map_or(Receiver::Nothing, |owner| self.receiver(owner));
+        let is_type = node.kind() == "type_identifier" || parent.kind() == "type";
+        self.note(node, receiver, is_type);
+    }
+
+    /// A field of something with a name, in Go, Java and Rust.
+    fn member(&self, owner: Node<'_>, first: &str) -> Receiver<'a> {
+        let first = owner.child_by_field_name(first);
+        let first = first.filter(|own| matches!(own.kind(), "self" | "this" | "identifier"));
+        match (first, owner.child_by_field_name("field")) {
+            (Some(first), Some(field)) => Receiver::Member(self.text(first), self.text(field)),
+            _ => Receiver::Unknown,
+        }
     }
 
     fn receiver(&self, owner: Node<'_>) -> Receiver<'a> {
@@ -810,11 +821,4 @@ impl<'a> Reader<'a> {
         let module = call.child_by_field_name("arguments")?.named_child(0)?;
         (is_import && module.kind() == "string").then(|| self.unquoted(module))
     }
-}
-
-fn is_function(node: &Node<'_>) -> bool {
-    matches!(
-        node.kind(),
-        "arrow_function" | "function_expression" | "generator_function"
-    )
 }

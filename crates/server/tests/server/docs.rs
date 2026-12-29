@@ -8,7 +8,7 @@ use tower::ServiceExt;
 
 use crate::admin::{form, sign_in};
 use crate::calls::StoredCall;
-use crate::fake::{file, findings};
+use crate::fake::{archive_of_zeros, file, findings};
 use crate::faults::Site;
 
 const RULE: &str = "- Handlers call a service.";
@@ -57,8 +57,7 @@ pub fn open(site: &Site, head: &str, in_archive: bool) {
 async fn rules_and_comments_that_do_not_fit_the_code_get_a_comment(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     open(&site, "aaa", true);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     {
         let world = site.fake.world();
         let text = |path: &str| {
@@ -94,8 +93,7 @@ async fn rules_and_comments_that_do_not_fit_the_code_get_a_comment(pool: PgPool)
 async fn a_rule_file_that_could_not_be_compared_is_named(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     open(&site, "aaa", false);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let note = "AGENTS.md was not compared with the code: its rules could not be read.";
     assert_eq!(site.notes("aaa").await, [note]);
     let world = site.fake.world();
@@ -117,8 +115,7 @@ async fn a_check_that_is_switched_off_says_nothing(pool: PgPool) {
     assert!(!stored.rules && stored.comments);
 
     open(&site, "aaa", true);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let world = site.fake.world();
     let paths: Vec<_> = world.inline.iter().map(|own| &own["path"]).collect();
     assert_eq!(paths, ["src/d.py"]);
@@ -151,8 +148,7 @@ async fn review_with_callers(site: &Site, cookie: &str, is_on: bool, more: &[(St
         world.prompts.clear();
         world.open(7, head, vec![change]);
     }
-    site.push(head).await;
-    site.outcome(head).await;
+    site.review(head).await;
     let world = site.fake.world();
     let mut prompts = world.prompts.iter();
     let sees = prompts.any(|text| text.contains("=== app.py (uses total) ==="));
@@ -179,6 +175,41 @@ async fn callers_are_found_in_a_repository_over_the_size_limit(pool: PgPool) {
         .map(|number| (format!("big/{number}.py"), text.clone()))
         .collect();
     review_with_callers(&site, &cookie, true, &more).await;
+    assert_eq!(downloads(&site), 2);
+}
+
+/// How often the archive of the repository was downloaded.
+fn downloads(site: &Site) -> usize {
+    let world = site.fake.world();
+    let asked = world.asked.iter();
+    asked.filter(|path| path.contains("/tarball/")).count()
+}
+
+/// No choice of files makes the archive itself smaller, so asking for it again is of no use.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn an_archive_over_the_size_limit_is_downloaded_once(pool: PgPool) {
+    let site = Site::with_finding(pool).await;
+    let cookie = sign_in(&site.router).await;
+    site.fake.world().archive = Some(archive_of_zeros(513 << 20));
+    let go = ("till.go", "package till\n");
+    for (switch, head, change) in [
+        ("", "aaa", go),
+        ("", "bbb", ("README.md", "# Till\n")),
+        ("callers=true", "ccc", go),
+        ("lookups=true", "ddd", go),
+    ] {
+        if !switch.is_empty() {
+            let switch = form("/settings/checks", &cookie, "same-origin", switch);
+            let response = site.router.clone().oneshot(switch).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        }
+        site.fake.world().asked.clear();
+        seen_for(&site, head, &[change], &[]).await;
+        assert_eq!(downloads(&site), 1, "{head}");
+        let note = "Reviewed without the rest of the repository: the repository is over the size \
+                    limit.";
+        assert_eq!(site.notes(head).await, [note]);
+    }
 }
 
 /// A fix in one of two equal functions, once with the search for copies and once without.
@@ -217,8 +248,7 @@ async fn the_finder_hears_about_copies_once_it_is_switched_on(pool: PgPool) {
             world.prompts.clear();
             world.open(7, head, vec![change]);
         }
-        site.push(head).await;
-        assert_eq!(site.outcome(head).await, "posted");
+        assert_eq!(site.review(head).await, "posted");
         let seen = site.fake.world().prompts.join("\n");
         assert_eq!(seen.contains("order.py:1"), is_on, "{seen}");
     }
@@ -231,8 +261,7 @@ async fn the_finder_hears_about_copies_once_it_is_switched_on(pool: PgPool) {
 async fn files_that_were_not_compared_with_the_guides_are_counted(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     site.fake.world().guide_findings = json!("an answer in the wrong shape");
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let world = site.fake.world();
     assert_eq!(world.inline.len(), 1);
     let summary = &world.summaries.last().unwrap().1;
@@ -267,8 +296,7 @@ async fn seen_for(site: &Site, head: &str, new: &[(&str, &str)], more: &Texts) -
         world.prompts.clear();
         world.open(7, head, new.iter().map(change).collect());
     }
-    site.push(head).await;
-    site.outcome(head).await;
+    site.review(head).await;
     site.fake.world().prompts.join("\n")
 }
 
@@ -317,8 +345,7 @@ async fn the_check_looks_up_what_is_unclear_once_it_is_switched_on(pool: PgPool)
             world.later_verdicts = verdict("confirmed", "return 0");
             world.verifier_prompts.clear();
         }
-        site.push(head).await;
-        assert_eq!(site.outcome(head).await, "posted");
+        assert_eq!(site.review(head).await, "posted");
         let world = site.fake.world();
         assert_eq!(world.inline.len(), usize::from(is_on), "{:?}", world.inline);
         assert_eq!(world.verifier_prompts.len(), 1 + usize::from(is_on));

@@ -12,7 +12,6 @@ use super::reviews::{LIMIT, Pairs, cut};
 use super::{Admin, PageError};
 use crate::calls::Work;
 use crate::runs::RunFilter;
-use crate::settings::Mode;
 
 pub(super) async fn show_list(
     State(admin): State<Admin>,
@@ -25,7 +24,6 @@ pub(super) async fn show_list(
     let settings = admin.settings.load().await?;
     Page {
         nav: Nav::Logs,
-        is_live: settings.mode == Mode::Live,
         refresh_seconds: None,
         starts: admin.starts(&settings).await?,
         content: LogsPage {
@@ -72,7 +70,6 @@ pub(super) async fn show_run(
     let settings = admin.settings.load().await?;
     Page {
         nav: Nav::Logs,
-        is_live: settings.mode == Mode::Live,
         refresh_seconds: None,
         starts: admin.starts(&settings).await?,
         content: LogDetail {

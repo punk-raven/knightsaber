@@ -1,28 +1,11 @@
 //! Small repositories in Go, Rust and Java.
 
-use knightsaber_core::finding::{Category, Severity};
-
 use super::tests::{change, shown};
 use super::*;
+use crate::fixtures::{finding, source};
 use crate::related::Codebase;
 
 type Files<'a> = &'a [(&'a str, &'a str)];
-
-fn finding(path: &str, line: u32, evidence: &str) -> Finding {
-    Finding {
-        path: path.into(),
-        start_line: line,
-        end_line: line,
-        severity: Severity::MustFix,
-        category: Category::FunctionalCorrectness,
-        title: String::new(),
-        explanation: String::new(),
-        example: String::new(),
-        evidence: evidence.into(),
-        replacement: None,
-        rule: None,
-    }
-}
 
 /// Where each excerpt comes from, with its first line.
 fn heads(text: &str) -> Vec<String> {
@@ -48,10 +31,7 @@ fn used(path: &str, content: &str, others: Files<'_>) -> Vec<String> {
 
 /// The definitions and callers that a check of a finding gets to see.
 fn around(own: &Finding, files: Files<'_>) -> Vec<String> {
-    let files = files.iter().map(|(path, content)| SourceFile {
-        path: (*path).into(),
-        content: (*content).into(),
-    });
+    let files = files.iter().map(|(path, content)| source(path, content));
     heads(&Codebase::new(files).around(std::slice::from_ref(own), "", 100_000))
 }
 
@@ -237,6 +217,27 @@ fn rust_definitions_follow_modules_and_types() {
         "crates/core/src/tax/mod.rs: pub struct Rate(u8);",
     ];
     assert_eq!(used("crates/app/src/main.rs", new, RUST), expected);
+}
+
+#[test]
+fn a_rust_module_can_be_passed_on_as_self() {
+    let core = |line| {
+        [
+            ("core/Cargo.toml", "[package]\nname = \"core\"\n"),
+            ("app/Cargo.toml", "[package]\nname = \"app\"\n"),
+            ("core/src/lib.rs", line),
+            ("core/src/inner/mod.rs", "pub mod tax;\n"),
+            ("core/src/inner/tax.rs", "pub fn rate() {}\n"),
+        ]
+    };
+    for (line, call) in [
+        ("mod inner;\npub use crate::inner::tax::{self};\n", "tax"),
+        ("mod inner;\npub use crate::inner::tax::{self as t};\n", "t"),
+    ] {
+        let new = format!("fn run() {{\n    core::{call}::rate();\n}}\n");
+        let found = used("app/src/main.rs", &new, &core(line));
+        assert_eq!(found, ["core/src/inner/tax.rs: pub fn rate() {}"], "{line}");
+    }
 }
 
 #[test]

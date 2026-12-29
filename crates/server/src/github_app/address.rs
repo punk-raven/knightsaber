@@ -6,12 +6,12 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use aws_lc_rs::rand;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::redirect::Policy;
 use tokio::sync::oneshot;
 
 use crate::look::PublicUrl;
+use crate::vault::random_secret;
 
 /// How long a check takes at most, and exactly how long one takes that fails.
 const CHECK_TIME: Duration = Duration::from_secs(4);
@@ -156,11 +156,9 @@ impl AddressCheck {
     }
 
     async fn arrives(&self, origin: &str) -> bool {
-        let mut value = [0_u8; 32];
-        if rand::fill(&mut value).is_err() {
+        let Ok(value) = random_secret() else {
             return false;
-        }
-        let value = hex::encode(value);
+        };
         let (sender, arrived) = oneshot::channel();
         self.waiting().insert(value.clone(), sender);
         let call = self.http.get(format!("{origin}/health?check={value}"));

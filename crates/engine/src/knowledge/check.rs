@@ -10,11 +10,13 @@ use knightsaber_llm::{CallProblem, LlmError, Usage};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::call::{Asker, Step, is_limit};
+use super::call::{Asker, is_limit};
 use super::claim::{Claim, Evidence, Outcome};
 use super::extract::tidy;
 use super::look::{Code, Look};
+use super::prompt::{DOUBT, JUDGE, SEARCH};
 use super::search::{Place, Tally};
+use crate::batch::in_requests;
 use crate::redact::show_line;
 
 const RULES_PER_SEARCH: usize = 12;
@@ -91,10 +93,13 @@ pub(super) enum Verdict {
 /// What was found about each claim, in their order.
 #[derive(Debug, Default)]
 pub(super) struct Checked {
-    /// `None` for a claim that a spending limit kept from being checked.
+    /// `None` for a claim that a spending limit or a failure kept from being checked.
     pub evidence: Vec<Option<Evidence>>,
     pub usage: Usage,
+    /// The spending limit that was reached.
     pub stopped_by: Option<LlmError>,
+    /// Any other error. What was checked and paid for in spite of it is still here.
+    pub failed_by: Option<LlmError>,
 }
 
 /// A rule with the text around it.
@@ -113,11 +118,7 @@ struct Open<'a> {
     look: Look,
 }
 
-pub(super) async fn check(
-    asker: Asker<'_>,
-    code: &Arc<Code>,
-    rules: &[Rule<'_>],
-) -> Result<Checked, LlmError> {
+pub(super) async fn check(asker: Asker<'_>, code: &Arc<Code>, rules: &[Rule<'_>]) -> Checked {
     let mut checked = Checked::default();
     checked.evidence.resize_with(rules.len(), || None);
     let batches: Vec<_> = rules
@@ -126,14 +127,14 @@ pub(super) async fn check(
         .map(|(number, rules)| check_batch(asker, code, rules, number * RULES_PER_SEARCH))
         .collect();
     for batch in join_all(batches).await {
-        let batch = batch?;
         checked.usage += batch.usage;
         checked.stopped_by = checked.stopped_by.or(batch.stopped_by);
+        checked.failed_by = checked.failed_by.or(batch.failed_by);
         for (at, evidence) in batch.evidence {
             checked.evidence[at] = Some(evidence);
         }
     }
-    Ok(checked)
+    checked
 }
 
 #[derive(Debug, Default)]
@@ -141,22 +142,31 @@ struct Batch {
     evidence: Vec<(usize, Evidence)>,
     usage: Usage,
     stopped_by: Option<LlmError>,
+    failed_by: Option<LlmError>,
 }
 
 impl Batch {
-    /// Returns nothing after a spending limit, which is not an error.
-    fn take<T>(&mut self, result: Result<(T, Usage), LlmError>) -> Result<Option<T>, LlmError> {
+    /// Returns nothing after an error, which it notes.
+    fn take<T>(&mut self, result: Result<(T, Usage), LlmError>) -> Option<T> {
         match result {
             Ok((output, usage)) => {
                 self.usage += usage;
-                Ok(Some(output))
+                Some(output)
             }
-            Err(error) if is_limit(&error) => {
-                self.stopped_by = Some(error);
-                Ok(None)
+            Err(error) => {
+                self.stop(error);
+                None
             }
-            Err(error) => Err(error),
         }
+    }
+
+    fn stop(&mut self, error: LlmError) {
+        let noted = if is_limit(&error) {
+            &mut self.stopped_by
+        } else {
+            &mut self.failed_by
+        };
+        noted.get_or_insert(error);
     }
 }
 
@@ -165,7 +175,7 @@ async fn check_batch(
     code: &Arc<Code>,
     rules: &[Rule<'_>],
     first: usize,
-) -> Result<Batch, LlmError> {
+) -> Batch {
     let mut batch = Batch::default();
     let open = rules.iter().enumerate().map(|(at, rule)| Open {
         at: first + at,
@@ -174,8 +184,8 @@ async fn check_batch(
         look: Look::default(),
     });
     let result = search(asker, code, open.collect()).await;
-    let Some(open) = batch.take(result)? else {
-        return Ok(batch);
+    let Some(open) = batch.take(result) else {
+        return batch;
     };
     // Rules that nothing in the repository is about cannot get better searches.
     let (retry, mut ready): (Vec<_>, Vec<_>) = open
@@ -187,7 +197,10 @@ async fn check_batch(
             ..asker
         };
         let result = search(once_more, code, retry.clone()).await;
-        let again = batch.take(result)?.unwrap_or_default();
+        let again = batch.take(result).unwrap_or_default();
+        if batch.failed_by.is_some() {
+            return batch;
+        }
         let mut again = again.into_iter();
         ready.extend(retry.into_iter().map(|first| match again.next() {
             Some(second) if second.look.has_searched || !first.look.has_searched => second,
@@ -200,14 +213,19 @@ async fn check_batch(
     let decided = decided.iter().map(|open| (open.at, nothing_found(open)));
     batch.evidence.extend(decided);
 
-    let groups = group(judged);
+    let limits = [RULES_PER_JUDGE, JUDGE_CHARS];
+    let groups = in_requests(judged, limits, |open| {
+        let shown = open.look.shown.iter();
+        [1, shown.map(|shown| shown.text.len()).sum()]
+    });
     let answers = join_all(groups.iter().map(|group| judge(asker, group))).await;
     for (group, answer) in groups.iter().zip(answers) {
-        let Some(judged) = batch.take(answer.map(|judged| (judged, Usage::default())))? else {
+        let Some(judged) = batch.take(answer) else {
             continue;
         };
-        batch.usage += judged.usage;
-        batch.stopped_by = batch.stopped_by.or(judged.stopped_by);
+        if let Some(error) = judged.stopped_by {
+            batch.stop(error);
+        }
         for (number, open) in (1..).zip(group) {
             if judged.unfinished.contains(&number) {
                 continue;
@@ -220,7 +238,7 @@ async fn check_batch(
             batch.evidence.push((open.at, evidence));
         }
     }
-    Ok(batch)
+    batch
 }
 
 /// Asks where to look, and looks there.
@@ -256,7 +274,7 @@ async fn search<'a>(
             let _ = writeln!(user, "Tried before: {problem}");
         }
     }
-    let (answer, usage) = asker.ask_leniently::<Searches>(Step::Search, &user).await?;
+    let (answer, usage) = asker.ask_leniently::<Searches>(&SEARCH, &user).await?;
 
     let mut searches = Vec::new();
     for (number, open) in (1..).zip(&mut rules) {
@@ -288,26 +306,6 @@ pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send 
     }
 }
 
-/// Puts rules into one request until it is full.
-fn group(rules: Vec<Open<'_>>) -> Vec<Vec<Open<'_>>> {
-    let mut groups: Vec<Vec<Open<'_>>> = Vec::new();
-    let mut size = 0;
-    for open in rules {
-        let own: usize = open.look.shown.iter().map(|shown| shown.text.len()).sum();
-        match groups.last_mut() {
-            Some(group) if group.len() < RULES_PER_JUDGE && size + own <= JUDGE_CHARS => {
-                size += own;
-                group.push(open);
-            }
-            _ => {
-                size = own;
-                groups.push(vec![open]);
-            }
-        }
-    }
-    groups
-}
-
 pub(super) fn origin(rule: &Rule<'_>) -> String {
     let scope = show_line(&rule.claim.scope.describe());
     format!(
@@ -319,18 +317,17 @@ pub(super) fn origin(rule: &Rule<'_>) -> String {
 #[derive(Debug, Default)]
 struct Judged {
     rules: Vec<Judgement>,
-    usage: Usage,
     /// Numbers of rules with a break that was not looked at again.
     unfinished: HashSet<usize>,
+    /// The error that kept them from it.
     stopped_by: Option<LlmError>,
 }
 
 /// Labels places, and has every place that seems to break a rule looked at a second time.
-async fn judge(asker: Asker<'_>, rules: &[Open<'_>]) -> Result<Judged, LlmError> {
-    let (labels, usage) = label(asker, rules).await?;
+async fn judge(asker: Asker<'_>, rules: &[Open<'_>]) -> Result<(Judged, Usage), LlmError> {
+    let (labels, mut usage) = label(asker, rules).await?;
     let mut judged = Judged {
         rules: labels.rules,
-        usage,
         ..Judged::default()
     };
     let mut user = String::from("Claims:\n");
@@ -367,22 +364,21 @@ async fn judge(asker: Asker<'_>, rules: &[Open<'_>]) -> Result<Judged, LlmError>
         }
     }
     if claims.is_empty() {
-        return Ok(judged);
+        return Ok((judged, usage));
     }
-    let answer = asker.ask_leniently::<Doubts>(Step::Doubt, &user).await;
+    let answer = asker.ask_leniently::<Doubts>(&DOUBT, &user).await;
     let doubts = match answer {
-        Ok((doubts, usage)) => {
-            judged.usage += usage;
+        Ok((doubts, more)) => {
+            usage += more;
             doubts
         }
-        // The rules without a break are done.
-        Err(error) if is_limit(&error) => {
+        // The rules without a break are done, and the labels are paid for.
+        Err(error) => {
             let unfinished = claims.iter().map(|(at, _)| judged.rules[*at].rule);
             judged.unfinished = unfinished.collect();
             judged.stopped_by = Some(error);
-            return Ok(judged);
+            return Ok((judged, usage));
         }
-        Err(error) => return Err(error),
     };
     for (number, (at, place)) in (1..).zip(claims) {
         let Some(doubt) = doubts.claims.iter().find(|own| own.claim == number) else {
@@ -396,7 +392,7 @@ async fn judge(asker: Asker<'_>, rules: &[Open<'_>]) -> Result<Judged, LlmError>
         label.verdict = doubt.verdict;
         label.line = doubt.line;
     }
-    Ok(judged)
+    Ok((judged, usage))
 }
 
 async fn label(asker: Asker<'_>, rules: &[Open<'_>]) -> Result<(Judgements, Usage), LlmError> {
@@ -418,7 +414,7 @@ async fn label(asker: Asker<'_>, rules: &[Open<'_>]) -> Result<(Judgements, Usag
             );
         }
     }
-    asker.ask_leniently(Step::Judge, &user).await
+    asker.ask_leniently(&JUDGE, &user).await
 }
 
 /// A ban is kept when nobody does what it forbids.

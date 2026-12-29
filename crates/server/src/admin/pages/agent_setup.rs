@@ -6,17 +6,14 @@ use knightsaber_ui::parts::{
 };
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
-use super::columns::{
-    Columns, List, Question, RepoSelect, RowSwitch, Told, quiet_link, save_button,
-};
+use super::columns::{Columns, List, Question, RepoSelect, RowSwitch, Told};
 use super::settings::{Labeled, PageAlert};
 use super::starts::Starts;
-use super::{Nav, words};
+use super::{Nav, main_button, quiet_link, words};
 use crate::admin::agent_setup::{Place, Repos};
 use crate::admin::notice::Refusal;
 use crate::draft::MAX_NAME_CHARS;
 use crate::repos::{ChosenRepos, KnownRepo, Scope};
-use crate::settings::Mode;
 
 /// A page with a list for all repositories or for one.
 pub(in crate::admin) struct SetupPage<A, D> {
@@ -25,7 +22,6 @@ pub(in crate::admin) struct SetupPage<A, D> {
     /// The page that shows another repository, with the filter that stays.
     pub stay: String,
     pub show: Option<&'static str>,
-    pub mode: Mode,
     pub starts: Starts,
     pub refresh_seconds: Option<u8>,
     /// What the admin should know before anything else.
@@ -140,7 +136,7 @@ impl<L: DataLoader> WebRenderSync<L> for FormEnd<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         html_sync! {
             <div class="pb-form-end">
-                {save_button()}
+                {main_button("Save")}
                 {quiet_link(self.cancel, "Cancel")}
                 {if let Some((text, href)) = self.last {
                     let color = if text == "Delete" {
@@ -214,7 +210,6 @@ impl<L: DataLoader> WebRenderSync<L> for ShortText<'_> {
                         required: self.is_required,
                         invalid: self.invalid,
                         described_by: Some(&hint),
-                        ..TextArea::default()
                     },
                 }}
                 <p class="pb-text-limit" id={hint.as_str()}>"At most " {most} " characters."</p>
@@ -295,7 +290,6 @@ impl<L: DataLoader> WebRenderSync<L> for ReposField<'_> {
                         placeholder: "Search repositories",
                         noun: ("repository", "repositories"),
                         invalid: self.invalid,
-                        ..FolderSearch::default()
                     },
                 }}
                 {(!self.picked.is_empty()).then_some(Clear { name: "clear_repos", what: "Remove these repositories" })}

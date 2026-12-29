@@ -39,13 +39,36 @@ fn sources(folder: &Path, root: &Path, found: &mut Vec<Source>) {
             sources(&path, root, found);
         } else if path.extension().is_some_and(|kind| kind == "rs") {
             let text = fs::read_to_string(&path).unwrap();
-            let end = text.find("#[cfg(test)]\nmod ").unwrap_or(text.len());
             found.push(Source {
                 name: path.strip_prefix(root).unwrap().display().to_string(),
-                text: text[..end].to_owned(),
+                text: without_tests(&text),
             });
         }
     }
+}
+
+/// Leaves out every test module with its code. One in a file of its own is only named here, and code
+/// of the server follows.
+fn without_tests(text: &str) -> String {
+    let mut parts = text.split("#[cfg(test)]\nmod ");
+    let mut code = parts.next().unwrap().to_owned();
+    for part in parts {
+        let end = if part.lines().next().unwrap().ends_with(';') {
+            ";\n"
+        } else {
+            "\n}\n"
+        };
+        code += part.split_once(end).unwrap().1;
+    }
+    code
+}
+
+#[test]
+fn code_below_a_test_module_is_read_too() {
+    let text = "a();\n#[cfg(test)]\nmod tests;\n\nfn b() {\n    c();\n}\n\n#[cfg(test)]\nmod more {\n    \
+                fn d() {\n    }\n}\ne();\n";
+    let code = "a();\n\nfn b() {\n    c();\n}\n\ne();\n";
+    assert_eq!(without_tests(text), code);
 }
 
 /// The address behind the name of a constant or behind `Section::Name.page()`.
@@ -122,13 +145,14 @@ fn filled(route: &str) -> String {
     parts.collect::<Vec<_>>().join("/")
 }
 
-fn stranger(method: Method, url: &str) -> Request<Body> {
+/// `site` is what the browser says about the page that the request comes from.
+fn stranger(method: Method, url: &str, site: &str) -> Request<Body> {
     Request::builder()
         .method(method)
         .uri(url)
         // A session that nobody has.
         .header("cookie", format!("__Host-session={}", "0".repeat(64)))
-        .header("sec-fetch-site", "same-origin")
+        .header("sec-fetch-site", site)
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Body::empty())
         .unwrap()
@@ -154,7 +178,7 @@ async fn a_stranger_gets_nowhere_but_to_the_public_routes(pool: PgPool) {
         let url = filled(route);
         for (name, router) in [("running", &running), ("fresh", &fresh)] {
             for method in [Method::GET, Method::POST, Method::PUT, Method::DELETE] {
-                let request = stranger(method.clone(), &url);
+                let request = stranger(method.clone(), &url, "same-origin");
                 let answer = router.clone().oneshot(request).await.unwrap();
                 let to = answer.headers().get(LOCATION);
                 let to = to.map(|to| to.to_str().unwrap()).unwrap_or_default();
@@ -168,8 +192,27 @@ async fn a_stranger_gets_nowhere_but_to_the_public_routes(pool: PgPool) {
         }
     }
     for url in ["/nowhere", "/settings/../setup", "/art/../settings"] {
-        let answer = running.clone().oneshot(stranger(Method::GET, url)).await;
+        let answer = running
+            .clone()
+            .oneshot(stranger(Method::GET, url, "same-origin"))
+            .await;
         assert_eq!(answer.unwrap().status(), StatusCode::NOT_FOUND, "{url}");
+    }
+}
+
+/// This guard comes before the one for the session, so it also shows without a session.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn another_site_can_change_nothing(pool: PgPool) {
+    let (router, _stop) = serve(pool, Mode::Live, "http://127.0.0.1:9").await;
+    let routes = routes();
+    let closed = routes.iter().filter(|route| !PUBLIC.contains(&&***route));
+    let forms = ["/sign-in", "/sign-out"].map(str::to_owned);
+    for url in closed.map(|route| filled(route)).chain(forms) {
+        for method in [Method::POST, Method::PUT, Method::DELETE] {
+            let request = stranger(method.clone(), &url, "cross-site");
+            let answer = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{method} {url}");
+        }
     }
 }
 
@@ -177,7 +220,10 @@ async fn a_stranger_gets_nowhere_but_to_the_public_routes(pool: PgPool) {
 async fn nothing_is_for_search_engines(pool: PgPool) {
     let (router, _stop) = serve(pool, Mode::Live, "http://127.0.0.1:9").await;
     for url in ["/", "/sign-in", "/health", "/art/v1/score-1.svg", "/art/no"] {
-        let answer = router.clone().oneshot(stranger(Method::GET, url)).await;
+        let answer = router
+            .clone()
+            .oneshot(stranger(Method::GET, url, "same-origin"))
+            .await;
         let answer = answer.unwrap();
         assert_eq!(
             answer.headers()["x-robots-tag"],

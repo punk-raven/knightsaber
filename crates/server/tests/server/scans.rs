@@ -9,9 +9,10 @@ use tower::ServiceExt;
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::admin::{form, page_at, sign_in, text};
+use crate::admin::{form, page_at, send_form, sign_in, text};
 use crate::fake::{Commit, Trouble, file, findings};
 use crate::faults::{Site, wait_until};
+use crate::support::change;
 
 /// Made up, and never whole in this file, so that nobody takes it for a leak.
 pub fn token() -> String {
@@ -104,11 +105,8 @@ impl Stage {
     async fn set(pool: PgPool, mode: Mode, scans: ScanSettings) -> Self {
         let osv = osv().await;
         let at = Osv::at(&osv.uri()).unwrap();
-        let site = Site::start_with(pool.clone(), mode, |app| app.osv = at).await;
-        let store = SettingsStore::new(pool);
-        let mut settings = store.load().await.unwrap();
-        settings.scans = scans;
-        store.save(&settings).await.unwrap();
+        let site = Site::start_with(pool, mode, |app| app.osv = at).await;
+        change(&site.pool, |settings| settings.scans = scans).await;
         Self { site, osv }
     }
 
@@ -126,16 +124,6 @@ impl Stage {
         }
         world.open(7, &head, files);
         world.commits.insert(7, commits);
-    }
-
-    async fn review(&self, head: &str) -> String {
-        self.site.push(head).await;
-        self.site.outcome(head).await
-    }
-
-    fn summary(&self) -> String {
-        let world = self.site.fake.world();
-        world.summaries.last().unwrap().1.clone()
     }
 
     fn inline(&self) -> Vec<String> {
@@ -212,7 +200,11 @@ impl Stage {
         let world = self.site.fake.world();
         let posted = world.reviews.iter().map(|(_, review)| review.to_string());
         let summaries = world.summaries.iter().map(|(_, text)| text.clone());
-        for text in rows.into_iter().chain(posted).chain(summaries) {
+        let sent = world.model_calls.iter().map(Value::to_string);
+        let checks = world.checks.iter();
+        let checks = checks.map(|check| format!("{} {}", check.title, check.text));
+        let public = posted.chain(summaries).chain(checks);
+        for text in rows.into_iter().chain(public).chain(sent) {
             assert!(!text.contains(&secret), "{text}");
         }
     }
@@ -232,14 +224,14 @@ async fn a_secret_gets_a_comment_and_is_never_shown(pool: PgPool) {
     let files = vec![leaky("a.py"), file("b.py", "wrong()")];
     stage.site.fake.world().findings = findings(&[("b.py", "wrong()")]);
     stage.show(files.clone(), vec![commit("aaa", files)]);
-    assert_eq!(stage.review("aaa").await, "posted");
+    assert_eq!(stage.site.review("aaa").await, "posted");
 
     let inline = stage.inline();
     assert_eq!(inline.len(), 2, "{inline:?}");
     assert!(inline[0].contains("A secret is in the code"), "{inline:?}");
     assert!(inline[0].contains("Found by the secret check, not by a model."));
     assert!(!inline[1].contains("secret check"));
-    let summary = stage.summary();
+    let summary = stage.site.summary();
     let line = "**Security checks:** Secret check: 1 found. Package check: off.";
     assert!(summary.contains(line), "{summary}");
     stage.nothing_leaked().await;
@@ -259,7 +251,7 @@ async fn a_secret_gets_a_comment_and_is_never_shown(pool: PgPool) {
         assert!(log.contains("Secret check") && !log.contains("Package check"));
         assert!(!log.contains(&token()) && !log.contains("a.py"));
     }
-    let marks = stage.panel("/reviews").await;
+    let marks = stage.panel("/reviews/marks").await;
     assert!(marks.contains("<b>Secret check</b>"), "{marks}");
 }
 
@@ -270,7 +262,7 @@ async fn a_secret_that_was_pushed_stays_open_whatever_is_pushed_later(pool: PgPo
     let leaked = commit("aaa", vec![leaky("a.py")]);
     let removed = commit("bbb", vec![removal("a.py", "gone")]);
     stage.show(vec![clean.clone()], vec![leaked.clone(), removed.clone()]);
-    assert_eq!(stage.review("bbb").await, "posted");
+    assert_eq!(stage.site.review("bbb").await, "posted");
     let mut read = stage.read_commits();
     read.sort();
     assert_eq!(read, ["aaa", "bbb"]);
@@ -286,17 +278,17 @@ async fn a_secret_that_was_pushed_stays_open_whatever_is_pushed_later(pool: PgPo
     // Another push with nothing new for a model reads only the new commit.
     let more = commit("ccc", vec![file("b.lock", "x")]);
     stage.show(vec![clean.clone()], vec![leaked, removed, more]);
-    assert_eq!(stage.review("ccc").await, "skipped");
+    assert_eq!(stage.site.review("ccc").await, "skipped");
     assert_eq!(stage.read_commits(), ["ccc"]);
-    assert!(stage.summary().contains("Secret check: 1 found."));
+    assert!(stage.site.summary().contains("Secret check: 1 found."));
 
     // A forced push replaces all commits, but GitHub still has the old ones.
     stage.show(
         vec![file("a.py", "other()")],
         vec![commit("ddd", vec![file("a.py", "other()")])],
     );
-    assert_eq!(stage.review("ddd").await, "posted");
-    assert!(stage.summary().contains("Secret check: 1 found."));
+    assert_eq!(stage.site.review("ddd").await, "posted");
+    assert!(stage.site.summary().contains("Secret check: 1 found."));
     assert_eq!(stage.site.review_count(), 1, "it was told twice");
     let open = stage.column("findings", "ddd").await;
     assert_eq!(
@@ -323,7 +315,7 @@ async fn a_package_with_a_hole_is_reported_with_its_advisory(pool: PgPool) {
     let files = vec![new_lockfile(&["acme-core", "fine", "leaky"])];
     stage.show(files.clone(), vec![commit("aaa", files.clone())]);
     // No model reads a lock file, and the finding is posted all the same.
-    assert_eq!(stage.review("aaa").await, "posted");
+    assert_eq!(stage.site.review("aaa").await, "posted");
     assert!(stage.site.fake.world().prompts.is_empty());
     let mut sent = stage.sent_names().await;
     sent.sort();
@@ -343,9 +335,9 @@ async fn a_package_with_a_hole_is_reported_with_its_advisory(pool: PgPool) {
     let with_more = vec![new_lockfile(&["acme-core", "fine", "leaky", "other"])];
     let commits = vec![commit("aaa", files), commit("bbb", with_more.clone())];
     stage.show(with_more, commits);
-    assert_eq!(stage.review("bbb").await, "skipped");
+    assert_eq!(stage.site.review("bbb").await, "skipped");
     assert_eq!(stage.state("packages", "bbb").await, "partial");
-    let summary = stage.summary();
+    let summary = stage.site.summary();
     assert!(
         summary.contains("Package check: 1 found, not everything looked at."),
         "{summary}"
@@ -355,8 +347,8 @@ async fn a_package_with_a_hole_is_reported_with_its_advisory(pool: PgPool) {
     // Without the package it is gone.
     let fixed = vec![new_lockfile(&["acme-core"])];
     stage.show(fixed.clone(), vec![commit("ccc", fixed)]);
-    assert_eq!(stage.review("ccc").await, "skipped");
-    let summary = stage.summary();
+    assert_eq!(stage.site.review("ccc").await, "skipped");
+    let summary = stage.site.summary();
     assert!(
         summary.contains("Package check: nothing found."),
         "{summary}"
@@ -373,7 +365,7 @@ async fn a_check_that_is_off_sends_and_reads_nothing(pool: PgPool) {
     let stage = Stage::set(pool, Mode::Silent, off).await;
     let files = vec![new_lockfile(&["leaky"]), leaky("a.py")];
     stage.show(files.clone(), vec![commit("aaa", files.clone())]);
-    assert_eq!(stage.review("aaa").await, "saved");
+    assert_eq!(stage.site.review("aaa").await, "saved");
     assert!(stage.osv.received_requests().await.unwrap().is_empty());
     let asked = stage.site.fake.world().asked.clone();
     let of_scanners =
@@ -383,12 +375,10 @@ async fn a_check_that_is_off_sends_and_reads_nothing(pool: PgPool) {
     assert_eq!(overview.matches("<dd>Off</dd>").count(), 4, "{overview}");
 
     // The default checks secrets and still asks nobody else.
-    let store = SettingsStore::new(stage.site.pool.clone());
-    let mut settings = store.load().await.unwrap();
-    settings.scans = ScanSettings::default();
-    store.save(&settings).await.unwrap();
+    let scans = ScanSettings::default();
+    change(&stage.site.pool, |settings| settings.scans = scans).await;
     stage.show(files.clone(), vec![commit("bbb", files)]);
-    stage.review("bbb").await;
+    stage.site.review("bbb").await;
     assert!(stage.osv.received_requests().await.unwrap().is_empty());
     assert_eq!(stage.state("packages", "bbb").await, "off");
     assert_eq!(stage.state("secrets", "bbb").await, "complete");
@@ -399,7 +389,7 @@ async fn silent_mode_stores_findings_and_posts_nothing(pool: PgPool) {
     let stage = Stage::set(pool, Mode::Silent, ScanSettings::default()).await;
     let files = vec![leaky("a.py")];
     stage.show(files.clone(), vec![commit("aaa", files)]);
-    assert_eq!(stage.review("aaa").await, "saved");
+    assert_eq!(stage.site.review("aaa").await, "saved");
     {
         let world = stage.site.fake.world();
         assert!(world.reviews.is_empty() && world.summaries.is_empty() && world.checks.is_empty());
@@ -421,10 +411,9 @@ async fn what_github_did_not_hand_out_is_named(pool: PgPool) {
         .fake
         .world()
         .go_wrong(Method::GET, "/repos/acme/web/commits/", 99, limited);
-    stage.site.push("bbb").await;
-    assert_eq!(stage.site.outcome("bbb").await, "posted");
+    assert_eq!(stage.site.review("bbb").await, "posted");
     assert_eq!(stage.state("secrets", "bbb").await, "partial");
-    let summary = stage.summary();
+    let summary = stage.site.summary();
     assert!(
         summary.contains("Secret check: not everything looked at."),
         "{summary}"
@@ -439,7 +428,7 @@ async fn what_github_did_not_hand_out_is_named(pool: PgPool) {
     let mut commits = commits;
     commits.push(commit("ccc", files.clone()));
     stage.show(files, commits);
-    stage.review("ccc").await;
+    stage.site.review("ccc").await;
     assert_eq!(stage.read_commits().len(), 3);
     assert_eq!(stage.state("secrets", "ccc").await, "complete");
 }
@@ -480,13 +469,13 @@ async fn scanners_work_while_a_spending_limit_stops_the_models(pool: PgPool) {
 #[sqlx::test(migrator = "MIGRATIONS")]
 async fn the_scanners_still_look_at_files_that_the_owner_leaves_out(pool: PgPool) {
     let stage = Stage::set(pool, Mode::Live, packages_on(&[])).await;
-    let store = SettingsStore::new(stage.site.pool.clone());
-    let mut settings = store.load().await.unwrap();
-    settings.ignored_paths = vec!["gen/**".into(), "Cargo.lock".into()];
-    store.save(&settings).await.unwrap();
+    let ignored = vec!["gen/**".into(), "Cargo.lock".into()];
+    change(&stage.site.pool, |settings| {
+        settings.ignored_paths = ignored
+    })
+    .await;
 
-    let ignored = || vec![leaky("gen/client.py"), new_lockfile(&["leaky"])];
-    let mut files = ignored();
+    let mut files = vec![leaky("gen/client.py"), new_lockfile(&["leaky"])];
     files.push(file("b.py", "wrong()"));
     // The author of a pull request cannot take a file out of the review.
     files.push(file(
@@ -496,7 +485,7 @@ async fn the_scanners_still_look_at_files_that_the_owner_leaves_out(pool: PgPool
     files.push(file("d_pb2.py", "run()"));
     stage.site.fake.world().findings = findings(&[("b.py", "wrong()")]);
     stage.show(files.clone(), vec![commit("aaa", files)]);
-    assert_eq!(stage.review("aaa").await, "posted");
+    assert_eq!(stage.site.review("aaa").await, "posted");
 
     let prompts = stage.site.fake.world().prompts.join("\n");
     for path in ["b.py", "c.py", "d_pb2.py"] {
@@ -506,7 +495,7 @@ async fn the_scanners_still_look_at_files_that_the_owner_leaves_out(pool: PgPool
         assert!(!prompts.contains(&format!("=== {path} ===")), "{path}");
         assert!(prompts.contains(&format!("{path} (not shown)")), "{path}");
     }
-    let summary = stage.summary();
+    let summary = stage.site.summary();
     for line in [
         "Secret check: 1 found. Package check: 1 found.",
         "Not reviewed (1)",
@@ -525,10 +514,11 @@ async fn the_scanners_still_look_at_files_that_the_owner_leaves_out(pool: PgPool
     stage.site.fake.world().prompts.clear();
     let other = leaky("gen/other.py");
     stage.show(vec![other.clone()], vec![commit("bbb", vec![other])]);
-    assert_eq!(stage.review("bbb").await, "posted");
+    assert_eq!(stage.site.review("bbb").await, "posted");
     assert!(stage.site.fake.world().prompts.is_empty());
     assert!(
         stage
+            .site
             .summary()
             .contains("- `gen/other.py`: it is on the list")
     );
@@ -553,8 +543,8 @@ async fn code_that_the_built_in_list_leaves_out_is_named_and_still_scanned(pool:
     ];
     stage.site.fake.world().findings = findings(&[("b.py", "wrong()")]);
     stage.show(files.clone(), vec![commit("aaa", files.clone())]);
-    assert_eq!(stage.review("aaa").await, "posted");
-    let summary = stage.summary();
+    assert_eq!(stage.site.review("aaa").await, "posted");
+    let summary = stage.site.summary();
     assert!(summary.contains("Not reviewed, built or foreign code (2)"));
     assert!(summary.contains("Secret check: 1 found."), "{summary}");
     assert!(summary.contains("6 files, 3 not read (lock files, data or deleted)"));
@@ -580,9 +570,13 @@ async fn code_that_the_built_in_list_leaves_out_is_named_and_still_scanned(pool:
     stage.site.fake.world().prompts.clear();
     files.extend((0..60).map(|n| file(&format!("node_modules/{n}/index.js"), "run()")));
     stage.show(files.clone(), vec![commit("bbb", files)]);
-    assert_eq!(stage.review("bbb").await, "skipped");
+    assert_eq!(stage.site.review("bbb").await, "skipped");
     let line = "- `node_modules/`: 60 files in a folder for built or foreign code";
-    assert!(stage.summary().contains(line), "{}", stage.summary());
+    assert!(
+        stage.site.summary().contains(line),
+        "{}",
+        stage.site.summary()
+    );
     assert!(stage.site.fake.world().prompts.is_empty());
 }
 
@@ -591,7 +585,7 @@ async fn a_change_of_foreign_code_alone_says_that_nothing_was_reviewed(pool: PgP
     let stage = Stage::set(pool, Mode::Live, packages_on(&[])).await;
     let files = vec![file("vendor/a.py", "run()")];
     stage.show(files.clone(), vec![commit("aaa", files)]);
-    assert_eq!(stage.review("aaa").await, "skipped");
+    assert_eq!(stage.site.review("aaa").await, "skipped");
     assert!(stage.site.fake.world().prompts.is_empty());
     assert!(stage.site.fake.world().summaries.is_empty());
     let check = stage.site.fake.world().checks.last().unwrap().clone();
@@ -682,7 +676,7 @@ async fn a_server_with_data_is_upgraded_and_goes_on(pool: PgPool) {
     let finding = json!([{
         "fingerprint": "f1", "kind": "bug", "uncertain": false, "path": "a.py", "start_line": 1,
         "end_line": 1, "severity": "must_fix", "category": "security", "title": "Old finding",
-        "explanation": "It fails.",
+        "explanation": "It fails.", "example": "", "carried": false, "calls": {}, "advisories": [],
     }]);
     sqlx::query(
         "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref, status,
@@ -701,6 +695,7 @@ async fn a_server_with_data_is_upgraded_and_goes_on(pool: PgPool) {
         .bind(json!({
             "mode": "live", "finder": [["open_router", "a/find"], null],
             "verifier": [["mesh_api", "verify"], null], "summarizer": [["gemini", "sum"], null],
+            "limits": [20.0, 5.0],
         }))
         .execute(&pool)
         .await
@@ -716,7 +711,7 @@ async fn a_server_with_data_is_upgraded_and_goes_on(pool: PgPool) {
     assert!(!overview.contains("Nothing found"));
     let files = vec![leaky("b.py")];
     stage.show(files.clone(), vec![commit("aaa", files)]);
-    assert_eq!(stage.review("aaa").await, "posted");
+    assert_eq!(stage.site.review("aaa").await, "posted");
     assert_eq!(stage.inline().len(), 1);
 }
 
@@ -726,7 +721,7 @@ async fn nothing_is_sent_while_nobody_can_tell_what_is_private(pool: PgPool) {
     let stage = Stage::set(pool, Mode::Silent, packages_on(&["[acme"])).await;
     let files = vec![new_lockfile(&["leaky"])];
     stage.show(files.clone(), vec![commit("aaa", files)]);
-    assert_eq!(stage.review("aaa").await, "skipped");
+    assert_eq!(stage.site.review("aaa").await, "skipped");
     assert!(stage.osv.received_requests().await.unwrap().is_empty());
     assert_eq!(stage.state("packages", "aaa").await, "failed");
     let overview = stage.overview("aaa").await;
@@ -742,7 +737,7 @@ async fn what_cannot_be_loaded_is_not_overwritten_and_not_called_nothing(pool: P
     let stage = Stage::set(pool, Mode::Silent, ScanSettings::default()).await;
     let files = vec![file("src/a.py", "x = 1")];
     stage.show(files.clone(), vec![commit("aaa", files)]);
-    stage.review("aaa").await;
+    stage.site.review("aaa").await;
     assert_eq!(stage.state("secrets", "aaa").await, "partial");
     let rows: Vec<Value> = sqlx::query_scalar("SELECT findings FROM secret_searches")
         .fetch_all(&stage.site.pool)
@@ -787,27 +782,25 @@ async fn programs_report_beside_the_models_and_can_be_missing(pool: PgPool) {
     let router = &stage.site.router;
     let cookie = sign_in(router).await;
     for body in ["patterns=true", "setup=true"] {
-        let request = form("/settings/checks", &cookie, "same-origin", body);
-        let saved = router.clone().oneshot(request).await.unwrap();
-        assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+        send_form(router, &cookie, "/settings/checks", body).await;
     }
     let page = stage.panel("/settings").await;
     assert!(page.contains("aria-label=\"Check setup files\""), "{page}");
 
     let files = vec![file("a.py", "eval(x)"), file("tests/a.py", "eval(x)")];
     stage.show(files.clone(), vec![commit("aaa", files)]);
-    assert_eq!(stage.review("aaa").await, "posted");
+    assert_eq!(stage.site.review("aaa").await, "posted");
     let inline = stage.inline();
     assert_eq!(inline.len(), 1, "{inline:?}");
     assert!(inline[0].contains("Runs text") && inline[0].contains("Rule: python-eval."));
     assert!(inline[0].contains("Found by the code pattern check, not by a model."));
-    let summary = stage.summary();
+    let summary = stage.site.summary();
     let line = "Code pattern check: 1 found. Setup file check: not installed.";
     assert!(summary.contains(line), "{summary}");
     let dropped = stage.column("dropped", "aaa").await;
     assert_eq!(dropped[0]["path"], "tests/a.py");
     assert_eq!(dropped[0]["scanner"], "patterns");
-    let marks = stage.panel("/reviews").await;
+    let marks = stage.panel("/reviews/marks").await;
     assert!(marks.contains("<b>Code pattern check</b>"), "{marks}");
     assert!(stage.overview("aaa").await.contains("Not installed"));
 }

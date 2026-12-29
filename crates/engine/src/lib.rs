@@ -5,6 +5,8 @@ mod code_map;
 mod crew;
 mod custom;
 mod docs;
+#[cfg(test)]
+mod fixtures;
 mod guides;
 pub mod knowledge;
 pub mod learn;
@@ -38,9 +40,9 @@ pub use custom::{
 };
 pub use docs::DocChecks;
 pub use guides::{GuideGap, guide_requests};
+pub use lookup::MAX_ROUNDS as MAX_LOOKUP_ROUNDS;
 pub use memory::FinderMemory;
 pub use merged::MergedChange;
-pub use must_fix::{Facts, Label, doubt_must_fix};
 pub use prompts::{DATA_PHRASES, DefaultPrompt, Prompts, default_prompts, says_text_is_data};
 pub use redact::hide_tokens;
 pub use related::{Codebase, SourceFile, is_test};

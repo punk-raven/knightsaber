@@ -3,11 +3,13 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use regex::Regex;
+use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
 
-use super::language::{Comment, Form, Language};
-use crate::knowledge::block_at;
+use super::language::{Comment, Form, Language, blank};
+use crate::knowledge::{block_at, indent_of};
 
 /// Lines after a comment that it can speak about when it is not about a definition.
 const MAX_PARAGRAPH: usize = 12;
@@ -17,17 +19,20 @@ const MIN_WORDS: usize = 3;
 /// A larger change is asked about without comparing its words with those of the comment.
 const MAX_COMPARED_LINES: usize = 200;
 const MAX_COMPARED_BYTES: usize = 20_000;
+/// After this, the rest of two versions counts as changed.
+const MAX_DIFF_TIME: Duration = Duration::from_millis(100);
 
-/// Written for a tool, or about work and rights instead of the code.
+/// Written for a tool, or about work and rights instead of the code. Some of these words also begin
+/// a sentence, so there the case or a sign behind them counts too.
 static ASIDE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)^\W*(?:
-            eslint | tslint | jshint | jslint | jscs | prettier | biome | oxlint | deno-lint | ts-\w+
+            eslint | tslint | jshint | jslint | jscs | prettier- | biome | oxlint | deno-lint | ts-\w+
             | noqa | nosec | nosemgrep | type:\s*ignore | pyright | pylint | mypy | ruff | flake8
-            | isort | fmt: | yapf | pragma | istanbul | c8\s | v8\s | webpack\w+: | sourcemappingurl
-            | todo\b | fixme\b | hack\b | xxx\b | copyright | \(c\) | licen[sc]e | spdx | region\b
-            | endregion\b | -\*- | !/ | <reference | <amd | @(?:generated|format|flow|license|preserve)
-            | global\s | globals\s | use\s(?:client|server|strict)\b
+            | isort | fmt: | yapf | (?-i:pragma)\b | istanbul | c8\s | v8\s | webpack\w+: | sourcemappingurl
+            | todo\b | fixme\b | (?-i:HACK)\b | hack\s*[:(] | xxx\b | copyright | \(c\) | licen[sc]e | spdx | (?-i:region)\b
+            | (?-i:endregion)\b | -\*- | !/ | <reference | <amd | @(?:generated|format|flow|license|preserve)
+            | (?-i:globals?)\s | use\s(?:client|server|strict)\b
         )",
     )
     .expect("the pattern for asides is valid")
@@ -35,8 +40,12 @@ static ASIDE: LazyLock<Regex> = LazyLock::new(|| {
 static CODE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?x)^\s*(?:
+            # Words that also begin a sentence need a sign that no sentence has.
             (?:if|for|while|return|import|from|const|let|var|def|class|await|export|elif|else|try)\b
-              .*(?:[:;(){}=]|\bimport\b)\s*.*$
+              (?:.*[{}=].* | .*\):.* | .*:\s* | .*\w\(.*\))
+            | (?:if|for|while)\s*\(.*
+            | (?:if|elif|while|for)\b[^:]*:\s*(?:return|yield|raise|continue|break|pass)\b.*
+            | from\s+\S+\s+import\b.*
             | [\w.\[\]]+\s*(?:=|\+=|-=)\s*\S.*
             | [\w.]+\(.*\)[;,]?
             | [{}()\[\],;]+
@@ -189,14 +198,7 @@ fn pairs(language: &'static Language, text: &str) -> Pairs {
 
 /// The lines of the text without comments, and with single spaces.
 fn without_comments(text: &str, comments: &[Comment]) -> Vec<String> {
-    let mut bare = String::with_capacity(text.len());
-    let mut done = 0;
-    for Comment { span, .. } in comments {
-        bare.push_str(&text[done..span.start]);
-        bare.extend(text[span.clone()].chars().filter(|c| *c == '\n'));
-        done = span.end;
-    }
-    bare.push_str(&text[done..]);
+    let bare = blank(text, comments);
     let lines = bare.lines().map(|line| {
         let words: Vec<&str> = line.split_whitespace().collect();
         words.join(" ")
@@ -209,15 +211,14 @@ fn without_comments(text: &str, comments: &[Comment]) -> Vec<String> {
 
 /// What a comment on lines of its own is about. One with a gap below it is about nothing special.
 fn code_below(lines: &[&str], is_comment: &[bool], comment: &Comment) -> Option<Range<usize>> {
-    let indent = |line: &str| line.len() - line.trim_start().len();
     let mut first = comment.lines.end;
     while is_comment[first] {
         first += 1;
     }
-    let own = indent(lines[comment.lines.start]);
+    let own = indent_of(lines[comment.lines.start]);
     let next = lines.get(first)?;
     if next.trim().is_empty()
-        || indent(next) < own
+        || indent_of(next) < own
         || next.trim_start().starts_with(['}', ')', ']'])
     {
         return None;
@@ -228,7 +229,7 @@ fn code_below(lines: &[&str], is_comment: &[bool], comment: &Comment) -> Option<
             && end - first < MAX_PARAGRAPH
             && !is_comment[end]
             && !lines[end].trim().is_empty()
-            && indent(lines[end]) == indent(next)
+            && indent_of(lines[end]) == indent_of(next)
         {
             end = block_at(lines, end).end.max(end + 1);
         }
@@ -261,8 +262,13 @@ fn is_related<'a>(
     old: impl Iterator<Item = &'a str>,
     new: impl Iterator<Item = &'a str>,
 ) -> bool {
-    let (before, after): (HashSet<&str>, HashSet<&str>) = (old.collect(), new.collect());
-    let changed: Vec<&str> = before.symmetric_difference(&after).copied().collect();
+    let (old, new): (Vec<&str>, Vec<&str>) = (old.collect(), new.collect());
+    // Not as sets, because a line can also be wrong at its new place.
+    let deadline = Some(Instant::now() + MAX_DIFF_TIME);
+    let edits = capture_diff_slices_deadline(Algorithm::Myers, &old, &new, deadline);
+    let edits = edits.iter().filter(|edit| edit.tag() != DiffTag::Equal);
+    let changed = edits.flat_map(|edit| [&old[edit.old_range()], &new[edit.new_range()]].concat());
+    let changed: Vec<&str> = changed.collect();
     let size = changed.iter().map(|line| line.len()).sum::<usize>();
     if changed.len() > MAX_COMPARED_LINES || size + text.len() > MAX_COMPARED_BYTES {
         return true;
@@ -389,6 +395,53 @@ function a() {
         assert!(asked("a.ts", new, new).is_empty());
         let reworded = new.replace("in cents", "in dollars");
         assert_eq!(asked("a.ts", new, &reworded).len(), 1);
+    }
+
+    #[test]
+    fn code_in_another_order_makes_a_text_worth_asking() {
+        let old = "def drop(user, file):\n    \"\"\"Checks the rights before deleting.\"\"\"\n    log(1)\n    check_rights(user)\n    delete(file)\n    log(2)\n";
+        let swapped = old.replace(
+            "    check_rights(user)\n    delete(file)\n",
+            "    delete(file)\n    check_rights(user)\n",
+        );
+        assert_eq!(asked("a.py", old, &swapped).len(), 1);
+        let others = old.replace("log(1)", "log(3)").replace("log(2)", "log(1)");
+        assert!(asked("a.py", old, &others.replace("log(3)", "log(2)")).is_empty());
+    }
+
+    #[test]
+    fn sentences_are_told_from_code_and_from_marks_for_tools() {
+        for text in [
+            "Global timeout for every request, 30 seconds.",
+            "Region is always eu-west-1 for these buckets.",
+            "Pragma headers are kept for old clients.",
+            "Hack to keep the old order of rows.",
+            "Prettier output with one row per line.",
+            "for expired sessions (older than 30 days), returns None",
+            "if parse() fails, the old value stays",
+            "return the total (in cents)",
+            "while the import runs, nothing else does: it would wait",
+        ] {
+            assert!(says_something(text), "{text}");
+        }
+        for text in [
+            "global window, document",
+            "region Helpers of the shop",
+            "pragma: no cover because of this",
+            "HACK until the next release comes",
+            "hack: until the next release comes",
+            "prettier-ignore because of the table",
+            "for row in rows: total += row.price",
+            "for (const row of rows) add(row)",
+            "if row is None: return the_default",
+            "if check(row): row.save()",
+            "return total(rows, tax, True)",
+            "from shop.cart import total, tax",
+            "const old = await run(1);",
+            "while not done(a, b):",
+        ] {
+            assert!(!says_something(text), "{text}");
+        }
     }
 
     #[test]

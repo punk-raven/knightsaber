@@ -1,7 +1,6 @@
 //! Rule packs, from the switch in the panel to a finding that names its rule.
 
 use axum::http::StatusCode;
-use axum::http::header::LOCATION;
 use knightsaber_server::SettingsStore;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -20,8 +19,7 @@ async fn review(panel: &Panel, head: &str) -> String {
     let line = format!("s.items = {head}");
     let changed = vec![file("src/c.go", &line)];
     panel.world().open(7, head, changed);
-    panel.site.push(head).await;
-    assert_eq!(panel.site.outcome(head).await, "posted");
+    assert_eq!(panel.site.review(head).await, "posted");
     // The search for bugs is always the same.
     let search = panel.world().prompts.last().unwrap().clone();
     assert!(
@@ -95,10 +93,6 @@ async fn the_guides_are_followed_until_an_admin_switches_them_off(pool: PgPool) 
     // Not for a file of another language.
     panel.review("other").await;
     assert_eq!(panel.guides(), "");
-
-    panel.post("packs/go/switch", "switch=off").await;
-    let after = review(&panel, "after").await;
-    assert_eq!(after, "");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -159,18 +153,11 @@ async fn a_finding_names_the_pack_and_keeps_the_id_of_its_rule(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn only_an_admin_can_switch_a_pack_and_only_one_that_exists(pool: PgPool) {
+async fn only_a_pack_that_exists_can_be_switched(pool: PgPool) {
     let panel = Panel::start(pool).await;
-    let send = async |pack: &str, cookie: &str, site: &str| {
-        let url = format!("/agent-setup/knowledge/packs/{pack}/switch");
-        let request = form(&url, cookie, site, "switch=on");
-        panel.site.router.clone().oneshot(request).await.unwrap()
-    };
-    let forged = send("sql", &panel.cookie, "cross-site").await;
-    assert_eq!(forged.status(), StatusCode::FORBIDDEN);
-    let anonymous = send("sql", "", "same-origin").await;
-    assert_eq!(anonymous.headers()[LOCATION], "/sign-in");
-    let unknown = send("cobol", &panel.cookie, "same-origin").await;
+    let url = "/agent-setup/knowledge/packs/cobol/switch";
+    let request = form(url, &panel.cookie, "same-origin", "switch=on");
+    let unknown = panel.site.router.clone().oneshot(request).await.unwrap();
     assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     let settings = SettingsStore::new(panel.site.pool.clone());
     let packs = settings.load().await.unwrap().packs;

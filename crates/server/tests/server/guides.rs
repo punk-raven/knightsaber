@@ -235,8 +235,8 @@ async fn an_address_that_cannot_be_used_adds_nothing_and_says_why(pool: PgPool) 
     );
     sqlx::query(
         "INSERT INTO rule_guides (repo_id, installation_id, source_id, source, path, followed,
-                                  commit_sha, content, patterns, is_private, added_by)
-         SELECT 9, 5, 71, 'a/b', number || '.md', 'heads/main', 'a', 'Be kind.', '{}', false, 'me'
+                                  commit_sha, content, patterns, is_private)
+         SELECT 9, 5, 71, 'a/b', number || '.md', 'heads/main', 'a', 'Be kind.', '{}', false
          FROM generate_series(1, 4) AS number",
     )
     .execute(&panel.site.pool)

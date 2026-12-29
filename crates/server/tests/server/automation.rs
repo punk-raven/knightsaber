@@ -5,20 +5,21 @@ use axum::body::Body;
 use axum::http::header::LOCATION;
 use axum::http::{Response, StatusCode};
 use knightsaber_llm::{CallStep, GatewayKind};
-use knightsaber_server::{Mode, SettingsStore};
+use knightsaber_server::Mode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tower::ServiceExt;
 
-use crate::admin::{form, page_at, sign_in, text};
+use crate::admin::{form, open_page, page_at, sign_in};
 use crate::fake::Fake;
 use crate::faults::{Site, hours_ago, swept, wait_until};
+use crate::knowledge::number;
 use crate::onboarding::without_app;
 use crate::strangers::{ASK, comment, comment_on, listed, open_by};
 use crate::support::{
-    WEBHOOK_SECRET, models, opened, outcome, save_settings, serve_saved, serve_with, signed,
+    WEBHOOK_SECRET, change, models, opened, outcome, save_settings, serve_saved, serve_with, signed,
 };
 
 struct Panel<'a> {
@@ -38,9 +39,7 @@ impl<'a> Panel<'a> {
     }
 
     async fn html(&self, url: &str) -> String {
-        let response = self.get(url).await;
-        assert_eq!(response.status(), StatusCode::OK, "{url}");
-        text(response).await
+        open_page(self.router, &self.cookie, url).await
     }
 
     /// Sends a form and returns where it leads.
@@ -108,7 +107,7 @@ async fn search(pool: &PgPool, router: &Router) {
         .unwrap();
     let event = json!({"action": "added", "installation": {"account": {"login": "acme"}}});
     let body = event.to_string().into();
-    let request = signed("installation_repositories", body, WEBHOOK_SECRET);
+    let request = signed("installation_repositories", body, &WEBHOOK_SECRET);
     router.clone().oneshot(request).await.unwrap();
     wait_until(async || swept(pool).await).await;
 }
@@ -132,25 +131,15 @@ async fn events_start_no_review_while_someone_has_to_ask(pool: PgPool) {
     assert_eq!(stored(&site.pool).await, expected);
     let list = panel.html("/reviews").await;
     assert!(list.contains("Add totals") && list.contains("Waits until someone starts it"));
-    let id: i64 = sqlx::query_scalar("SELECT id FROM reviews WHERE head_sha = 'bbb'")
-        .fetch_one(&site.pool)
-        .await
-        .unwrap();
+    let id = number(&site.pool, "SELECT id FROM reviews WHERE head_sha = 'bbb'").await;
     let page = panel.html(&format!("/reviews/{id}")).await;
     assert!(page.contains("Reviews are set to Manual"), "{page}");
     assert!(page.contains("Start review") && !page.contains("Review again"));
 
     // Who may ask is the same as ever.
     comment_on(&site, &comment(1, 7, "stranger", ASK)).await;
-    wait_until(async || {
-        let answered = "SELECT count(*) FROM review_requests WHERE answered_at IS NOT NULL";
-        let answered: i64 = sqlx::query_scalar(answered)
-            .fetch_one(&site.pool)
-            .await
-            .unwrap();
-        answered == 1
-    })
-    .await;
+    let answered = "SELECT count(*) FROM review_requests WHERE answered_at IS NOT NULL";
+    wait_until(async || number(&site.pool, answered).await == 1).await;
     assert_eq!(stored(&site.pool).await, expected);
     assert!(site.fake.world().prompts.is_empty(), "nobody has asked yet");
     assert!(site.fake.world().checks.is_empty(), "nothing is said yet");
@@ -193,7 +182,7 @@ async fn a_review_under_way_moves_on_to_the_new_commit(pool: PgPool) {
     let (router, _stop) = serve_saved(pool.clone(), &fake.url, |_| {}).await;
     Panel::of(&router).await.reviews("manual").await;
     let body = event("synchronize", "bbb").to_string().into();
-    let request = signed("pull_request", body, WEBHOOK_SECRET);
+    let request = signed("pull_request", body, &WEBHOOK_SECRET);
     router.clone().oneshot(request).await.unwrap();
     assert_eq!(outcome(&pool, "bbb").await, "saved");
     let expected = rows(&[("aaa", "superseded"), ("bbb", "saved")]);
@@ -257,10 +246,11 @@ async fn searches_start_only_what_someone_asked_for(pool: PgPool) {
 }
 
 /// Stores a repository that the App was found on.
-async fn know_repo(pool: &PgPool) {
+pub async fn know_repo(pool: &PgPool) {
     sqlx::query(
         "INSERT INTO sweeps (repo_id, installation_id, repo, swept_until, searched)
-         VALUES (9, 5, 'acme/web', now(), true)",
+         VALUES (9, 5, 'acme/web', now(), true)
+         ON CONFLICT DO NOTHING",
     )
     .execute(pool)
     .await
@@ -293,21 +283,12 @@ async fn a_review_and_a_proof_start_in_the_panel(pool: PgPool) {
         );
     }
     let page = panel.send("/reviews/start", "repo=9&number=%237").await;
-    let id: i64 = sqlx::query_scalar("SELECT id FROM reviews")
-        .fetch_one(&site.pool)
-        .await
-        .unwrap();
+    let id = number(&site.pool, "SELECT id FROM reviews").await;
     assert_eq!(page, format!("/reviews/{id}?asked=queued"));
     // The admin answers for a stranger, like someone who comments.
     assert_eq!(site.outcome("aaa").await, "saved");
 
     let prove = format!("/reviews/{id}/prove");
-    let asked = async || -> Vec<(String, String, bool)> {
-        sqlx::query_as("SELECT head_sha, title, from_panel FROM proofs ORDER BY id")
-            .fetch_all(&site.pool)
-            .await
-            .unwrap()
-    };
     site.fake.world().pulls.get_mut(&7).unwrap().is_open = false;
     for (url, body) in [(&*prove, ""), ("/reviews/start", "repo=9&number=7")] {
         let page = panel.send(url, body).await;
@@ -319,21 +300,9 @@ async fn a_review_and_a_proof_start_in_the_panel(pool: PgPool) {
                 .contains("closed, so nothing was started")
         );
     }
-    assert!(asked().await.is_empty());
+    assert_eq!(number(&site.pool, "SELECT count(*) FROM proofs").await, 0);
     let nothing = panel.get("/reviews/999/prove").await.status();
     assert_eq!(nothing, StatusCode::METHOD_NOT_ALLOWED);
-}
-
-#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn old_addresses_of_settings_still_work(pool: PgPool) {
-    let site = Site::start(pool, Mode::Silent).await;
-    let panel = Panel::of(&site.router).await;
-    let old = panel.get("/settings/agent-setup").await;
-    assert_eq!(old.status(), StatusCode::SEE_OTHER);
-    assert_eq!(old.headers()[LOCATION], "/settings/proofs-and-rules");
-    let limits = "runner=auto&proof_usd=1&proof_minutes=10&reading_usd=1";
-    let saved = panel.send("/settings/agent-setup", limits).await;
-    assert_eq!(saved, "/settings/proofs-and-rules?done=saved");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -406,11 +375,11 @@ async fn every_page_says_how_to_start_a_review_and_a_proof(pool: PgPool) {
     assert!(panel.strip("/").await.ends_with(one));
 
     let off = "not possible, no model for it is on";
-    let store = SettingsStore::new(site.pool.clone());
-    let mut settings = store.load().await.unwrap();
     let planner = models(GatewayKind::MeshApi, "planner");
-    settings.models.insert(CallStep::PlanProof, planner);
-    store.save(&settings).await.unwrap();
+    change(&site.pool, |settings| {
+        settings.models.insert(CallStep::PlanProof, planner);
+    })
+    .await;
     let review = "Review: comment /review";
     assert_eq!(panel.strip("/").await, format!("{review} Proof: {off}"));
     switch("planner", true).await;

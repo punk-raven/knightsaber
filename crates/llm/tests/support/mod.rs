@@ -8,7 +8,9 @@ use knightsaber_llm::{
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
-use wiremock::MockServer;
+use serde_json::json;
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, Respond, ResponseTemplate};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Answer {
@@ -48,4 +50,19 @@ pub fn gateway_for(model: &str, kind: GatewayKind, server: &MockServer) -> Gatew
 pub fn client(gateways: Vec<GatewayConfig>) -> ModelClient {
     ModelClient::new(HttpClient::new().unwrap(), gateways)
         .with_retry_delay(Duration::from_millis(1))
+}
+
+/// Answers every question with this.
+pub async fn answers(server: &MockServer, response: impl Respond + 'static) {
+    Mock::given(method("POST"))
+        .respond_with(response)
+        .mount(server)
+        .await;
+}
+
+pub fn good() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "choices": [{"message": {"content": r#"{"word": "hi"}"#}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 1000, "completion_tokens": 5},
+    }))
 }

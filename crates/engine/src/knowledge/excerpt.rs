@@ -39,9 +39,6 @@ pub(super) fn around(lines: &[&str], at: usize) -> Excerpt {
         if wider.len() > MAX_LINES {
             headers.push(parent);
         }
-        if wider.start >= block.start {
-            break;
-        }
         block = wider.start..wider.end.max(block.end);
     }
     let lines = chosen.unwrap_or_else(|| {
@@ -54,7 +51,7 @@ pub(super) fn around(lines: &[&str], at: usize) -> Excerpt {
     Excerpt { headers, lines }
 }
 
-fn indent(line: &str) -> usize {
+pub(crate) fn indent_of(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
 
@@ -64,27 +61,27 @@ fn is_blank(line: &str) -> bool {
 
 /// The nearest line above that is indented less.
 fn parent_of(lines: &[&str], at: usize) -> Option<usize> {
-    let own = indent(lines[at]);
+    let own = indent_of(lines[at]);
     if own == 0 {
         return None;
     }
     (0..at)
         .rev()
-        .find(|&above| !is_blank(lines[above]) && indent(lines[above]) < own)
+        .find(|&above| !is_blank(lines[above]) && indent_of(lines[above]) < own)
 }
 
 /// The line with everything that is indented below it, and what is attached above it.
 pub(crate) fn block_at(lines: &[&str], at: usize) -> Range<usize> {
-    let own = indent(lines[at]);
-    let is_beside = |line: &str| !is_blank(line) && indent(line) == own;
+    let own = indent_of(lines[at]);
+    let is_beside = |line: &str| !is_blank(line) && indent_of(line) == own;
     let mut start = at;
     // The end of a head that takes several lines belongs to where the head begins.
     while start > 0 && closes(lines[start]) {
-        let opens = |&above: &usize| !is_blank(lines[above]) && indent(lines[above]) <= own;
+        let opens = |&above: &usize| !is_blank(lines[above]) && indent_of(lines[above]) <= own;
         let Some(above) = (0..start).rev().find(opens) else {
             break;
         };
-        if indent(lines[above]) < own {
+        if indent_of(lines[above]) < own {
             break;
         }
         start = above;
@@ -97,7 +94,7 @@ pub(crate) fn block_at(lines: &[&str], at: usize) -> Range<usize> {
     let mut is_attached_line = is_attached(lines[at]);
     while end < lines.len() {
         let line = lines[end];
-        if is_blank(line) || indent(line) > own || closes(line) {
+        if is_blank(line) || indent_of(line) > own || closes(line) {
             end += 1;
         } else if is_beside(line) && is_attached_line {
             is_attached_line = is_attached(line);
@@ -139,10 +136,23 @@ fn holds_functions(line: &str) -> bool {
         "interface",
         "object",
     ];
-    let mut words = line.split(|own: char| !own.is_alphanumeric() && own != '_');
+    let is_in_word = |own: char| own.is_alphanumeric() || own == '_';
+    let mut head = line.trim_start();
+    // `pub(crate)` or `@Route("/a")` can come before it.
+    if let Some((first, rest)) = head.split_once('(')
+        && !first.contains(char::is_whitespace)
+        && let Some((_, after)) = rest.split_once(')')
+    {
+        head = after;
+    }
+    // Neither the name of a function nor what it takes says what the block is.
+    if let Some((before, _)) = head.split_once('(') {
+        head = before.trim_end_matches(is_in_word);
+    }
     // Words like `export default abstract` or `pub` come before it.
-    let kind = words.by_ref().filter(|word| !word.is_empty()).take(4);
-    kind.into_iter().any(|word| KINDS.contains(&word))
+    let words = head.split(|own| !is_in_word(own));
+    let mut words = words.filter(|word| !word.is_empty()).take(4);
+    words.any(|word| KINDS.contains(&word))
 }
 
 /// Decorators, attributes and comments belong to what follows them.
@@ -201,6 +211,28 @@ mod tests {
         let (headers, part) = shown(&text, "needle");
         assert_eq!(headers, ["def long():"]);
         assert!(part.contains("needle()") && part.lines().count() <= MAX_LINES);
+    }
+
+    #[test]
+    fn only_what_is_made_of_functions_is_not_a_function() {
+        for (head, is_function) in [
+            ("def handle(object, db):", true),
+            ("def object(self):", true),
+            ("function render(module) {", true),
+            ("render(module) {", true),
+            ("func Print(v interface{}) {", true),
+            ("func Load() interface{} {", true),
+            ("class Orders(object):", false),
+            ("export default abstract class Orders {", false),
+            ("pub(crate) mod orders {", false),
+            ("@Route(\"/a\") public class Orders {", false),
+            ("data class Order(val id: Int) {", false),
+            ("impl<T> Orders<T> {", false),
+            ("companion object {", false),
+        ] {
+            let lines = [head, "    check(db)", "    db.save()", "}"];
+            assert_eq!(function_at(&lines, 2).start == 0, is_function, "{head}");
+        }
     }
 
     #[test]

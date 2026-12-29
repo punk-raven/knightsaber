@@ -105,6 +105,32 @@ fn names_are_followed_through_files_that_pass_them_on() {
 }
 
 #[test]
+fn another_name_is_followed_into_files_that_also_have_the_first_one() {
+    let old = "export function Pick() { return 1; }\n";
+    let new = "export function Pick() { return 2; }\n";
+    let others = [
+        ("ui/index.ts", "export { Pick as Choose } from './pick';\n"),
+        (
+            "app/a.tsx",
+            "import { Choose } from '../ui';\n// Pick one.\nexport const A = () => <Choose />;\n",
+        ),
+        (
+            "app/b.tsx",
+            "import { Choose } from '../ui';\nimport { Pick } from '../ui/pick';\n\
+             export const B = () => <Pick />;\n\n\n\n\n\n\n\n\n\
+             export const C = () => <Choose />;\n",
+        ),
+    ];
+    let found = shown(&change(&[("ui/pick.ts", old, new)], &others));
+    let expected = [
+        "app/a.tsx (uses Pick in A)",
+        "app/b.tsx (uses Pick in B)",
+        "app/b.tsx (uses Pick in C)",
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn methods_are_told_apart_by_what_else_the_file_names() {
     let class = |body: &str| format!("class Cart:\n    def total(self):\n        return {body}\n");
     let others = [
@@ -128,6 +154,47 @@ fn methods_are_told_apart_by_what_else_the_file_names() {
         "till.py (may use Cart.total in pay)",
     ];
     assert_eq!(found, expected);
+}
+
+#[test]
+fn an_overload_is_no_use_of_its_function() {
+    let old = "export function total(a: string): number;\nexport function total(a: number): number;\nexport function total(a: boolean): number;\nexport function total(a: any) {\n  return 1;\n}\n\nexport function bill() {\n  return total(1);\n}\n";
+    let new = old.replace("return 1;", "return 2;");
+    let others = [("app.ts", "import { total } from './cart';\ntotal(1);\n")];
+    let mut pull_request = change(&[], &others);
+    // Only the changed line is shown anyway.
+    let diff = "diff --git a/cart.ts b/cart.ts\n--- a/cart.ts\n+++ b/cart.ts\n@@ -5 +5 @@\n-  return 1;\n+  return 2;\n";
+    pull_request.codebase = Codebase::new([
+        crate::fixtures::source("cart.ts", &new),
+        crate::fixtures::source("app.ts", others[0].1),
+    ]);
+    pull_request.files.push(ChangedFile {
+        diff: parse(diff).unwrap().remove(0),
+        content: Some(new),
+        already_reviewed: false,
+    });
+    let found = shown(&pull_request);
+    assert!(
+        !found
+            .iter()
+            .any(|head| head.contains("uses total in total")),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&"app.ts (uses total)".to_owned()),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn the_changed_words_of_a_setter_are_known() {
+    let old = "class A:\n    @property\n    def x(self):\n        return 1\n\n    @x.setter\n    def x(self, value):\n        self.old = value\n";
+    let diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -8 +8 @@\n-        self.old = value\n+        self.fresh = value\n";
+    let diff = parse(diff).unwrap().remove(0);
+    let new = old.replace("old", "fresh");
+    let found = altered(&diff, old, &new, Instant::now() + MAX_TIME).unwrap();
+    let own = found.iter().find(|own| own.name == "x").unwrap();
+    assert!(own.words.contains("fresh"), "{own:?}");
 }
 
 #[test]
@@ -179,6 +246,35 @@ fn comments_and_spaces_change_nothing() {
     let new = "def total(\n    price,\n):\n    \"\"\"Adds up.\"\"\"\n    # Same as before.\n    return price\n";
     let others = [("app.py", "from cart import total\ntotal(1)\n")];
     assert_eq!(shown(&change(&[("cart.py", OLD, new)], &others)), [""; 0]);
+}
+
+#[test]
+fn text_over_several_lines_is_the_same_with_windows_line_ends() {
+    let load =
+        "\ndef load(run):\n    text = \"\"\"\n    select 1\n    \"\"\"\n    return run(text)\n";
+    let content = format!("{NEW}{load}").replace('\n', "\r\n");
+    let side = |mark: char, text: &str| -> String {
+        text.lines()
+            .map(|line| format!("{mark}{line}\r\n"))
+            .collect()
+    };
+    let diff = format!(
+        "diff --git a/cart.py b/cart.py\n--- a/cart.py\n+++ b/cart.py\n@@ -1,2 +1,2 @@\n{}{}",
+        side('-', OLD),
+        side('+', NEW)
+    );
+    let others = [
+        ("cart.py", content.as_str()),
+        ("a.py", "from cart import total\ntotal(1)\n"),
+        ("b.py", "from cart import load\nload(run)\n"),
+    ];
+    let mut pull_request = change(&[], &others);
+    pull_request.files.push(ChangedFile {
+        diff: parse(&diff).unwrap().remove(0),
+        content: Some(content.clone()),
+        already_reviewed: false,
+    });
+    assert_eq!(shown(&pull_request), ["a.py (uses total)"]);
 }
 
 #[test]

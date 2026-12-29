@@ -109,7 +109,6 @@ pub struct Usage {
     pub output_tokens: u64,
     /// The part of the output that went into thinking. `None` when the provider does not say, which
     /// is not the same as a model that did not think.
-    #[serde(default)]
     pub thinking_tokens: Option<u64>,
     pub cost_usd: f64,
     pub unpriced_calls: u32,
@@ -155,7 +154,6 @@ pub struct Completion<T> {
     pub gateway: GatewayKind,
     pub model: String,
     /// The record of the call. `None` when nothing keeps records.
-    #[serde(default)]
     pub call: Option<CallId>,
 }
 
@@ -407,6 +405,9 @@ impl HttpClient {
         let request = self
             .request(reqwest::Method::POST, url)?
             .header(reqwest::header::CONTENT_TYPE, "application/json")
+            // Damage to a compressed answer would lose all of it, and it is paid for. Lists have
+            // nothing to lose and are compressed.
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
             .body(body);
         let response = provider
             .authorize(request, connection.api_key.as_ref())

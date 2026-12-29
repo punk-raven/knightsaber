@@ -6,7 +6,7 @@ use super::connection::{Connection, HOME_CSS, RepoChoice};
 use super::list::RunAssets;
 use super::reviews::{NoReviews, ReviewTable};
 use super::settings::PageAlert;
-use super::{dollars, duration, link_button};
+use super::{dollars, link_button, words};
 use crate::admin::agent_setup::Place;
 use crate::runs::{Overview, Run};
 
@@ -47,7 +47,7 @@ impl<L: DataLoader> WebRenderSync<L> for HomePage {
             .checked_div(marked)
             .map_or("-".to_owned(), |percent| format!("{percent}%"));
         #[expect(clippy::cast_possible_truncation, reason = "no review takes that long")]
-        let worked = worked_ms.map_or("-".to_owned(), |ms| duration(ms as i64));
+        let worked = worked_ms.map_or("-".to_owned(), |ms| words::took(ms as i64));
         let repo = self.repo.as_ref();
         let place = Place {
             repo: repo.map(|repo| repo.id),

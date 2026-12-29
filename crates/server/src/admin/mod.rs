@@ -13,6 +13,7 @@ mod logs;
 mod notice;
 mod pages;
 mod prompts;
+mod proof_setup;
 mod proofs;
 mod providers;
 mod reviews;
@@ -47,14 +48,16 @@ use crate::providers::Providers;
 use crate::queue::Queue;
 use crate::reviewer::Reviewer;
 use crate::runs::Runs;
-use crate::settings::SettingsStore;
+use crate::settings::{SettingsStore, UnreadableSettings};
 use crate::spending::Spending;
 pub use guard::TrustedProxies;
 use knightsaber_ui::assets;
 pub(crate) use pages::list::encode_path;
 pub(crate) use pages::on_github::OnGitHub;
 use proofs::ProofLink;
-use session::{Sessions, SignIn, redirect_with_cookie, require_same_origin, require_session};
+use session::{
+    Sessions, SignIn, can_sign_in, redirect_with_cookie, require_same_origin, require_session,
+};
 
 pub(crate) const LASTING: &str = "public, max-age=31536000, immutable";
 /// The forms are small, and one of them can be sent without signing in.
@@ -216,6 +219,7 @@ pub(crate) fn router(
         .merge(knowledge::routes())
         .merge(guides::routes())
         .route("/reviews", get(reviews::show_list))
+        .route("/reviews/marks", get(reviews::show_mark_totals))
         .route("/reviews/open", get(reviews::open))
         .route("/reviews/start", post(reviews::start))
         .route("/reviews/{id}", get(reviews::show_overview))
@@ -300,6 +304,10 @@ async fn protect_page(mut response: Response) -> Response {
     response
 }
 
+/// Also what `pages.js` shows for this status.
+const NOT_CHANGED: &str = "Nothing was saved, because the stored settings cannot be read. They are \
+    still there, and the log of the server says what is wrong with them.";
+
 struct PageError(anyhow::Error);
 
 impl<E: Into<anyhow::Error>> From<E> for PageError {
@@ -310,6 +318,13 @@ impl<E: Into<anyhow::Error>> From<E> for PageError {
 
 impl IntoResponse for PageError {
     fn into_response(self) -> Response {
+        if self.0.chain().any(|cause| cause.is::<UnreadableSettings>()) {
+            tracing::error!(
+                error = format!("{:#}", self.0),
+                "refused to change settings"
+            );
+            return (StatusCode::CONFLICT, NOT_CHANGED).into_response();
+        }
         tracing::error!(
             error = format!("{:#}", self.0),
             "could not serve the admin panel"
@@ -339,6 +354,9 @@ async fn show_sign_in(
     if admin.sessions.is_valid(&headers).await? {
         let page = next.map_or_else(|| "/".to_owned(), |next| next.to_string());
         return Ok(Redirect::to(&page).into_response());
+    }
+    if !can_sign_in(&headers) {
+        return Ok(Html(pages::sign_in::needs_https()?).into_response());
     }
     Ok(Html(pages::sign_in::html(None, next.as_ref())?).into_response())
 }

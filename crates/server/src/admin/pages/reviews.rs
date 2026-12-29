@@ -1,28 +1,29 @@
 //! The list of reviews.
 
-use knightsaber_ui::components::{
-    Button, ButtonColor, ButtonSize, ButtonType, ButtonVariant, TableCell, TableRow,
-};
+use knightsaber_ui::components::{ButtonColor, ButtonSize, ButtonVariant, TableCell, TableRow};
 use knightsaber_ui::parts::{
     ButtonLink, CodeText, Column, EmptyState, Fold, FoldLook, FramedTable, FullRow, PhoneLabel,
-    TextField, ValueGroup, ValueOption, ValueSelect,
+    TextField,
 };
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use time::OffsetDateTime;
 
 use super::list::{
-    DAYS, FilterSelect, ListQuery, Notice, Pager, RESULTS, ResultBadge, RunAssets, WEIGHTS,
-    WeightTag,
+    DAYS, FilterSelect, ListQuery, Pager, RESULTS, ResultBadge, RunAssets, WEIGHTS, WeightTag,
 };
+use super::logs::run_cost;
 use super::review::{ApplyButton, Asked, Tab, weights};
+use super::settings::PageAlert;
 use super::words::{self, Record, name};
-use super::{age, dollars};
+use super::{age, main_button};
 use crate::calls::Work;
 use crate::queue::MarkTotal;
 use crate::repos::KnownRepo;
 use crate::runs::{RepoRuns, Run, RunResult};
 
 const PATH: &str = "/reviews";
+const MARKS_PATH: &str = "/reviews/marks";
+const MARKS_TITLE: &str = "Marks for each finder model and security check";
 
 /// What the database holds for the page.
 pub(in crate::admin) struct ReviewsPage {
@@ -34,7 +35,6 @@ pub(in crate::admin) struct ReviewsPage {
     pub authors: Vec<String>,
     /// False on a server that has not reviewed anything yet.
     pub has_any: bool,
-    pub totals: Vec<MarkTotal>,
     /// Where a review can be started.
     pub known: Vec<KnownRepo>,
     /// Why none was started.
@@ -51,7 +51,6 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewsPage {
             repos,
             authors,
             has_any,
-            totals,
             known,
             asked,
             has_no_address,
@@ -64,7 +63,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewsPage {
                 <h1 class="pb-title">"Reviews"</h1>
                 <p class="pb-lead">"Every pull request knightsaber has looked at."</p>
             </div>
-            {asked.map(|asked| Notice { text: asked.text(), is_error: asked.is_error() })}
+            {asked.map(|asked| PageAlert { text: asked.text(), is_error: asked.is_error() })}
             {(!known.is_empty()).then(|| StartReview { known: &known })}
             {if has_any {
                 html_sync! {
@@ -83,7 +82,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewsPage {
                             older,
                         }}
                     </div>
-                    {MarkTotals { totals: &totals }}
+                    {MarksFold}
                 }.render(cx)?;
             } else {
                 NoReviews { has_no_address }.render(cx)?;
@@ -100,14 +99,13 @@ pub(super) struct NoReviews {
 
 impl<L: DataLoader> WebRenderSync<L> for NoReviews {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        EmptyState::<()> {
+        EmptyState {
             title: "No reviews yet",
             description: if self.has_no_address {
                 "They appear here up to an hour after a pull request is opened."
             } else {
                 "They appear here when a pull request is opened."
             },
-            action: None,
         }
         .render(cx)
     }
@@ -127,21 +125,16 @@ impl<L: DataLoader> WebRenderSync<L> for StartReview<'_> {
             .collect();
         let options: Vec<_> = repos
             .iter()
-            .map(|(value, label)| ValueOption {
-                value,
-                label,
-                disabled: false,
-            })
+            .map(|(value, label)| (value.as_str(), &**label))
             .collect();
         html_sync! {
             <form class="rv-start pb-cut" method="post" action="/reviews/start" aria-label="Start a review">
                 <b>"Review a pull request"</b>
-                {ValueSelect {
-                    name: Some("repo"),
-                    value: options.first().map(|option| option.value),
-                    aria_label: Some("Repository"),
-                    groups: &[ValueGroup { label: None, options: &options }],
-                    ..ValueSelect::default()
+                {FilterSelect {
+                    name: "repo",
+                    label: "Repository",
+                    value: options.first().map_or("", |(value, _)| value),
+                    options: &options,
                 }}
                 {TextField {
                     name: Some("number"),
@@ -151,11 +144,7 @@ impl<L: DataLoader> WebRenderSync<L> for StartReview<'_> {
                     required: true,
                     ..TextField::default()
                 }}
-                {Button {
-                    button_type: ButtonType::Submit,
-                    children: Some("Start review"),
-                    ..Button::default()
-                }}
+                {main_button("Start review")}
             </form>
         }
         .render(cx)
@@ -351,14 +340,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewRow<'_> {
                     }}
                     {TableCell {
                         class: Some("is-number"),
-                        children: Some(html_sync! {
-                            {PhoneLabel("Cost")}
-                            {if Record::of(&run.spent) == Record::Nothing {
-                                "-".to_owned()
-                            } else {
-                                dollars(run.spent.cost_usd)
-                            }}
-                        }),
+                        children: Some(html_sync! { {PhoneLabel("Cost")} {run_cost(run)} }),
                     }}
                     {TableCell {
                         class: Some("is-number"),
@@ -423,12 +405,45 @@ pub(super) fn still_open(findings: i64) -> String {
     format!("{findings} still open")
 }
 
-/// What people thought of the findings of each model.
-struct MarkTotals<'a> {
-    totals: &'a [MarkTotal],
+/// Counting the marks reads every stored review, so a script loads them when the box is opened.
+struct MarksFold;
+
+impl<L: DataLoader> WebRenderSync<L> for MarksFold {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        Fold {
+            id: Some("marks"),
+            look: FoldLook::Box,
+            title: MARKS_TITLE,
+            children: html_sync! {
+                {MarksLead}
+                <div id="mark-totals">
+                    <a class="pb-link" href={MARKS_PATH}>"Show the marks"</a>
+                </div>
+            },
+        }
+        .render(cx)
+    }
 }
 
-impl<L: DataLoader> WebRenderSync<L> for MarkTotals<'_> {
+struct MarksLead;
+
+impl<L: DataLoader> WebRenderSync<L> for MarksLead {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        html_sync! {
+            <p class="pb-lead">
+                "What you think of the findings. Marks stay on this server and are deleted with their review."
+            </p>
+        }
+        .render(cx)
+    }
+}
+
+/// What people thought of the findings of each model.
+pub(in crate::admin) struct MarksPage {
+    pub totals: Vec<MarkTotal>,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for MarksPage {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let text = |label| Column {
             label,
@@ -438,28 +453,26 @@ impl<L: DataLoader> WebRenderSync<L> for MarkTotals<'_> {
             label,
             at_end: true,
         };
-        Fold {
-            id: Some("marks"),
-            look: FoldLook::Box,
-            title: "Marks for each finder model and security check",
-            children: html_sync! {
-                <p class="pb-lead">
-                    "What you think of the findings. Marks stay on this server and are deleted with their review."
-                </p>
-                <div id="mark-totals">
-                    {FramedTable {
-                        columns: &[
-                            text("Found by"),
-                            text("Findings"),
-                            number("Useful"),
-                            number("Trivial"),
-                            number("Wrong"),
-                            number("Not marked"),
-                        ],
-                        rows: TotalRows { totals: self.totals },
-                    }}
-                </div>
-            },
+        html_sync! {
+            {RunAssets}
+            <a class="rv-back" href={PATH}>"Back to reviews"</a>
+            <div class="pb-stack">
+                <h1 class="pb-title">{MARKS_TITLE}</h1>
+                {MarksLead}
+            </div>
+            <div id="mark-totals">
+                {FramedTable {
+                    columns: &[
+                        text("Found by"),
+                        text("Findings"),
+                        number("Useful"),
+                        number("Trivial"),
+                        number("Wrong"),
+                        number("Not marked"),
+                    ],
+                    rows: TotalRows { totals: &self.totals },
+                }}
+            </div>
         }
         .render(cx)
     }

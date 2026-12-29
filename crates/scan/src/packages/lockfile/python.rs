@@ -62,7 +62,7 @@ struct Need {
 }
 
 pub(super) fn read_uv(text: &str) -> Result<Contents, Unreadable> {
-    let lock: UvLock = toml::from_str(text).map_err(|_| Unreadable::Format)?;
+    let lock: UvLock = toml::from_str(text).map_err(|_| Unreadable)?;
     let lines = LineIndex::of(text);
     let mut graph = Graph::default();
     let key = |need: &Need| one_spelling(&need.name);
@@ -129,7 +129,7 @@ struct PoetrySource {
 }
 
 pub(super) fn read_poetry(text: &str) -> Result<Contents, Unreadable> {
-    let lock: PoetryLock = toml::from_str(text).map_err(|_| Unreadable::Format)?;
+    let lock: PoetryLock = toml::from_str(text).map_err(|_| Unreadable)?;
     let lines = LineIndex::of(text);
     let packages = lock.package.iter().map(|package| {
         let origin = match &package.source {
@@ -189,7 +189,7 @@ struct PipfileEntry {
 }
 
 pub(super) fn read_pipfile(text: &str) -> Result<Contents, Unreadable> {
-    let lock: Pipfile = serde_json::from_str(text).map_err(|_| Unreadable::Format)?;
+    let lock: Pipfile = serde_json::from_str(text).map_err(|_| Unreadable)?;
     let lines = VersionLines::of(text);
     let sources = &lock.meta.sources;
     let is_public = |source: &PipfileSource| pypi_origin(&source.url) == Origin::Registry;
@@ -231,7 +231,6 @@ pub(super) fn read_pipfile(text: &str) -> Result<Contents, Unreadable> {
 
 pub(super) fn read_requirements(text: &str) -> Contents {
     let mut contents = Contents::default();
-    let mut is_public = true;
     for (number, line) in (1..).zip(text.lines()) {
         let line = line.split(" #").next().unwrap_or(line).trim();
         let line = line.trim_end_matches('\\').trim_end();
@@ -239,14 +238,23 @@ pub(super) fn read_requirements(text: &str) -> Contents {
             continue;
         }
         if line.starts_with('-') {
-            let (option, value) = line.split_once(['=', ' ']).unwrap_or((line, ""));
+            let parts = if line.starts_with("--") {
+                line.split_once(['=', ' '])
+            } else {
+                // The value can follow without a space.
+                line.split_at_checked(2)
+            };
+            let (option, value) = parts.unwrap_or((line, ""));
+            let value = value.trim_matches([' ', '=', '"', '\'']);
             match option {
                 "-i" | "--index-url" | "--extra-index-url" | "-f" | "--find-links" => {
-                    let value = value.trim_matches([' ', '=', '"', '\'']);
-                    is_public &= pypi_origin(value) == Origin::Registry;
+                    contents.has_other_source |= pypi_origin(value) != Origin::Registry;
+                }
+                "-r" | "--requirement" | "-c" | "--constraint" => {
+                    contents.includes.push(value.to_owned());
                 }
                 "-e" | "--editable" => contents.packages.push(elsewhere(value, number)),
-                // Other options, other files and the checksums of the package above.
+                // Other options and the checksums of the package above.
                 _ => {}
             }
             continue;
@@ -282,12 +290,6 @@ pub(super) fn read_requirements(text: &str) -> Contents {
                 });
             }
             _ => contents.not_pinned += 1,
-        }
-    }
-    if !is_public {
-        // Every package can come from any of the sources.
-        for package in &mut contents.packages {
-            package.origin = Origin::Elsewhere;
         }
     }
     contents

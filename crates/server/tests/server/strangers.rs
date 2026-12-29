@@ -10,7 +10,8 @@ use tower::ServiceExt;
 
 use crate::fake::{Fake, Trouble, file};
 use crate::faults::{Site, hours_ago, swept, wait_until};
-use crate::support::{WEBHOOK_SECRET, opened, serve_with, signed};
+use crate::knowledge::number;
+use crate::support::{WEBHOOK_SECRET, opened, serve_with, signed, webhook};
 
 pub const ASK: &str = "Looks harmless.\r\n/review\r\n";
 
@@ -34,7 +35,7 @@ pub fn listed(id: i64, number: i64, login: &str, created_at: &str) -> Value {
 }
 
 pub async fn comment_on(site: &Site, event: &Value) -> StatusCode {
-    let request = signed("issue_comment", event.to_string().into(), WEBHOOK_SECRET);
+    let request = signed("issue_comment", event.to_string().into(), &WEBHOOK_SECRET);
     let response = site.router.clone().oneshot(request).await.unwrap();
     response.status()
 }
@@ -56,25 +57,38 @@ pub fn open_by(fake: &Fake, number: i64, head: &str, author: &str) {
     }
 }
 
-async fn all_requests_are_answered(pool: &PgPool, count: i64) {
-    wait_until(async || {
-        let answered: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM review_requests WHERE answered_at IS NOT NULL",
-        )
-        .fetch_one(pool)
+/// Opens the pull requests 1 to 8 with commits like `head-1`. The highest number is the oldest, so
+/// the order cannot come from the numbers.
+pub fn open_eight(fake: &Fake, updated_at: &str) {
+    let mut world = fake.world();
+    for number in 1..=8 {
+        let head = format!("head-{number}");
+        world.open(number, &head, vec![file("a.py", "fine()")]);
+        let pull = world.pulls.get_mut(&number).unwrap();
+        pull.created_at = hours_ago(number);
+        pull.updated_at = updated_at.into();
+    }
+}
+
+/// The pull requests with a review in this status.
+pub async fn with_status(pool: &PgPool, status: &str) -> Vec<i64> {
+    sqlx::query_scalar("SELECT number FROM reviews WHERE status::text = $1 ORDER BY number")
+        .bind(status)
+        .fetch_all(pool)
         .await
-        .unwrap();
-        answered == count
-    })
-    .await;
+        .unwrap()
+}
+
+async fn all_requests_are_answered(pool: &PgPool, count: i64) {
+    let answered = "SELECT count(*) FROM review_requests WHERE answered_at IS NOT NULL";
+    wait_until(async || number(pool, answered).await == count).await;
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_strangers_pull_request_costs_nothing_until_a_writer_asks(pool: PgPool) {
     let site = Site::start(pool, Mode::Live).await;
     open_by(&site.fake, 7, "aaa", "stranger");
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "waiting");
+    assert_eq!(site.review("aaa").await, "waiting");
     assert_eq!(site.last_check(), "Waiting for /review");
     for (id, login) in [(1, "stranger"), (2, "private-member"), (3, "nobody")] {
         assert_eq!(
@@ -114,8 +128,7 @@ async fn a_strangers_pull_request_costs_nothing_until_a_writer_asks(pool: PgPool
 async fn writers_are_trusted_even_when_github_calls_them_contributors(pool: PgPool) {
     let site = Site::start(pool, Mode::Silent).await;
     open_by(&site.fake, 7, "aaa", "dev");
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "saved");
+    assert_eq!(site.review("aaa").await, "saved");
 
     // While GitHub cannot say who it is, nothing is decided.
     open_by(&site.fake, 7, "bbb", "dev");
@@ -124,12 +137,10 @@ async fn writers_are_trusted_even_when_github_calls_them_contributors(pool: PgPo
     site.fake
         .world()
         .go_wrong(verb, "/collaborators/", 3, outage);
-    site.push("bbb").await;
-    assert_eq!(site.outcome("bbb").await, "saved");
+    assert_eq!(site.review("bbb").await, "saved");
 
     open_by(&site.fake, 7, "ccc", "private-member");
-    site.push("ccc").await;
-    assert_eq!(site.outcome("ccc").await, "waiting");
+    assert_eq!(site.review("ccc").await, "waiting");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -140,8 +151,7 @@ async fn bots_are_reviewed_only_when_the_setting_says_so(pool: PgPool) {
         })
         .await;
         open_by(&site.fake, 7, head, "dependabot[bot]");
-        site.push(head).await;
-        assert_eq!(site.outcome(head).await, expected);
+        assert_eq!(site.review(head).await, expected);
     }
 }
 
@@ -169,10 +179,7 @@ async fn comments_that_ask_for_nothing_are_not_stored(pool: PgPool) {
             "{ignored}"
         );
     }
-    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM review_requests")
-        .fetch_one(&site.pool)
-        .await
-        .unwrap();
+    let stored = number(&site.pool, "SELECT count(*) FROM review_requests").await;
     assert_eq!(stored, 0);
 }
 
@@ -245,19 +252,12 @@ async fn other_accounts_cause_no_work_at_all(pool: PgPool) {
     // One question about the App's events, one about its installations.
     wait_until(async || fake.world().requests == 2).await;
     for _ in 0..3 {
-        let request = signed(
-            "pull_request",
-            opened("aaa").to_string().into(),
-            WEBHOOK_SECRET,
-        );
+        let request = webhook(&opened("aaa"), &WEBHOOK_SECRET);
         let status = router.clone().oneshot(request).await.unwrap().status();
         assert_eq!(status, StatusCode::NO_CONTENT);
     }
-    let stored: i64 =
-        sqlx::query_scalar("SELECT (SELECT count(*) FROM reviews) + (SELECT count(*) FROM sweeps)")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let stored = "SELECT (SELECT count(*) FROM reviews) + (SELECT count(*) FROM sweeps)";
+    let stored = number(&pool, stored).await;
     assert_eq!((stored, fake.world().requests), (0, 2));
 }
 
@@ -265,35 +265,17 @@ async fn other_accounts_cause_no_work_at_all(pool: PgPool) {
 async fn the_first_start_reviews_only_the_newest_open_pull_requests(pool: PgPool) {
     let fake = Fake::start().await;
     fake.world().installed_at = Some(hours_ago(48));
-    for number in 1..=8 {
-        let mut world = fake.world();
-        world.open(
-            number,
-            &format!("head-{number}"),
-            vec![file("a.py", "fine()")],
-        );
-        let pull = world.pulls.get_mut(&number).unwrap();
-        // The highest number is the oldest, so the order cannot come from the numbers.
-        pull.created_at = hours_ago(number);
-        pull.updated_at = hours_ago(1);
-    }
+    open_eight(&fake, &hours_ago(1));
     let start = async || {
         serve_with(pool.clone(), Mode::Silent, &fake.url, |app| {
             app.first_start_reviews = 2;
         })
         .await
     };
-    let with = async |status: &str| -> Vec<i64> {
-        sqlx::query_scalar("SELECT number FROM reviews WHERE status::text = $1 ORDER BY number")
-            .bind(status)
-            .fetch_all(&pool)
-            .await
-            .unwrap()
-    };
     let first = start().await;
-    wait_until(async || with("saved").await == [1, 2]).await;
+    wait_until(async || with_status(&pool, "saved").await == [1, 2]).await;
     wait_until(async || swept(&pool).await).await;
-    assert_eq!(with("waiting").await, [3, 4, 5, 6, 7, 8]);
+    assert_eq!(with_status(&pool, "waiting").await, [3, 4, 5, 6, 7, 8]);
     drop(first);
 
     // A comment on one that was left alone does not start it. A new commit does.
@@ -306,9 +288,9 @@ async fn the_first_start_reviews_only_the_newest_open_pull_requests(pool: PgPool
         world.pulls.get_mut(&4).unwrap().head = "head-4b".into();
     }
     let _second = start().await;
-    wait_until(async || with("saved").await == [1, 2, 4]).await;
-    assert_eq!(with("waiting").await, [3, 5, 6, 7, 8]);
-    assert_eq!(with("superseded").await, [4]);
+    wait_until(async || with_status(&pool, "saved").await == [1, 2, 4]).await;
+    assert_eq!(with_status(&pool, "waiting").await, [3, 5, 6, 7, 8]);
+    assert_eq!(with_status(&pool, "superseded").await, [4]);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

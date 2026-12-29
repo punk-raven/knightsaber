@@ -1,14 +1,15 @@
 use crate::fake::{Fake, file, findings};
+use crate::knowledge::number;
 use crate::support::{
-    PASSWORD, TestServer, WEBHOOK_SECRET, finding, opened, outcome, save_settings, serve,
-    serve_with, triage, webhook,
+    PASSWORD, TestServer, WEBHOOK_SECRET, finding, made_up, opened, outcome, serve, serve_with,
+    triage, webhook,
 };
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::header::{CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE};
 use axum::http::{Request, Response, StatusCode};
 use futures_util::future::join_all;
-use knightsaber_server::{Limits, Mode, Settings, SettingsStore};
+use knightsaber_server::{Mode, Settings, SettingsStore};
 use serde_json::json;
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -44,8 +45,26 @@ pub async fn sign_in(router: &Router) -> String {
     let response = router.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
-    assert!(cookie.contains("Secure; HttpOnly; SameSite=Strict"));
-    cookie.split(';').next().unwrap().to_owned()
+    let (session, flags) = cookie.split_once("; ").unwrap();
+    let expected = "Path=/; Max-Age=43200; Secure; HttpOnly; SameSite=Strict";
+    assert_eq!(flags, expected);
+    assert!(session.starts_with("__Host-session="));
+    session.to_owned()
+}
+
+/// Opens a page that has to be there, and returns its text.
+pub async fn open_page(router: &Router, cookie: &str, url: &str) -> String {
+    let response = router.clone().oneshot(page_at(url, cookie)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "{url}");
+    text(response).await
+}
+
+/// Sends a form that is accepted, and returns where it leads.
+pub async fn send_form(router: &Router, cookie: &str, url: &str, body: &str) -> String {
+    let request = form(url, cookie, "same-origin", body);
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER, "{url} {body}");
+    response.headers()[LOCATION].to_str().unwrap().to_owned()
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -66,6 +85,35 @@ async fn the_panel_needs_a_valid_session(pool: PgPool) {
         .await;
     let after = server.send(page(&cookie)).await;
     assert_eq!(after.status(), StatusCode::SEE_OTHER);
+}
+
+/// Without https, browsers do not say where a request comes from.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_sign_in_says_that_it_needs_https(pool: PgPool) {
+    let server = TestServer::start(pool, Mode::Silent).await;
+    let explained = "This page needs https";
+    let shown = server.send(page_at("/sign-in", "")).await;
+    assert_eq!(shown.status(), StatusCode::OK);
+    let shown = text(shown).await;
+    assert!(
+        shown.contains(explained) && !shown.contains("<form"),
+        "{shown}"
+    );
+
+    let mut sent = form("/sign-in", "", "", "password=guess");
+    sent.headers_mut().remove("sec-fetch-site");
+    let refused = server.send(sent).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(text(refused).await.contains(explained));
+
+    let mut safe = page_at("/sign-in", "");
+    let site = "none".parse().unwrap();
+    safe.headers_mut().insert("sec-fetch-site", site);
+    let form = text(server.send(safe).await).await;
+    assert!(
+        form.contains("<form") && !form.contains(explained),
+        "{form}"
+    );
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -140,17 +188,11 @@ async fn the_panel_keeps_bugs_remarks_missing_tests_and_dropped_findings_apart(p
     }
     let (router, _stop) = serve(pool.clone(), Mode::Silent, &fake.url).await;
     let send = async |request| router.clone().oneshot(request).await.unwrap();
-    send(webhook(&opened("aaa"), WEBHOOK_SECRET)).await;
+    send(webhook(&opened("aaa"), &WEBHOOK_SECRET)).await;
     assert_eq!(outcome(&pool, "aaa").await, "saved");
 
-    let password = format!("password={}", PASSWORD.replace(' ', "+"));
-    let signed_in = send(form("/sign-in", "", "same-origin", &password)).await;
-    let cookie = signed_in.headers()[SET_COOKIE].to_str().unwrap();
-    let cookie = cookie.split(';').next().unwrap();
-    let id: i64 = sqlx::query_scalar("SELECT id FROM reviews")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let cookie: &str = &sign_in(&router).await;
+    let id = number(&pool, "SELECT id FROM reviews").await;
     let html = text(send(page_at(&format!("/reviews/{id}/findings"), cookie)).await).await;
     let place = |text: &str| {
         html.find(text)
@@ -193,20 +235,17 @@ async fn findings_of_a_silent_review_can_be_marked_and_are_counted_once(pool: Pg
     }
     let (router, _stop) = serve(pool.clone(), Mode::Silent, &fake.url).await;
     let send = async |request| router.clone().oneshot(request).await.unwrap();
-    send(webhook(&opened("aaa"), WEBHOOK_SECRET)).await;
+    send(webhook(&opened("aaa"), &WEBHOOK_SECRET)).await;
     assert_eq!(outcome(&pool, "aaa").await, "saved");
     // The minor finding is carried over to this review, but must not count twice.
     let changed = vec![file("0.py", "new()"), file("1.py", "two()")];
     fake.world().open(7, "bbb", changed);
     fake.world().findings = json!([]);
-    send(webhook(&opened("bbb"), WEBHOOK_SECRET)).await;
+    send(webhook(&opened("bbb"), &WEBHOOK_SECRET)).await;
     assert_eq!(outcome(&pool, "bbb").await, "saved");
     let requests = fake.world().requests;
 
-    let password = format!("password={}", PASSWORD.replace(' ', "+"));
-    let signed_in = send(form("/sign-in", "", "same-origin", &password)).await;
-    let cookie = signed_in.headers()[SET_COOKIE].to_str().unwrap();
-    let cookie = cookie.split(';').next().unwrap();
+    let cookie: &str = &sign_in(&router).await;
     let (id, claim): (i64, i32) =
         sqlx::query_as("SELECT id, claim FROM reviews WHERE head_sha = 'aaa'")
             .fetch_one(&pool)
@@ -215,10 +254,7 @@ async fn findings_of_a_silent_review_can_be_marked_and_are_counted_once(pool: Pg
     let body = |claim: i32, list: &str, position: usize, mark: &str| {
         format!("review={id}&claim={claim}&list={list}&position={position}&mark={mark}")
     };
-    let later: i64 = sqlx::query_scalar("SELECT id FROM reviews WHERE head_sha = 'bbb'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let later = number(&pool, "SELECT id FROM reviews WHERE head_sha = 'bbb'").await;
     let url = &format!("/marks?review={later}&tab=findings&item=findings-0");
     let mark = async |list: &str, position: usize, mark: &str| {
         let body = body(claim, list, position, mark);
@@ -226,7 +262,7 @@ async fn findings_of_a_silent_review_can_be_marked_and_are_counted_once(pool: Pg
     };
     // Useful, trivial, wrong and not marked, for each place in turn.
     let totals = async || {
-        let html = text(send(page_at("/reviews", cookie)).await).await;
+        let html = text(send(page_at("/reviews/marks", cookie)).await).await;
         let start = html.find("mark-totals").unwrap();
         let table = &html[start..start + html[start..].find("</tbody>").unwrap()];
         assert_eq!(table.matches(">reviewer<").count(), 3, "{table}");
@@ -237,20 +273,19 @@ async fn findings_of_a_silent_review_can_be_marked_and_are_counted_once(pool: Pg
         });
         numbers.collect::<Vec<_>>()
     };
+    // Counting reads every review, so the list only leads to the numbers.
+    let list = text(send(page_at("/reviews", cookie)).await).await;
+    assert!(list.contains(r#"href="/reviews/marks""#), "{list}");
+    assert!(!list.contains("data-count="), "{list}");
     let unmarked = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
     assert_eq!(totals().await, unmarked);
 
-    let useful = body(claim, "findings", 0, "useful");
     for (cookie, site, claim_offset, status) in [
         (cookie, "cross-site", 0, StatusCode::FORBIDDEN),
         ("", "same-origin", 0, StatusCode::SEE_OTHER),
         (cookie, "same-origin", 1, StatusCode::CONFLICT),
     ] {
-        let sent = if claim_offset == 0 {
-            useful.clone()
-        } else {
-            body(claim + claim_offset, "findings", 0, "useful")
-        };
+        let sent = body(claim + claim_offset, "findings", 0, "useful");
         assert_eq!(send(form(url, cookie, site, &sent)).await.status(), status);
     }
     assert_eq!(mark("findings", 2, "useful").await, StatusCode::CONFLICT);
@@ -376,11 +411,8 @@ async fn another_password_ends_every_session(pool: PgPool) {
         .await;
         router.oneshot(page(&cookie)).await.unwrap().status()
     };
-    assert_eq!(after_restart(PASSWORD).await, StatusCode::OK);
-    assert_eq!(
-        after_restart("another long password").await,
-        StatusCode::SEE_OTHER
-    );
+    assert_eq!(after_restart(&PASSWORD).await, StatusCode::OK);
+    assert_eq!(after_restart(&made_up()).await, StatusCode::SEE_OTHER);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -428,17 +460,78 @@ async fn pages_name_files_that_exist(pool: PgPool) {
     }
 }
 
+/// One field that this version cannot read is no reason to lose all others.
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn settings_from_before_the_limits_keep_their_models(pool: PgPool) {
+async fn unreadable_settings_are_never_replaced_by_the_defaults(pool: PgPool) {
+    let panel = crate::providers::Panel::open(pool.clone()).await;
+    panel.add_open_router().await;
     let store = SettingsStore::new(pool.clone());
-    save_settings(&pool, Mode::Live).await;
-    let before = store.load().await.unwrap();
-    sqlx::query("UPDATE settings SET data = data - 'limits'")
+    let mut settings = store.load().await.unwrap();
+    settings.mode = Mode::Live;
+    settings.zero_retention.is_on = true;
+    settings.ignored_paths = vec!["legal/**".into()];
+    store.save(&settings).await.unwrap();
+    assert!(!panel.page("/settings").await.contains("cannot be read"));
+
+    let damage = r#"UPDATE settings
+                    SET data = jsonb_set(data, '{finder}', '[["a_newer_provider", "x"], null]')"#;
+    sqlx::query(damage).execute(&pool).await.unwrap();
+    // Everything that a refused form could have changed.
+    let stored = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT data::text FROM settings
+             UNION ALL SELECT data::text FROM proof_settings
+             UNION ALL SELECT concat_ws(' ', provider, id, is_on) FROM provider_models
+             UNION ALL SELECT concat_ws(' ', step, text) FROM step_prompts
+             UNION ALL SELECT id FROM providers ORDER BY 1",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let before = stored().await;
+    for (url, body) in [
+        ("/settings/checks", "callers=true"),
+        ("/settings/zero-retention", "is_on=false"),
+        (
+            "/settings/proofs-and-rules",
+            "proof_usd=9&proof_minutes=30&reading_usd=1&runner=auto",
+        ),
+        ("/agent-setup/prompts/steps/summarize/switch", "switch=off"),
+        ("/settings/open_router/model", "on=acme%2Ffree"),
+        ("/settings/add/open_router/models", "model=acme%2Ffree"),
+        ("/settings/open_router/remove", ""),
+    ] {
+        let request = form(url, &panel.cookie, "same-origin", body);
+        let answer = panel.router.clone().oneshot(request).await.unwrap();
+        let status = answer.status();
+        let said = text(answer).await;
+        assert_eq!(stored().await, before, "{url} answered {status}: {said}");
+        assert_eq!(status, StatusCode::CONFLICT, "{url}: {said}");
+        assert!(said.starts_with("Nothing was saved"), "{url}: {said}");
+    }
+    for page in [
+        "/",
+        "/settings",
+        "/settings/spending",
+        "/agent-setup/prompts",
+    ] {
+        let html = panel.page(page).await;
+        assert!(
+            html.contains("The stored settings cannot be read"),
+            "{page}"
+        );
+    }
+
+    // Once the row is repaired, everything is as it was, and changes are saved again.
+    let repair = "UPDATE settings SET data = jsonb_set(data, '{finder}', $1)";
+    let finder = serde_json::to_value(&settings.finder).unwrap();
+    sqlx::query(repair)
+        .bind(finder)
         .execute(&pool)
         .await
         .unwrap();
-    let after = store.load().await.unwrap();
-    assert_eq!(after.finder, before.finder);
-    assert_eq!(after.mode, Mode::Live);
-    assert_eq!(after.limits, Limits::default());
+    panel.send("/settings/checks", "callers=true").await;
+    settings.shows_callers = true;
+    assert_eq!(store.load().await.unwrap(), settings);
 }

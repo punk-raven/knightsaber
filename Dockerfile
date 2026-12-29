@@ -3,12 +3,27 @@
 # With SCANNERS=yes, the image also has the programs that check code patterns and setup files.
 ARG SCANNERS=no
 
+# Official releases, by their checksums. Change the version and all its checksums together, also in
+# .github/workflows/release.yml.
+FROM scratch AS about-amd64
+ADD --checksum=sha256:3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4 \
+    https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz /about.tar.gz
+
+FROM scratch AS about-arm64
+ADD --checksum=sha256:eb4d9ff6ebd2518152a8308729431a04b3836e71d2bd5ead7aea69f91a71162e \
+    https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-aarch64-unknown-linux-musl.tar.gz /about.tar.gz
+
+# It runs on the machine that builds, whatever the image is for.
+FROM about-$BUILDARCH AS about
+
 FROM --platform=$BUILDPLATFORM rust:1-slim-trixie AS licenses
-RUN cargo install --locked --features cli cargo-about@0.9.3
+COPY --from=about /about.tar.gz /
+RUN tar -xzf /about.tar.gz -C /usr/local/cargo/bin --strip-components=1 --no-same-owner \
+        --wildcards '*/cargo-about' \
+    && cargo about --version
 WORKDIR /src
 COPY . .
 RUN cargo fetch --locked \
-    && cargo about --version \
     && mkdir /licenses \
     && cargo about generate --fail --manifest-path crates/server/Cargo.toml \
         --config about.toml --output-file /licenses/libraries.txt about.hbs \

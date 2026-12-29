@@ -97,9 +97,9 @@ fn places(quote: &str, file: &ChangedFile) -> Vec<RangeInclusive<u32>> {
 #[cfg(test)]
 mod tests {
     use knightsaber_core::diff::{FileDiff, FileStatus};
-    use knightsaber_core::finding::{Category, Severity};
 
     use super::*;
+    use crate::fixtures;
     use crate::vet::Fingerprint;
 
     /// Line 2 and lines 11 to 14 are part of the change.
@@ -109,6 +109,10 @@ mod tests {
     fn file(content: Option<&str>) -> ChangedFile {
         let patch = "@@ -1,0 +2 @@\n+start_all()\n@@ -9,2 +11,4 @@\n+    price = total(1)\n \n\
                      -    send_all(price)\n+    send(\n+        price)";
+        changed(patch, content)
+    }
+
+    fn changed(patch: &str, content: Option<&str>) -> ChangedFile {
         let path = || "a.py".to_owned();
         ChangedFile {
             diff: FileDiff::from_hunks(path(), path(), FileStatus::Modified, patch).unwrap(),
@@ -119,17 +123,9 @@ mod tests {
 
     fn finding(lines: (u32, u32), evidence: &str) -> Finding {
         Finding {
-            path: "a.py".into(),
-            start_line: lines.0,
             end_line: lines.1,
-            severity: Severity::MustFix,
-            category: Category::FunctionalCorrectness,
-            title: String::new(),
-            explanation: String::new(),
-            example: String::new(),
-            evidence: evidence.into(),
             replacement: Some("x".into()),
-            rule: None,
+            ..fixtures::finding("a.py", lines.0, evidence)
         }
     }
 
@@ -190,11 +186,7 @@ mod tests {
     fn the_nearest_of_several_places_counts() {
         let content = "same(line)\nb\nc\nd\ne\nsame(line)\ng\n";
         let patch = "@@ -0,0 +1,7 @@\n+same(line)\n+b\n+c\n+d\n+e\n+same(line)\n+g";
-        let mut file = file(Some(content));
-        file.diff.hunks =
-            FileDiff::from_hunks("a.py".into(), "a.py".into(), FileStatus::Added, patch)
-                .unwrap()
-                .hunks;
+        let file = changed(patch, Some(content));
         for (said, expected) in [(2, 1), (5, 6), (7, 6), (90, 6)] {
             let mut finding = finding((said, said), "same(line)");
             take_quoted_lines(&mut finding, std::slice::from_ref(&file));
@@ -205,12 +197,7 @@ mod tests {
     #[test]
     fn a_quote_of_removed_code_does_not_move_to_a_copy_of_it() {
         let patch = "@@ -0,0 +1 @@\n+check(user)\n@@ -9,2 +9 @@\n run()\n-check(user)";
-        let path = || "a.py".to_owned();
-        let file = ChangedFile {
-            diff: FileDiff::from_hunks(path(), path(), FileStatus::Modified, patch).unwrap(),
-            content: None,
-            already_reviewed: false,
-        };
+        let file = changed(patch, None);
         let mut finding = finding((9, 9), "check(user)");
         take_quoted_lines(&mut finding, &[file]);
         assert_eq!(finding.start_line, 9);

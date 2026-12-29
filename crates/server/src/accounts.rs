@@ -101,16 +101,9 @@ mod tests {
     #[test]
     fn only_named_accounts_are_allowed_whatever_their_case() {
         let accounts = AllowedAccounts::parse(" Acme, some-user ,").unwrap();
-        for (account, expected) in [
-            ("acme", true),
-            ("ACME", true),
-            ("some-user", true),
-            ("acme-2", false),
-            ("", false),
-        ] {
-            assert_eq!(accounts.allows(account), expected, "{account}");
-        }
-        assert!(!accounts.allows("acme-2"));
+        let names = ["acme", "ACME", "some-user", "acme-2", ""];
+        let allowed = names.map(|name| accounts.allows(name));
+        assert_eq!(allowed, [true, true, true, false, false]);
         accounts.set_saved(vec!["acme-2".to_owned()]);
         assert!(accounts.allows("Acme-2") && !accounts.is_in_env("acme-2"));
         accounts.set_saved(Vec::new());

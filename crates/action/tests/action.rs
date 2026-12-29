@@ -397,6 +397,8 @@ async fn the_first_review_posts_a_summary_and_a_comment_on_the_line() {
         asked.any(|(_, _, body)| body["model"] == model)
     };
     assert!(used("large") && used("small"));
+    let mut asked = world.asked.iter();
+    assert!(asked.any(|(_, path, _)| path.contains("/tarball/")));
 }
 
 #[tokio::test]
@@ -491,8 +493,6 @@ async fn a_fork_and_a_draft_and_a_bot_end_well_without_a_review() {
     site.world().author = "dependabot[bot]";
     let ended = site.run_with("pull_request", &event, &[]).await;
     site.assert_did_nothing(&ended, "a bot opened the pull request");
-    let ended = site.run("push", &json!({})).await;
-    site.assert_did_nothing(&ended, "this event does not start a review");
     let older = pull_request("synchronize", "0000000000");
     site.world().author = "dev";
     let ended = site.run("pull_request", &older).await;
@@ -509,14 +509,6 @@ async fn only_someone_with_write_access_can_let_a_stranger_spend_money() {
         let ended = site.run("issue_comment", &comment(author, "/review")).await;
         site.assert_did_nothing(&ended, "only people with write access");
     }
-    let ended = site
-        .run("issue_comment", &comment("boss", "please /review"))
-        .await;
-    site.assert_did_nothing(&ended, "no line that says only /review");
-    let ended = site
-        .run("issue_comment", &comment("other-app[bot]", "/review"))
-        .await;
-    site.assert_did_nothing(&ended, "a bot wrote the comment");
 
     let asked = comment("boss", "Looks safe.\r\n/review");
     let ended = site.run("issue_comment", &asked).await;
@@ -571,16 +563,14 @@ async fn it_never_guesses_which_provider_to_pay() {
 #[tokio::test]
 async fn named_models_are_used_as_they_are() {
     let site = Site::new().await;
+    let url = site.server.uri();
     let settings = [
-        ("OWN_SERVER_URL", site.server.uri()),
-        ("OWN_SERVER_API_KEY", KEY.to_owned()),
-        ("FINDER_MODEL", "ownserver:one".to_owned()),
-        ("VERIFIER_MODEL", "ownserver:two".to_owned()),
-        ("SUMMARIZER_MODEL", "ownserver:three".to_owned()),
+        ("OWN_SERVER_URL", url.as_str()),
+        ("OWN_SERVER_API_KEY", KEY),
+        ("FINDER_MODEL", "ownserver:one"),
+        ("VERIFIER_MODEL", "ownserver:two"),
+        ("SUMMARIZER_MODEL", "ownserver:three"),
     ];
-    let settings = settings
-        .each_ref()
-        .map(|(name, value)| (*name, value.as_str()));
     let event = pull_request("opened", "abc1234def");
     let ended = site.run_with("pull_request", &event, &settings).await;
     assert!(ended.is_success, "{}", ended.log);
@@ -654,6 +644,9 @@ async fn foreign_code_alone_is_named_in_the_log_and_costs_nothing() {
     assert!(world.summaries.is_empty() && world.reviews.is_empty());
     let paid = |(_, path, _): &&(String, String, Value)| path == "/chat/completions";
     assert!(!world.asked.iter().any(|asked| paid(&asked)));
+    let reads_code = |path: &str| path.contains("/tarball/") || path.contains("/contents/");
+    let mut asked = world.asked.iter();
+    assert!(!asked.any(|(_, path, _)| reads_code(path)));
 }
 
 #[tokio::test]

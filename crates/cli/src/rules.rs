@@ -57,10 +57,9 @@ pub async fn read(repo: &Path, model: ModelClient, budget: Arc<RunBudget>) -> Re
         });
         reading.left_out.extend(unread);
     }
-    reading.claims.sort_by(|one, other| {
-        let key = |own: &CheckedClaim| (own.claim.topic, own.claim.path.clone(), own.claim.lines);
-        key(one).cmp(&key(other))
-    });
+    reading
+        .claims
+        .sort_by_key(|own| (own.claim.topic, own.claim.path.clone(), own.claim.lines));
     Ok(reading)
 }
 
@@ -93,8 +92,8 @@ pub async fn find_unwritten(repo: &Path, model: ModelClient, limit_usd: f64) -> 
         "Unwritten rules: {}, at commit {commit}\n",
         found.rules.len()
     );
-    if let Some(limit) = &found.stopped_by {
-        let _ = writeln!(text, "This is only a part: {limit}");
+    for error in found.stopped_by.iter().chain(&found.failed_by) {
+        let _ = writeln!(text, "This is only a part: {error}");
     }
     for rule in &found.rules {
         let _ = writeln!(text, "\n- {}\n  {}", rule.text, rule.describe());
@@ -131,9 +130,16 @@ async fn open(repo: &Path) -> Result<(Repository, String)> {
     Ok((repository, commit))
 }
 
-/// Paths can contain codes that control the terminal.
-fn printable(text: &str) -> String {
+/// Paths, and what a model says about the code, can contain codes that control the terminal.
+#[must_use]
+pub fn printable(text: &str) -> String {
     text.replace(|c: char| c.is_control() && c != '\n', " ")
+}
+
+/// A path for a line of output. A line break in it would begin a line that looks like our own.
+#[must_use]
+pub fn one_line(path: &str) -> String {
+    path.replace(char::is_control, " ")
 }
 
 fn describe(text: &mut String, claims: &[CheckedClaim], left_out: &[LeftOut]) {
@@ -177,7 +183,7 @@ fn describe(text: &mut String, claims: &[CheckedClaim], left_out: &[LeftOut]) {
         let _ = writeln!(text, "\nNot read: {}", left_out.len());
     }
     for LeftOut { path, reason } in left_out {
-        let _ = writeln!(text, "- {path}: {reason}");
+        let _ = writeln!(text, "- {}: {reason}", one_line(path));
     }
 }
 
@@ -219,11 +225,11 @@ fn describe_evidence(text: &mut String, claim: &Claim, evidence: &Evidence) {
 fn describe_places(text: &mut String, label: &str, places: &[Place]) {
     if !places.is_empty() {
         let places = places.iter();
-        let places = places.map(|Place { path, line }| format!("{path}:{line}"));
+        let places = places.map(|Place { path, line }| format!("{}:{line}", one_line(path)));
         let _ = writeln!(text, "  {label}: {}", places.collect::<Vec<_>>().join(", "));
     }
 }
 
 fn source(claim: &Claim) -> String {
-    format!("{}:{}", claim.path, claim.lines.0)
+    format!("{}:{}", one_line(&claim.path), claim.lines.0)
 }

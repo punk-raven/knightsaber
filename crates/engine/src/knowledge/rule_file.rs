@@ -11,6 +11,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::excerpt::indent_of;
 use super::names::words;
 use super::scope::{Scope, is_valid};
 use crate::redact::{Syntax, show_lines};
@@ -111,7 +112,8 @@ pub(super) fn folder_of(path: &str) -> Option<&str> {
     match name {
         "AGENTS.md" | "CLAUDE.md" | "GEMINI.md" | ".cursorrules" => {
             return Some(match folder.strip_suffix(".claude") {
-                Some(parent) => parent.trim_end_matches('/'),
+                Some("") => "",
+                Some(parent) => parent.strip_suffix('/').unwrap_or(folder),
                 None => folder,
             });
         }
@@ -643,18 +645,14 @@ fn is_fence(line: &str) -> bool {
     line.starts_with("```") || line.starts_with("~~~")
 }
 
-fn indent_of(line: &str) -> usize {
-    line.len() - line.trim_start().len()
-}
-
 /// Line numbers start at 1, and both ends are included.
 pub(super) fn line_numbers(lines: &Range<usize>) -> (u32, u32) {
     let number = |index: usize| u32::try_from(index).unwrap_or(u32::MAX);
     (number(lines.start + 1), number(lines.end))
 }
 
-/// Returns `None` for a path that leaves the repository.
-fn resolve(folder: &str, import: &str) -> Option<String> {
+/// The path that a file in `folder` means. `None` when it leaves the repository.
+pub(crate) fn resolve(folder: &str, import: &str) -> Option<String> {
     if import.starts_with(['/', '~']) {
         return None;
     }
@@ -690,7 +688,7 @@ fn front_matter(lines: &[&str]) -> Result<(Vec<String>, usize), UnreadableScope>
     for line in &lines[1..end] {
         let text = line.trim();
         if in_list && let Some(entry) = text.strip_prefix("- ") {
-            globs.extend(split_list(entry));
+            globs.extend(split_list(without_comment(entry)));
             continue;
         }
         if text.is_empty() || text.starts_with('#') {
@@ -701,7 +699,7 @@ fn front_matter(lines: &[&str]) -> Result<(Vec<String>, usize), UnreadableScope>
         let Some((key, value)) = text.split_once(':').filter(|_| indent_of(line) == 0) else {
             continue;
         };
-        let value = value.trim();
+        let value = without_comment(value).trim();
         match key.trim().to_ascii_lowercase().as_str() {
             "alwaysapply" => applies_always = value.eq_ignore_ascii_case("true"),
             "paths" | "globs" | "applyto" => {
@@ -721,6 +719,23 @@ fn front_matter(lines: &[&str]) -> Result<(Vec<String>, usize), UnreadableScope>
         return Err(UnreadableScope);
     }
     Ok((globs, end + 1))
+}
+
+/// Leaves out a comment at the end. It begins with `#` after a space and outside of quotes.
+fn without_comment(text: &str) -> &str {
+    let mut quote = None;
+    let mut before = ' ';
+    for (at, own) in text.char_indices() {
+        match quote {
+            Some(open) if own == open => quote = None,
+            Some(_) => {}
+            None if own == '#' && before.is_whitespace() => return &text[..at],
+            None if matches!(own, '"' | '\'') => quote = Some(own),
+            None => {}
+        }
+        before = own;
+    }
+    text
 }
 
 /// Splits at commas, except for those between braces.
@@ -746,10 +761,7 @@ mod tests {
     use super::*;
 
     fn file(path: &str, content: &str) -> Arc<SourceFile> {
-        Arc::new(SourceFile {
-            path: path.into(),
-            content: content.into(),
-        })
+        Arc::new(crate::fixtures::source(path, content))
     }
 
     fn read(content: &str) -> RuleFile {
@@ -778,6 +790,8 @@ mod tests {
             (".cursor/rules/a.mdc", Some("")),
             (".cursor/rules/a.json", None),
             ("my.claude/rules/a.md", None),
+            ("my.claude/CLAUDE.md", Some("my.claude")),
+            ("web/my.claude/AGENTS.md", Some("web/my.claude")),
             (".github/copilot-instructions.md", Some("")),
             (".github/instructions/deep/a.instructions.md", Some("")),
             (".github/CONTRIBUTING.md", Some("")),
@@ -807,6 +821,13 @@ mod tests {
             ("description: x\nglobs:\nalwaysApply: false\n", &[]),
             ("globs: a/**\nalwaysApply: true\n", &[]),
             ("meta:\n  paths: a/**\n", &[]),
+            ("paths: src/** # only the product\n", &["src/**"]),
+            (
+                "paths: # two\n  - \"src/**\" # one\n  - 'b #1/**'\n  - c#/**\n",
+                &["src/**", "b #1/**", "c#/**"],
+            ),
+            ("paths: [\"a/**\", b] # both\n", &["a/**", "b"]),
+            ("globs: a/**\nalwaysApply: true # all\n", &[]),
         ] {
             let text = format!("---\n{matter}---\nBody\n");
             let lines: Vec<&str> = text.lines().collect();

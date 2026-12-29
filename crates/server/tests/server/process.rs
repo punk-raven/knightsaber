@@ -13,15 +13,15 @@ use secrecy::ExposeSecret;
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader, Lines};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
 use crate::fake::{Fake, Trouble, file, findings};
-use crate::support::{
-    PASSWORD, PATIENCE, WEBHOOK_SECRET, opened, outcome, save_settings, signature,
-};
+use crate::faults::wait_for;
+use crate::knowledge::number;
+use crate::support::{PASSWORD, WEBHOOK_SECRET, opened, outcome, save_settings, signature};
 
 const EXIT_LIMIT: Duration = Duration::from_secs(60);
 
@@ -39,6 +39,18 @@ struct Program {
     child: Child,
     address: String,
     log: Arc<Mutex<String>>,
+}
+
+fn keep(log: &Mutex<String>, line: &str) {
+    let mut log = log.lock().unwrap();
+    log.push_str(line);
+    log.push('\n');
+}
+
+async fn keep_all(mut lines: Lines<BufReader<impl AsyncRead + Unpin>>, log: Arc<Mutex<String>>) {
+    while let Ok(Some(line)) = lines.next_line().await {
+        keep(&log, &line);
+    }
 }
 
 impl Drop for Stage {
@@ -78,8 +90,8 @@ impl Stage {
             .env("GITHUB_API_URL", &self.fake.url)
             .env("GITHUB_CLIENT_ID", "client")
             .env("GITHUB_PRIVATE_KEY_PATH", &self.key_path)
-            .env("GITHUB_WEBHOOK_SECRET", WEBHOOK_SECRET)
-            .env("ADMIN_PASSWORD", PASSWORD)
+            .env("GITHUB_WEBHOOK_SECRET", WEBHOOK_SECRET.as_str())
+            .env("ADMIN_PASSWORD", PASSWORD.as_str())
             .env("ALLOWED_ACCOUNTS", "acme")
             .env("MESHAPI_API_KEY", "gateway-key")
             .env("MESHAPI_URL", &self.fake.url)
@@ -105,31 +117,16 @@ impl Stage {
             address = line
                 .split_once("listening address=")
                 .map(|(_, address)| address.to_owned());
+            keep(&log, &line);
         }
-        let kept = Arc::clone(&log);
-        tokio::spawn(async move {
-            while let Ok(Some(line)) = lines.next_line().await {
-                let mut kept = kept.lock().unwrap();
-                kept.push_str(&line);
-                kept.push('\n');
-            }
-        });
+        tokio::spawn(keep_all(lines, Arc::clone(&log)));
+        let errors = BufReader::new(child.stderr.take().unwrap()).lines();
+        tokio::spawn(keep_all(errors, Arc::clone(&log)));
         Program {
             child,
             address: address.unwrap(),
             log,
         }
-    }
-
-    async fn until(&self, what: &str, is_done: impl AsyncFn() -> bool) {
-        let began = Instant::now();
-        while began.elapsed() < PATIENCE {
-            if is_done().await {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        panic!("gave up waiting until {what}");
     }
 
     /// Moves every deadline into the past, as if minutes had gone by.
@@ -145,7 +142,7 @@ impl Stage {
     }
 
     async fn checks_are_closed(&self, titles: &[&str]) {
-        self.until("every check is closed", async || {
+        wait_for("every check is closed", async || {
             let world = self.fake.world();
             world.checks.iter().all(|check| check.status == "completed")
         })
@@ -169,7 +166,7 @@ impl Program {
             .header("x-github-event", "pull_request")
             .header(
                 "x-hub-signature-256",
-                signature(body.as_bytes(), WEBHOOK_SECRET),
+                signature(body.as_bytes(), &WEBHOOK_SECRET),
             )
             .body(body)
             .send()
@@ -214,11 +211,10 @@ async fn a_review_killed_while_the_model_answers_is_finished_later(pool: PgPool)
     stage.slow(Method::POST, "/chat/completions", 3);
     let first = stage.launch().await;
     assert_eq!(first.send(&opened("aaa")).await, 202);
-    stage
-        .until("the model is asked", async || {
-            !stage.fake.world().prompts.is_empty()
-        })
-        .await;
+    wait_for("the model is asked", async || {
+        !stage.fake.world().prompts.is_empty()
+    })
+    .await;
     first.kill().await;
     // The second question may not have been sent yet. The next process must not wait for it.
     stage.fake.world().recover();
@@ -236,11 +232,10 @@ async fn a_review_killed_after_github_accepted_it_is_not_repeated(pool: PgPool) 
     stage.slow(Method::POST, "/pulls/7/reviews", 1);
     let first = stage.launch().await;
     first.send(&opened("aaa")).await;
-    stage
-        .until("the review is accepted", async || {
-            stage.fake.world().reviews.len() == 1
-        })
-        .await;
+    wait_for("the review is accepted", async || {
+        stage.fake.world().reviews.len() == 1
+    })
+    .await;
     first.kill().await;
 
     stage.let_time_pass().await;
@@ -262,11 +257,10 @@ async fn a_review_killed_before_github_got_it_is_posted_later(pool: PgPool) {
     stage.slow(Method::POST, "/issues/7/comments", 1);
     let first = stage.launch().await;
     first.send(&opened("aaa")).await;
-    stage
-        .until("the summary is accepted", async || {
-            stage.fake.world().summaries.len() == 1
-        })
-        .await;
+    wait_for("the summary is accepted", async || {
+        stage.fake.world().summaries.len() == 1
+    })
+    .await;
     first.kill().await;
 
     stage.let_time_pass().await;
@@ -287,11 +281,10 @@ async fn a_restart_hands_the_review_over_without_using_up_an_attempt(pool: PgPoo
         if restart == 0 {
             program.send(&opened("aaa")).await;
         }
-        stage
-            .until("the model is asked", async || {
-                stage.fake.world().prompts.len() == restart + 1
-            })
-            .await;
+        wait_for("the model is asked", async || {
+            stage.fake.world().prompts.len() == restart + 1
+        })
+        .await;
         program.stop().await;
         stage.fake.world().recover();
     }
@@ -332,16 +325,11 @@ async fn two_servers_share_the_work_without_repeating_any(pool: PgPool) {
             assert_eq!(server.send(&event).await, 202);
         }
     }
-    stage
-        .until("every review has ended", async || {
-            let left = "SELECT count(*) FROM reviews WHERE finished_at IS NULL";
-            sqlx::query_scalar::<_, i64>(left)
-                .fetch_one(&stage.pool)
-                .await
-                .unwrap()
-                == 0
-        })
-        .await;
+    wait_for("every review has ended", async || {
+        let left = "SELECT count(*) FROM reviews WHERE finished_at IS NULL";
+        number(&stage.pool, left).await == 0
+    })
+    .await;
     let world = stage.fake.world();
     let mut numbers: Vec<i64> = world.reviews.iter().map(|(number, _)| *number).collect();
     numbers.sort_unstable();
@@ -367,11 +355,10 @@ async fn a_review_survives_losing_the_database(_: PgPoolOptions, options: PgConn
         .go_wrong(Method::POST, "/chat/completions", 1, slow);
     let program = stage.launch().await;
     program.send(&opened("aaa")).await;
-    stage
-        .until("the model is asked", async || {
-            !stage.fake.world().prompts.is_empty()
-        })
-        .await;
+    wait_for("the model is asked", async || {
+        !stage.fake.world().prompts.is_empty()
+    })
+    .await;
 
     let name = options.get_database().unwrap();
     let mut outside = PgConnection::connect_with(&options.clone().database("postgres"))
@@ -394,19 +381,17 @@ async fn a_review_survives_losing_the_database(_: PgPoolOptions, options: PgConn
     assert_eq!(during.as_u16(), 503);
 
     // The attempt that could not store its result is given up once its lease has run out.
-    stage
-        .until("the review is posted", async || {
-            stage.let_time_pass().await;
-            stage.fake.world().reviews.len() == 1
-        })
-        .await;
+    wait_for("the review is posted", async || {
+        stage.let_time_pass().await;
+        stage.fake.world().reviews.len() == 1
+    })
+    .await;
     assert_eq!(outcome(&stage.pool, "aaa").await, "posted");
-    stage
-        .until("the server is healthy", async || {
-            let response = Client::new().get(&health).send().await.unwrap();
-            response.status().is_success()
-        })
-        .await;
+    wait_for("the server is healthy", async || {
+        let response = Client::new().get(&health).send().await.unwrap();
+        response.status().is_success()
+    })
+    .await;
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -415,25 +400,25 @@ async fn the_log_explains_a_failure_without_code_or_keys(pool: PgPool) {
     stage.fake.world().findings = json!("wrong() as an answer in the wrong shape");
     let program = stage.launch().await;
     program.send(&opened("aaa")).await;
-    stage
-        .until("the failure is logged", async || {
-            program.log.lock().unwrap().contains("review failed")
-        })
-        .await;
+    wait_for("the failure is logged", async || {
+        program.log.lock().unwrap().contains("review failed")
+    })
+    .await;
     let log = program.log.lock().unwrap();
     assert!(log.contains("did not match the expected structure"));
     assert!(log.contains("repo=\"acme/web\" number=7"));
-    for secret in [
+    let never_logged = [
         "wrong()",
         "Add totals",
         "gateway-key",
-        WEBHOOK_SECRET,
-        PASSWORD,
+        &WEBHOOK_SECRET,
+        &PASSWORD,
         "Bearer",
         "local-only",
-    ] {
-        assert!(!log.contains(secret), "{secret} is in the log");
-    }
+    ];
+    // Tells the place in the list and not the text, which would be in the log of the test then.
+    let logged = never_logged.iter().position(|text| log.contains(text));
+    assert_eq!(logged, None);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -676,15 +661,21 @@ async fn eight_large_reviews_at_once_stay_within_bounds(pool: PgPool) {
     program.stop().await;
 }
 
-/// What was saved before the crash is not paid for again.
+/// The next program takes over a reading that was cut off after its first part, and does not pay for
+/// that part again.
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_reading_of_the_rules_survives_a_crash(pool: PgPool) {
     let stage = Stage::set(pool).await;
     {
         let mut world = stage.fake.world();
         world.installed_at = Some("2026-06-01T00:00:00Z".into());
-        let place = ("main".to_owned(), "AGENTS.md".to_owned());
-        world.tree.insert(place, "- Use tabs.\n".to_owned());
+        world.rules = json!([]);
+        // Each fits into one request, but not both together.
+        let more = "This is how the team works.\n\n".repeat(140);
+        for (path, rule) in [("AGENTS.md", "Use tabs."), ("CLAUDE.md", "Commit often.")] {
+            let place = ("main".to_owned(), path.to_owned());
+            world.tree.insert(place, format!("- {rule}\n\n{more}"));
+        }
     }
     sqlx::query(
         "INSERT INTO rule_readings (installation_id, repo_id, repo, limit_usd)
@@ -695,8 +686,11 @@ async fn a_reading_of_the_rules_survives_a_crash(pool: PgPool) {
     .unwrap();
     stage.slow(Method::POST, "/chat/completions", 1);
     let first = stage.launch().await;
-    let asked = async || stage.fake.world().rule_prompts.len() == 1;
-    stage.until("the model is asked", asked).await;
+    let asked = async || {
+        let saved = number(&stage.pool, "SELECT count(*) FROM rule_blocks").await;
+        saved > 0 && stage.fake.world().rule_prompts.len() == 2
+    };
+    wait_for("one part is saved", asked).await;
     first.kill().await;
 
     sqlx::query("UPDATE rule_readings SET leased_until = now() - interval '1 second'")
@@ -712,7 +706,9 @@ async fn a_reading_of_the_rules_survives_a_crash(pool: PgPool) {
                 .unwrap();
         reading == ("done".into(), 2)
     };
-    stage.until("the reading ends", ended).await;
+    wait_for("the reading ends", ended).await;
+    let asked = stage.fake.world().rule_prompts.len();
+    assert_eq!(asked, 3, "the part that was saved is read again");
     let log = second.log.lock().unwrap().clone();
     assert!(!log.contains("Use tabs"), "{log}");
 }

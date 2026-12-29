@@ -8,6 +8,7 @@ use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::provider_parts::NO_ROUTE;
 use super::settings::Labeled;
+use super::words;
 use crate::providers::{Model, Provider};
 use crate::settings::{ModelChoice, StepModels};
 
@@ -55,6 +56,14 @@ fn value(provider: GatewayKind, model: &str) -> String {
     format!("{} {model}", provider.id())
 }
 
+/// How a model reads that nobody can choose now.
+fn lost_name(value: &str) -> Option<String> {
+    let (provider, model) = value.split_once(' ')?;
+    let provider = GatewayKind::from_id(provider)?;
+    let model = words::name(model);
+    Some(format!("{model} at {} (not available)", provider.name()))
+}
+
 /// What is chosen in the two fields, as the form writes it.
 #[derive(Debug, Clone, Default)]
 pub(in crate::admin) struct Chosen {
@@ -83,11 +92,7 @@ impl<L: DataLoader> WebRenderSync<L> for ModelFields<'_> {
             .iter()
             .map(|offered| {
                 let models = offered.models.iter();
-                let options = models.map(|(value, label)| ValueOption {
-                    value,
-                    label,
-                    disabled: false,
-                });
+                let options = models.map(|(value, label)| ValueOption { value, label });
                 options.collect()
             })
             .collect();
@@ -100,7 +105,6 @@ impl<L: DataLoader> WebRenderSync<L> for ModelFields<'_> {
         let none = [ValueOption {
             value: "none",
             label: "None",
-            disabled: false,
         }];
         let mut backups = vec![ValueGroup {
             label: None,
@@ -108,13 +112,36 @@ impl<L: DataLoader> WebRenderSync<L> for ModelFields<'_> {
         }];
         backups.extend_from_slice(&first);
 
-        // A model that cannot be chosen any more is not offered, so that nobody saves it again.
+        // A first model that cannot be chosen any more is not offered, so that nobody saves it again.
+        // Without a choice, the stored one stays.
         let is_offered = |value: &&str| {
             let mut models = self.offered.iter().flat_map(|offered| &offered.models);
             models.any(|(offered, _)| offered == value)
         };
         let model = Some(self.chosen.model.as_str()).filter(is_offered);
-        let backup = Some(self.chosen.backup.as_str()).filter(is_offered);
+        let backup = Some(self.chosen.backup.as_str())
+            .filter(|value| !value.is_empty())
+            .unwrap_or("none");
+        // A lost backup stays chosen until somebody takes another one. Otherwise saving the text of a
+        // prompt would drop it without a word.
+        let lost = if backup == "none" || is_offered(&backup) {
+            None
+        } else {
+            lost_name(backup)
+        };
+        let lost = lost.as_deref().map(|label| {
+            [ValueOption {
+                value: backup,
+                label,
+            }]
+        });
+        if let Some(lost) = &lost {
+            let group = ValueGroup {
+                label: None,
+                options: lost,
+            };
+            backups.insert(1, group);
+        }
         html_sync! {
             {Labeled {
                 id: "model",
@@ -135,7 +162,7 @@ impl<L: DataLoader> WebRenderSync<L> for ModelFields<'_> {
                     id: Some("backup"),
                     name: Some("backup"),
                     groups: &backups,
-                    value: Some(backup.unwrap_or("none")),
+                    value: Some(backup),
                     ..ValueSelect::default()
                 },
             }}

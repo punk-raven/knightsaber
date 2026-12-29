@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 use knightsaber_core::finding::Finding;
-use knightsaber_llm::{CallStep, LlmError, Prompt, Purpose};
+use knightsaber_llm::LlmError;
 
 pub(crate) use self::check::MAX_LESSON_CHARS;
 use self::check::{Draft, Second, Verdict};
@@ -24,7 +24,7 @@ pub use self::shown::{Proof, hides_secret};
 use crate::crew::Crew;
 use crate::knowledge::{Background, RuleBook};
 use crate::prompt::describe;
-use crate::redact::{Syntax, hide_tokens, show_line, show_lines};
+use crate::redact::{Syntax, show_line, show_lines};
 use crate::related::Codebase;
 use crate::review::ChangedFile;
 
@@ -143,7 +143,9 @@ impl Talk<'_> {
         let mut room = MAX_THREAD_CHARS;
         let mut shown = Vec::new();
         for said in self.thread.iter().rev().take(MAX_COMMENTS) {
-            let text: String = said.text.chars().take(room).collect();
+            // Before the cut, which could leave a part of a key that nothing recognizes.
+            let text = show_lines(said.text.lines(), Syntax::Text).join("\n");
+            let text: String = text.chars().take(room).collect();
             room -= text.chars().count();
             let by = match said.by {
                 Speaker::Reviewer => "you",
@@ -157,7 +159,7 @@ impl Talk<'_> {
             };
             let mut entry = format!("{title}, by {by}:\n");
             // Quoted, so that no line of it can pass for something else.
-            for line in show_lines(text.lines(), Syntax::Text) {
+            for line in text.lines() {
                 let _ = writeln!(entry, "> {line}");
             }
             shown.push(entry);
@@ -181,16 +183,7 @@ pub async fn answer(crew: &Crew, talk: &Talk<'_>) -> Result<Answer, LlmError> {
             let _ = writeln!(user, "{number}. {}", show_line(lesson));
         }
     }
-    let draft: Draft = crew
-        .model(CallStep::AnswerComment)
-        .complete(&Prompt {
-            purpose: Purpose::of(CallStep::AnswerComment),
-            system: &crew.prompts.system(&ANSWER),
-            user: &hide_tokens(&user),
-            max_output_tokens: MAX_OUTPUT_TOKENS,
-        })
-        .await?
-        .output;
+    let draft: Draft = crew.ask(&ANSWER, &user, MAX_OUTPUT_TOKENS).await?.output;
     let mut answer = draft.weigh(talk, &code);
     let claim = match answer.outcome {
         Outcome::Wrong => "The finding was wrong. The problem cannot happen.",
@@ -206,16 +199,8 @@ pub async fn answer(crew: &Crew, talk: &Talk<'_>) -> Result<Answer, LlmError> {
     for line in proof.code.lines() {
         let _ = writeln!(user, "> {line}");
     }
-    let second: Second = crew
-        .model(CallStep::DoubtAnswer)
-        .complete(&Prompt {
-            purpose: Purpose::of(CallStep::DoubtAnswer),
-            system: &crew.prompts.system(&DOUBT_ANSWER),
-            user: &hide_tokens(&user),
-            max_output_tokens: MAX_OUTPUT_TOKENS,
-        })
-        .await?
-        .output;
+    let second = crew.ask(&DOUBT_ANSWER, &user, MAX_OUTPUT_TOKENS).await?;
+    let second: Second = second.output;
     if second.verdict != Verdict::Holds || code.find(&second.proof, talk).is_none() {
         answer = answer.doubted(Some(&second.reason));
     }
@@ -241,12 +226,28 @@ impl Answer {
 /// Leaves out the lines of a comment that quote somebody else, and code.
 #[must_use]
 pub fn own_words(comment: &str) -> String {
-    let mut is_code = false;
+    // The marks that opened the block of code around a line.
+    let mut open: Option<&str> = None;
     let own = comment.lines().filter(|line| {
         let line = line.trim_start();
-        let is_fence = line.starts_with("```") || line.starts_with("~~~");
-        is_code ^= is_fence;
-        !is_code && !is_fence && !line.starts_with('>')
+        let Some((marks, rest)) = fence(line) else {
+            return open.is_none() && !line.starts_with('>');
+        };
+        match open {
+            Some(first) if marks.starts_with(first) && rest.trim().is_empty() => open = None,
+            Some(_) => {}
+            None => open = Some(marks),
+        }
+        false
     });
     own.collect::<Vec<_>>().join("\n")
+}
+
+/// The marks that begin or end a block of code, and what follows them.
+fn fence(line: &str) -> Option<(&str, &str)> {
+    let mark = line.chars().next().filter(|mark| "`~".contains(*mark))?;
+    let rest = line.trim_start_matches(mark);
+    let marks = &line[..line.len() - rest.len()];
+    // With another backtick behind them, they are code within the line.
+    (marks.len() >= 3 && !(mark == '`' && rest.contains(mark))).then_some((marks, rest))
 }

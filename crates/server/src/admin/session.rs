@@ -1,20 +1,21 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
-use aws_lc_rs::rand;
+use aws_lc_rs::hmac;
 use axum::extract::{Request, State};
 use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{AppendHeaders, Html, IntoResponse, Redirect, Response};
 use secrecy::{ExposeSecret, SecretString};
-use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use subtle::ConstantTimeEq;
 
+use super::encode_path;
 use super::guard::Guard;
+use super::pages;
 use super::proofs::ProofLink;
 use super::setup;
+use crate::vault::random_secret;
 
 const COOKIE_NAME: &str = "__Host-session";
 const LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
@@ -26,7 +27,7 @@ type TokenHash = [u8; 32];
 #[derive(Clone)]
 pub(super) struct Sessions {
     pool: PgPool,
-    password_hash: TokenHash,
+    password: hmac::Key,
     guard: Guard,
 }
 
@@ -38,11 +39,15 @@ pub(super) enum SignIn {
     TooEarly(Duration),
 }
 
+fn key(password: &str) -> hmac::Key {
+    hmac::Key::new(hmac::HMAC_SHA256, password.as_bytes())
+}
+
 impl Sessions {
     pub fn new(pool: PgPool, password: &SecretString) -> Self {
         Self {
             pool,
-            password_hash: hash(password.expose_secret()),
+            password: key(password.expose_secret()),
             guard: Guard::default(),
         }
     }
@@ -51,15 +56,13 @@ impl Sessions {
         if let Err(wait) = self.guard.begin(client) {
             return Ok(SignIn::TooEarly(wait));
         }
-        if !bool::from(hash(password).ct_eq(&self.password_hash)) {
+        if !self.is_password(password) {
             tracing::warn!(%client, "someone tried a wrong admin password");
             tokio::time::sleep(FAILURE_DELAY).await;
             return Ok(SignIn::WrongPassword);
         }
         self.guard.succeeded(client);
-        let mut bytes = [0_u8; 32];
-        rand::fill(&mut bytes)?;
-        let token = hex::encode(bytes);
+        let token = random_secret()?;
         sqlx::query("DELETE FROM admin_sessions WHERE expires_at < now()")
             .execute(&self.pool)
             .await?;
@@ -71,7 +74,7 @@ impl Sessions {
         .bind(LIFETIME.as_secs_f64())
         .execute(&self.pool)
         .await?;
-        Ok(SignIn::Done(cookie(&token, LIFETIME)))
+        Ok(SignIn::Done(cookie(COOKIE_NAME, &token, LIFETIME)))
     }
 
     pub async fn sign_out(&self, headers: &HeaderMap) -> sqlx::Result<String> {
@@ -81,13 +84,22 @@ impl Sessions {
                 .execute(&self.pool)
                 .await?;
         }
-        Ok(cookie("", Duration::ZERO))
+        Ok(cookie(COOKIE_NAME, "", Duration::ZERO))
     }
 
     /// Depends on the password, so that every session ends when it changes.
     fn token_hash(&self, token: &str) -> TokenHash {
-        let hash = Sha256::new().chain_update(self.password_hash);
-        hash.chain_update(token).finalize().into()
+        let tag = hmac::sign(&self.password, token.as_bytes());
+        tag.as_ref()
+            .try_into()
+            .expect("the tag has the length of SHA-256")
+    }
+
+    /// Compares what both passwords sign, so that the time it takes tells nothing about the right one.
+    fn is_password(&self, guess: &str) -> bool {
+        const SAME: &[u8] = b"sign-in";
+        let guess = hmac::sign(&key(guess), SAME);
+        hmac::verify(&self.password, SAME, guess.as_ref()).is_ok()
     }
 
     /// What to tie something to that only this session may finish.
@@ -135,7 +147,7 @@ fn ask_to_sign_in(request: &Request) -> Response {
     let Some(link) = ProofLink::read(&address).filter(|_| request.method().is_safe()) else {
         return Redirect::to("/sign-in").into_response();
     };
-    let sign_in = format!("/sign-in?next={}", url_encode(&link.to_string()));
+    let sign_in = format!("/sign-in?next={}", encode_path(&link.to_string()));
     if is_cross_site(request) {
         return lead_to(&sign_in, "Proof", "Open the proof");
     }
@@ -167,34 +179,35 @@ fn lead_to(address: &str, title: &str, text: &str) -> Response {
     Html(page).into_response()
 }
 
-fn url_encode(text: &str) -> String {
-    let encoded = text.bytes().map(|byte| match byte {
-        b'/' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => char::from(byte).to_string(),
-        _ => format!("%{byte:02X}"),
-    });
-    encoded.collect()
-}
-
 /// Refuses forms that another website submits on behalf of a signed-in person.
 pub(super) async fn require_same_origin(request: Request, next: Next) -> Response {
-    let is_same_origin = request
-        .headers()
-        .get("sec-fetch-site")
-        .is_some_and(|site| site == HeaderValue::from_static("same-origin"));
+    let site = request.headers().get("sec-fetch-site");
+    let is_same_origin = site.is_some_and(|site| site == HeaderValue::from_static("same-origin"));
     if request.method().is_safe() || is_same_origin {
         next.run(request).await
-    } else {
+    } else if can_sign_in(request.headers()) {
         StatusCode::FORBIDDEN.into_response()
+    } else {
+        match pages::sign_in::needs_https() {
+            Ok(page) => (StatusCode::FORBIDDEN, Html(page)).into_response(),
+            Err(_) => StatusCode::FORBIDDEN.into_response(),
+        }
     }
+}
+
+/// Browsers say where a request comes from only over https and on the machine itself.
+pub(super) fn can_sign_in(headers: &HeaderMap) -> bool {
+    headers.contains_key("sec-fetch-site")
 }
 
 pub(super) fn redirect_with_cookie(to: &str, cookie: String) -> Response {
     (AppendHeaders([(SET_COOKIE, cookie)]), Redirect::to(to)).into_response()
 }
 
-fn cookie(token: &str, lifetime: Duration) -> String {
+/// A cookie that only pages of this server get, over https, and no script can read.
+pub(super) fn cookie(name: &str, value: &str, lifetime: Duration) -> String {
     format!(
-        "{COOKIE_NAME}={token}; Path=/; Max-Age={}; Secure; HttpOnly; SameSite=Strict",
+        "{name}={value}; Path=/; Max-Age={}; Secure; HttpOnly; SameSite=Strict",
         lifetime.as_secs()
     )
 }
@@ -210,8 +223,4 @@ pub(super) fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a
         .filter_map(|value| value.to_str().ok())
         .flat_map(|cookies| cookies.split("; "))
         .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
-}
-
-fn hash(text: &str) -> TokenHash {
-    Sha256::digest(text).into()
 }

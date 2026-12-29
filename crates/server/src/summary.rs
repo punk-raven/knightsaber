@@ -15,7 +15,7 @@ use crate::admin::encode_path;
 use crate::answers::Decisions;
 use crate::finding_text::{MAX_LINE_BYTES, prompt_to_fix_all};
 use crate::look::Look;
-use crate::markdown::{Fold, NOTE_BYTES, all_fit, code, fill, safe_line, shorten};
+use crate::markdown::{Fold, NOTE_BYTES, all_fit, code, fill, more, safe_line, shorten};
 use crate::publish::MAX_BODY_BYTES;
 use crate::queue::FileVersions;
 use crate::record::{FindingKind, StoredFinding};
@@ -55,25 +55,19 @@ pub(crate) struct Report {
     #[serde(default)]
     unread_code: UnreadCode,
     /// Files whose rules or comments were not compared with the code.
-    #[serde(default)]
     unchecked: Vec<LeftOut>,
     /// What custom prompts did not look at, one sentence each.
-    #[serde(default)]
     prompt_gaps: Vec<String>,
     /// What the review went without because a step gave no usable answer, one text each.
-    #[serde(default)]
     unanswered: Vec<String>,
     /// How the scanners ended. Missing in summaries from before there were any.
-    #[serde(default)]
     scans: Option<Scans>,
     /// How the change compares with the issues that it closes.
-    #[serde(default)]
     tickets: Vec<CheckedTicket>,
     /// What the change makes harder to read. It costs no points.
     #[serde(default)]
     pub(crate) clarity: Clarity,
     /// Where the files of this version are on GitHub, such as `https://github.com/a/b/blob/c1`.
-    #[serde(default)]
     code_at: Option<String>,
     is_cut_short: bool,
     /// Findings that were left out because there were too many, or because they came up late.
@@ -314,8 +308,8 @@ impl Report {
                 named.join(", ")
             );
             let hidden = self.unchecked.len().saturating_sub(MAX_NAMED_UNCHECKED);
-            if hidden > 0 {
-                let _ = write!(closing, " and {hidden} more files");
+            if let Some(more) = more(hidden, "file") {
+                let _ = write!(closing, " and {more}");
             }
             closing.push('.');
         }
@@ -330,8 +324,8 @@ impl Report {
                 let _ = write!(closing, "\n- {}", safe_line(note, MAX_SENTENCE_BYTES));
             }
             let hidden = notes.len().saturating_sub(MAX_SCAN_NOTES);
-            if hidden > 0 {
-                let _ = write!(closing, "\n- {hidden} more notes");
+            if let Some(more) = more(hidden, "note") {
+                let _ = write!(closing, "\n- {more}");
             }
         }
         closing.push_str("\n\n<sub>");
@@ -368,9 +362,7 @@ impl Report {
             })
             .collect();
         let hidden = all.count().saturating_sub(MAX_LISTED_FILES);
-        if hidden > 0 {
-            files.push(format!("\n- {hidden} more files"));
-        }
+        files.extend(more(hidden, "file").map(|more| format!("\n- {more}")));
         files
     }
 }
@@ -380,11 +372,7 @@ fn unread_places(unread: &UnreadCode) -> Vec<String> {
     let mut lines: Vec<String> = places
         .map(|place| format!("\n- {}: {}", code(&place.path), place.reason))
         .collect();
-    match unread.unnamed() {
-        0 => {}
-        1 => lines.push("\n- 1 more file".to_owned()),
-        count => lines.push(format!("\n- {count} more files")),
-    }
+    lines.extend(more(unread.unnamed(), "file").map(|more| format!("\n- {more}")));
     lines
 }
 
@@ -411,13 +399,6 @@ fn list(findings: &[&StoredFinding], links: &Links, room: usize, look: &Look) ->
 }
 
 fn table(groups: &[WalkthroughGroup], room: usize) -> String {
-    // Summaries from before the files were grouped have only lines of text.
-    let is_line = |group: &WalkthroughGroup| group.label.is_empty() && group.files.is_empty();
-    if groups.iter().all(is_line) {
-        let lines = groups.iter();
-        let lines = lines.map(|group| format!("\n- {}", sentence(&group.summary)));
-        return fill(&Vec::from_iter(lines), room);
-    }
     let mut names = HashMap::new();
     for path in groups.iter().flat_map(|group| &group.files) {
         let paths: &mut HashSet<&str> = names.entry(file_name(path)).or_default();
@@ -594,13 +575,16 @@ fn change_name(change: ChangeType) -> &'static str {
 #[cfg(test)]
 mod tests {
     use knightsaber_core::finding::Severity;
+    use knightsaber_engine::knowledge::Tally;
     use knightsaber_engine::{OneMoreCopy, Place, SkippedFile, SwitchedOff};
+    use knightsaber_proof::Judged;
     use proptest::prelude::*;
     use serde_json::json;
 
     use super::*;
     use crate::look::test_util::with_address;
     use crate::markdown::test_util::{Shown, hostile_text, read};
+    use crate::record::StoredDrop;
     use crate::record::test_util::stored;
 
     const URL: &str = "https://github.com/acme/web/pull/7#discussion_r1";
@@ -614,33 +598,30 @@ mod tests {
     }
 
     fn report() -> Report {
+        let summary = Summary {
+            overview: "Sales now open the till.".into(),
+            change_type: Some(ChangeType::BugFix),
+            walkthrough: vec![group(
+                "Till",
+                &["src/till.py", "src/lock.py"],
+                "Adds a lock.",
+            )],
+            focus: vec!["The lock".into()],
+        };
+        let review = Review {
+            summary,
+            ..Review::default()
+        };
         Report {
-            summary: Summary {
-                overview: "Sales now open the till.".into(),
-                change_type: Some(ChangeType::BugFix),
-                walkthrough: vec![group(
-                    "Till",
-                    &["src/till.py", "src/lock.py"],
-                    "Adds a lock.",
-                )],
-                focus: vec!["The lock".into()],
-            },
-            head_sha: "8f475d9aaaa".into(),
-            files: 3,
             unread_files: 1,
-            not_reviewed: Vec::new(),
-            left_out: Vec::new(),
-            unread_code: UnreadCode::default(),
-            unchecked: Vec::new(),
-            prompt_gaps: Vec::new(),
-            unanswered: Vec::new(),
-            scans: None,
-            tickets: Vec::new(),
-            clarity: Clarity::default(),
-            code_at: None,
-            is_cut_short: false,
-            over_limit: 0,
+            ..Report::new(&review, "8f475d9aaaa", 3)
         }
+    }
+
+    /// With nothing decided and no comments to link to.
+    fn written(report: &Report, findings: &[StoredFinding]) -> String {
+        let look = Look::default();
+        report.render(findings, &Decisions::default(), &Links::new(), &look)
     }
 
     fn left_out(path: &str) -> LeftOut {
@@ -663,7 +644,6 @@ mod tests {
         assert!(unchecked.is_complete());
 
         let mut stored = serde_json::to_value(report()).unwrap();
-        stored.as_object_mut().unwrap().remove("unchecked");
         stored.as_object_mut().unwrap().remove("unread_code");
         assert!(serde_json::from_value::<Report>(stored).is_ok());
     }
@@ -683,9 +663,7 @@ mod tests {
 
     #[test]
     fn what_became_harder_to_follow_is_one_short_line_and_costs_no_points() {
-        let render = |report: &Report| {
-            report.render(&[], &Decisions::default(), &Links::new(), &Look::default())
-        };
+        let render = |report: &Report| written(report, &[]);
         let without = render(&report());
         assert!(!without.contains("Harder to follow") && !without.contains("Not read fully"));
         let mut own = report();
@@ -727,9 +705,7 @@ mod tests {
 
     #[test]
     fn copies_and_switched_off_checks_are_one_line_each_with_links() {
-        let render = |report: &Report| {
-            report.render(&[], &Decisions::default(), &Links::new(), &Look::default())
-        };
+        let render = |report: &Report| written(report, &[]);
         let without = render(&report());
         let at = |path: &str, line| Place {
             path: path.into(),
@@ -770,9 +746,6 @@ mod tests {
         // A summary from before these lines.
         let mut stored = serde_json::to_value(report()).unwrap();
         stored.as_object_mut().unwrap().remove("code_at");
-        for name in ["copies", "switched_off"] {
-            stored["clarity"].as_object_mut().unwrap().remove(name);
-        }
         assert!(serde_json::from_value::<Report>(stored).is_ok());
     }
 
@@ -780,12 +753,13 @@ mod tests {
     fn the_scanners_say_how_they_ended_and_their_notes_cannot_leave_their_place() {
         let quiet = report().render(&[], &Decisions::default(), &Links::new(), &Look::default());
         assert!(!quiet.contains("Security checks"), "it is from before");
+        let off =
+            json!({"state": "off", "found": 0, "offset_ms": 0, "duration_ms": 0, "notes": []});
         let scans = json!({
             "claim": 1,
             "secrets": {"state": "partial", "found": 0, "offset_ms": 0, "duration_ms": 1,
                         "notes": ["@all [x](https://evil.example)\n\n# <b>a.py was not searched."]},
-            "packages": {"state": "off", "found": 0, "offset_ms": 0, "duration_ms": 0,
-                         "notes": []},
+            "packages": off, "patterns": off, "setup": off,
         });
         let scans: Scans = serde_json::from_value(scans).unwrap();
         let report = report().with_scans(scans, 2);
@@ -894,27 +868,23 @@ mod tests {
 
     #[test]
     fn a_review_without_findings_reads_well() {
-        let shown = read_whole(&report().render(
-            &[],
-            &Decisions::default(),
-            &Links::new(),
-            &Look::default(),
-        ));
+        let shown = read_whole(&written(&report(), &[]));
         assert_eq!(shown.folds, ["Walkthrough", "Look at first"]);
         assert!(shown.text.contains("Review score 5 of 5"));
         assert!(shown.text.contains("No problems found."));
-        assert!(!shown.text.contains("Findings"));
     }
 
     #[test]
     fn an_incomplete_review_says_so_and_never_scores_high() {
         let mut partial = report();
         partial.not_reviewed = (0..23).map(|n| left_out(&format!("{n}.py"))).collect();
-        let body = partial.render(&[], &Decisions::default(), &Links::new(), &Look::default());
+        let body = written(&partial, &[]);
         let shown = read_whole(&body);
         assert!(shown.folds.contains(&"Not reviewed (23)".to_owned()));
         assert!(body.contains("- `19.py`: the change is too large\n- 3 more files"));
         assert!(shown.text.contains("Review score 3 of 5"));
+        partial.not_reviewed.truncate(21);
+        assert!(written(&partial, &[]).contains("\n- 1 more file\n"));
 
         // What was left out on purpose is named too, but costs nothing.
         let on_purpose = Unread {
@@ -925,12 +895,7 @@ mod tests {
             }],
             code: UnreadCode::default(),
         };
-        let body = report().with_unread(on_purpose).render(
-            &[],
-            &Decisions::default(),
-            &Links::new(),
-            &Look::default(),
-        );
+        let body = written(&report().with_unread(on_purpose), &[]);
         let shown = read_whole(&body);
         assert!(shown.folds.contains(&"Not reviewed (1)".to_owned()));
         assert!(body.contains("- `gen/a.ts`: it is on the list"));
@@ -938,7 +903,7 @@ mod tests {
 
         let mut unpaid = report();
         unpaid.is_cut_short = true;
-        let body = unpaid.render(&[], &Decisions::default(), &Links::new(), &Look::default());
+        let body = written(&unpaid, &[]);
         assert!(body.contains("Review score 3 of 5") && body.contains("not complete"));
     }
 
@@ -953,14 +918,7 @@ mod tests {
 
     #[test]
     fn skipped_code_is_named_in_a_few_lines_and_costs_nothing() {
-        let render = |report: Report, findings: &[StoredFinding]| {
-            report.render(
-                findings,
-                &Decisions::default(),
-                &Links::new(),
-                &Look::default(),
-            )
-        };
+        let render = |report: Report, findings: &[StoredFinding]| written(&report, findings);
         // The largest number of folders, with names that try to leave their line.
         let bad = "\n# @all `|<b>[x](https://evil.example)".repeat(20);
         let files = (0..3_000).map(|n| skipped(format!("{n}{bad}/vendor/{bad}{}.js", n % 2)));
@@ -1000,16 +958,75 @@ mod tests {
         assert!(with.contains("- `19.py`: the change is too large\n- 3 more files"));
     }
 
+    /// Every field that v0.1.0 and v0.1.1 write, in the shape of their structs.
     #[test]
-    fn summaries_from_before_the_table_still_load_and_render() {
-        let old = json!({"overview": "Old.", "walkthrough": ["One | part", "Two"], "focus": []});
-        let mut saved = serde_json::to_value(report()).unwrap();
-        saved["summary"] = old;
-        let report: Report = serde_json::from_value(saved).unwrap();
-        let body = report.render(&[], &Decisions::default(), &Links::new(), &Look::default());
-        assert!(body.contains("\n- One &#124; part\n- Two\n"), "{body}");
-        assert!(body.contains("<sub>Reviewed commit"));
-        assert_eq!(read_whole(&body).table_rows, 0);
+    fn what_the_first_releases_stored_still_loads() {
+        let scan = json!({
+            "state": "complete", "found": 1, "notes": [], "offset_ms": 2, "duration_ms": 30,
+        });
+        let requirement = json!({
+            "text": "Sales open the till.", "standing": "done", "reason": "It calls open.",
+            "place": {"path": "src/till.py", "line": 4},
+        });
+        let report: Report = serde_json::from_value(json!({
+            "summary": {
+                "overview": "Sales now open the till.", "change_type": "bug_fix",
+                "walkthrough": [{
+                    "label": "Till", "files": ["src/till.py"], "summary": "Adds a lock.",
+                }],
+                "focus": ["The lock"],
+            },
+            "head_sha": "8f475d9aaaa", "files": 3, "unread_files": 1,
+            "not_reviewed": [{"path": "a.py", "reason": "it is too large"}],
+            "unchecked": [], "prompt_gaps": [], "unanswered": [],
+            "scans": {
+                "claim": 1, "secrets": scan, "packages": scan, "patterns": scan, "setup": scan,
+            },
+            "tickets": [{"number": 12, "title": "Open the till", "requirements": [requirement]}],
+            "is_cut_short": false, "over_limit": 0,
+        }))
+        .unwrap();
+        let finding: StoredFinding = serde_json::from_value(json!({
+            "fingerprint": "f1", "kind": "bug", "uncertain": false, "path": "src/till.py",
+            "start_line": 4, "end_line": 4, "severity": "must_fix",
+            "category": "functional_correctness", "title": "Wrong total",
+            "explanation": "Drops tax.", "example": "A sale with tax.",
+            "rule": {"text": "Add tax.", "source": "AGENTS.md:3", "is_own": false},
+            "code": null, "carried": false, "mark": null,
+            "calls": {
+                "found_by": 1, "verified_by": 2, "sorted_by": null, "doubted_by": null,
+            },
+            "prompt": null, "label_reason": null, "scanner": null, "advisories": [],
+        }))
+        .unwrap();
+        let body = written(&report, &[finding]);
+        assert!(
+            body.contains("Wrong total") && body.contains("Adds a lock."),
+            "{body}"
+        );
+
+        let dropped: StoredDrop = serde_json::from_value(json!({
+            "path": "a.py", "start_line": 1, "severity": "suggestion", "category": "tests",
+            "title": "x", "reason": "y", "cause": "verifier", "ruling": "unclear",
+            "impact": "high", "mark": null, "calls": {
+                "found_by": 1, "verified_by": null, "sorted_by": null, "doubted_by": null,
+            },
+            "scanner": null,
+        }))
+        .unwrap();
+        assert_eq!(dropped.title, "x");
+        let judged: Judged = serde_json::from_value(json!({
+            "item": {"id": "c1", "kind": "claim", "title": "The total", "steps": [], "checks": []},
+            "verdict": "proven", "reason": "It is there.", "before": "No total",
+            "after": "A total", "old_times": null, "new_times": null, "can_be_repaired": false,
+        }))
+        .unwrap();
+        assert!(!judged.can_be_repaired);
+        let tally: Tally = serde_json::from_value(json!({
+            "follow": 3, "against": 1, "files": 9, "found": 6, "looked_at": 5, "unclear": 1,
+        }))
+        .unwrap();
+        assert_eq!(tally.found, 6);
     }
 
     #[test]

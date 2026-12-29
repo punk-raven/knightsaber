@@ -1,7 +1,6 @@
 //! Finds the places in the code that a model is shown for a rule.
 
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -26,7 +25,7 @@ pub(super) struct Code {
 }
 
 /// Where a rule applies, for the model that proposes searches.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Surroundings {
     pub files: usize,
     pub examples: Vec<String>,
@@ -66,11 +65,7 @@ impl Code {
 
     pub fn surroundings(&self, claim: &Claim) -> Surroundings {
         let Ok(scope) = claim.scope.matcher() else {
-            return Surroundings {
-                files: 0,
-                examples: Vec::new(),
-                names: Vec::new(),
-            };
+            return Surroundings::default();
         };
         let inside = self.files.iter().filter(|file| scope.matches(&file.path));
         let paths: Vec<&str> = inside.map(|file| file.path.as_str()).collect();
@@ -105,10 +100,9 @@ impl Code {
         };
         let mut size = 0;
         for spot in found.sample(&self.files, MAX_PLACES) {
-            let lines = match cache.entry(spot.file) {
-                Entry::Occupied(lines) => lines.into_mut(),
-                Entry::Vacant(free) => free.insert(self.readable(spot.file)),
-            };
+            let lines = cache
+                .entry(spot.file)
+                .or_insert_with(|| self.readable(spot.file));
             let shown = show(&self.files[spot.file], lines, spot);
             size += shown.text.len();
             if size > MAX_RULE_CHARS && !look.shown.is_empty() {

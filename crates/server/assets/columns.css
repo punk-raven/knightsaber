@@ -431,8 +431,6 @@
 .tc-setting > :last-child {
   flex: none;
 }
-.tc-setting > [data-scope='value-select'],
-.tc-setting > :has(> [data-select]),
 .tc-setting > [data-select] {
   width: 200px;
 }
@@ -562,10 +560,6 @@
   .tc-list,
   .tc-detail {
     overflow-y: auto;
-  }
-  .pb-shell:has(.tc-page) .pb-side,
-  .tc-list,
-  .tc-detail {
     scrollbar-color: var(--line-strong) transparent;
     scrollbar-width: thin;
   }

@@ -18,7 +18,7 @@ struct Entry<'a> {
 pub(super) fn read(text: &str) -> Result<Contents, Unreadable> {
     let is_modern = text.lines().any(|line| line == "__metadata:");
     if !is_modern && !text.contains("yarn lockfile v1") {
-        return Err(Unreadable::Format);
+        return Err(Unreadable);
     }
     let mut entries: Vec<Entry<'_>> = Vec::new();
     // What the projects of the repository ask for. Only modern files have entries for them.
@@ -40,7 +40,7 @@ pub(super) fn read(text: &str) -> Result<Contents, Unreadable> {
             continue;
         }
         let Some(entry) = entries.last_mut() else {
-            return Err(Unreadable::Format);
+            return Err(Unreadable);
         };
         let (key, value) = content.split_once(' ').unwrap_or((content, ""));
         let (key, value) = (unquote(key.trim_end_matches(':')), unquote(value));

@@ -42,7 +42,7 @@ pub(super) fn read_mod(text: &str) -> Result<Contents, Unreadable> {
                 version: next().to_owned(),
                 origin: Origin::Registry,
                 usage: Usage {
-                    is_direct: Some(comment.trim() != "indirect"),
+                    is_direct: Some(!is_indirect(comment)),
                     is_only_for_development: None,
                 },
                 line: number,
@@ -61,7 +61,7 @@ pub(super) fn read_mod(text: &str) -> Result<Contents, Unreadable> {
         }
     }
     if !has_module {
-        return Err(Unreadable::Format);
+        return Err(Unreadable);
     }
     let replaced: HashMap<_, _> = replaced.into_iter().collect();
     for package in &mut packages {
@@ -81,6 +81,12 @@ pub(super) fn read_mod(text: &str) -> Result<Contents, Unreadable> {
     Ok(packages.into())
 }
 
+/// Go writes a semicolon before any other comment on the same line.
+fn is_indirect(comment: &str) -> bool {
+    let comment = comment.trim();
+    comment == "indirect" || comment.starts_with("indirect;")
+}
+
 /// Whether `go.mod` names the modules of modules too, as it does since Go 1.17. `go.sum` adds nothing
 /// then, and also lists versions that are not used.
 pub(in crate::packages) fn lists_every_module(go_mod: &str) -> bool {
@@ -89,8 +95,10 @@ pub(in crate::packages) fn lists_every_module(go_mod: &str) -> bool {
         .find_map(|line| line.trim().strip_prefix("go "));
     let mut numbers = version.unwrap_or_default().trim().split('.');
     let mut next = || {
+        // A comment or the name of a pre-release can follow, as in "1.23rc1".
         let number = numbers.next()?;
-        number.parse::<u32>().ok()
+        let end = number.find(|c: char| !c.is_ascii_digit());
+        number[..end.unwrap_or(number.len())].parse::<u32>().ok()
     };
     (next(), next()) >= (Some(1), Some(17))
 }

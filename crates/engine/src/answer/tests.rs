@@ -1,11 +1,11 @@
 use knightsaber_core::diff::{FileDiff, FileStatus};
-use knightsaber_core::finding::{Category, Severity};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
 use super::shown::ShownCode;
 use super::*;
-use crate::related::SourceFile;
+use crate::fixtures::{self, source};
+use crate::redact::hide_tokens;
 
 const APP: &str = "\
 import os
@@ -26,25 +26,13 @@ struct Case {
 }
 
 fn case(comment: &str) -> Case {
-    let source = |path: &str, content: &str| SourceFile {
-        path: path.into(),
-        content: content.into(),
-    };
     let path = || "src/app.py".to_owned();
     let patch = "@@ -7 +7 @@\n-    return 0\n+    return sum(rows) / len(rows)\n";
     Case {
         finding: Finding {
-            path: path(),
-            start_line: 7,
-            end_line: 7,
-            severity: Severity::MustFix,
-            category: Category::FunctionalCorrectness,
             title: "Divides by zero".into(),
             explanation: "An empty list stops the report.".into(),
-            example: String::new(),
-            evidence: String::new(),
-            replacement: None,
-            rule: None,
+            ..fixtures::finding("src/app.py", 7, "")
         },
         file: ChangedFile {
             diff: FileDiff::from_hunks(path(), path(), FileStatus::Modified, patch).unwrap(),
@@ -126,6 +114,34 @@ fn only_shown_code_of_the_product_is_a_proof() {
 }
 
 #[test]
+fn proofs_are_told_from_comments_and_tests_in_other_languages_too() {
+    let mut case = case("See src/cart/mod.rs and src/cart/tests.rs");
+    let cart = "/* The total\n   is never negative here. */\nfn add(total: &mut u32, price: u32) {\n    // Only once, for all.\n    *total += price;\n}\n";
+    case.codebase = Codebase::new(vec![
+        source("src/cart/mod.rs", cart),
+        source("src/cart/tests.rs", "assert_eq!(total(&[]), 0);\n"),
+    ]);
+    let at = |path: &str, line| Some((path.to_owned(), line));
+    assert_eq!(case.proof("*total += price;"), at("src/cart/mod.rs", 5));
+    for quote in [
+        "is never negative here. */",
+        "// Only once, for all.",
+        "assert_eq!(total(&[]), 0);",
+    ] {
+        assert_eq!(case.proof(quote), None, "{quote}");
+    }
+}
+
+#[test]
+fn a_secret_is_seen_anywhere_in_a_long_finding() {
+    let key = format!("ghp_{}", "a1B2".repeat(9));
+    let mut case = case("won't fix");
+    case.file.content = Some(format!("{}key = \"{key}\"\n", "x = 1\n".repeat(149)));
+    let hides = |end| hides_secret(&case.file, 1, end);
+    assert!(hides(200) && hides(u32::MAX) && !hides(149));
+}
+
+#[test]
 fn only_the_words_of_the_person_set_a_finding_aside() {
     let wish = json!({"kind": "set_aside", "wish": "leave it like this"});
     let outcome = |comment: &str| case(comment).weigh(wish.clone()).outcome;
@@ -134,6 +150,15 @@ fn only_the_words_of_the_person_set_a_finding_aside() {
     assert_eq!(
         outcome("```\nleave it like this\n```\nWhy?"),
         Outcome::Stands
+    );
+    // Only the marks that began a block end it, and code within a line begins none.
+    assert_eq!(
+        outcome("```\n~~~\nleave it like this\n~~~\n```\nWhy?"),
+        Outcome::Stands
+    );
+    assert_eq!(
+        outcome("```total()``` is fine.\nLeave it like this."),
+        Outcome::SetAside
     );
     assert_eq!(outcome("Why is this bad?"), Outcome::Stands);
     let empty = json!({"kind": "set_aside", "wish": ""});
@@ -182,6 +207,27 @@ fn the_conversation_is_quoted_short_and_without_secrets() {
     );
     let is_marked = |line: &str| line.is_empty() || line.starts_with('>') || line.ends_with(':');
     assert!(shown.lines().all(is_marked), "{shown}");
+}
+
+#[test]
+fn no_part_of_a_secret_is_left_where_a_comment_is_cut() {
+    let key = format!("ghp_{}", "a1B2".repeat(9));
+    for shown_part in [4, 25, 39] {
+        let before = ".".repeat(MAX_THREAD_CHARS - shown_part);
+        let one = case(&format!("{before}{key} and more"));
+        // The same for an older comment, which gets the room that the newer ones leave.
+        let mut two = case("Why?");
+        let older = Said {
+            by: Speaker::Reviewer,
+            text: format!("{}{key} and more", &before["Why?".len()..]),
+        };
+        two.thread.insert(0, older);
+        for case in [one, two] {
+            let shown = case.talk(|talk| talk.conversation());
+            let shown = hide_tokens(&shown);
+            assert!(!shown.contains("ghp_"), "{shown_part}");
+        }
+    }
 }
 
 #[test]

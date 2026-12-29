@@ -44,7 +44,6 @@ pub struct Judged {
     pub old_times: Option<Times>,
     pub new_times: Option<Times>,
     /// Another script for the steps might reach what this one did not.
-    #[serde(default)]
     pub can_be_repaired: bool,
 }
 
@@ -160,8 +159,8 @@ enum Seen<'a> {
 
 pub fn judge(items: &[Item], evidence: &Evidence) -> Vec<Judged> {
     let report = &evidence.report;
-    let old = report.old.clone().unwrap_or_default();
-    let is_old_fine = report.old.is_some() && old.problem.is_none();
+    let old = report.old.as_ref();
+    let is_old_fine = old.is_some_and(|old| old.problem.is_none());
     let new_on_time = report.new.as_ref().filter(|side| !side.late);
     let new_problem = new_on_time.and_then(|side| side.problem);
     let mut judged = Vec::new();
@@ -242,6 +241,10 @@ fn judge_item(item: &Item, evidence: &Evidence) -> Judged {
     };
     let (old, new) = (see(Side::Old), see(Side::New));
     let (verdict, reason) = match item.kind {
+        // Without this, "all of them hold" would be true of none.
+        _ if old.is_empty() || new.is_empty() => {
+            open("It was not tried, because the time ran out.")
+        }
         Kind::Claim => judge_claim(item, &old, &new),
         Kind::Flow => judge_flow(item, &old, &new),
         Kind::Own => judge_own(item, &old, &new),
@@ -295,9 +298,6 @@ fn shown_instead(seen: &[Seen<'_>], attempts: &[Attempt]) -> Option<String> {
 fn judge_claim(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, String) {
     let is_miss = |seen: &Seen<'_>| matches!(seen, Seen::Fails(_) | Seen::Missing(_));
     let holds = |seen: &Seen<'_>| *seen == Seen::Holds;
-    if new.is_empty() || old.is_empty() {
-        return open("It was not tried, because the time ran out.");
-    }
     if new.iter().all(holds) {
         return if old.iter().all(holds) {
             open("The old version already did this, so the test does not show a change.")
@@ -334,8 +334,7 @@ fn judge_claim(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, Str
 /// An own proof says how the app has to be, so only the new version decides whether it holds. The old
 /// one decides whether a failure counts against the pull request.
 fn judge_own(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, String) {
-    let is_met = !new.is_empty() && new.iter().all(|seen| *seen == Seen::Holds);
-    if is_met && !old.is_empty() {
+    if new.iter().all(|seen| *seen == Seen::Holds) {
         let shown = item.checks.iter().map(ToString::to_string);
         let shown = shown.collect::<Vec<_>>().join(". ");
         return (Verdict::Proven, format!("{shown}."));
@@ -346,9 +345,6 @@ fn judge_own(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, Strin
 fn judge_flow(item: &Item, old: &[Seen<'_>], new: &[Seen<'_>]) -> (Verdict, String) {
     let holds = |seen: &Seen<'_>| *seen == Seen::Holds;
     let breaks = |seen: &Seen<'_>| matches!(seen, Seen::Fails(_) | Seen::Missing(_) | Seen::Errors);
-    if new.is_empty() || old.is_empty() {
-        return open("It was not tried, because the time ran out.");
-    }
     let worked = old.iter().all(holds);
     if worked && new.iter().all(holds) {
         return (Verdict::Same, "It works in both versions.".into());
@@ -435,7 +431,8 @@ fn look_at<'a>(item: &'a Item, attempt: &Attempt) -> Seen<'a> {
     }
     let mut failed = None;
     for (check, says_it_holds) in item.checks.iter().zip(&attempt.checks) {
-        if agrees(check, attempt) != *says_it_holds {
+        let is_clear_miss = !says_it_holds && holds_something_else(check, &attempt.outline);
+        if agrees(check, attempt) != *says_it_holds && !is_clear_miss {
             return Seen::Unclear;
         }
         if !says_it_holds {
@@ -470,4 +467,83 @@ fn agrees(check: &Check, attempt: &Attempt) -> bool {
         Check::Field { value, .. } => value.is_empty() || shows(outline, value),
         Check::Address { path } => attempt.address == *path,
     }
+}
+
+/// Whether the outline shows something else in the field of a check. With several fields of that name,
+/// all of them have to. Anything that is not sure counts as no.
+fn holds_something_else(check: &Check, outline: &str) -> bool {
+    let Check::Field { label, value } = check else {
+        return false;
+    };
+    let lines: Vec<&str> = outline.lines().collect();
+    let fields = lines.iter().enumerate().filter_map(|(at, line)| {
+        let (role, name, rest) = read_line(line)?;
+        let is_field = matches!(role, "textbox" | "searchbox" | "spinbutton" | "combobox");
+        if !is_field || !mentions(&name, label) {
+            return None;
+        }
+        let depth = indent(line);
+        let inside = lines[at + 1..].iter().copied();
+        let inside = inside.take_while(move |line| indent(line) > depth);
+        Some(if role == "combobox" {
+            is_other_option(inside, value)
+        } else {
+            is_other_text(&rest, inside, value)
+        })
+    });
+    let mut fields = fields.peekable();
+    fields.peek().is_some() && fields.all(|is_other| is_other)
+}
+
+/// The wanted option has to be there without being chosen. Otherwise it could go by another name.
+fn is_other_option<'a>(inside: impl Iterator<Item = &'a str>, wanted: &str) -> bool {
+    let options = inside.filter_map(read_line);
+    let options = options.filter(|(role, ..)| *role == "option");
+    let (chosen, others): (Vec<_>, Vec<_>) =
+        options.partition(|(.., rest)| rest.contains("[selected]"));
+    let has_wanted =
+        |options: &[(&str, String, String)]| options.iter().any(|(_, name, _)| shows(name, wanted));
+    !chosen.is_empty() && !has_wanted(&chosen) && (wanted.is_empty() || has_wanted(&others))
+}
+
+fn is_other_text<'a>(rest: &str, inside: impl Iterator<Item = &'a str>, wanted: &str) -> bool {
+    let mut text = rest.split_once(": ").map_or("", |(_, text)| text);
+    for line in inside {
+        let line = line.trim_start();
+        if let Some(inner) = line.strip_prefix("- text: ") {
+            text = inner;
+        } else if !line.starts_with("- /") {
+            return false;
+        }
+    }
+    let text = serde_json::from_str(text).unwrap_or_else(|_| text.to_owned());
+    if wanted.is_empty() {
+        !text.trim().is_empty()
+    } else {
+        !shows(&text, wanted)
+    }
+}
+
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// Role, name and the rest of a line such as `- textbox "Name" [disabled]: Ann`.
+fn read_line(line: &str) -> Option<(&str, String, String)> {
+    let line = line.trim_start().strip_prefix("- ")?;
+    // YAML puts a line with special characters in quotes and doubles those inside.
+    let (line, is_quoted) = match line.strip_prefix('\'') {
+        Some(line) => (line, true),
+        None => (line, false),
+    };
+    let (role, rest) = line.split_once(' ')?;
+    let rest = if is_quoted {
+        rest.replace("''", "'")
+    } else {
+        rest.to_owned()
+    };
+    let mut names = serde_json::Deserializer::from_str(&rest).into_iter::<String>();
+    let name = names.next()?.ok()?;
+    let rest = rest[names.byte_offset()..].to_owned();
+    Some((role, name, rest))
 }

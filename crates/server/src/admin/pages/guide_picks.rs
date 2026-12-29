@@ -2,13 +2,13 @@
 
 use knightsaber_engine::knowledge::{PACKS, Pack, PackRule};
 use knightsaber_llm::CallStep;
-use knightsaber_ui::components::{BadgeVariant, Button, ButtonType};
+use knightsaber_ui::components::BadgeVariant;
 use knightsaber_ui::parts::{Checkbox, Fold, FoldLook, ValueGroup, ValueOption, ValueSelect};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::columns::{DetailHead, Group, List, Row, RowSwitch, tag_of};
 use super::settings::Labeled;
-use super::words;
+use super::{main_button, words};
 use crate::admin::agent_setup::{KNOWLEDGE, Place};
 use crate::settings::Settings;
 use crate::steps;
@@ -233,17 +233,14 @@ impl<L: DataLoader> WebRenderSync<L> for AddTo<'_> {
         let mut custom = vec![ValueOption {
             value: "new",
             label: "New custom prompt",
-            disabled: false,
         }];
-        custom.extend(own.iter().map(|(value, label)| ValueOption {
-            value,
-            label,
-            disabled: false,
-        }));
+        custom.extend(
+            own.iter()
+                .map(|(value, label)| ValueOption { value, label }),
+        );
         let default = STEPS.map(|step| ValueOption {
             value: step.name(),
             label: steps::name(step),
-            disabled: false,
         });
         let groups = [
             ValueGroup {
@@ -269,11 +266,7 @@ impl<L: DataLoader> WebRenderSync<L> for AddTo<'_> {
                         ..ValueSelect::default()
                     },
                 }}
-                {Button {
-                    button_type: ButtonType::Submit,
-                    children: Some("Add to prompt"),
-                    ..Button::default()
-                }}
+                {main_button("Add to prompt")}
                 <p class="tc-quiet" id="target-hint">
                     "You see the text before anything is saved. For a rule about style, add it to both Find and Verify, because Verify otherwise drops it as a matter of taste."
                 </p>

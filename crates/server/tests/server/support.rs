@@ -1,7 +1,9 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
+use aws_lc_rs::rand;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::connect_info::MockConnectInfo;
@@ -23,12 +25,20 @@ use tower::ServiceExt;
 use wiremock::matchers::{body_partial_json, body_string_contains, method, path, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-pub const PASSWORD: &str = "correct horse battery";
+/// Has spaces, which a form sends in another way.
+pub static PASSWORD: LazyLock<String> = LazyLock::new(|| format!("a {} b", made_up()));
 /// Encrypts the keys that are saved in a test.
-pub const SECRET_KEY: &str = "0123456789abcdef0123456789abcdef";
-pub const WEBHOOK_SECRET: &str = "hook secret";
+pub static SECRET_KEY: LazyLock<String> = LazyLock::new(made_up);
+pub static WEBHOOK_SECRET: LazyLock<String> = LazyLock::new(made_up);
 /// Every request in a test comes from here, which is a trusted proxy.
 const PROXY: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 9);
+
+/// A key that is another one in every run, like a real one.
+pub fn made_up() -> String {
+    let mut bytes = [0_u8; 32];
+    rand::fill(&mut bytes).unwrap();
+    hex::encode(bytes)
+}
 
 /// A running server whose GitHub and model gateway are both the same local stand-in.
 pub struct TestServer {
@@ -63,6 +73,14 @@ pub async fn save_settings(pool: &PgPool, mode: Mode) {
         .unwrap();
 }
 
+/// Changes the stored settings.
+pub async fn change(pool: &PgPool, change: impl FnOnce(&mut Settings)) {
+    let store = SettingsStore::new(pool.clone());
+    let mut settings = store.load().await.unwrap();
+    change(&mut settings);
+    store.save(&settings).await.unwrap();
+}
+
 /// Starts the server against a stand-in for GitHub and the gateway, until the guard is dropped.
 pub async fn serve(pool: PgPool, mode: Mode, outside: &str) -> (Router, DropGuard) {
     serve_with(pool, mode, outside, |_| {}).await
@@ -89,16 +107,16 @@ pub async fn serve_saved(
         pool: pool.clone(),
         env_app: Some(EnvApp {
             app: GitHubApp::new(outside, "client", &private_key().unwrap()).unwrap(),
-            webhook_secret: WEBHOOK_SECRET.into(),
+            webhook_secret: WEBHOOK_SECRET.as_str().into(),
         }),
         github_urls: GitHubUrls::parse(outside, "https://github.com").unwrap(),
         env_keys: EnvKeys::default().with(GatewayKind::MeshApi, "key", Some(outside)),
-        vault: Some(Vault::new(&SECRET_KEY.into()).unwrap()),
+        vault: Some(Vault::new(&SECRET_KEY.as_str().into()).unwrap()),
         // Nobody listens there, so no test can ask the real one by mistake.
         osv: Osv::at("http://127.0.0.1:9").unwrap(),
         programs: Programs::new("/nowhere/opengrep", "/nowhere/trivy"),
         catalog_url: None,
-        admin_password: PASSWORD.into(),
+        admin_password: PASSWORD.as_str().into(),
         trusted_proxies: TrustedProxies::parse("10.0.0.0/8").unwrap(),
         public_url: None,
         parallel_reviews: 4,
@@ -135,7 +153,7 @@ impl TestServer {
     }
 
     pub async fn push(&self, head_sha: &str) -> Response<Body> {
-        self.send(webhook(&opened(head_sha), WEBHOOK_SECRET)).await
+        self.send(webhook(&opened(head_sha), &WEBHOOK_SECRET)).await
     }
 
     /// Waits until the review of a commit has ended and returns its status.
@@ -264,18 +282,22 @@ impl TestServer {
 /// busy machine can need many times as long as an idle one.
 pub const PATIENCE: Duration = Duration::from_secs(300);
 
+/// The status of the review of a commit, once it has ended.
+pub async fn status(pool: &PgPool, head_sha: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT status::text FROM reviews WHERE head_sha = $1 AND finished_at IS NOT NULL",
+    )
+    .bind(head_sha)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
 /// Waits until the review of a commit has ended and returns its status.
 pub async fn outcome(pool: &PgPool, head_sha: &str) -> String {
     let began = Instant::now();
     while began.elapsed() < PATIENCE {
-        let status: Option<String> = sqlx::query_scalar(
-            "SELECT status::text FROM reviews WHERE head_sha = $1 AND finished_at IS NOT NULL",
-        )
-        .bind(head_sha)
-        .fetch_optional(pool)
-        .await
-        .unwrap();
-        if let Some(status) = status {
+        if let Some(status) = status(pool, head_sha).await {
             return status;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;

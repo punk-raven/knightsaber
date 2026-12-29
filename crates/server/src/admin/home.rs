@@ -11,7 +11,7 @@ use super::pages::{Nav, Page, counted};
 use super::settings::Section;
 use super::{Admin, PageError};
 use crate::runs::{RunFilter, RunKind};
-use crate::settings::{Mode, Settings, names};
+use crate::settings::{Settings, names};
 use knightsaber_llm::CallProblem;
 use serde::Deserialize;
 
@@ -54,6 +54,15 @@ pub(super) async fn show(
     let overview = admin.runs.overview(place.repo).await?;
     let spent = admin.spending.today().await?;
     let mut needs = needs(&settings, &providers);
+    if let Some(text) = admin.unreadable_settings().await? {
+        let need = Need {
+            is_bad: true,
+            text,
+            action: "Open",
+            href: Section::Reviews.page().to_owned(),
+        };
+        needs.insert(0, need);
+    }
     let waiting = admin.queue.count_over_limit().await?;
     if waiting > 0 {
         let waiting = counted(waiting, "review waits", "reviews wait");
@@ -75,7 +84,6 @@ pub(super) async fn show(
     }
     let page = Page {
         nav: Nav::Home,
-        is_live: settings.mode == Mode::Live,
         refresh_seconds: matches!(connection, Connection::NoAnswer).then_some(RETRY_SECONDS),
         starts: admin.starts(&settings).await?,
         content: HomePage {
@@ -142,7 +150,7 @@ fn needs(settings: &Settings, providers: &[Provider]) -> Vec<Need> {
     }
     for provider in providers.iter().filter(|provider| provider.is_usable()) {
         for model in provider.models.iter().filter(|model| model.is_refused) {
-            let users = settings.users_of(provider.kind, Some(&model.id));
+            let users = settings.users_of(provider.kind, &model.id);
             if users.is_empty() {
                 continue;
             }
