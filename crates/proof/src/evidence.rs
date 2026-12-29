@@ -10,7 +10,7 @@ use thiserror::Error;
 use zip::ZipArchive;
 
 use crate::clean::{clean_line, clean_text};
-use crate::script::Item;
+use crate::script::{Item, MAX_PATH_BYTES};
 use crate::wire::{Attempt, FORMAT, Moment, Report, Side, SideReport};
 
 /// Of the archive as it arrives. Videos hardly get smaller in it.
@@ -105,7 +105,11 @@ impl Evidence {
             } else {
                 MAX_VIDEO_BYTES
             };
-            let bytes = read_at_most(entry, limit.min(left))?;
+            let bytes = match read_at_most(entry, limit.min(left)) {
+                // One long recording must not cost the whole proof. Its item then has none.
+                Err(Refused::TooLarge) if limit == MAX_VIDEO_BYTES => continue,
+                bytes => bytes?,
+            };
             left -= bytes.len() as u64;
             if name == REPORT_NAME {
                 report = Some(bytes);
@@ -212,7 +216,8 @@ fn fits(attempt: &Attempt, item: &Item) -> bool {
 }
 
 fn tidy(attempt: &mut Attempt) {
-    attempt.address = clean_line(&attempt.address, MAX_ERROR_CHARS);
+    // Whole, because a check compares it with a path.
+    attempt.address = clean_line(&attempt.address, MAX_PATH_BYTES);
     attempt.text = clean_text(&attempt.text, MAX_PAGE_CHARS);
     attempt.outline = clean_text(&attempt.outline, MAX_PAGE_CHARS);
     for errors in [&mut attempt.page_errors, &mut attempt.server_errors] {
