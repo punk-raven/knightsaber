@@ -529,6 +529,10 @@ impl World {
     }
 
     fn answer(&mut self, verb: &Method, path: &str, query: &str, body: &Value) -> Response {
+        let page: usize = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("page=")?.parse().ok())
+            .unwrap_or(1);
         if path == "/chat/completions" {
             self.model_calls.push(body.clone());
             return axum::Json(self.model(body)).into_response();
@@ -598,7 +602,7 @@ impl World {
             let repos = repos.iter().map(|(id, name)| {
                 json!({"id": id, "full_name": name, "archived": self.archived.contains(id)})
             });
-            let repos: Vec<Value> = repos.collect();
+            let repos: Vec<Value> = repos.skip((page - 1) * 100).take(100).collect();
             return axum::Json(json!({"repositories": repos})).into_response();
         }
         if path == "/graphql" {
@@ -622,10 +626,6 @@ impl World {
         let id = |text: &str| text.parse::<i64>().unwrap();
         let not_found = || refusal(404, "Not Found");
         let page = |items: Vec<Value>| {
-            let page: usize = query
-                .split('&')
-                .find_map(|pair| pair.strip_prefix("page=")?.parse().ok())
-                .unwrap_or(1);
             let items: Vec<Value> = items.into_iter().skip((page - 1) * 100).take(100).collect();
             axum::Json(json!(items)).into_response()
         };

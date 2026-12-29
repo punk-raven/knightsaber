@@ -73,6 +73,28 @@ async fn answers(server: &MockServer, url: &str, page: &str, body: Value) {
 }
 
 #[tokio::test]
+async fn a_list_that_is_cut_off_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/app/installations/5/access_tokens"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"token": "all"})))
+        .mount(&server)
+        .await;
+    // Every page is full, so the list never ends.
+    let repos = vec![json!({"id": 1, "full_name": "acme/web"}); 100];
+    answer(
+        &server,
+        "/installation/repositories",
+        json!({"repositories": repos}),
+    )
+    .await;
+    let app = GitHubApp::new(server.uri(), "client", &private_key().unwrap()).unwrap();
+    let listed = app.installed_repos(InstallationId(5)).await;
+    let count = listed.map(|repos| repos.len());
+    assert!(count.is_err(), "{count:?} repositories look like all");
+}
+
+#[tokio::test]
 async fn reads_every_page_of_files_and_flags_missing_patches() {
     let server = MockServer::start().await;
     let repo = repo(&server).await;
