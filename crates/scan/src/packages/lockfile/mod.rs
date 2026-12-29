@@ -70,6 +70,10 @@ pub(super) struct Contents {
     pub packages: Vec<Package>,
     /// Entries that name no exact version.
     pub not_pinned: usize,
+    /// Other files that are read together with it, as they are written there. Only those of pip.
+    pub includes: Vec<String>,
+    /// Whether it names a source other than PyPI, which then counts for every package. Only for pip.
+    pub has_other_source: bool,
 }
 
 /// Why a lock file cannot be used. It never quotes the file, which can contain a password.
@@ -177,7 +181,7 @@ impl From<Vec<Package>> for Contents {
     fn from(packages: Vec<Package>) -> Self {
         Self {
             packages,
-            not_pinned: 0,
+            ..Self::default()
         }
     }
 }
