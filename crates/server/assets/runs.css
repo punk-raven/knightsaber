@@ -1111,7 +1111,8 @@
   text-overflow: ellipsis;
 }
 .rv-file-head h2 > span:not(:last-child) {
-  flex-shrink: 1000;
+  /* So high that the name does not even lose a part of a pixel, which would cut its end. */
+  flex-shrink: 1000000;
   color: var(--ink-mid);
 }
 .rv-file-head small {

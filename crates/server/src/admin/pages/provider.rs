@@ -236,7 +236,7 @@ impl<L: DataLoader> WebRenderSync<L> for KeyState<'_> {
         let provider = self.provider;
         let name = provider.kind.name();
         let is_own_server = provider.kind == GatewayKind::OwnServer;
-        let (tone, text) = match (provider.state(), provider.accepted_at) {
+        let (tone, text) = match (provider.key_state(), provider.accepted_at) {
             (State::KeyRefused, _) => ("bad", format!("{name} did not accept this key.")),
             (State::Unreadable, _) => (
                 "bad",

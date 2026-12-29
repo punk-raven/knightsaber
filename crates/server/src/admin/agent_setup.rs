@@ -291,8 +291,11 @@ impl Fields {
     }
 }
 
-/// Answers a form that was not saved.
+/// Answers a form that was not saved. When there is no page to show it on, the way on stays as it is.
 pub(super) fn refused(page: Response) -> Response {
+    if !page.status().is_success() {
+        return page;
+    }
     (StatusCode::UNPROCESSABLE_ENTITY, page).into_response()
 }
 

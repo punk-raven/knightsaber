@@ -572,7 +572,7 @@ impl<L: DataLoader> WebRenderSync<L> for FileSection<'_> {
         let id = format!("file-{}", file.index);
         let title = file.title();
         let fold = format!("Fold {title}");
-        let path = words::name(&diff.path);
+        let path = words::whole_path(&diff.path);
         // The name of the file stays readable when there is no room for its folders.
         let (folder, name) = path.split_at(path.rfind('/').map_or(0, |slash| slash + 1));
         let status = match diff.status {

@@ -448,6 +448,13 @@ async fn a_server_that_github_cannot_reach_gets_an_app_and_waits_for_no_event(po
     let html = later.page("/settings/github").await;
     assert!(html.contains(&format!("{ADDRESS}/webhooks/github")));
     assert!(html.contains("None yet") && !html.contains("no public address"));
+
+    // The browser does not send the field with the address from the environment.
+    let answer = later
+        .post("/setup/github", "owner=organization&organization=a%2Fb")
+        .await;
+    assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(address_field(&text(answer).await), ADDRESS);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -488,7 +495,7 @@ async fn whoever_comes_back_without_an_app_finds_what_they_entered(pool: PgPool)
     let body = format!("owner=organization&organization=acme&address={ADDRESS}&checked={ADDRESS}");
     let sent = setup.post("/setup/github", &body).await;
     let cookie = sent.headers()[SET_COOKIE].to_str().unwrap().to_owned();
-    assert!(cookie.contains("Secure; HttpOnly; SameSite=Strict"));
+    assert!(cookie.ends_with("; Path=/; Max-Age=86400; Secure; HttpOnly; SameSite=Strict"));
     assert!(text(sent).await.contains(again));
 
     let back = async |draft: &str| {
@@ -720,6 +727,11 @@ async fn a_forged_installation_id_changes_nothing(pool: PgPool) {
     tokio::time::sleep(OUTDATED).await;
     let html = setup.page("/setup/repositories").await;
     assert!(html.contains("only an owner of acme can allow it"));
+    let link = html.split_once("data-copy=\"").unwrap().1;
+    let link = link.split('"').next().unwrap();
+    assert!(link.ends_with("/installations/new"), "{link}");
+    // It can also be copied by hand.
+    assert!(html.contains(&format!("{link}</code>")), "{html}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -781,6 +793,11 @@ async fn the_setup_says_why_an_allowed_account_shows_no_repositories(pool: PgPoo
     }
     let html = setup.page("/setup/repositories").await;
     assert!(html.contains("The App is suspended for acme"), "{html}");
+    let open = r#"href="/settings/github/open?account=acme""#;
+    assert!(
+        html.contains(open) && !html.contains("Install on GitHub"),
+        "{html}"
+    );
     // The account that is not allowed is the only one named so.
     assert!(html.contains("<b>stranger installed it, but"), "{html}");
 
@@ -1117,4 +1134,13 @@ async fn a_provider_key_from_the_environment_counts_as_done(pool: PgPool) {
         page.contains("MeshAPI") && page.contains("From .env"),
         "{page}"
     );
+    let key = page.split_once(r#"name="key""#).unwrap().1;
+    assert!(!key.split_once('>').unwrap().0.contains("required"));
+
+    // The provider that is chosen stays when all of them are shown.
+    let page = panel.page("/setup/provider?p=groq").await;
+    let all = "/setup/provider?p=groq&amp;all=true";
+    assert!(page.contains(all), "{page}");
+    let page = panel.page(&all.replace("&amp;", "&")).await;
+    assert!(page.contains(r#"name="provider" value="groq""#), "{page}");
 }

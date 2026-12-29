@@ -178,11 +178,13 @@ impl Answers {
         Ok(())
     }
 
-    /// Notes that a comment has changed. Until it is answered, its newest text counts anyway.
+    /// Notes that a comment has changed. Until it is answered, its newest text counts anyway. The
+    /// answer can stand in the row of another comment of its conversation.
     pub async fn edited(&self, comment_id: i64) -> sqlx::Result<()> {
         sqlx::query(
             "UPDATE answers SET was_edited = true
-             WHERE comment_id = $1 AND status IN ('posting', 'posted', 'saved')",
+             WHERE thread_id = (SELECT thread_id FROM answers WHERE comment_id = $1)
+               AND COALESCE(asked_id, comment_id) = $1 AND status IN ('posting', 'posted', 'saved')",
         )
         .bind(comment_id)
         .execute(&self.pool)

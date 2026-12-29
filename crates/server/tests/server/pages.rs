@@ -356,7 +356,7 @@ async fn the_tree_shows_folders_types_and_findings(pool: PgPool) {
     assert_eq!(html.matches("data-jump=").count(), 2);
     assert!(html.contains(r##"href="#finding-0""##) && html.contains(r#"title="Small x""#));
     // The page allows no styles of its own.
-    assert!(!html.contains("style="));
+    assert!(!html.contains("style=") && !html.contains("<style"));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -463,6 +463,19 @@ async fn long_changes_come_in_parts(pool: PgPool) {
         let times = html.matches(&call).count() + later.matches(&call).count();
         assert_eq!(times, 1, "{call}");
     }
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_long_path_is_copied_as_a_whole(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    let path = format!("{}a.py", "deep/".repeat(100));
+    panel
+        .fake
+        .world()
+        .open(7, "aaa", vec![file(&path, "one()")]);
+    let id = panel.review("aaa", &json!([])).await;
+    let html = panel.html(&format!("/reviews/{id}/files")).await;
+    assert!(html.contains(&format!(r#"data-copy="{path}""#)), "{html}");
 }
 
 /// A file of 1200 lines that changed in lines 20 and 1000.
@@ -627,6 +640,7 @@ async fn reviews_from_before_the_logs_show_only_totals(pool: PgPool) {
     ] {
         let html = panel.html(&url).await;
         assert!(html.contains("1,200") && html.contains("$0.25"), "{html}");
+        assert!(!html.contains("were interrupted"), "{html}");
         assert!(!html.contains("data-pick"));
     }
 }

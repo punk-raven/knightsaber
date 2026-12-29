@@ -200,7 +200,11 @@ impl Stage {
         let world = self.site.fake.world();
         let posted = world.reviews.iter().map(|(_, review)| review.to_string());
         let summaries = world.summaries.iter().map(|(_, text)| text.clone());
-        for text in rows.into_iter().chain(posted).chain(summaries) {
+        let sent = world.model_calls.iter().map(Value::to_string);
+        let checks = world.checks.iter();
+        let checks = checks.map(|check| format!("{} {}", check.title, check.text));
+        let public = posted.chain(summaries).chain(checks);
+        for text in rows.into_iter().chain(public).chain(sent) {
             assert!(!text.contains(&secret), "{text}");
         }
     }
