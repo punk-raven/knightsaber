@@ -47,6 +47,7 @@ pulldown-cmark.workspace = true
 knightsaber-github = { workspace = true, features = ["test-util"] }
 tar.workspace = true
 time = { workspace = true, features = ["formatting", "macros"] }
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 wiremock.workspace = true
 zip.workspace = true
