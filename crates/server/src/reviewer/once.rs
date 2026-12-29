@@ -94,6 +94,10 @@ pub async fn review_once(
     for note in unread.notes() {
         tracing::info!(?note);
     }
+    // Before the whole repository is downloaded for nothing.
+    if change.files.is_empty() {
+        return Ok(ReviewedOnce::NothingToReview);
+    }
     let mut notes = Vec::new();
     let Read {
         pull_request,
