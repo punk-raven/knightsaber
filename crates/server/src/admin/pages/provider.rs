@@ -157,7 +157,7 @@ impl<L: DataLoader> WebRenderSync<L> for KeyCard<'_> {
                             </span>
                             <b>{key_end}</b>
                         </p>
-                        <div class="pb-grid-2 pb-pair">
+                        <div class="pb-pair">
                             {if shows_form {
                                 let text = if is_own_server { "Change" } else { "Replace key" };
                                 quiet_link(&edit, text).render(cx)?;

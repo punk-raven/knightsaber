@@ -1195,6 +1195,7 @@
 }
 
 .rv-code {
+  container-type: inline-size;
   overflow-x: auto;
 }
 .rv-code:focus-visible {
@@ -1315,9 +1316,6 @@
   white-space: normal;
 }
 /* A finding stays in view when the code is scrolled sideways. */
-.rv-code {
-  container-type: inline-size;
-}
 .rv-card-row > td > div {
   position: sticky;
   left: 12px;
@@ -1405,10 +1403,7 @@ div.rv-step b {
 .rv-track line {
   stroke: var(--line);
 }
-.rv-track[data-tone='quiet'] {
-  fill: var(--ink-faint);
-}
-.rv-track[data-tone='line'] {
+.rv-track:is([data-tone='quiet'], [data-tone='line']) {
   fill: var(--ink-faint);
 }
 .rv-track[data-tone='bad'] {
