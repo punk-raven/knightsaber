@@ -13,7 +13,7 @@ use secrecy::ExposeSecret;
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader, Lines};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
@@ -39,6 +39,18 @@ struct Program {
     child: Child,
     address: String,
     log: Arc<Mutex<String>>,
+}
+
+fn keep(log: &Mutex<String>, line: &str) {
+    let mut log = log.lock().unwrap();
+    log.push_str(line);
+    log.push('\n');
+}
+
+async fn keep_all(mut lines: Lines<BufReader<impl AsyncRead + Unpin>>, log: Arc<Mutex<String>>) {
+    while let Ok(Some(line)) = lines.next_line().await {
+        keep(&log, &line);
+    }
 }
 
 impl Drop for Stage {
@@ -105,15 +117,11 @@ impl Stage {
             address = line
                 .split_once("listening address=")
                 .map(|(_, address)| address.to_owned());
+            keep(&log, &line);
         }
-        let kept = Arc::clone(&log);
-        tokio::spawn(async move {
-            while let Ok(Some(line)) = lines.next_line().await {
-                let mut kept = kept.lock().unwrap();
-                kept.push_str(&line);
-                kept.push('\n');
-            }
-        });
+        tokio::spawn(keep_all(lines, Arc::clone(&log)));
+        let errors = BufReader::new(child.stderr.take().unwrap()).lines();
+        tokio::spawn(keep_all(errors, Arc::clone(&log)));
         Program {
             child,
             address: address.unwrap(),
@@ -652,15 +660,21 @@ async fn eight_large_reviews_at_once_stay_within_bounds(pool: PgPool) {
     program.stop().await;
 }
 
-/// The next program takes over a reading that was cut off in its first call to a model.
+/// The next program takes over a reading that was cut off after its first part, and does not pay for
+/// that part again.
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_reading_of_the_rules_survives_a_crash(pool: PgPool) {
     let stage = Stage::set(pool).await;
     {
         let mut world = stage.fake.world();
         world.installed_at = Some("2026-06-01T00:00:00Z".into());
-        let place = ("main".to_owned(), "AGENTS.md".to_owned());
-        world.tree.insert(place, "- Use tabs.\n".to_owned());
+        world.rules = json!([]);
+        // Each fits into one request, but not both together.
+        let more = "This is how the team works.\n\n".repeat(140);
+        for (path, rule) in [("AGENTS.md", "Use tabs."), ("CLAUDE.md", "Commit often.")] {
+            let place = ("main".to_owned(), path.to_owned());
+            world.tree.insert(place, format!("- {rule}\n\n{more}"));
+        }
     }
     sqlx::query(
         "INSERT INTO rule_readings (installation_id, repo_id, repo, limit_usd)
@@ -671,8 +685,11 @@ async fn a_reading_of_the_rules_survives_a_crash(pool: PgPool) {
     .unwrap();
     stage.slow(Method::POST, "/chat/completions", 1);
     let first = stage.launch().await;
-    let asked = async || stage.fake.world().rule_prompts.len() == 1;
-    wait_for("the model is asked", asked).await;
+    let asked = async || {
+        let saved = number(&stage.pool, "SELECT count(*) FROM rule_blocks").await;
+        saved > 0 && stage.fake.world().rule_prompts.len() == 2
+    };
+    wait_for("one part is saved", asked).await;
     first.kill().await;
 
     sqlx::query("UPDATE rule_readings SET leased_until = now() - interval '1 second'")
@@ -689,6 +706,8 @@ async fn a_reading_of_the_rules_survives_a_crash(pool: PgPool) {
         reading == ("done".into(), 2)
     };
     wait_for("the reading ends", ended).await;
+    let asked = stage.fake.world().rule_prompts.len();
+    assert_eq!(asked, 3, "the part that was saved is read again");
     let log = second.log.lock().unwrap().clone();
     assert!(!log.contains("Use tabs"), "{log}");
 }
