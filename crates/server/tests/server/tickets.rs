@@ -138,7 +138,7 @@ async fn an_answer_is_used_again_until_the_issue_or_the_change_moves(pool: PgPoo
 async fn review_same(site: &Site, head: &str) {
     let files = std::mem::take(&mut site.fake.world().pulls.get_mut(&7).unwrap().files);
     site.fake.world().open(7, head, files);
-    review(site, head).await;
+    site.review(head).await;
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

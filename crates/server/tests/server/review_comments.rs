@@ -1,7 +1,7 @@
 //! What people write on the code of a pull request, and what is learned from it after the merge.
 
 use axum::http::{Method, StatusCode};
-use knightsaber_server::Limits;
+use knightsaber_server::{Limits, SettingsStore};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
