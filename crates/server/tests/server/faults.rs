@@ -919,6 +919,47 @@ async fn a_summary_github_accepted_without_answering_is_reused(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_push_without_a_new_finding_writes_the_summary_once(pool: PgPool) {
+    let site = Site::with_finding(pool).await;
+    assert_eq!(site.review("aaa").await, "posted");
+    let writes = || {
+        let world = site.fake.world();
+        let asked = world.asked.iter();
+        asked
+            .filter(|path| path.contains("/issues/comments/"))
+            .count()
+    };
+    let files = |head: &str| vec![file("a.py", "wrong()"), file("b.py", &format!("{head}()"))];
+    let link = "#discussion_r1";
+    assert!(site.summary().contains(link), "{}", site.summary());
+
+    let before = writes();
+    site.fake.world().open(7, "bbb", files("bbb"));
+    assert_eq!(site.review("bbb").await, "posted");
+    assert_eq!(writes() - before, 1);
+    let summary = site.summary();
+    assert!(
+        summary.contains("commit `bbb`") && summary.contains(link),
+        "{summary}"
+    );
+
+    // Without the list of comments only the links are missing.
+    let refused = Trouble::Refuse(403, vec![], "no access");
+    {
+        let mut world = site.fake.world();
+        world.open(7, "ccc", files("ccc"));
+        world.go_wrong(Method::GET, "/pulls/7/comments", 100, refused);
+    }
+    assert_eq!(site.review("ccc").await, "posted");
+    let summary = site.summary();
+    assert!(
+        summary.contains("commit `ccc`") && !summary.contains(link),
+        "{summary}"
+    );
+    assert_eq!(site.review_count(), 1);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_renamed_repository_keeps_its_history(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     assert_eq!(site.review("aaa").await, "posted");
