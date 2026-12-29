@@ -6,11 +6,13 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use rustix::process::{Pid, Signal, kill_process_group, setpriority_pgrp};
+use rustix::process::{
+    Pid, Signal, WaitId, WaitIdOptions, kill_process_group, setpriority_pgrp, waitid,
+};
 use thiserror::Error;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use super::room::Room;
 
@@ -79,9 +81,8 @@ pub(super) async fn run(
         if answer.len() > limits.output_bytes {
             return Err(RunError::TooMuchOutput);
         }
+        group.end().await?;
         child.wait().await?;
-        // From here on, its number can belong to somebody else.
-        group.0 = None;
         Ok(answer)
     };
     timeout(limits.time, answer)
@@ -104,13 +105,33 @@ impl Group {
         }
         Self(group)
     }
+
+    /// Waits until the program has ended by itself, and stops what it left behind. Its number is
+    /// still taken then, because nobody has asked for its exit code. Later it can belong to
+    /// somebody else.
+    async fn end(&mut self) -> io::Result<()> {
+        const LOOK_AGAIN: Duration = Duration::from_millis(5);
+        let Some(program) = self.0 else {
+            return Ok(());
+        };
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        while waitid(WaitId::Pid(program), options)?.is_none() {
+            sleep(LOOK_AGAIN).await;
+        }
+        self.kill();
+        Ok(())
+    }
+
+    fn kill(&mut self) {
+        if let Some(group) = self.0.take() {
+            // It fails when everything has ended already.
+            let _ = kill_process_group(group, Signal::KILL);
+        }
+    }
 }
 
 impl Drop for Group {
     fn drop(&mut self) {
-        if let Some(group) = self.0 {
-            // It fails when everything has ended already.
-            let _ = kill_process_group(group, Signal::KILL);
-        }
+        self.kill();
     }
 }

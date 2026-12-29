@@ -171,6 +171,17 @@ async fn a_slow_program_is_stopped_with_all_that_it_started() {
 }
 
 #[tokio::test]
+async fn what_a_program_leaves_behind_is_stopped() {
+    let fake = Fake::new(
+        r#"/bin/sleep 60 > /dev/null 2>&1 & echo $! > "$notes/child"
+           echo '{"results": []}'"#,
+    );
+    let report = patterns(&fake.programs(), &python()).await;
+    assert_eq!(report, ProgramReport::default());
+    assert!(ends(&fake, "child").await);
+}
+
+#[tokio::test]
 async fn a_program_ends_when_nobody_waits_for_it() {
     let fake = Fake::new(HANGS);
     let programs = fake.programs();
