@@ -556,7 +556,7 @@ const GO_MOD: &str = "module github.com/acme/shop
 go 1.22
 
 require (
-	example.org/left-pad v1.0.0 // indirect
+	example.org/left-pad v1.0.0 // indirect; pinned for a fix
 	example.org/old v1.0.0
 	example.org/local v1.0.0
 )
@@ -1105,7 +1105,10 @@ async fn go_sum_counts_only_where_go_mod_is_not_enough() {
     let go_mod = |version: &str| format!("module x\n\ngo {version}\n");
     let repo =
         |version: &str| Repo::changing("go.sum", "", GO_SUM).with("go.mod", "", &go_mod(version));
-    assert_eq!(repo("1.22").check(&fake.osv).await.checked, 0);
+    for lists_all in ["1.22", "1.22.3", "1.23rc1", "1.22 // as in CI"] {
+        let checked = repo(lists_all).check(&fake.osv).await.checked;
+        assert_eq!(checked, 0, "{lists_all}");
+    }
     assert_eq!(repo("1.16").check(&fake.osv).await.checked, 1);
 }
 
@@ -1122,6 +1125,24 @@ async fn check_against(response: ResponseTemplate) -> (PackageReport, usize, Dur
         .await;
     let requests = server.received_requests().await.unwrap().len();
     (report, requests, start.elapsed())
+}
+
+/// The dependency has the same last name as the scoped package that needs it.
+#[tokio::test]
+async fn a_scope_is_no_folder_of_its_own_in_a_lock_file_of_bun() {
+    let fake = osv_with_hole("npm", "left-pad").await;
+    let lock = json!({
+        "workspaces": {"": {
+            "dependencies": {"@acme/left-pad": "1"}, "devDependencies": {"left-pad": "1"},
+        }},
+        "packages": {
+            "@acme/left-pad": ["@acme/left-pad@2.0.0", "", {"dependencies": {"left-pad": "1"}}, ""],
+            "left-pad": ["left-pad@1.0.0", "", {}, ""],
+        },
+    });
+    let report = Repo::changing("bun.lock", "", &lock.to_string());
+    let report = report.check(&fake.osv).await;
+    assert_eq!(only(&report).severity, Severity::MustFix);
 }
 
 #[tokio::test]
