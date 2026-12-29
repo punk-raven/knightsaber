@@ -214,7 +214,7 @@ fn a_harmless_word_inside_the_name_of_a_secret_hides_nothing() {
         "latestApiKey",
         "CONTEST_PASSWORD",
         "TESTRAIL_API_KEY",
-        "MOCKUPS_API_KEY",
+        "HAMMOCK_API_KEY",
         "RESAMPLER_API_KEY",
         "UNENCRYPTED_PASSWORD",
         "UNSEALED_SECRET",
