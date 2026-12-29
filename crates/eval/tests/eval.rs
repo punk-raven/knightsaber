@@ -398,6 +398,39 @@ async fn failed_reviews_are_charged_and_tried_again() {
     assert_eq!((retried.reviewed, retried.charged_usd), (2, 9.5));
 }
 
+#[tokio::test]
+async fn a_recheck_without_an_earlier_review_costs_nothing() {
+    let shop = Shop::new("recheck");
+    let (server, models) = fake_models().await;
+    let (manifest, results) = (shop.manifest(2), shop.results());
+    let found_in = [RunDir::new(shop.folder.join("earlier"))];
+    found_in[0].start(&settings("reviewer")).unwrap();
+    let recheck = async || {
+        let setup = Setup {
+            steps: Steps::Recheck {
+                crew: &models,
+                found_in: &found_in,
+            },
+            prices: StepPrices::default(),
+        };
+        let repo = shop.repo();
+        let limits = limits(8.0);
+        run(whole(&repo), &manifest, setup, &options(), limits, &results)
+            .await
+            .unwrap()
+    };
+    for _ in 0..2 {
+        let missing = recheck().await;
+        assert_eq!((missing.failed, missing.charged_usd), (2, 0.0));
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+
+    attempt(&shop, &manifest, &models, 8.0, &found_in[0]).await;
+    let checked = recheck().await;
+    // The bug is checked and sorted, and there is nothing to check in the clean case.
+    assert_eq!((checked.reviewed, checked.charged_usd), (2, 0.5));
+}
+
 #[test]
 fn a_results_folder_refuses_other_settings_and_unknown_hits() {
     let shop = Shop::new("settings");
