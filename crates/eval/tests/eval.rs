@@ -383,6 +383,55 @@ async fn a_run_stops_at_the_limit_resumes_and_is_scored() {
     assert!(report.to_judge.is_empty());
 }
 
+/// The till takes longer than the tax, so it is still under way when the third case is loaded.
+#[tokio::test]
+async fn a_case_that_cannot_be_loaded_loses_no_review_that_is_under_way() {
+    let shop = Shop::new("lost");
+    let (server, models) = fake_models().await;
+    Mock::given(body_partial_json(json!({"model": "reviewer"})))
+        .and(body_string_contains("till.py"))
+        .respond_with(
+            completion(&json!({"findings": [], "missing_tests": []}))
+                .set_delay(Duration::from_secs(1)),
+        )
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let (whole_manifest, results) = (shop.manifest(2), shop.results());
+    let mut manifest = shop.manifest(2);
+    let mut gone = shop.manifest(2).cases.remove(1);
+    gone.id = "gone".into();
+    gone.head = "0123456789abcdef0123456789abcdef01234567".into();
+    manifest.cases.push(gone);
+    let setup = Setup {
+        steps: Steps::All(&models),
+        prices: StepPrices::default(),
+    };
+    let ended = run(
+        whole(&shop.repo()),
+        &manifest,
+        setup,
+        &options(),
+        limits(20.0),
+        &results,
+    )
+    .await;
+    assert!(ended.is_err(), "the missing commit is reported");
+
+    let asked = server.received_requests().await.unwrap().len();
+    let later = attempt(&shop, &whole_manifest, &models, 20.0, &results).await;
+    assert_eq!(
+        later,
+        Progress {
+            already_reviewed: 2,
+            charged_usd: 1.5,
+            ..Progress::default()
+        }
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), asked, "nothing is paid for twice");
+}
+
 #[tokio::test]
 async fn failed_reviews_are_charged_and_tried_again() {
     let shop = Shop::new("failed");
