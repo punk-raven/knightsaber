@@ -1,14 +1,14 @@
 use crate::fake::{Fake, file, findings};
 use crate::support::{
-    PASSWORD, TestServer, WEBHOOK_SECRET, finding, opened, outcome, save_settings, serve,
-    serve_with, triage, webhook,
+    PASSWORD, TestServer, WEBHOOK_SECRET, finding, opened, outcome, serve, serve_with, triage,
+    webhook,
 };
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::header::{CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE};
 use axum::http::{Request, Response, StatusCode};
 use futures_util::future::join_all;
-use knightsaber_server::{Limits, Mode, Settings, SettingsStore};
+use knightsaber_server::{Mode, Settings, SettingsStore};
 use serde_json::json;
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -426,19 +426,4 @@ async fn pages_name_files_that_exist(pool: PgPool) {
         );
         assert!(link.contains("?v=") || link.ends_with(".woff2"), "{link}");
     }
-}
-
-#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn settings_from_before_the_limits_keep_their_models(pool: PgPool) {
-    let store = SettingsStore::new(pool.clone());
-    save_settings(&pool, Mode::Live).await;
-    let before = store.load().await.unwrap();
-    sqlx::query("UPDATE settings SET data = data - 'limits'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let after = store.load().await.unwrap();
-    assert_eq!(after.finder, before.finder);
-    assert_eq!(after.mode, Mode::Live);
-    assert_eq!(after.limits, Limits::default());
 }

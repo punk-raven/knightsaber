@@ -418,8 +418,6 @@ pub struct Settings {
     pub mode: Mode,
     #[serde(default)]
     pub review_start: ReviewStart,
-    /// Settings from before there were limits have none.
-    #[serde(default)]
     pub limits: Limits,
     /// The most that one reading of the rules of a repository may cost, in US dollars.
     #[serde(default = "default_reading_usd")]

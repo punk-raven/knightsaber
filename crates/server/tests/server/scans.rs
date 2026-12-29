@@ -701,6 +701,7 @@ async fn a_server_with_data_is_upgraded_and_goes_on(pool: PgPool) {
         .bind(json!({
             "mode": "live", "finder": [["open_router", "a/find"], null],
             "verifier": [["mesh_api", "verify"], null], "summarizer": [["gemini", "sum"], null],
+            "limits": [20.0, 5.0],
         }))
         .execute(&pool)
         .await
