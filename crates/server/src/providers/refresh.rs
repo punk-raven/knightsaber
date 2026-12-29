@@ -326,6 +326,9 @@ mod tests {
     async fn a_provider_that_stays_unreachable_holds_up_no_other(pool: PgPool) {
         let (outside, own) = (MockServer::start().await, MockServer::start().await);
         let list = json!({"object": "list", "data": [{"id": "coder"}]});
+        let prices = json!({"mistral": {"models": {"coder": {
+            "name": "Coder", "structured_output": true, "cost": {"input": 0.4, "output": 2},
+        }}}});
         for (server, place, answer) in [
             (
                 &outside,
@@ -335,7 +338,7 @@ mod tests {
             (
                 &outside,
                 "/api.json",
-                ResponseTemplate::new(200).set_body_json(json!({})),
+                ResponseTemplate::new(200).set_body_json(prices),
             ),
             (&own, "/models", ResponseTemplate::new(503)),
         ] {
