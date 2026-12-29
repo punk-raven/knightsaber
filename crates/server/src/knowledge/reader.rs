@@ -18,7 +18,8 @@ use crate::panics::without_message;
 use crate::prompts::explained;
 use crate::queue::Failure;
 use crate::reviewer::{
-    AccountNotAllowed, CODEBASE_LIMITS, LEASE, REVIEW_MIB, Reviewer, lose_lease, retry_wait,
+    AccountNotAllowed, CODEBASE_LIMITS, LEASE, REVIEW_MIB, Reviewer, give_back, lose_lease,
+    retry_wait,
 };
 use crate::settings::MissingModel;
 
@@ -129,7 +130,7 @@ impl Reader {
             return Ok(());
         };
         let commit = self.store.pin_commit(job, &commit).await?;
-        let _room = Arc::clone(memory).acquire_many_owned(REVIEW_MIB).await?;
+        let mut room = Arc::clone(memory).acquire_many_owned(REVIEW_MIB).await?;
         let filter = ReviewFilter::new(&[])?;
         let files = repo
             .source_files(&commit, CODEBASE_LIMITS, move |path| {
@@ -140,17 +141,21 @@ impl Reader {
             path: file.path,
             content: file.content,
         });
-        let files = files.collect();
+        let files: Vec<SourceFile> = files.collect();
         let mut texts = GuideTexts::default();
         if job.kind == ReadingKind::Written {
             texts = self.store.guide_texts(job).await?;
         }
         let GuideTexts { versions, guides } = texts;
+        let held = files.iter().map(|file| file.content.len()).sum::<usize>()
+            + guides.iter().map(|guide| guide.text.len()).sum::<usize>();
         let read = || Repository::new(files).with_guides(guides);
         let repository = tokio::task::spawn_blocking(read)
             .await
             .map_err(|error| without_message(&error))
             .context("could not look through the repository")?;
+        // Only now, because looking through it takes the most memory.
+        give_back(&mut room, held);
 
         match job.kind {
             ReadingKind::Written => self.read_written(job, &crew, &repository, &versions).await,

@@ -28,7 +28,7 @@ use crate::publish::finding_of;
 use crate::queue::{History, ReviewStatus};
 use crate::record::{FindingKind, StoredFinding};
 use crate::reviewer::{
-    LEASE, REVIEW_MIB, Reviewer, fetch_codebase, limit_wait, lose_lease, retry_wait,
+    LEASE, REVIEW_MIB, Reviewer, fetch_codebase, give_back, limit_wait, lose_lease, retry_wait,
 };
 use crate::scans::Scanner;
 use crate::settings::Settings;
@@ -631,7 +631,7 @@ impl Answerer {
         talk: &[Said],
     ) -> Result<(Answer, Vec<KnownLesson>)> {
         let crew = self.crew(job, settings).await?;
-        let _room = Arc::clone(&self.reviewer.memory)
+        let mut room = Arc::clone(&self.reviewer.memory)
             .acquire_many_owned(REVIEW_MIB)
             .await?;
         // The finding already says which rule of a pack it is about.
@@ -659,6 +659,8 @@ impl Answerer {
             tracing::warn!(error, "answering without the rest of the repository");
             Codebase::default()
         });
+        let text = case.file.as_ref().and_then(|file| file.content.as_ref());
+        give_back(&mut room, codebase.size() + text.map_or(0, String::len));
         let known = known?;
         let lessons: Vec<String> = known.iter().map(|own| own.text.clone()).collect();
         let finding = case.place.as_ref().unwrap_or(&case.finding).as_finding();

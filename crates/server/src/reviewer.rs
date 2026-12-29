@@ -14,7 +14,7 @@ use knightsaber_llm::{CallStep, HttpClient, LimitPeriod, LlmError};
 use sqlx::PgPool;
 use sqlx::types::Json;
 use time::{OffsetDateTime, Time};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::accounts::AllowedAccounts;
@@ -63,10 +63,16 @@ pub(crate) const CODEBASE_LIMITS: ArchiveLimits = ArchiveLimits {
     files: 20_000,
     kept_bytes: 32 << 20,
 };
-/// The most code that one review holds, and all running reviews together. A review waits for its
-/// share before it downloads anything, and gives back at once what it does not need.
+/// The most code that one review, answer or reading holds, and all of them together. Each waits for
+/// its share before it downloads anything, and then gives back what it does not need.
 pub(crate) const REVIEW_MIB: u32 = ((CODEBASE_LIMITS.kept_bytes + DOWNLOADED_BYTES) >> 20) as u32;
 const SHARED_MIB: usize = 4 * REVIEW_MIB as usize;
+
+/// Keeps only as much of a share as `held` bytes of code need.
+pub(crate) fn give_back(room: &mut OwnedSemaphorePermit, held: usize) {
+    let unused = room.num_permits().saturating_sub(held.div_ceil(1 << 20));
+    drop(room.split(unused));
+}
 
 /// Resolves when the work was cancelled, replaced or taken over by another worker.
 pub(crate) async fn lose_lease<F>(every: Duration, renew: impl Fn() -> F)
@@ -1005,6 +1011,27 @@ mod tests {
             retry_after: None,
         });
         assert!(total_wait(&unpaid.into()) > 3 * hour);
+    }
+
+    #[test]
+    fn a_share_shrinks_to_the_code_that_is_held() {
+        let full = REVIEW_MIB as usize;
+        let cases = [
+            (0, 0),
+            (1, 1),
+            (5 << 20, 5),
+            ((5 << 20) + 1, 6),
+            (full << 20, full),
+            ((full + 1) << 20, full),
+        ];
+        for (held, kept) in cases {
+            let memory = Reviewer::shared_memory();
+            let room = Arc::clone(&memory).try_acquire_many_owned(REVIEW_MIB);
+            let mut room = room.unwrap();
+            give_back(&mut room, held);
+            let free = memory.available_permits();
+            assert_eq!((room.num_permits(), free), (kept, SHARED_MIB - kept));
+        }
     }
 
     #[test]
