@@ -503,7 +503,7 @@ impl Reviewer {
             asked.map(|subject| tickets::check(&self.pool, job, repo, &crew, subject)),
         );
         // Together they are too large for the stack of a thread.
-        let ((scans, placed), answer, tickets) =
+        let ((scans, mut placed), answer, tickets) =
             tokio::join!(Box::pin(scan), Box::pin(answer), Box::pin(tickets));
         let tickets = tickets.flatten();
         let mut answer = answer?;
@@ -524,6 +524,7 @@ impl Reviewer {
         let (mut review, report) = match answer.review {
             Some(review) => {
                 let report = Report::new(&review, &job.head_sha, changed_files)
+                    .with_unsearched(answer.unsearched)
                     .with_prompt_gaps(answer.gaps)
                     .with_unanswered(answer.without);
                 (review, report)
@@ -554,6 +555,7 @@ impl Reviewer {
         let report = report
             .with_clarity(clarity.clone())
             .with_code_at(github.code(&job.repo, &job.head_sha));
+        placed.take_repeats(&mut review, &mut answer.findings);
         let mut findings = placed.open;
         findings.extend(answer.findings);
         let mut dropped = placed.dropped;

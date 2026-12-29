@@ -7,7 +7,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-use crate::admin::{form, sign_in};
+use crate::admin::{form, open_page, sign_in};
 use crate::fake::{Trouble, file, findings};
 use crate::faults::{Site, wait_until};
 use crate::knowledge::number;
@@ -107,6 +107,7 @@ async fn one_huge_change_cannot_use_up_the_day(pool: PgPool) {
     let line = format!("huge(\"{}\")", "x".repeat(15_000));
     let files = (0..20).map(|n| file(&format!("f{n}.py"), &line)).collect();
     site.fake.world().open(7, "aaa", files);
+    site.fake.world().pulls.get_mut(&7).unwrap().changed_files = 100;
     assert_eq!(site.review("aaa").await, "posted");
     let (total, ..) = spent(&site.pool).await;
     assert!(total <= 5.0, "spent {total}");
@@ -119,8 +120,23 @@ async fn one_huge_change_cannot_use_up_the_day(pool: PgPool) {
         .fetch_all(&site.pool)
         .await
         .unwrap();
-    let unread = " not searched for bugs: the spending limit for one review was reached.";
-    assert!(notes.iter().any(|note| note.ends_with(unread)), "{notes:?}");
+    let unread = " not searched for bugs: for 80, GitHub does not list them; for ";
+    let (total, why) = notes[0].split_once(unread).expect(&notes[0]);
+    assert!(why.ends_with(", the spending limit for one review was reached."));
+    let total = total.split(' ').next().unwrap();
+    let paid = why.split(',').next().unwrap();
+    let sum = 80 + paid.parse::<usize>().unwrap();
+    assert_eq!(total.parse::<usize>().unwrap(), sum, "{notes:?}");
+    let (top, _) = summary.split_once("<details").unwrap();
+    assert!(top.contains(&notes[0]), "{summary}");
+    let id: i64 = sqlx::query_scalar("SELECT id FROM reviews")
+        .fetch_one(&site.pool)
+        .await
+        .unwrap();
+    let cookie = sign_in(&site.router).await;
+    let page = open_page(&site.router, &cookie, &format!("/reviews/{id}")).await;
+    let (head, _) = page.split_once("rv-tabs").unwrap();
+    assert!(head.contains(&notes[0]), "{head}");
 
     // Too little for even one call.
     set_limits(&site.pool, 100.0, 0.5).await;

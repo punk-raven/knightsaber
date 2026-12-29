@@ -118,8 +118,9 @@ impl<L: DataLoader> WebRenderSync<L> for GitHubSection {
                 app.render(cx)?;
                 html_sync! {
                     <p class="tc-quiet">
-                        "Proofs also need the permission Actions: read and write. Add it on GitHub \
-                         under Permissions & events, then approve it for each account."
+                        "Proofs need the permission Actions: read and write, which Apps from the \
+                         setup have. If this one is older, add it on GitHub under Permissions & \
+                         events, then approve it for each account."
                     </p>
                 }.render(cx)?;
             } else {

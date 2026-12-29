@@ -285,6 +285,13 @@
   stroke-width: 2.4;
   color: var(--ink-3);
 }
+.ob-option {
+  display: grid;
+  gap: 4px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
 .ob-box [data-can] svg {
   color: var(--green);
 }
@@ -469,7 +476,8 @@ ul.ob-todo {
   .ob-field [type='file'] {
     padding-block: 8px;
   }
-  .ob-box li .ob-hint {
+  .ob-box li .ob-hint,
+  .ob-option label .ob-hint {
     display: block;
   }
   .ob-rows > :has(dd code) {

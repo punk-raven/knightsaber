@@ -6,7 +6,9 @@ use knightsaber_ui::assets::Asset;
 use knightsaber_ui::components::{ButtonColor, ButtonVariant};
 use knightsaber_ui::icons::{CHECK, CLOCK, CROSS};
 use knightsaber_ui::layouts::{Brand, Document};
-use knightsaber_ui::parts::{AmountStepper, AmountUnit, ButtonLink, TextField, TextKind, TileTone};
+use knightsaber_ui::parts::{
+    AmountStepper, AmountUnit, ButtonLink, Checkbox, TextField, TextKind, TileTone,
+};
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
@@ -448,6 +450,8 @@ pub(in crate::admin) struct CreateForm {
     pub is_fixed: bool,
     pub state: AddressState,
     pub replaces: String,
+    /// Whether the App may open a pull request with the files for proofs.
+    pub adds_proof_files: bool,
 }
 
 impl CreateForm {
@@ -519,13 +523,14 @@ impl<L: DataLoader> WebRenderSync<L> for NoSecretKey<'_> {
 }
 
 /// What the App may do, with the names that GitHub has for it.
-const MAY: [(&str, &str); 3] = [
+const MAY: [(&str, &str); 4] = [
     ("Read code", "Contents and Metadata: read"),
     (
         "Write comments on pull requests",
         "Pull requests and Issues: read and write",
     ),
     ("Write checks on pull requests", "Checks: read and write"),
+    ("Start proofs in GitHub Actions", "Actions: read and write"),
 ];
 
 impl<L: DataLoader> WebRenderSync<L> for CreateForm {
@@ -622,8 +627,18 @@ impl<L: DataLoader> WebRenderSync<L> for CreateForm {
                                 </li>
                             }.render(cx)?;
                         }}
-                        <li>{StaticRaw(CROSS)} "It cannot merge or push"</li>
+                        <li>{StaticRaw(CROSS)} "It never approves or merges"</li>
                     </ul>
+                    <div class="ob-option">
+                        {Checkbox {
+                            name: "proof_files",
+                            checked: self.adds_proof_files,
+                            children: html_sync! {
+                                "Add the files for proofs " <span class="ob-hint">"Contents and Workflows: read and write"</span>
+                            },
+                        }}
+                        <p class="ob-hint">"Used only when you press \"Open the pull request\" under Proofs, but whoever takes over this server could change code in your repositories with it."</p>
+                    </div>
                 </section>
                 <p class="ob-hint">{AFTER_CONFIRMING}</p>
                 <div class="ob-act">

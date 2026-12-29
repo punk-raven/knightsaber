@@ -183,7 +183,7 @@ impl<L: DataLoader> WebRenderSync<L> for SetupDetail {
             {SmallBox {
                 title: "What the button needs",
                 children: html_sync! {
-                    <p class="tc-quiet">"The GitHub App needs the repository permissions Contents and Workflows, both Read and write. Reviews never use them, and the server only asks for that access while it opens the pull request. Running a proof needs Actions: Read and write."</p>
+                    <p class="tc-quiet">"The GitHub App needs the repository permissions Contents and Workflows, both Read and write. Reviews never use them, and the server only asks for that access while it opens the pull request. Running a proof needs Actions: Read and write. Apps from the setup have all three, unless you unticked the first two. Older ones need them added on GitHub."</p>
                 },
             }}
             {SmallBox {

@@ -585,6 +585,8 @@ async fn a_minor_finding_is_only_listed_in_the_summary_and_never_posted_later(po
         summary.contains(fold) && summary.contains(list),
         "{summary}"
     );
+    assert!(!summary.contains("Should fix"), "{summary}");
+    assert!(!summary.contains("Must fix"), "{summary}");
     assert_eq!(site.review_count(), 0);
 
     let mut changed = file("a.py", "wrong()");

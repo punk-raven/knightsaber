@@ -1,5 +1,6 @@
 //! Gets what the models of a review need, and asks them.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -99,6 +100,8 @@ pub(super) struct Answer {
     /// The files that count as reviewed from now on.
     pub covered: FileVersions,
     pub notes: Vec<String>,
+    /// One sentence on the files that were not searched for bugs.
+    pub unsearched: Option<String>,
     /// What custom prompts did not look at.
     pub gaps: Vec<String>,
     /// What the review went without because a step gave no usable answer.
@@ -112,6 +115,7 @@ impl Answer {
             findings: open,
             covered,
             notes: Vec::new(),
+            unsearched: None,
             gaps: Vec::new(),
             without: Vec::new(),
         }
@@ -331,7 +335,11 @@ impl Reviewer {
             }
         };
         self.note_use(job, &options, &own, &pull_request).await;
-        let Missing { gaps, without } = complete(&mut review, unlisted, settings, &mut notes);
+        let Missing {
+            unsearched,
+            gaps,
+            without,
+        } = complete(&mut review, unlisted, settings, &mut notes);
         let covered = of(&versions, |path| {
             is_reviewed(path) || review.reviewed.contains(path)
         });
@@ -342,6 +350,7 @@ impl Reviewer {
             review: Some(review),
             covered,
             notes,
+            unsearched,
             gaps,
             without,
         })
@@ -418,6 +427,8 @@ const UNLISTED: &str = "GitHub does not list them";
 
 /// What a review went without, for its summary.
 pub(super) struct Missing {
+    /// One sentence on the files that were not searched for bugs.
+    pub unsearched: Option<String>,
     pub gaps: Vec<String>,
     pub without: Vec<String>,
 }
@@ -431,6 +442,11 @@ pub(super) fn complete(
     notes: &mut Vec<String>,
 ) -> Missing {
     remove_nul(review);
+    // A file can miss out more than once.
+    let mut seen = HashSet::new();
+    review
+        .not_reviewed
+        .retain(|file| seen.insert(file.path.clone()));
     let mut unread: BTreeMap<&str, usize> = BTreeMap::new();
     for file in &review.not_reviewed {
         *unread.entry(file.reason).or_default() += 1;
@@ -442,10 +458,11 @@ pub(super) fn complete(
         });
         unread.insert(UNLISTED, unlisted);
     }
-    notes.extend(unread.into_iter().map(|(reason, count)| {
-        let files = if count == 1 { "file" } else { "files" };
-        format!("{count} {files} not searched for bugs: {reason}.")
-    }));
+    let unsearched = unsearched(unread);
+    // Before all other notes, because some pages only show the first one.
+    if let Some(note) = &unsearched {
+        notes.insert(0, note.clone());
+    }
     let unchecked = review.unchecked.iter();
     notes.extend(unchecked.map(|NotReviewed { path, reason }| {
         format!("{path} was not compared with the code: {reason}.")
@@ -459,7 +476,30 @@ pub(super) fn complete(
     let without = review.unanswered.iter().map(|step| without(*step, &texts));
     let without: Vec<String> = without.collect();
     notes.extend_from_slice(&without);
-    Missing { gaps, without }
+    Missing {
+        unsearched,
+        gaps,
+        without,
+    }
+}
+
+/// Such as "3 files not searched for bugs: for 2, the change is too large; for 1, GitHub does not
+/// list them."
+fn unsearched(reasons: BTreeMap<&str, usize>) -> Option<String> {
+    let total: usize = reasons.values().sum();
+    let mut reasons = Vec::from_iter(reasons);
+    reasons.sort_by_key(|(_, count)| Reverse(*count));
+    let why = match reasons.as_slice() {
+        [] => return None,
+        [(reason, _)] => (*reason).to_owned(),
+        several => {
+            let several = several.iter();
+            let several = several.map(|(reason, count)| format!("for {count}, {reason}"));
+            several.collect::<Vec<_>>().join("; ")
+        }
+    };
+    let files = if total == 1 { "file" } else { "files" };
+    Some(format!("{total} {files} not searched for bugs: {why}."))
 }
 
 /// Finds out who does what. The search, the checks and the summary need a model. Everything else is
@@ -673,4 +713,24 @@ async fn download(
         })
         .try_collect()
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_files_that_were_not_searched_are_one_sentence() {
+        let told =
+            |reasons: &[(&'static str, usize)]| unsearched(reasons.iter().copied().collect());
+        assert_eq!(told(&[]), None);
+        assert_eq!(
+            told(&[("it is big", 1)]).unwrap(),
+            "1 file not searched for bugs: it is big."
+        );
+        assert_eq!(
+            told(&[("it is big", 65), ("the money is gone", 68)]).unwrap(),
+            "133 files not searched for bugs: for 68, the money is gone; for 65, it is big."
+        );
+    }
 }

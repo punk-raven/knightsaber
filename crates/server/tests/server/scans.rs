@@ -256,6 +256,35 @@ async fn a_secret_gets_a_comment_and_is_never_shown(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_secret_that_a_model_reports_too_gets_one_comment(pool: PgPool) {
+    let stage = Stage::set(pool, Mode::Live, ScanSettings::default()).await;
+    let files = vec![leaky("a.py")];
+    let shown = "token = \"[REDACTED SECRET]\"";
+    let mut told = findings(&[("a.py", shown), ("a.py", shown)]);
+    for (index, title) in [
+        "The access token is hardcoded",
+        "The token is compared in a way that leaks time",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        told[index]["title"] = json!(title);
+        told[index]["category"] = json!("security");
+    }
+    stage.site.fake.world().findings = told;
+    stage.show(files.clone(), vec![commit("aaa", files)]);
+    assert_eq!(stage.site.review("aaa").await, "posted");
+
+    let inline = stage.inline();
+    assert_eq!(inline.len(), 2, "{inline:?}");
+    assert!(inline[0].contains("Found by the secret check, not by a model."));
+    assert!(inline[1].contains("leaks time"), "{inline:?}");
+    let id = stage.id("aaa").await;
+    let page = stage.panel(&format!("/reviews/{id}/findings")).await;
+    assert!(page.contains("The secret check reports the same secret."));
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
 async fn a_secret_that_was_pushed_stays_open_whatever_is_pushed_later(pool: PgPool) {
     let stage = Stage::set(pool, Mode::Live, ScanSettings::default()).await;
     let clean = file("a.py", "clean()");

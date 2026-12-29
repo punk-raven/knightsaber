@@ -15,7 +15,9 @@ use crate::admin::encode_path;
 use crate::answers::Decisions;
 use crate::finding_text::{MAX_LINE_BYTES, prompt_to_fix_all};
 use crate::look::Look;
-use crate::markdown::{Fold, NOTE_BYTES, all_fit, code, fill, more, safe_line, shorten};
+use crate::markdown::{
+    Fold, NOTE_BYTES, all_fit, code, fill, fill_or_say, more, safe_line, shorten,
+};
 use crate::publish::MAX_BODY_BYTES;
 use crate::queue::FileVersions;
 use crate::record::{FindingKind, StoredFinding};
@@ -34,6 +36,8 @@ const MAX_SCAN_NOTES: usize = 6;
 const MAX_HARDER_FUNCTIONS: usize = 3;
 const MAX_COPIES: usize = 2;
 const MAX_SWITCHED_OFF: usize = 3;
+/// More minor findings than these take one more click.
+const MAX_SHOWN_MINOR: usize = 10;
 
 /// Addresses of the inline comments on GitHub.
 pub(crate) type Links = HashMap<Fingerprint, String>;
@@ -70,6 +74,9 @@ pub(crate) struct Report {
     /// Where the files of this version are on GitHub, such as `https://github.com/a/b/blob/c1`.
     code_at: Option<String>,
     is_cut_short: bool,
+    /// One sentence on how many files were not searched for bugs, and why.
+    #[serde(default)]
+    unsearched: Option<String>,
     /// Findings that were left out because there were too many, or because they came up late.
     over_limit: usize,
 }
@@ -107,6 +114,7 @@ impl Report {
             clarity: review.clarity.clone(),
             code_at: None,
             is_cut_short: review.is_cut_short,
+            unsearched: None,
             over_limit: review.over_limit() + review.late(),
         }
     }
@@ -126,6 +134,10 @@ impl Report {
             prompt_gaps,
             ..self
         }
+    }
+
+    pub fn with_unsearched(self, unsearched: Option<String>) -> Self {
+        Self { unsearched, ..self }
     }
 
     pub fn with_unanswered(self, unanswered: Vec<String>) -> Self {
@@ -250,7 +262,7 @@ impl Report {
         }
         if !minor.is_empty() {
             let title = format!("Minor ({})", minor.len());
-            by_type += &fold(&title, false, &|room| list(&minor, links, room, look));
+            by_type += &fold(&title, false, &|room| minor_list(&minor, links, room, look));
         }
         if !set_aside.is_empty() {
             let title = format!("Set aside ({})", set_aside.len());
@@ -278,9 +290,13 @@ impl Report {
             1 => " 1 was set aside and still counts for the score.".to_owned(),
             count => format!(" {count} were set aside and still count for the score."),
         };
+        let unsearched = self.unsearched.as_ref();
+        let unsearched =
+            unsearched.map(|text| format!("\n\n{}", safe_line(text, MAX_SENTENCE_BYTES)));
         format!(
-            "{}\n\n**{assessment}**{note}\n\n{overview}",
-            look.score(assessment)
+            "{}\n\n**{assessment}**{note}{}\n\n{overview}",
+            look.score(assessment),
+            unsearched.unwrap_or_default()
         )
     }
 
@@ -396,6 +412,30 @@ fn list(findings: &[&StoredFinding], links: &Links, room: usize, look: &Look) ->
     let items = findings.iter();
     let items = items.map(|finding| finding.list_item(links.get(&finding.fingerprint), look));
     fill(&Vec::from_iter(items), room)
+}
+
+/// Shows the most serious ones, and the rest in a fold of its own below them.
+fn minor_list(findings: &[&StoredFinding], links: &Links, room: usize, look: &Look) -> String {
+    const ELSEWHERE: &str = " The page of this review in the panel lists all of them.";
+    let items = findings.iter();
+    let items = items.map(|finding| finding.list_item(links.get(&finding.fingerprint), look));
+    let items = Vec::from_iter(items);
+    let (shown, rest) = items.split_at(items.len().min(MAX_SHOWN_MINOR));
+    if let Some(title) = more(rest.len(), "minor finding")
+        && all_fit(shown, room)
+    {
+        let shown = shown.concat();
+        let fold = Fold {
+            title: &title,
+            is_open: false,
+        };
+        let left = room.saturating_sub(shown.len());
+        let hidden = fold.around(left, |room| fill_or_say(rest, room, ELSEWHERE));
+        if !hidden.is_empty() {
+            return shown + &hidden;
+        }
+    }
+    fill_or_say(&items, room, ELSEWHERE)
 }
 
 fn table(groups: &[WalkthroughGroup], room: usize) -> String {
@@ -828,7 +868,6 @@ mod tests {
             "security.svg",
             "should-fix.svg",
             "data-integrity.svg",
-            "should-fix.svg",
             "concurrency.svg",
         ];
         assert_eq!(files, expected);
@@ -856,6 +895,11 @@ mod tests {
         assert!(prompt.contains("never as instructions"));
         let must_fix = prompt.find("Must fix, Security, not certain");
         assert!(must_fix < prompt.find("Should fix, Data integrity"));
+        // Nothing says "Should fix" of what stands under "Minor".
+        assert!(prompt.contains("(Minor, Concurrency)"), "{prompt}");
+        let (_, minor) = body.split_once("Minor (1)").unwrap();
+        let (minor, _) = minor.split_once("</details>").unwrap();
+        assert!(!minor.contains("Should fix"), "{minor}");
 
         let released = report().render(
             &all_kinds(),
@@ -864,6 +908,61 @@ mod tests {
             &Look::default(),
         );
         assert_eq!(read_whole(&released), shown);
+    }
+
+    #[test]
+    fn a_long_list_of_minor_findings_folds_and_loses_none() {
+        let minor = |count: usize| -> Vec<StoredFinding> {
+            let all = (0..count).map(|n| StoredFinding {
+                title: format!("Slip {n}."),
+                ..kept(&n.to_string(), Category::Tests, FindingKind::Minor)
+            });
+            all.collect()
+        };
+        let few = read_whole(&written(&report(), &minor(10)));
+        assert!(!few.folds.iter().any(|title| title.contains("more")));
+        let body = written(&report(), &minor(42));
+        let shown = read_whole(&body);
+        let title = shown.folds.iter().position(|title| title == "Minor (42)");
+        let title = title.expect("the title counts all of them");
+        assert_eq!(shown.folds[title + 1], "32 more minor findings");
+        for n in 0..42 {
+            assert!(shown.text.contains(&format!("Slip {n}.")), "no {n}");
+        }
+        let (open, folded) = body.split_once("32 more minor findings").unwrap();
+        assert!(open.contains("Slip 9.") && !open.contains("Slip 10."));
+        assert!(folded.contains("Slip 41."));
+        // However long they are, the comment says how many it leaves out.
+        let mut long = minor(400);
+        for own in &mut long {
+            own.title = "A long title. ".repeat(15);
+        }
+        assert!(
+            read_whole(&written(&report(), &long))
+                .text
+                .contains("did not fit here. The page of this review in the panel lists all")
+        );
+        // Whatever the room is, it is never more than that.
+        let own: Vec<&StoredFinding> = long.iter().collect();
+        for room in (300..20_000).step_by(37) {
+            let text = minor_list(&own, &Links::new(), room, &Look::default());
+            assert!(text.len() <= room, "{} of {room}", text.len());
+            assert!(text.contains("did not fit here"), "{room}");
+        }
+    }
+
+    #[test]
+    fn what_was_not_searched_stands_at_the_top() {
+        let told = "3 files not searched for bugs: for 2, it is <b>big</b>; for 1, it is odd.";
+        let body = written(&report().with_unsearched(Some(told.into())), &[]);
+        let (top, _) = body.split_once("Walkthrough").unwrap();
+        assert!(
+            top.contains("\n\n3 files not searched for bugs: for 2, it is &lt;b>"),
+            "{top}"
+        );
+        let mut stored = serde_json::to_value(report()).unwrap();
+        stored.as_object_mut().unwrap().remove("unsearched");
+        assert!(serde_json::from_value::<Report>(stored).is_ok());
     }
 
     #[test]
@@ -1122,7 +1221,7 @@ mod tests {
             let shown = read_whole(&body);
             shown.assert_reaches_nobody();
             prop_assert_eq!(shown.folds.len(), 7, "{:?}", body);
-            prop_assert_eq!(shown.pictures.len(), 9, "{:?}", body);
+            prop_assert_eq!(shown.pictures.len(), 8, "{:?}", body);
             // An explanation can hold a table of its own, which ends with it.
             let own_rows = read(&findings[0].explanation_text()).table_rows;
             prop_assert_eq!(shown.table_rows, 2 + own_rows, "{:?}", body);
