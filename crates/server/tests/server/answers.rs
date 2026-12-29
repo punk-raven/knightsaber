@@ -20,6 +20,16 @@ const NO_ACCESS: &str = "I only answer people with write access to this reposito
 const LINE: &str = "divide(total)";
 const PROOF: &str = "if total:";
 
+/// Two comments in a row, and an answer that quotes both.
+const FIRST: &str = "Hm, this looks odd.";
+const SECOND: &str = "Is that really true?";
+const GONE: &str = "This comment was deleted, and so was its text here.";
+const ANSWER_GONE: &str = "A comment of this conversation was deleted, and so was the answer here.";
+
+fn quoting() -> Value {
+    said("question", "stands", &format!("{FIRST} {SECOND} Yes."))
+}
+
 /// The file of the finding, with the line that proves it wrong.
 fn guarded(name: &str) -> Value {
     json!({
@@ -158,6 +168,64 @@ impl Stage {
         let own = own.filter(|reply| reply["user"]["login"] == APP_LOGIN);
         own.map(|reply| reply["body"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    /// Deletes a comment on GitHub.
+    async fn delete(&self, comment: &Value) {
+        {
+            let mut world = self.site.fake.world();
+            world.replies.retain(|other| other["id"] != comment["id"]);
+        }
+        assert_eq!(self.hear("deleted", comment).await, StatusCode::ACCEPTED);
+    }
+
+    /// The questions with their answers that are still stored, the oldest first.
+    async fn kept(&self) -> Vec<(String, bool)> {
+        sqlx::query_as(
+            "SELECT question, reply IS NOT NULL FROM answers
+             WHERE question <> '' OR reply IS NOT NULL ORDER BY id",
+        )
+        .fetch_all(&self.site.pool)
+        .await
+        .unwrap()
+    }
+
+    /// Fails when a text is still stored anywhere that has to do with answers, or shown.
+    async fn assert_forgotten(&self, text: &str) {
+        for table in [
+            "answers",
+            "finding_decisions",
+            "lessons",
+            "model_calls",
+            "summary_comments",
+        ] {
+            let query = format!(
+                "SELECT count(*) FROM {table} AS own
+                 WHERE strpos(lower(own::text), lower('{text}')) > 0"
+            );
+            assert_eq!(self.number(&query).await, 0, "{table} still has {text:?}");
+        }
+        let page = self.findings_page("aaa").await.to_lowercase();
+        assert!(!page.contains(&text.to_lowercase()), "{page}");
+    }
+
+    /// Writes two comments in a row, and returns once the model is answering them slowly.
+    async fn write_two_and_wait(&self) -> [Value; 2] {
+        let slow = Trouble::Slow(Duration::from_secs(2));
+        {
+            let mut world = self.site.fake.world();
+            world.go_wrong(Method::POST, "/chat/completions", 1, slow);
+        }
+        let both = [
+            self.write("dana", FIRST).await,
+            self.write("dana", SECOND).await,
+        ];
+        wait_until(async || {
+            self.hurry().await;
+            self.asked_model() == 1
+        })
+        .await;
+        both
     }
 
     fn asked_model(&self) -> usize {
@@ -732,6 +800,181 @@ async fn nothing_is_kept_of_a_deleted_comment_when_its_answer_cannot_be_posted(p
     stage.settle().await;
     assert_eq!(stage.last().await.0, "failed");
     assert_eq!(stage.number(kept).await, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn of_two_comments_with_one_answer_the_deleted_one_is_forgotten(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    stage.site.fake.world().answer = quoting();
+    let first = stage.write("dana", FIRST).await;
+    let second = stage.write("dana", SECOND).await;
+    stage.settle().await;
+    assert_eq!(stage.kept().await, [(SECOND.to_owned(), true)]);
+
+    // The second one is still on GitHub, but the answer quotes the first one.
+    stage.delete(&first).await;
+    assert_eq!(stage.kept().await, [(SECOND.to_owned(), false)]);
+    stage.assert_forgotten(FIRST).await;
+    let page = stage.findings_page("aaa").await;
+    assert!(
+        page.contains(SECOND) && page.contains(ANSWER_GONE),
+        "{page}"
+    );
+    assert!(!page.contains(GONE), "{page}");
+
+    stage.delete(&second).await;
+    assert_eq!(stage.kept().await, []);
+    stage.assert_forgotten(SECOND).await;
+    let page = stage.findings_page("aaa").await;
+    assert!(page.contains(GONE) && !page.contains(ANSWER_GONE), "{page}");
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn the_second_of_two_comments_with_one_answer_is_forgotten(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    stage.site.fake.world().answer = quoting();
+    stage.write("dana", FIRST).await;
+    let second = stage.write("dana", SECOND).await;
+    stage.settle().await;
+    stage.delete(&second).await;
+    assert_eq!(stage.kept().await, []);
+    stage.assert_forgotten(SECOND).await;
+    assert!(stage.findings_page("aaa").await.contains(GONE));
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_deleted_comment_takes_only_answers_along_that_knew_it(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    stage.say("dana", "When would this happen?").await;
+    stage.write("dana", "won't fix").await;
+    let covered = stage.write("dana", "Thanks anyway!").await;
+    stage.settle().await;
+    let later = stage.say("dana", "And when does it not?").await;
+    let texts = [
+        "When would this happen?",
+        "won't fix",
+        "And when does it not?",
+    ];
+    let kept = |answers: [bool; 3]| -> Vec<(String, bool)> {
+        texts
+            .iter()
+            .map(|text| (*text).to_owned())
+            .zip(answers)
+            .collect()
+    };
+    assert_eq!(stage.kept().await, kept([true, true, true]));
+
+    stage.delete(&later).await;
+    assert_eq!(stage.kept().await, kept([true, true, false])[..2]);
+    stage.delete(&covered).await;
+    assert_eq!(stage.kept().await, kept([true, false, false])[..2]);
+    // What was decided stays.
+    let decided = "SELECT count(*) FROM finding_decisions";
+    assert_eq!(stage.number(decided).await, 1);
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn one_of_two_comments_is_deleted_while_a_silent_answer_is_written(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Silent).await;
+    stage.site.fake.world().answer = quoting();
+    let [first, second] = stage.write_two_and_wait().await;
+    stage.delete(&second).await;
+    stage.settle().await;
+    assert_eq!(stage.kept().await, []);
+    stage.assert_forgotten(SECOND).await;
+    assert!(stage.findings_page("aaa").await.contains(GONE));
+    stage.delete(&first).await;
+    stage.assert_forgotten(FIRST).await;
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn the_other_comment_stays_when_the_first_is_deleted_during_the_answer(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Silent).await;
+    stage.site.fake.world().answer = quoting();
+    let [first, _] = stage.write_two_and_wait().await;
+    stage.delete(&first).await;
+    stage.settle().await;
+    assert_eq!(stage.kept().await, [(SECOND.to_owned(), false)]);
+    stage.assert_forgotten(FIRST).await;
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn both_comments_are_deleted_while_the_answer_is_written(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Silent).await;
+    stage.site.fake.world().answer = quoting();
+    let both = stage.write_two_and_wait().await;
+    for comment in &both {
+        stage.delete(comment).await;
+    }
+    stage.settle().await;
+    assert_eq!(stage.kept().await, []);
+    for text in [FIRST, SECOND] {
+        stage.assert_forgotten(text).await;
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_live_answer_starts_over_when_its_comment_is_deleted(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    let [_, second] = stage.write_two_and_wait().await;
+    stage.delete(&second).await;
+    stage.settle().await;
+    // The new answer has never seen the second comment, so it stays.
+    assert_eq!((stage.answers().len(), stage.asked_model()), (1, 2));
+    assert_eq!(stage.kept().await, [(FIRST.to_owned(), true)]);
+    stage.assert_forgotten(SECOND).await;
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn the_second_comment_is_deleted_while_the_answer_waits_to_be_posted(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    {
+        let mut world = stage.site.fake.world();
+        world.answer = quoting();
+        let down = Trouble::Refuse(502, vec![], "Bad Gateway");
+        world.go_wrong(Method::POST, "/replies", 1, down);
+    }
+    stage.write("dana", FIRST).await;
+    let second = stage.write("dana", SECOND).await;
+    stage.hurry().await;
+    let waits = "SELECT count(*) FROM answers WHERE status = 'posting' AND leased_until IS NULL";
+    wait_until(async || stage.number(waits).await == 1).await;
+    stage.delete(&second).await;
+    let page = stage.findings_page("aaa").await;
+    assert!(page.contains(GONE) && !page.contains(SECOND), "{page}");
+    stage.settle().await;
+    let posted = "SELECT count(*) FROM answers WHERE status = 'posted'";
+    assert_eq!(stage.number(posted).await, 1);
+    assert_eq!(stage.kept().await, []);
+    stage.assert_forgotten(SECOND).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn answers_from_before_the_upgrade_lose_all_texts_with_a_deleted_comment(pool: PgPool) {
+    MIGRATIONS.run_to(30, &pool).await.unwrap();
+    // The second answer covers two comments and does not say whose text it holds.
+    sqlx::raw_sql(
+        "INSERT INTO answers (comment_id, thread_id, installation_id, repo_id, repo, number,
+                              fingerprint, commenter, question, reply, covers, status, note)
+         VALUES (1000, 1, 5, 9, 'acme/web', 7, 'f1', 'dana', 'One', 'Yes', 1000, 'posted', NULL),
+                (1002, 1, 5, 9, 'acme/web', 7, 'f1', 'dana', 'Three', 'No', 1003, 'posted', NULL),
+                (1003, 1, 5, 9, 'acme/web', 7, NULL, 'dana', '', NULL, NULL, 'ignored', 'Together')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    MIGRATIONS.run(&pool).await.unwrap();
+    let site = Site::start(pool, Mode::Live).await;
+    let cookie = sign_in(&site.router).await;
+    let stage = Stage { site, cookie };
+    let both = [("One".to_owned(), true), ("Three".to_owned(), true)];
+    assert_eq!(stage.kept().await, both, "the upgrade changes no answer");
+    let deleted = json!({
+        "id": 1003, "in_reply_to_id": 1, "user": {"login": "dana", "type": "User"},
+        "pull_request_url": "https://api.github.com/repos/acme/web/pulls/7",
+    });
+    assert_eq!(stage.hear("deleted", &deleted).await, StatusCode::ACCEPTED);
+    assert_eq!(stage.kept().await, both[..1]);
 }
 
 #[sqlx::test(migrator = "MIGRATIONS")]

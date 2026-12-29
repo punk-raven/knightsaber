@@ -406,7 +406,11 @@ impl Webhook {
         }
         let stored = match event.action.as_str() {
             "edited" => self.answers.edited(comment.id).await,
-            "deleted" => self.answers.deleted(comment.id).await,
+            "deleted" => {
+                self.answers
+                    .deleted(comment.id, comment.in_reply_to_id)
+                    .await
+            }
             "created" => {
                 let (Some(thread_id), Some(user)) = (comment.in_reply_to_id, comment.user) else {
                     return StatusCode::NO_CONTENT;

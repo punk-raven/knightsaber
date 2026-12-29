@@ -115,6 +115,8 @@ pub struct World {
     pub inline: Vec<Value>,
     /// Replies below the inline comments, of people and of the App.
     pub replies: Vec<Value>,
+    /// How many there ever were, because GitHub never uses a number again.
+    replied: i64,
     /// What the model says to a reply, and what its second look says.
     pub answer: Value,
     pub doubt: Value,
@@ -296,7 +298,8 @@ impl World {
 
     /// Adds a reply to an inline comment and returns its number.
     pub fn reply(&mut self, number: i64, first: i64, login: &str, body: &str) -> i64 {
-        let id = 1_000 + i64::try_from(self.replies.len()).unwrap();
+        let id = 1_000 + self.replied;
+        self.replied += 1;
         let time = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
         self.replies.push(json!({
             "id": id, "in_reply_to_id": first, "body": body, "created_at": time,

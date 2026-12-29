@@ -65,6 +65,8 @@ struct Asked<'a> {
     before: &'a [CodeComment],
     /// The newest comment that is answered too.
     newest: CommentId,
+    /// Every comment of people up to that one.
+    read: Vec<CommentId>,
 }
 
 /// What everything is judged by, as it is right now.
@@ -272,6 +274,11 @@ impl Answerer {
             comment: &thread[at],
             before: &thread[1..at],
             newest: thread[newest].id,
+            read: thread[1..=newest]
+                .iter()
+                .filter(|other| !us.wrote(other))
+                .map(|other| other.id)
+                .collect(),
         };
         let case = self.open_case(job, &repo, pull, finding, is_listed).await?;
         let talk = conversation(us, &asked);
@@ -295,6 +302,8 @@ impl Answerer {
             head_sha: &case.pull.head_sha,
             reply: &text,
             covers: Some(asked.newest),
+            asked: Some(asked.comment.id),
+            read: &asked.read,
         };
         if !settings.answers_live() {
             let pool = self.store.pool();
@@ -362,6 +371,8 @@ impl Answerer {
             head_sha: "",
             reply: text::NO_ACCESS,
             covers: Some(newest.id),
+            asked: Some(newest.id),
+            read: &[newest.id],
         };
         let pool = self.store.pool();
         if !self
@@ -516,6 +527,8 @@ impl Answerer {
             head_sha: &case.pull.head_sha,
             reply: &case.write(&decided, &self.reviewer.github),
             covers: None,
+            asked: None,
+            read: &[],
         };
         let pool = self.store.pool();
         self.store
