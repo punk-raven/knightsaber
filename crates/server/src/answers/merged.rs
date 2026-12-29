@@ -221,10 +221,12 @@ impl CommentLearner {
 
     async fn crew(&self, job: &Job, settings: &Settings) -> Result<Crew> {
         let Reviewer { http, spending, .. } = &*self.reviewer;
-        let payer = Payer::Comments(job.id);
-        let log = self.reviewer.call_log(payer, job.attempts, settings);
         let repo_id = job.merge.repo_id;
         let (list, settings) = self.reviewer.current_models(settings, repo_id).await?;
+        let payer = Payer::Comments(job.id);
+        let log = self
+            .reviewer
+            .call_log(&list, payer, job.attempts, &settings);
         let gateways = settings.gateways(CallStep::LearnFromComments, &list)?;
         let client = ModelClient::new(http.clone(), gateways)
             .with_budget(spending.server_budget(settings.limits))

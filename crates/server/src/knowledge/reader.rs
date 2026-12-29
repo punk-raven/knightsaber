@@ -95,7 +95,9 @@ impl Reader {
         let settings = settings.load_for(job.repo_id).await?;
         let budget = spending.reading_budget(job.id, job.limit_usd, settings.limits);
         let payer = Payer::Work(Work::Reading(job.id));
-        let log = self.reviewer.call_log(payer, job.claim, &settings);
+        let log = self
+            .reviewer
+            .call_log(&providers_on, payer, job.claim, &settings);
         let client = |step| -> Result<ModelClient, MissingModel> {
             let gateways = settings.gateways(step, &providers_on)?;
             Ok(ModelClient::new(http.clone(), gateways)

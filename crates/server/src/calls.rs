@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use knightsaber_llm::{CallId, CallLog, CallRecord, Pending};
+use knightsaber_llm::{CallId, CallLog, CallRecord, Connection, Pending};
 use sqlx::PgPool;
 
 use crate::prompts::PromptsUsed;
@@ -60,6 +60,8 @@ pub(crate) struct AttemptLog {
     pool: PgPool,
     /// Learns from the calls which keys and models work.
     providers: Providers,
+    /// How the providers are reached in this attempt, even if someone changes that meanwhile.
+    asked: Vec<Connection>,
     payer: Payer,
     claim: i32,
     prompts: PromptsUsed,
@@ -70,6 +72,7 @@ impl AttemptLog {
     pub fn start(
         pool: PgPool,
         providers: Providers,
+        asked: Vec<Connection>,
         payer: Payer,
         claim: i32,
         prompts: PromptsUsed,
@@ -77,6 +80,7 @@ impl AttemptLog {
         Arc::new(Self {
             pool,
             providers,
+            asked,
             payer,
             claim,
             prompts,
@@ -169,7 +173,7 @@ impl AttemptLog {
 impl CallLog for AttemptLog {
     fn record(&self, call: CallRecord) -> Pending<'_, Option<CallId>> {
         Box::pin(async move {
-            if let Err(error) = self.providers.learn_from(&call).await {
+            if let Err(error) = self.providers.learn_from(&call, &self.asked).await {
                 let error = format!("{error:#}");
                 tracing::error!(error, "could not note what a provider answered");
             }

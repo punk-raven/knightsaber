@@ -676,9 +676,9 @@ impl Answerer {
 
     async fn crew(&self, job: &Job, settings: &Settings) -> Result<Crew> {
         let Reviewer { http, spending, .. } = &*self.reviewer;
-        let payer = Payer::Answer(job.id);
-        let log = self.reviewer.call_log(payer, job.claim, settings);
         let (list, settings) = self.reviewer.current_models(settings, job.repo_id).await?;
+        let payer = Payer::Answer(job.id);
+        let log = self.reviewer.call_log(&list, payer, job.claim, &settings);
         let budget = spending.answer_budget(job.id, settings.answers_usd, settings.limits);
         let model = |step| -> Result<ModelClient> {
             let gateways = settings.gateways(step, &list)?;

@@ -519,7 +519,7 @@ impl Admin {
             return Ok(Err(refusal));
         }
         self.providers.save(&connection).await?;
-        self.providers.note_key(kind, problem).await?;
+        self.providers.note_key(&connection, problem).await?;
         if let Err(error) = self.providers.update_models(&connection).await? {
             // The key works, and the list can be fetched again on the page of the provider.
             tracing::warn!(provider = %kind, %error, "could not get the list of models");

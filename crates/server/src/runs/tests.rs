@@ -72,6 +72,7 @@ fn log(pool: &PgPool, work: Work, claim: i32) -> Arc<dyn CallLog> {
     AttemptLog::start(
         pool.clone(),
         providers(pool),
+        Vec::new(),
         Payer::Work(work),
         claim,
         PromptsUsed::default(),
@@ -422,9 +423,12 @@ async fn every_provider_of_a_call_is_recorded_and_judged_by_its_own_answer(pool:
     };
     providers.take_over(&settings).await.unwrap();
     let id = review(&pool, 7, "running", 0).await;
+    let list = providers.list().await.unwrap();
+    let asked = list.into_iter().filter_map(|provider| provider.connection);
     let log = AttemptLog::start(
         pool.clone(),
         providers.clone(),
+        asked.collect(),
         Payer::Work(Work::Review(id)),
         1,
         PromptsUsed::default(),

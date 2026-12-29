@@ -151,7 +151,7 @@ impl Providers {
     pub async fn check(&self, connection: &Connection) -> sqlx::Result<Result<(), LlmError>> {
         let answer = self.http.check_key(connection).await;
         let problem = answer.as_ref().err().map(LlmError::problem);
-        self.note_key(connection.kind, problem).await?;
+        self.note_key(connection, problem).await?;
         Ok(answer)
     }
 
@@ -179,7 +179,7 @@ impl Providers {
         };
         let kind: GatewayKind = connection.kind;
         let models = self.catalog().await?.complete(kind, models);
-        self.save_models(kind, &models).await?;
+        self.save_models(connection, &models).await?;
         Ok(Ok(()))
     }
 
@@ -207,7 +207,7 @@ impl Providers {
 
 #[cfg(test)]
 mod tests {
-    use knightsaber_llm::HttpClient;
+    use knightsaber_llm::{CallProblem, HttpClient};
     use serde_json::json;
     use sqlx::PgPool;
     use wiremock::matchers::path;
@@ -216,6 +216,7 @@ mod tests {
     use super::*;
     use crate::providers::EnvKeys;
     use crate::settings::Settings;
+    use crate::vault::Vault;
 
     /// Asks only this Mistral.
     async fn refresher(pool: PgPool, url: &str, catalog_url: Option<String>) -> Refresher {
@@ -398,5 +399,46 @@ mod tests {
         let waits = std::iter::successors(Some(FIRST_RETRY), |wait| Some(longer(*wait)));
         let seconds: Vec<_> = waits.take(8).map(|wait| wait.as_secs()).collect();
         assert_eq!(seconds, [10, 20, 40, 80, 160, 320, 600, 600]);
+    }
+
+    /// An admin can replace a key or an address while the provider still thinks about the old one.
+    #[sqlx::test(migrator = "crate::MIGRATIONS")]
+    async fn late_answers_to_a_replaced_connection_change_nothing(pool: PgPool) {
+        let own = GatewayKind::OwnServer;
+        let vault = Vault::new(&"0123456789abcdef0123456789abcdef".into()).unwrap();
+        let http = HttpClient::new().unwrap();
+        let providers = Providers::new(pool.clone(), http, EnvKeys::default(), Some(vault));
+        let server = async |model: &str| {
+            let server = MockServer::start().await;
+            let models = json!({"object": "list", "data": [{"id": model}]});
+            Mock::given(path("/models"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(models))
+                .mount(&server)
+                .await;
+            server
+        };
+        let (first, second) = (server("old").await, server("new").await);
+        let connect = |key: &str, server: &MockServer| {
+            providers.connection(own, Some(key.into()), Some(server.uri()))
+        };
+        let current = connect("new-key", &second);
+        providers.save(&current).await.unwrap();
+        providers.update_models(&current).await.unwrap().unwrap();
+
+        let refused = Some(CallProblem::KeyRefused);
+        for replaced in [connect("new-key", &first), connect("old-key", &second)] {
+            providers.note_key(&replaced, refused).await.unwrap();
+            let found = providers.find(own).await.unwrap().unwrap();
+            assert_eq!(found.problem, None);
+        }
+        let replaced = connect("old-key", &first);
+        providers.update_models(&replaced).await.unwrap().unwrap();
+        let models = providers.models(own).await.unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "new");
+
+        providers.note_key(&current, refused).await.unwrap();
+        let found = providers.find(own).await.unwrap().unwrap();
+        assert_eq!(found.problem, refused);
     }
 }

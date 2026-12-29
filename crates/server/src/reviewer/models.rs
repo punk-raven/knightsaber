@@ -139,22 +139,28 @@ impl Reviewer {
         Ok((providers, settings.with_models_of(current)))
     }
 
-    /// Records what is asked for a piece of work, with the prompts of these settings.
+    /// Records what is asked for a piece of work, with these providers and the prompts of these settings.
     pub(crate) fn call_log(
         &self,
+        list: &[Provider],
         payer: Payer,
         claim: i32,
         settings: &Settings,
     ) -> Arc<dyn CallLog> {
         let (pool, providers) = (self.pool.clone(), self.providers.clone());
-        AttemptLog::start(pool, providers, payer, claim, settings.prompts.used())
+        let asked = list
+            .iter()
+            .filter_map(|provider| provider.connection.clone());
+        let prompts = settings.prompts.used();
+        AttemptLog::start(pool, providers, asked.collect(), payer, claim, prompts)
     }
 
     /// Finds the models of an attempt, which begins now.
     pub(super) async fn crew(&self, job: &Job, settings: &Settings) -> Result<(Crew, Instant)> {
         let start = Instant::now();
-        let log = self.call_log(Payer::Work(Work::Review(job.id)), job.claim, settings);
         let (providers, settings) = self.current_models(settings, job.repo_id).await?;
+        let payer = Payer::Work(Work::Review(job.id));
+        let log = self.call_log(&providers, payer, job.claim, &settings);
         let client = |step, gateways| {
             let budget = self.spending.budget(job.id, settings.limits, step);
             let client = ModelClient::new(self.http.clone(), gateways);
