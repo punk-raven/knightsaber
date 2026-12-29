@@ -28,7 +28,7 @@ use super::settings::{Section, dollars};
 use super::{Admin, FormTarget, PageError};
 use crate::accounts::is_account_name;
 use crate::github_app::{
-    AddressProblem, Arrival, NewCreation, Overview, OwnApp, OwnProblem, WEBHOOK_PATH,
+    Account, AddressProblem, Arrival, NewCreation, Overview, OwnApp, OwnProblem, WEBHOOK_PATH,
     public_address,
 };
 use crate::look::PublicUrl;
@@ -549,16 +549,18 @@ pub(super) async fn show_repos(State(admin): State<Admin>) -> Result<Response, P
                 (LONG_REFRESH_SECONDS, page)
             }
             None => {
+                let named = |is_wanted: &dyn Fn(&Account) -> bool| -> Vec<String> {
+                    let wanted = overview.accounts.iter().filter(|one| is_wanted(one));
+                    wanted.map(|one| one.name.clone()).collect()
+                };
                 let page = ReposPage::NotInstalled {
                     app_name,
                     install_url,
                     settings_url: github.settings_url(&overview.identity),
                     // A public App can be installed by anyone.
-                    strangers: overview
-                        .accounts
-                        .iter()
-                        .map(|one| one.name.clone())
-                        .collect(),
+                    strangers: named(&|one| !allowed(&one.name)),
+                    suspended: named(&|one| allowed(&one.name) && one.is_suspended),
+                    unlisted: named(&|one| allowed(&one.name) && !one.is_suspended),
                 };
                 (REFRESH_SECONDS, page)
             }
