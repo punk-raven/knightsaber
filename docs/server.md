@@ -48,7 +48,7 @@ A new server is in Silent mode: it saves reviews and posts nothing. Open a few p
 
 ## Settings
 
-Put these into `.env`, then run `docker compose up -d`. [.env.example](../.env.example) lists all of them. Values from there win over what was entered in the setup.
+Put these into `.env`, then run `docker compose up -d`. [.env.example](../.env.example) lists all of them. Values from there win over what was entered in the setup, except for keys of model providers: a key that is saved in the panel wins over the one in `.env`, so replace a saved key under Settings > Providers.
 
 | Setting | Meaning | Default |
 |---|---|---|
