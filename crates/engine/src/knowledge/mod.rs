@@ -33,7 +33,7 @@ use crate::redact::{Syntax, show_line};
 use crate::related::SourceFile;
 pub(crate) use book::{Claimed, RulesInUse};
 pub(crate) use call::{Asker, PARALLEL_CALLS, is_limit};
-pub(crate) use changes::{BrokenRule, EarlierFile};
+pub(crate) use changes::{BrokenRule, ChangedRules, EarlierFile};
 pub(crate) use check::blocking;
 use check::{Checked, Rule, check};
 pub(crate) use excerpt::{block_at, indent_of};
@@ -212,7 +212,12 @@ impl Repository {
             evidence,
             usage,
             stopped_by,
-        } = check(asker, &self.code, &rules).await?;
+            failed_by,
+        } = check(asker, &self.code, &rules).await;
+        // A part is saved whole or read again.
+        if let Some(error) = failed_by {
+            return Err(error);
+        }
         part.usage += usage;
         part.stopped_by = stopped_by;
         let checked = for_reviews.into_iter().zip(evidence);

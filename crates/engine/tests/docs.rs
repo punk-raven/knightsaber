@@ -159,6 +159,14 @@ impl Models {
             .collect()
     }
 
+    /// Every answer costs the same, so the review has to cost as much as all of them.
+    fn assert_all_is_counted(&self, review: &Review) {
+        let calls = self.calls.0.lock().unwrap();
+        let answered = calls.iter().filter(|call| call.problem.is_none());
+        let paid: u64 = answered.map(|_| 10).sum();
+        assert_eq!(review.usage.input_tokens, paid);
+    }
+
     /// The calls apart from those that every review makes.
     fn extra_calls(&self) -> Vec<CallStep> {
         let calls = self.calls.0.lock().unwrap();
@@ -673,6 +681,58 @@ async fn a_failed_check_leaves_the_rest_of_the_review_alone() {
         unchecked(&review),
         [("AGENTS.md", reason), ("src/fetch.py", reason)]
     );
+}
+
+#[tokio::test]
+async fn what_was_compared_stays_when_the_check_of_other_rules_fails() {
+    let quotes = (1..=6).map(|number| format!("Handlers keep to habit {number}."));
+    let quotes: Vec<String> = quotes.collect();
+    let rules = quotes.iter().map(|quote| rule(quote, "other", "review"));
+    let search =
+        |number| json!({"rule": number, "patterns": [r"service\.", r"db\."], "is_ban": false});
+    let mut answers = broken_rule("other");
+    answers.insert("rules", json!({"rules": rules.collect::<Value>()}));
+    let searches = (1..=6).map(search).collect::<Value>();
+    answers.insert("searches", json!({"rules": searches}));
+    let models = Models::start(answers).await;
+    // Five rules share a request, so the sixth has one of its own.
+    let has_last = |request: &Request| {
+        let body: Value = request.body_json().unwrap();
+        let user = body["messages"][1]["content"].as_str().unwrap();
+        step(&body) == "judge" && user.contains("habit 6.")
+    };
+    Mock::given(has_last)
+        .respond_with(ResponseTemplate::new(400))
+        .with_priority(1)
+        .expect(1)
+        .mount(&models.server)
+        .await;
+    let new = OLD_RULES.to_owned() + "- " + &quotes.join("\n- ") + "\n";
+    let review = models.review(&rules_change(OLD_RULES, &new)).await;
+
+    assert_eq!(places(&review), [("AGENTS.md", 5, 5)]);
+    let reason = "the model gave no usable answer";
+    assert_eq!(unchecked(&review), [("AGENTS.md", reason)]);
+    models.assert_all_is_counted(&review);
+}
+
+#[tokio::test]
+async fn a_check_of_rules_that_fails_late_still_counts_what_it_paid() {
+    for (failing, paid) in [
+        ("searches", 1),
+        ("judge", 2),
+        ("doubt_breaks", 3),
+        ("weigh", 4),
+    ] {
+        let mut answers = broken_rule("architecture");
+        answers.insert(failing, Value::Null);
+        let models = Models::start(answers).await;
+        let review = models.review(&rules_change(OLD_RULES, NEW_RULES)).await;
+        let reason = "the model gave no usable answer";
+        assert_eq!(unchecked(&review), [("AGENTS.md", reason)], "{failing}");
+        assert_eq!(models.extra_calls().len(), paid + 1, "{failing}");
+        models.assert_all_is_counted(&review);
+    }
 }
 
 #[tokio::test]
