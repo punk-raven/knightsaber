@@ -746,9 +746,6 @@ mod tests {
         // A summary from before these lines.
         let mut stored = serde_json::to_value(report()).unwrap();
         stored.as_object_mut().unwrap().remove("code_at");
-        for name in ["copies", "switched_off"] {
-            stored["clarity"].as_object_mut().unwrap().remove(name);
-        }
         assert!(serde_json::from_value::<Report>(stored).is_ok());
     }
 

@@ -123,7 +123,6 @@ pub(super) struct Finished<'a> {
     pub fingerprint: &'a str,
     pub commenter: &'a str,
     pub question: &'a str,
-    pub head_sha: &'a str,
     pub reply: &'a str,
     /// The newest comment that it answers too.
     pub covers: Option<CommentId>,
@@ -486,13 +485,12 @@ impl Answers {
         let stored = sqlx::query(
             "UPDATE answers
              SET status = $3, outcome = $4, fingerprint = $5, commenter = $6,
-                 question = CASE WHEN $11 = ANY(deleted_ids) OR was_deleted AND $11 = comment_id
+                 question = CASE WHEN $10 = ANY(deleted_ids) OR was_deleted AND $10 = comment_id
                                  THEN '' ELSE $7 END,
-                 head_sha = $8,
-                 reply = CASE WHEN (was_deleted OR deleted_ids && $12) AND $3 <> 'posting'
-                              THEN NULL ELSE $9 END,
-                 covers = $10, asked_id = $11, read_ids = $12,
-                 deleted_ids = CASE WHEN deleted_ids && $12 THEN deleted_ids END,
+                 reply = CASE WHEN (was_deleted OR deleted_ids && $11) AND $3 <> 'posting'
+                              THEN NULL ELSE $8 END,
+                 covers = $9, asked_id = $10, read_ids = $11,
+                 deleted_ids = CASE WHEN deleted_ids && $11 THEN deleted_ids END,
                  is_silent = $3 <> 'posting', over_limit = false, attempts = 0,
                  finished_at = CASE WHEN $3 = 'posting' THEN NULL ELSE now() END,
                  leased_until = CASE WHEN $3 = 'posting' THEN leased_until END
@@ -505,7 +503,6 @@ impl Answers {
         .bind(finished.fingerprint)
         .bind(finished.commenter)
         .bind(hide_tokens(finished.question).replace('\0', ""))
-        .bind(finished.head_sha)
         .bind(finished.reply)
         .bind(finished.covers.map(|newest| newest.0))
         .bind(finished.asked.map(|asked| asked.0))

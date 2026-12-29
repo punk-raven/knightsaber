@@ -15,7 +15,7 @@ use super::encode_path;
 use super::guard::Guard;
 use super::proofs::ProofLink;
 use super::setup;
-use crate::vault::random_secret;
+use crate::vault::{hash, random_secret};
 
 const COOKIE_NAME: &str = "__Host-session";
 const LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
@@ -202,8 +202,4 @@ pub(super) fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a
         .filter_map(|value| value.to_str().ok())
         .flat_map(|cookies| cookies.split("; "))
         .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
-}
-
-fn hash(text: &str) -> TokenHash {
-    Sha256::digest(text).into()
 }

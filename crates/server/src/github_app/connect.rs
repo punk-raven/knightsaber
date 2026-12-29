@@ -5,13 +5,12 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use knightsaber_github::{CreatedApp, GitHubApp, GitHubError, fetch_created_app};
 use secrecy::{ExposeSecret, SecretString};
-use sha2::{Digest, Sha256};
 use sqlx::PgExecutor;
 
 use super::{GitHubLink, Identity, WEBHOOK_PATH, public_address};
 use crate::look::PublicUrl;
 use crate::panics::without_message;
-use crate::vault::{AppSecret, random_secret};
+use crate::vault::{AppSecret, hash, random_secret};
 
 /// GitHub hands out the keys of a new App for one hour.
 const CREATION_MINUTES: i32 = 60;
@@ -21,10 +20,6 @@ const CLAIM_SECONDS: i32 = 60;
 const SAVE_TRIES: u32 = 4;
 const SAVE_DELAY: Duration = Duration::from_secs(1);
 const CHECK_TIME: Duration = Duration::from_secs(20);
-
-fn hash(text: &str) -> [u8; 32] {
-    Sha256::digest(text).into()
-}
 
 /// What someone wants GitHub to create.
 pub(crate) struct NewCreation<'a> {

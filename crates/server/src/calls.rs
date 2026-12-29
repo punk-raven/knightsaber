@@ -144,18 +144,15 @@ impl AttemptLog {
             let usage = &share.usage;
             sqlx::query(
                 "INSERT INTO model_call_shares
-                     (call_id, place, gateway, model, input_tokens, cached_tokens,
-                      cache_write_tokens, output_tokens, thinking_tokens, turns, cost_usd,
-                      estimated_usd, problem)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                     (call_id, place, gateway, model, input_tokens, output_tokens,
+                      thinking_tokens, turns, cost_usd, estimated_usd, problem)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             )
             .bind(id)
             .bind(place)
             .bind(share.gateway.id())
             .bind(&share.model)
             .bind(stored(usage.input_tokens))
-            .bind(stored(usage.cached_tokens))
-            .bind(stored(usage.cache_write_tokens))
             .bind(stored(usage.output_tokens))
             .bind(usage.thinking_tokens.map(stored))
             .bind(turns(share.turns))

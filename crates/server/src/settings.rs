@@ -65,7 +65,6 @@ impl ReviewStart {
 
 /// Whether the review comments that people write themselves are learned from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
 pub struct CommentLearning {
     pub is_on: bool,
     /// When it was last switched on, as a Unix time. Nobody agreed to it for older comments.
@@ -480,12 +479,10 @@ pub struct Settings {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MemorySettings {
     /// Whether merged changes are kept and shown to the search for bugs.
-    #[serde(default)]
     pub is_on: bool,
     /// Turns them into vectors, so that they are also found by what they mean. Without one, files and
     /// words have to be the same.
     pub embedding: Option<ModelChoice>,
-    #[serde(default)]
     pub comments: CommentLearning,
 }
 

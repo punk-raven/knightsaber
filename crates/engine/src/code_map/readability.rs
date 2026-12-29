@@ -151,10 +151,8 @@ pub struct Clarity {
     /// Files with syntax errors that were not there before.
     pub half_read: Vec<String>,
     /// Functions that are now there at least three times.
-    #[serde(default)]
     pub copies: Vec<OneMoreCopy>,
     /// Checks of other tools that the change switches off.
-    #[serde(default)]
     pub switched_off: Vec<SwitchedOff>,
 }
 
