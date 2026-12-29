@@ -100,12 +100,26 @@ impl LookedUp {
     }
 
     fn search(&mut self, codebase: &Codebase, text: &str, folder: Option<&str>) {
-        let place = folder.map_or_else(|| "the files that were read".to_owned(), show_line);
         let named = show_line(text);
         if text.chars().count() < MIN_TEXT_CHARS || text.contains('\n') {
             let _ = writeln!(self.text, "\n\"{named}\" cannot be searched for.");
             return;
         }
+        let mut folder = folder.map(str::to_owned);
+        if let Some(path) = &mut folder
+            && !codebase
+                .all()
+                .any(|file| is_at(&show_line(&file.path), path))
+        {
+            let Some(file) = find_file(codebase, path) else {
+                let path = show_line(path);
+                let _ = writeln!(self.text, "\n{path} was not read or does not exist.");
+                return;
+            };
+            *path = show_line(&file.path);
+        }
+        let folder = folder.as_deref();
+        let place = folder.map_or_else(|| "the files that were read".to_owned(), show_line);
         let is_inside =
             |file: &SourceFile| folder.is_none_or(|folder| is_at(&show_line(&file.path), folder));
         let (mut count, mut files) = (0, Vec::new());
@@ -346,6 +360,17 @@ mod tests {
         assert!(all.code.contains("fn a() {") && all.code.contains("save(3)"));
         let one = look(&codebase, Some("api"), 1, Some("save("));
         assert!(one.code.contains("save(1)") && !one.code.contains("save(2)"));
+        // Like for reading, the first folders can be missing.
+        let short = look(&codebase, Some("a.rs"), 1, Some("save("));
+        assert!(short.text.contains("Lines in api/a.rs with \"save(\": 1."));
+        for (path, answer) in [
+            ("api", "No line in api has \"load(\"."),
+            ("gone", "gone was not read or does not exist."),
+        ] {
+            let seen = look(&codebase, Some(path), 1, Some("load("));
+            assert!(seen.text.contains(answer), "{}", seen.text);
+            assert_eq!(seen.code, "");
+        }
     }
 
     #[test]
