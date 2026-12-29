@@ -158,8 +158,36 @@ async fn read_tickets(
 /// Leaves out code, quotes and hidden comments, in which GitHub links nothing.
 fn spoken(description: &str) -> String {
     let text = own_words(&without_comments(description));
-    let outside_code = text.split('`').step_by(2);
-    outside_code.collect::<Vec<_>>().join(" ` ")
+    // Code in a line ends with its paragraph.
+    let paragraphs = text.split("\n\n").map(without_code);
+    paragraphs.collect::<Vec<_>>().join("\n\n")
+}
+
+/// Puts a backtick in the place of `code` and ``code``. One that nothing closes is only a character.
+fn without_code(paragraph: &str) -> String {
+    let mut rest = paragraph;
+    let mut shown = String::with_capacity(rest.len());
+    while let Some((before, ticks, after)) = next_ticks(rest) {
+        shown.push_str(before);
+        shown.push_str(" ` ");
+        let mut inside = after;
+        rest = loop {
+            match next_ticks(inside) {
+                Some((_, closing, behind)) if closing == ticks => break behind,
+                Some((_, _, behind)) => inside = behind,
+                None => break after,
+            }
+        };
+    }
+    shown.push_str(rest);
+    shown
+}
+
+/// Returns what stands before the next backticks, how many there are, and what follows them.
+fn next_ticks(text: &str) -> Option<(&str, usize, &str)> {
+    let (before, from) = text.split_at(text.find('`')?);
+    let after = from.trim_start_matches('`');
+    Some((before, from.len() - after.len(), after))
 }
 
 /// Leaves out what GitHub hides, such as the hints of a template.
@@ -315,6 +343,9 @@ mod tests {
         let text = "<!-- Closes #1 -->Fixes #2\n> Closes #3\n```\nCloses #4\n```\n\
                     Write `Closes #5` for it. Closes #6 <!-- Closes #7";
         assert_eq!(closing_references(&spoken(text), &name), [2, 6]);
+        let text = "Handle the ` key. Closes #1\n\nWrite ``Closes `#2` `` or ``Closes #3``.\n\n\
+                    One ` more. Closes #4";
+        assert_eq!(closing_references(&spoken(text), &name), [1, 4]);
     }
 
     proptest! {
