@@ -397,6 +397,8 @@ async fn the_first_review_posts_a_summary_and_a_comment_on_the_line() {
         asked.any(|(_, _, body)| body["model"] == model)
     };
     assert!(used("large") && used("small"));
+    let mut asked = world.asked.iter();
+    assert!(asked.any(|(_, path, _)| path.contains("/tarball/")));
 }
 
 #[tokio::test]
@@ -644,6 +646,9 @@ async fn foreign_code_alone_is_named_in_the_log_and_costs_nothing() {
     assert!(world.summaries.is_empty() && world.reviews.is_empty());
     let paid = |(_, path, _): &&(String, String, Value)| path == "/chat/completions";
     assert!(!world.asked.iter().any(|asked| paid(&asked)));
+    let reads_code = |path: &str| path.contains("/tarball/") || path.contains("/contents/");
+    let mut asked = world.asked.iter();
+    assert!(!asked.any(|(_, path, _)| reads_code(path)));
 }
 
 #[tokio::test]
