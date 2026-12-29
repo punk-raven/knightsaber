@@ -210,7 +210,7 @@ async fn a_server_without_an_app_gets_one_and_reviews_without_a_restart(pool: Pg
     let setup = Setup::start(pool.clone()).await;
     let event = || webhook(&opened("aaa"), &NEW_SECRET);
     assert_eq!(setup.send(event()).await.status(), StatusCode::UNAUTHORIZED);
-    let empty = webhook(&opened("aaa"), &String::new());
+    let empty = webhook(&opened("aaa"), &NEW_SECRET[..0]);
     assert_eq!(setup.send(empty).await.status(), StatusCode::UNAUTHORIZED);
     let health = setup.get("/health").await.status();
     assert!(health.is_success(), "{health}");
