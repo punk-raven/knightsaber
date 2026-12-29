@@ -823,7 +823,7 @@ impl Admin {
                 let Some(stored) = self.knowledge.own_entry(id).await? else {
                     return Ok(Redirect::to(&spot.page("")).into_response());
                 };
-                question = view.asks_delete.then(|| ask_delete(&stored, spot));
+                question = question.or_else(|| view.asks_delete.then(|| ask_delete(&stored, spot)));
                 let form = view
                     .form
                     .unwrap_or_else(|| stored_form(&stored, &repos.known));
@@ -842,7 +842,8 @@ impl Admin {
                 let Some(entry) = self.reviewer.memories.entry(repo, number).await? else {
                     return Ok(Redirect::to(&spot.page("")).into_response());
                 };
-                question = view.asks_delete.then(|| ask_forgetting(&entry, spot));
+                question =
+                    question.or_else(|| view.asks_delete.then(|| ask_forgetting(&entry, spot)));
                 KnowledgeDetail::Merged(MergedDetail {
                     entry,
                     on_github,
