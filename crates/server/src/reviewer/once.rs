@@ -131,7 +131,11 @@ pub async fn review_once(
         Err(ReviewError::NothingToReview) => return Ok(ReviewedOnce::NothingToReview),
         review => review?,
     };
-    let Missing { gaps, without } = complete(&mut review, unlisted, &settings, &mut notes);
+    let Missing {
+        unsearched,
+        gaps,
+        without,
+    } = complete(&mut review, unlisted, &settings, &mut notes);
     for note in notes {
         // Quoted, because it can name a file, and a workflow obeys some lines of its log.
         tracing::info!(?note);
@@ -149,6 +153,7 @@ pub async fn review_once(
     let told = told(repo, number, &comments).await?;
     let report = Report::new(&review, &head_sha, changed_files)
         .with_unread(unread)
+        .with_unsearched(unsearched)
         .with_prompt_gaps(gaps)
         .with_unanswered(without);
     let files = &pull_request.files;

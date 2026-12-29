@@ -177,6 +177,9 @@ pub(super) struct AppForm {
     /// The address whose check the reader has already seen.
     #[serde(default)]
     checked: String,
+    /// A browser sends nothing for a box that is not ticked.
+    #[serde(default)]
+    proof_files: String,
     /// The client ID of the App that is given up for the new one.
     #[serde(default)]
     replaces: String,
@@ -198,6 +201,13 @@ struct Draft {
     #[serde(default)]
     user: String,
     address: String,
+    #[serde(default = "is_wanted")]
+    proof_files: bool,
+}
+
+/// New Apps get all that proofs need, unless someone unticks it.
+fn is_wanted() -> bool {
+    true
 }
 
 impl Draft {
@@ -237,6 +247,7 @@ pub(super) async fn create_app(
         owner: form.owner,
         organization: form.organization.trim().to_owned(),
         user: form.user.trim().to_owned(),
+        adds_proof_files: !form.proof_files.is_empty(),
         ..admin.empty_form(&headers)
     };
     // The browser does not send the one from the environment.
@@ -292,6 +303,7 @@ pub(super) async fn create_app(
         webhook_path: WEBHOOK_PATH,
         redirect_url: &format!("{here}{CREATED}"),
         setup_url: &format!("{here}{REPOS}"),
+        adds_proof_files: shown.adds_proof_files,
     };
     let web = github.urls().web();
     let account = match form.owner {
@@ -311,6 +323,7 @@ pub(super) async fn create_app(
         organization: shown.organization,
         user: shown.user,
         address: address.unwrap_or_default().to_owned(),
+        proof_files: shown.adds_proof_files,
     };
     if let Some(cookie) = draft.cookie() {
         response.headers_mut().append(SET_COOKIE, cookie);
@@ -822,6 +835,7 @@ impl Admin {
             organization: String::new(),
             user: String::new(),
             address: known(),
+            proof_files: is_wanted(),
         });
         let address = env_address.map_or(draft.address, |address| address.as_str().to_owned());
         CreateForm {
@@ -833,6 +847,7 @@ impl Admin {
             is_fixed: env_address.is_some(),
             state: AddressState::Unknown,
             replaces: self.github.saved_client_id().unwrap_or_default(),
+            adds_proof_files: draft.proof_files,
         }
     }
 

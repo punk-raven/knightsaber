@@ -161,11 +161,11 @@ To tell reviews what to look at hardest, you can also put `.knightsaber/instruct
 
 ### Proofs
 
-A proof needs one more permission and a few files in the repository:
+A proof needs a few files in the repository:
 
-1. On GitHub, give your App the repository permission "Actions: Read and write", and approve it for the account that installed it.
-2. Copy [`proof-runner/.github`](proof-runner/.github) and [`proof-runner/.knightsaber`](proof-runner/.knightsaber) to the default branch of the repository.
-3. In `.knightsaber/PROOF.md`, write what the app does and how it starts. [This example](examples/proof-shop/.knightsaber/PROOF.md) shows how.
+1. An App from the setup already has the permissions. If yours is older, give it the repository permission "Actions: Read and write" on GitHub, and approve it for the account that installed it.
+2. In the panel, open Proofs > Set up, choose the repository and press "Open the pull request". Or [use the command](docs/proofs.md#the-setup-pull-request).
+3. In `.knightsaber/PROOF.md` there, write what the app does and how it starts. [This example](examples/proof-shop/.knightsaber/PROOF.md) shows how.
 4. Comment `/prove` on a pull request.
 
 It runs in GitHub Actions of that repository. [More about proofs](docs/proofs.md).

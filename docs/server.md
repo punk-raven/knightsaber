@@ -106,14 +106,19 @@ To make such an App by hand, open Settings > Developer settings > GitHub Apps on
 | Webhook URL | `https://<your host>/webhooks/github` |
 | Webhook secret | The output of `openssl rand -hex 32` |
 | Setup URL | `https://<your host>/setup/repositories`, with "Redirect on update". It leads back to Home after the App was installed or got other repositories |
-| Repository permissions, read and write | Checks, Issues, Pull requests |
-| Repository permissions, read only | Contents, Metadata |
+| Repository permissions, read and write | Actions, Checks, Contents, Issues, Pull requests, Workflows |
+| Repository permissions, read only | Metadata |
 | Events | Pull request, Issue comment, Pull request review comment |
 | Where can it be installed | Only on this account, unless you serve several |
 
 "Issue comment" lets people ask for a review with a comment. Without it everything else works, and such comments are noticed within an hour. "Pull request review comment" does the same for [replies to findings](reviews.md#reply-to-a-finding), and Settings says so when it is missing. An App that already has the permissions above needs only the events added, and nobody has to approve that.
 
-[Proofs](proofs.md) also need "Actions: Read and write". Without it everything else works.
+Reviews need only Checks, Issues and Pull requests with write access, and Contents and Metadata with read access. The rest is for [proofs](proofs.md), and an App without it works for everything else:
+
+- **Actions: Read and write** starts a proof.
+- **Contents and Workflows: Read and write** let the button under Proofs > Set up open a pull request with the files. Untick "Add the files for proofs" in the setup to leave them out. Contents is then read only, and [a command](proofs.md#the-setup-pull-request) brings the files.
+
+The server asks GitHub for no more than each task needs: a review can only read code, whatever the App may do. Still, whoever takes over your server or the key of the App could use all of it in every repository that the App is installed on.
 
 ## Backup and upgrade
 

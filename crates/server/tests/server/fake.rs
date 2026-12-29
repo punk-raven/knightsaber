@@ -569,6 +569,12 @@ impl World {
         }
         if path.ends_with("/access_tokens") {
             self.tokens += 1;
+            // Whatever the App may do, a review can only read code. Proofs get a token of their own,
+            // which cannot even do that.
+            let access = &body["permissions"];
+            assert!(access["contents"].is_null() || access["contents"] == "read");
+            assert!(access["contents"].is_null() || access["actions"].is_null());
+            assert!(access["workflows"].is_null());
             let installation = path.split('/').nth(3).unwrap().parse().unwrap();
             let caller = format!("Bearer t{}", self.tokens);
             self.scopes

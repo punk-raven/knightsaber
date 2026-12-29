@@ -1203,21 +1203,22 @@
 .rv-code:focus-visible {
   outline-offset: -2px;
 }
-.rv-code table {
+/* A finding between the lines can hold a table of its own, which none of this is about. */
+.rv-code table:where(:not(.rv-card-row *)) {
   width: 100%;
   border-collapse: collapse;
   font: 12px/21px var(--font-mono);
   tab-size: 4;
 }
-.rv-code td {
+.rv-code td:where(:not(.rv-card-row *)) {
   height: 21px;
   padding: 0;
   vertical-align: top;
   white-space: pre;
 }
 /* Two numbers, the sign and the code. */
-[data-layout='unified'] tr:not(.rv-more, .rv-card-row) > td:nth-child(-n + 2),
-[data-layout='split'] tr:not(.rv-more, .rv-card-row) > td:nth-child(3n + 1) {
+[data-layout='unified'] tr:not(.rv-more, .rv-card-row, .rv-card-row *) > td:nth-child(-n + 2),
+[data-layout='split'] tr:not(.rv-more, .rv-card-row, .rv-card-row *) > td:nth-child(3n + 1) {
   width: 44px;
   min-width: 44px;
   padding-right: 8px;
@@ -1225,20 +1226,20 @@
   color: var(--ink-faint);
   user-select: none;
 }
-[data-layout='unified'] tr:not(.rv-more, .rv-card-row) > td:nth-child(3),
-[data-layout='split'] tr:not(.rv-more, .rv-card-row) > td:nth-child(3n + 2) {
+[data-layout='unified'] tr:not(.rv-more, .rv-card-row, .rv-card-row *) > td:nth-child(3),
+[data-layout='split'] tr:not(.rv-more, .rv-card-row, .rv-card-row *) > td:nth-child(3n + 2) {
   width: 20px;
   min-width: 20px;
   text-align: center;
   color: var(--ink-faint);
   user-select: none;
 }
-[data-layout='unified'] tr:not(.rv-more, .rv-card-row) > td:nth-child(4),
-[data-layout='split'] tr:not(.rv-more, .rv-card-row) > td:nth-child(3n) {
+[data-layout='unified'] tr:not(.rv-more, .rv-card-row, .rv-card-row *) > td:nth-child(4),
+[data-layout='split'] tr:not(.rv-more, .rv-card-row, .rv-card-row *) > td:nth-child(3n) {
   padding-right: 14px;
   color: var(--ink-soft);
 }
-[data-layout='split'] table {
+[data-layout='split'] table:where(:not(.rv-card-row *)) {
   table-layout: fixed;
 }
 [data-layout='split'] col.is-number {
@@ -1247,7 +1248,7 @@
 [data-layout='split'] col.is-sign {
   width: 20px;
 }
-[data-layout='split'] tr:not(.rv-more, .rv-card-row) > td:nth-child(3n) {
+[data-layout='split'] tr:not(.rv-more, .rv-card-row, .rv-card-row *) > td:nth-child(3n) {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1312,7 +1313,7 @@
 .rv-more a:focus-visible {
   outline-offset: -2px;
 }
-.rv-code .rv-card-row td {
+.rv-code .rv-card-row > td {
   padding: 12px;
   font-family: var(--font-sans);
   white-space: normal;
@@ -1595,7 +1596,7 @@ div.rv-step b {
   .rv-card {
     padding: 12px;
   }
-  .rv-code .rv-card-row td {
+  .rv-code .rv-card-row > td {
     padding: 8px;
   }
   .rv-card-row > td > div {

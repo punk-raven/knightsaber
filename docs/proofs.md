@@ -12,7 +12,7 @@ A new push stops the running proof and starts over. A proof ends at its time lim
 
 ## Set it up
 
-1. Give the App the repository permission "Actions: Read and write", and approve it for the account that installed it. No further event is needed.
+1. An App from the setup may already start proofs. If yours is older or made by hand, give it the repository permission "Actions: Read and write", and approve it for the account that installed it. No further event is needed.
 2. Let a pull request bring the files, in one of the two ways [below](#the-setup-pull-request). You can also copy [`proof-runner/.github`](../proof-runner/.github) and [`proof-runner/.knightsaber`](../proof-runner/.knightsaber) into the repository yourself, both on the default branch.
 3. Fill in `.knightsaber/PROOF.md` there: what the app does, and how it starts. Use test data only. Then merge.
 
@@ -38,9 +38,9 @@ In Silent mode nothing is posted, and results are only in the panel. In Live mod
 It adds the workflow and the program that it runs. A repository without `PROOF.md` also gets a first version, with commands and an address guessed from `package.json`, so check them. Without a `package.json` that says how the app starts, `start` is empty, and no proof runs until you fill it in. Later, the same way brings only what is out of date, and leaves your `PROOF.md` alone. An open setup pull request is never changed, and nothing is merged for you.
 
 - **With a command.** `knightsaber setup-proofs acme/web` uses your own access: `GITHUB_TOKEN` if it is set, or your sign-in in the GitHub CLI. That needs the scope for workflows, which `gh auth refresh -s workflow` adds. Install the command with `cargo install --locked --path crates/cli` in a copy of this repository. For GitHub Enterprise Server, set `GITHUB_API_URL`.
-- **With a button.** In the panel, open Proofs > Set up and choose the repository. The App needs two more permissions for it, "Contents: Read and write" and "Workflows: Read and write", which you accept for the account that installed it.
+- **With a button.** In the panel, open Proofs > Set up and choose the repository. The App needs the permissions "Contents: Read and write" and "Workflows: Read and write" for it. An App from the setup has them unless you unticked "Add the files for proofs". For any other, add them on GitHub and accept them for the account that installed it.
 
-Reviews and proofs never use these two permissions. The server asks GitHub for that access only when someone presses the button, for the one repository, and ends it right after. Still, whoever takes over your server or the key of the App could then change code in every repository that the App is installed on. The command avoids that.
+Reviews and proofs never use these two permissions. The server asks GitHub for that access only when someone presses the button, for the one repository, and ends it right after. Still, whoever takes over your server or the key of the App could then change code in every repository that the App is installed on. The command does without them.
 
 ## Proofs that start by themselves
 

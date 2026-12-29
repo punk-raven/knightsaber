@@ -111,7 +111,14 @@ pub(crate) fn all_fit(texts: &[String], room: usize) -> bool {
 
 /// Joins as many of the texts as fit and notes how many did not.
 pub(crate) fn fill(texts: &[String], room: usize) -> String {
-    let room = room.saturating_sub(NOTE_BYTES);
+    fill_or_say(texts, room, "")
+}
+
+/// Like [`fill`], and says where the others are, if there is room for that.
+pub(crate) fn fill_or_say(texts: &[String], room: usize, elsewhere: &str) -> String {
+    let has_room = room >= NOTE_BYTES + elsewhere.len();
+    let elsewhere = if has_room { elsewhere } else { "" };
+    let room = room.saturating_sub(NOTE_BYTES + elsewhere.len());
     let mut filled = String::new();
     let mut left_out = 0;
     for text in texts {
@@ -122,7 +129,7 @@ pub(crate) fn fill(texts: &[String], room: usize) -> String {
         }
     }
     if left_out > 0 {
-        let _ = write!(filled, "\n\n{left_out} more did not fit here.");
+        let _ = write!(filled, "\n\n{left_out} more did not fit here.{elsewhere}");
     }
     filled
 }
@@ -258,7 +265,7 @@ pub(crate) mod test_util {
                         "<details>" | "<details open>" => depth += 1,
                         _ => {}
                     }
-                    assert!((0..=1).contains(&depth), "folds in {body:?}");
+                    assert!((0..=2).contains(&depth), "folds in {body:?}");
                 }
                 Event::Start(Tag::TableRow) => shown.table_rows += 1,
                 Event::Start(_) | Event::End(_) | Event::Code(_) => shown.text.push('\n'),

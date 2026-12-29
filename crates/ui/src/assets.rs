@@ -174,4 +174,37 @@ mod tests {
             .collect();
         assert!(fixed.is_empty(), "{fixed:#?}");
     }
+
+    /// The share of light that WCAG gives a color like `#0a7040`.
+    fn luminance(color: &str) -> f64 {
+        let channel = |at: usize| {
+            let value = u8::from_str_radix(&color[at..at + 2], 16).unwrap();
+            let value = f64::from(value) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+    }
+
+    #[test]
+    fn quiet_text_can_be_read_in_light_and_in_dark() {
+        let look = std::str::from_utf8(LOOK_CSS.bytes()).unwrap();
+        let sides = |token: &str| -> Vec<f64> {
+            let (_, rest) = look.split_once(&format!("{token}: light-dark(")).unwrap();
+            let sides = rest.split(')').next().unwrap().split(", ");
+            sides.map(luminance).collect()
+        };
+        for ink in ["--ink-2", "--ink-3", "--ink-faint", "--ink-comment"] {
+            for face in ["--void", "--panel", "--surface", "--control", "--diff-none"] {
+                for (ink_side, face_side) in sides(ink).into_iter().zip(sides(face)) {
+                    let (low, high) = (ink_side.min(face_side), ink_side.max(face_side));
+                    let contrast = (high + 0.05) / (low + 0.05);
+                    assert!(contrast >= 4.5, "{ink} on {face}: {contrast:.2}");
+                }
+            }
+        }
+    }
 }

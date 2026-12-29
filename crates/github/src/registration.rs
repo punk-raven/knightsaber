@@ -1,5 +1,6 @@
 //! Creates a GitHub App from a manifest, and reads how an App is set up.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,8 +16,7 @@ use crate::threads::REPLY_EVENT;
 /// Someone waits for the answer in a browser.
 const CONVERSION_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// What the App may do in a repository. Proofs also need write access to Actions, which is left to
-/// those who want them.
+/// What reviews need. An App without anything else is complete.
 const PERMISSIONS: [(&str, &str); 5] = [
     ("checks", "write"),
     ("contents", "read"),
@@ -24,13 +24,17 @@ const PERMISSIONS: [(&str, &str); 5] = [
     ("metadata", "read"),
     ("pull_requests", "write"),
 ];
+/// Lets the App start proofs.
+const PROOF_PERMISSION: (&str, &str) = ("actions", "write");
+/// Lets the App open a pull request with the files for proofs. Reviews and proofs never ask for it.
+const SETUP_PERMISSIONS: [(&str, &str); 2] = [("contents", "write"), ("workflows", "write")];
 const EVENTS: [&str; 2] = ["pull_request", "issue_comment"];
 /// A new App gets these too. One without them still does everything, only later.
 const EXTRA_EVENTS: [&str; 1] = [REPLY_EVENT];
 
 /// What people read about the App when they install it.
 pub const DESCRIPTION: &str = "Reviews pull requests with inline comments, one-click fixes and a \
-    summary. It never approves, merges or pushes. Someone with write access can comment /review to \
+    summary. It never approves or merges. Someone with write access can comment /review to \
     ask for a review. It runs on a server that the owner of this App controls.";
 /// Tells whoever clicks on the App what it is.
 const HOMEPAGE: &str = "https://github.com/punk-raven/knightsaber";
@@ -49,6 +53,8 @@ pub struct Manifest<'a> {
     pub redirect_url: &'a str,
     /// Where the browser goes once the App is installed.
     pub setup_url: &'a str,
+    /// Whether the App may add the files for proofs to a repository, in a pull request.
+    pub adds_proof_files: bool,
 }
 
 impl Manifest<'_> {
@@ -57,6 +63,11 @@ impl Manifest<'_> {
         let webhook = self
             .address
             .map(|address| format!("{address}{}", self.webhook_path));
+        let mut permissions = BTreeMap::from(PERMISSIONS);
+        permissions.extend([PROOF_PERMISSION]);
+        if self.adds_proof_files {
+            permissions.extend(SETUP_PERMISSIONS);
+        }
         json!({
             "name": self.name,
             "url": HOMEPAGE,
@@ -69,7 +80,7 @@ impl Manifest<'_> {
             "setup_url": self.setup_url,
             "setup_on_update": true,
             "public": false,
-            "default_permissions": PERMISSIONS.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+            "default_permissions": permissions,
             "default_events": EVENTS.into_iter().chain(EXTRA_EVENTS).collect::<Vec<_>>(),
         })
     }
@@ -83,7 +94,7 @@ pub struct AppInfo {
     pub name: String,
     owner: Option<Owner>,
     #[serde(default)]
-    permissions: std::collections::BTreeMap<String, String>,
+    permissions: BTreeMap<String, String>,
     #[serde(default)]
     pub events: Vec<String>,
 }
@@ -287,9 +298,15 @@ mod tests {
             webhook_path: "/webhooks/github",
             redirect_url: "http://localhost:8080/setup/github/created",
             setup_url: "https://reviews.example.com/setup/repositories",
+            adds_proof_files: true,
         };
         let local = Manifest {
             address: None,
+            ..manifest
+        }
+        .to_json();
+        let without_files = Manifest {
+            adds_proof_files: false,
             ..manifest
         }
         .to_json();
@@ -323,7 +340,17 @@ mod tests {
         // An App from before there were answers goes on working.
         let older = info(|_| {});
         assert!(older.lacks().is_empty() && !older.hears_replies());
-        assert!(manifest["default_permissions"]["actions"].is_null());
+        // They have none of the permissions for proofs, and lack nothing for reviews.
+        assert_eq!(
+            manifest["default_permissions"],
+            json!({"actions": "write", "checks": "write", "contents": "write", "issues": "write",
+                   "metadata": "read", "pull_requests": "write", "workflows": "write"})
+        );
+        assert_eq!(
+            without_files["default_permissions"],
+            json!({"actions": "write", "checks": "write", "contents": "read", "issues": "write",
+                   "metadata": "read", "pull_requests": "write"})
+        );
     }
 
     #[test]

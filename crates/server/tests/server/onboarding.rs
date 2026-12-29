@@ -319,9 +319,27 @@ async fn the_form_for_github_asks_for_what_a_review_needs_and_nothing_else(pool:
     assert_eq!(manifest["default_events"], events);
     assert_eq!(
         manifest["default_permissions"],
-        json!({"checks": "write", "contents": "read", "issues": "write", "metadata": "read",
-               "pull_requests": "write"})
+        json!({"actions": "write", "checks": "write", "contents": "read", "issues": "write",
+               "metadata": "read", "pull_requests": "write"}),
+        "nobody ticked the box for the files of proofs"
     );
+    // The page has the box ticked, and remembers when somebody unticks it.
+    let page = setup.page("/setup/github").await;
+    assert!(is_ticked(&page) && page.contains("Contents and Workflows: read and write"));
+    assert!(page.contains("whoever takes over this server could change code"));
+    let unreachable = "owner=me&address=https://reviews.nowhere.invalid";
+    for (sent, ticked) in [("", false), ("&proof_files=on", true)] {
+        let again = setup
+            .post("/setup/github", &format!("{unreachable}{sent}"))
+            .await;
+        assert_eq!(is_ticked(&text(again).await), ticked);
+    }
+    let whole = format!("{body}&proof_files=on");
+    let whole = manifest_of(text(setup.post("/setup/github", &whole).await).await);
+    let mut all = manifest["default_permissions"].clone();
+    all["contents"] = json!("write");
+    all["workflows"] = json!("write");
+    assert_eq!(whole["default_permissions"], all);
     // The page shows beforehand what GitHub does not show before it creates the App.
     let html = setup.page("/setup/github").await;
     let description = manifest["description"].as_str().unwrap();
@@ -357,6 +375,18 @@ async fn the_form_for_github_asks_for_what_a_review_needs_and_nothing_else(pool:
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
         assert!(!text(response).await.contains("settings/apps/new"), "{bad}");
     }
+}
+
+/// Whether the box for the files of proofs is ticked.
+fn is_ticked(html: &str) -> bool {
+    let fields = html.split("<input").skip(1);
+    let mut fields = fields.map(|field| field.split('>').next().unwrap());
+    let field = fields.find(|field| field.contains("name=\"proof_files\""));
+    field.unwrap().contains(" checked")
+}
+
+fn manifest_of(html: String) -> Value {
+    manifest(&html)
 }
 
 /// What the field for the address holds.
