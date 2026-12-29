@@ -15,7 +15,7 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::app::{GitHubError, PAGE_SIZE, RepoClient};
 use crate::compare::Pull;
-use crate::pull_request::{FolderEntry, ListedFile, PatchFile, in_address, raw};
+use crate::pull_request::{ListedFile, PatchFile, Tree, in_address, raw};
 
 /// Pages of commits that are listed, which takes one request for each.
 const MAX_COMMIT_PAGES: usize = 5;
@@ -147,21 +147,16 @@ impl LimitedReads<'_> {
         }
     }
 
-    /// Lists the paths of what is directly in a folder at a commit. The top folder has no name.
-    pub async fn folder(&self, commit: &str, folder: &str) -> Result<Vec<String>, ReadError> {
-        /// GitHub lists no more and does not say so.
-        const MAX_ENTRIES: usize = 1_000;
-        let request = self
-            .repo
-            .request(Method::GET, &format!("/contents/{}", in_address(folder)))
-            .query(&[("ref", commit)]);
-        let (_, entries): (_, Vec<FolderEntry>) = self
-            .get_json("listing a folder of a commit", request)
+    /// Lists the paths of everything in the repository at a commit.
+    pub async fn files(&self, commit: &str) -> Result<Vec<String>, ReadError> {
+        let request = self.repo.all_files(commit);
+        let (_, listed): (_, Tree) = self
+            .get_json("listing the files of a commit", request)
             .await?;
-        if entries.len() >= MAX_ENTRIES {
+        if listed.truncated {
             return Err(ReadError::Unusable);
         }
-        Ok(entries.into_iter().map(|entry| entry.path).collect())
+        Ok(listed.tree.into_iter().map(|entry| entry.path).collect())
     }
 
     /// Lists what the pull request adds to `base_ref` up to `head_sha`.

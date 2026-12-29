@@ -110,8 +110,8 @@ impl FileTexts for RepoTexts<'_> {
         self.reads.text(commit, path).await.map_err(why_missing)
     }
 
-    async fn folder(&self, folder: &str) -> Result<Vec<String>, NoText> {
-        let listed = self.reads.folder(self.new, folder).await;
+    async fn files(&self) -> Result<Vec<String>, NoText> {
+        let listed = self.reads.files(self.new).await;
         listed.map_err(why_missing)
     }
 }
