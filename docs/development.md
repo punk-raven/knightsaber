@@ -73,6 +73,8 @@ cargo run -p knightsaber-eval -- judge <case/bug/finding> confirmed
 cargo run -p knightsaber-eval -- --manifest <cases> run --repo <folder> --dry-run --as-server --callers
 ```
 
+When you stop a run, the cases under way count towards `--max-usd` with all that was set aside for them. The next run tries them again.
+
 A finding near a known bug is only a possible hit until you confirm or reject it.
 
 Every run saves what the finder reported. To compare verifiers without paying to search again, or to join cheap finders, check and sort earlier findings again. The sorting uses the model given with `--finder`:

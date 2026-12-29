@@ -1,6 +1,7 @@
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::pin::pin;
 use std::time::Instant;
 
 use anyhow::Result;
@@ -8,8 +9,8 @@ use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use knightsaber_core::placement::Placement;
 use knightsaber_engine::{
-    Candidates, ChangedNames, Codebase, Crew, FinderMemory, PlacedFinding, Prompts, PullRequest,
-    Review, ReviewError, ReviewOptions, finder_requests, recheck, review,
+    Candidates, ChangedNames, Codebase, Crew, FinderMemory, MAX_LOOKUP_ROUNDS, PlacedFinding,
+    Prompts, PullRequest, Review, ReviewError, ReviewOptions, finder_requests, recheck, review,
 };
 
 use crate::manifest::{Case, Manifest, Outside};
@@ -87,6 +88,24 @@ struct Job<'a> {
     reserved_usd: f64,
 }
 
+impl Job<'_> {
+    fn result(&self, new_usd: f64, outcome: Outcome) -> CaseResult {
+        CaseResult {
+            case: self.case.id.clone(),
+            base: self.case.base.clone(),
+            head: self.case.head.clone(),
+            charged_usd: self.earlier_usd + new_usd,
+            outcome,
+        }
+    }
+
+    /// What stays in the folder when the program is stopped before the review has ended.
+    fn unfinished(&self) -> CaseResult {
+        let why = "the program was stopped before the review ended";
+        self.result(self.reserved_usd, Outcome::Failed(why.to_owned()))
+    }
+}
+
 /// The part of the review under test.
 #[derive(Clone, Copy)]
 pub enum Steps<'a> {
@@ -152,6 +171,8 @@ pub async fn run(
     let mut next = None;
     let mut reserved_usd = 0.0;
     let mut running = FuturesUnordered::new();
+    // Reviews that ended while another case was loaded.
+    let mut ended = Vec::new();
     // Ends the run once the reviews under way are saved, because their calls are paid.
     let mut problem = None;
     loop {
@@ -159,7 +180,15 @@ pub async fn run(
             if next.is_none()
                 && let Some((case, earlier_usd)) = waiting.next()
             {
-                let pull_request = match source.load(case, options).await {
+                let mut load = pin!(source.load(case, options));
+                // The reviews under way go on meanwhile, or their time would include this.
+                let loaded = loop {
+                    tokio::select! {
+                        loaded = &mut load => break loaded,
+                        Some(review) = running.next() => ended.push(review),
+                    }
+                };
+                let pull_request = match loaded {
                     Ok(pull_request) => pull_request,
                     Err(error) => {
                         problem = Some(error);
@@ -178,11 +207,20 @@ pub async fn run(
             else {
                 break;
             };
+            // Whatever stops the program from here on, the calls of this review are paid.
+            if let Err(error) = results.save(&job.unfinished()) {
+                problem = Some(error);
+                break;
+            }
             reserved_usd += job.reserved_usd;
             progress.not_started -= 1;
-            running.push(review_case(job, &setup, options, limits));
+            running.push(review_case(job, &setup, options, limits, results));
         }
-        let Some((job, result)) = running.next().await else {
+        let review = match ended.pop() {
+            Some(review) => Some(review),
+            None => running.next().await,
+        };
+        let Some((job, result, saved)) = review else {
             break;
         };
         reserved_usd -= job.reserved_usd;
@@ -201,7 +239,7 @@ pub async fn run(
                 tracing::warn!(case = result.case, error, "review failed");
             }
         }
-        if let Err(error) = results.save(&result) {
+        if let Err(error) = saved {
             problem.get_or_insert(error);
         }
     }
@@ -223,7 +261,8 @@ async fn review_case<'a>(
     setup: &Setup<'_>,
     options: &ReviewOptions,
     limits: Limits,
-) -> (Job<'a>, CaseResult) {
+    results: &RunDir,
+) -> (Job<'a>, CaseResult, Result<()>) {
     let started = Instant::now();
     let reviewed = setup.steps.review(job.case, options, &job.pull_request);
     let (new_usd, outcome) = match reviewed.await {
@@ -238,14 +277,9 @@ async fn review_case<'a>(
         // A failed review does not report what its calls cost.
         Ok(Err(error)) => (job.reserved_usd, Outcome::Failed(error.to_string())),
     };
-    let result = CaseResult {
-        case: job.case.id.clone(),
-        base: job.case.base.clone(),
-        head: job.case.head.clone(),
-        charged_usd: job.earlier_usd + new_usd,
-        outcome,
-    };
-    (job, result)
+    let result = job.result(new_usd, outcome);
+    let saved = results.save(&result);
+    (job, result, saved)
 }
 
 fn saved_finding(placed: PlacedFinding) -> SavedFinding {
@@ -335,11 +369,18 @@ impl Preview {
             .first()
             .map_or(0, |batch| batch.text.len());
         // Every batch goes to the finder, and to the verifier when the finder reports anything. The
-        // other two calls sort all findings and write the summary.
+        // verifier is asked again after looking something up. The other two calls sort all findings
+        // and write the summary.
+        let lookups = if options.looks_up {
+            MAX_LOOKUP_ROUNDS
+        } else {
+            0
+        };
+        let calls = plan.batches.len() * (2 + lookups) + 2;
         Self {
             case: case.id.clone(),
             files: pull_request.files.len(),
-            calls: batches.clone().map(|_| 2).sum::<u32>() + 2,
+            calls: u32::try_from(calls).unwrap_or(u32::MAX),
             code_chars: 2 * batches.sum::<usize>() + summary,
             files_left_out: plan.not_reviewed.len(),
             bugs_left_out: case

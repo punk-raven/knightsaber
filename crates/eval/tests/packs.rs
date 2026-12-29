@@ -323,6 +323,7 @@ async fn packs_find_what_was_planted_and_are_silent_on_clean_code() {
             let memory = FinderMemory::default();
             let review = review(&crew, &options, &change, &memory).await.unwrap();
             assert!(review.not_reviewed.is_empty(), "{:?}", review.not_reviewed);
+            assert!(review.guide_gaps.is_empty(), "{:?}", review.guide_gaps);
             let placed = review.findings.iter().chain(&review.minor);
             let named: Vec<(u32, &str)> = placed
                 .filter_map(|placed| {
