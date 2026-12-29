@@ -5,8 +5,11 @@
 
 mod support;
 
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use knightsaber_llm::{
     Budget, CATALOG_URL, Connection, Cost, GatewayKind, HttpClient, ListedModel, LlmError, Pending,
     PlannedCall, Price, ReservationId, Usage,
@@ -989,6 +992,52 @@ async fn the_catalog_is_only_replaced_by_a_real_one() {
             .await;
         assert_eq!(found.is_ok(), is_good, "{status} {body}");
     }
+}
+
+async fn serve_compressed(server: &MockServer, body: &[u8]) {
+    let mut packed = GzEncoder::new(Vec::new(), Compression::fast());
+    packed.write_all(body).unwrap();
+    let response = ResponseTemplate::new(200)
+        .insert_header("content-encoding", "gzip")
+        .set_body_raw(packed.finish().unwrap(), "application/json");
+    Mock::given(method("GET"))
+        .and(path("/api.json"))
+        .and(header("accept-encoding", "gzip"))
+        .respond_with(response)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn the_catalog_is_downloaded_compressed() {
+    let server = MockServer::start().await;
+    serve_compressed(&server, br#"{"groq": {"models": {}}}"#).await;
+    let url = format!("{}/api.json", server.uri());
+    http().fetch_catalog(&url).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_small_download_that_unpacks_to_far_too_much_is_refused() {
+    let server = MockServer::start().await;
+    serve_compressed(&server, &vec![b' '; 32 * 1024 * 1024 + 1]).await;
+    let url = format!("{}/api.json", server.uri());
+    let error = http().fetch_catalog(&url).await.unwrap_err();
+    assert!(matches!(error, LlmError::Incomplete { .. }), "{error}");
+}
+
+#[tokio::test]
+async fn an_answer_that_is_paid_for_is_not_compressed() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(header("accept-encoding", "identity"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(good(OpenAi)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client(vec![gateway_for("coder", OpenAi, &server)])
+        .complete::<Answer>(&PROMPT)
+        .await
+        .unwrap();
 }
 
 /// Refuses one provider the way the server does when its limit is reached.

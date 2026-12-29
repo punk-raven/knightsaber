@@ -1,9 +1,13 @@
 #![expect(clippy::unwrap_used, reason = "a failed unwrap fails the test")]
 
+use std::io::Write;
+
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use knightsaber_core::diff::PatchKind;
 use knightsaber_github::test_util::private_key;
 use knightsaber_github::{
-    CommentId, GitHubApp, GitHubError, InstallationId, RepoClient, ReviewComment,
+    ArchiveLimits, CommentId, GitHubApp, GitHubError, InstallationId, RepoClient, ReviewComment,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{body_partial_json, header, method, path, query_param};
@@ -419,6 +423,65 @@ async fn lists_the_folders_of_the_default_branch_at_every_depth() {
         .mount(&server)
         .await;
     assert_eq!(repo.all_folders().await.unwrap(), ["src", "src/api"]);
+}
+
+fn packed(content: &[u8]) -> Vec<u8> {
+    let mut packed = GzEncoder::new(Vec::new(), Compression::fast());
+    packed.write_all(content).unwrap();
+    packed.finish().unwrap()
+}
+
+#[tokio::test]
+async fn the_list_of_files_is_downloaded_compressed() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    let tree = json!({"tree": [{"path": "a.py", "type": "blob", "sha": "s"}]}).to_string();
+    let response = ResponseTemplate::new(200)
+        .insert_header("content-encoding", "gzip")
+        .set_body_raw(packed(tree.as_bytes()), "application/json");
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/web/git/trees/c0ffee"))
+        .and(header("accept-encoding", "gzip"))
+        .respond_with(response)
+        .mount(&server)
+        .await;
+
+    let versions = repo.versions("c0ffee", |_| true).await.unwrap();
+
+    assert!(versions.is_complete);
+    assert_eq!(versions.files.len(), 1);
+}
+
+#[tokio::test]
+async fn an_archive_is_unpacked_only_once() {
+    let server = MockServer::start().await;
+    let repo = repo(&server).await;
+    let mut archive = tar::Builder::new(Vec::new());
+    let mut entry = tar::Header::new_gnu();
+    entry.set_size(4);
+    archive
+        .append_data(&mut entry, "acme-web-c0ffee/a.py", &b"text"[..])
+        .unwrap();
+    // GitHub names no encoding for it, because the file itself is a compressed one.
+    let archive = packed(&archive.into_inner().unwrap());
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/web/tarball/c0ffee"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(archive, "application/x-gzip"))
+        .mount(&server)
+        .await;
+    let limits = ArchiveLimits {
+        compressed_bytes: 10_000,
+        unpacked_bytes: 100_000,
+        file_bytes: 1_000,
+        files: 10,
+        kept_bytes: 1_000,
+    };
+
+    let files = repo.source_files("c0ffee", limits, |_| true).await.unwrap();
+
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "a.py");
+    assert_eq!(files[0].content, "text");
 }
 
 fn line_comment(id: i64, replies_to: Option<i64>, login: &str) -> Value {

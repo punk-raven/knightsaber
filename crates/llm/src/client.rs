@@ -407,6 +407,9 @@ impl HttpClient {
         let request = self
             .request(reqwest::Method::POST, url)?
             .header(reqwest::header::CONTENT_TYPE, "application/json")
+            // Damage to a compressed answer would lose all of it, and it is paid for. Lists have
+            // nothing to lose and are compressed.
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
             .body(body);
         let response = provider
             .authorize(request, connection.api_key.as_ref())
