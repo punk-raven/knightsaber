@@ -230,7 +230,7 @@ async fn findings_of_a_silent_review_can_be_marked_and_are_counted_once(pool: Pg
     };
     // Useful, trivial, wrong and not marked, for each place in turn.
     let totals = async || {
-        let html = text(send(page_at("/reviews", cookie)).await).await;
+        let html = text(send(page_at("/reviews/marks", cookie)).await).await;
         let start = html.find("mark-totals").unwrap();
         let table = &html[start..start + html[start..].find("</tbody>").unwrap()];
         assert_eq!(table.matches(">reviewer<").count(), 3, "{table}");
@@ -241,6 +241,10 @@ async fn findings_of_a_silent_review_can_be_marked_and_are_counted_once(pool: Pg
         });
         numbers.collect::<Vec<_>>()
     };
+    // Counting reads every review, so the list only leads to the numbers.
+    let list = text(send(page_at("/reviews", cookie)).await).await;
+    assert!(list.contains(r#"href="/reviews/marks""#), "{list}");
+    assert!(!list.contains("data-count="), "{list}");
     let unmarked = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
     assert_eq!(totals().await, unmarked);
 

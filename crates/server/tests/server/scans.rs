@@ -247,7 +247,7 @@ async fn a_secret_gets_a_comment_and_is_never_shown(pool: PgPool) {
         assert!(log.contains("Secret check") && !log.contains("Package check"));
         assert!(!log.contains(&token()) && !log.contains("a.py"));
     }
-    let marks = stage.panel("/reviews").await;
+    let marks = stage.panel("/reviews/marks").await;
     assert!(marks.contains("<b>Secret check</b>"), "{marks}");
 }
 
@@ -796,7 +796,7 @@ async fn programs_report_beside_the_models_and_can_be_missing(pool: PgPool) {
     let dropped = stage.column("dropped", "aaa").await;
     assert_eq!(dropped[0]["path"], "tests/a.py");
     assert_eq!(dropped[0]["scanner"], "patterns");
-    let marks = stage.panel("/reviews").await;
+    let marks = stage.panel("/reviews/marks").await;
     assert!(marks.contains("<b>Code pattern check</b>"), "{marks}");
     assert!(stage.overview("aaa").await.contains("Not installed"));
 }

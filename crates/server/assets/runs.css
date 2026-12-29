@@ -135,10 +135,11 @@
   min-width: 130px;
   max-width: 240px;
 }
-[data-swap] {
+[data-swap],
+#mark-totals {
   transition: opacity 120ms ease;
 }
-[data-swap][aria-busy='true'] {
+:is([data-swap], #mark-totals)[aria-busy='true'] {
   opacity: 0.55;
 }
 .rv-table small {
