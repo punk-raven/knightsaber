@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use futures_util::{StreamExt, stream};
 use knightsaber_github::{GitHubApp, GitHubError, InstalledRepo};
 use time::OffsetDateTime;
 
@@ -17,6 +18,8 @@ const SHORT_LOOK_TIME: Duration = Duration::from_secs(2);
 const FAILURE_KEPT: Duration = Duration::from_secs(10);
 /// The repositories of more accounts are not listed, only their names.
 const MAX_LISTED: usize = 20;
+/// Of so many accounts at the same time.
+const LISTED_TOGETHER: usize = 4;
 
 #[derive(Debug)]
 pub(crate) struct Overview {
@@ -158,17 +161,35 @@ impl GitHubLink {
         self.last_answer().outdated_at = Some(Instant::now());
     }
 
+    /// None of the three needs what the others say, and a slow one must not hold up the search for
+    /// pull requests that the accounts start.
     async fn ask(&self, app: &ConnectedApp) -> Result<Overview, GitHubError> {
         let client = &app.client;
-        let info = client.info().await;
-        let misses_replies = info.as_ref().is_ok_and(|info| !info.hears_replies());
-        let identity = match &app.identity {
-            Some(identity) => identity.clone(),
-            None => Identity::from(&info?),
+        let identity = async {
+            let info = client.info().await;
+            let misses_replies = info.as_ref().is_ok_and(|info| !info.hears_replies());
+            let identity = match &app.identity {
+                Some(identity) => identity.clone(),
+                None => Identity::from(&info?),
+            };
+            Ok((identity, misses_replies))
         };
+        // Only shown, so it is no reason to show nothing.
+        let requests = async { Ok(client.requesting_accounts().await.unwrap_or_default()) };
+        let ((identity, misses_replies), accounts, requests) =
+            futures_util::try_join!(identity, self.ask_accounts(client), requests)?;
+        Ok(Overview {
+            identity,
+            accounts,
+            requests,
+            misses_replies,
+        })
+    }
+
+    async fn ask_accounts(&self, client: &Arc<GitHubApp>) -> Result<Vec<Account>, GitHubError> {
         let installations = client.installations().await?;
-        let mut accounts = Vec::with_capacity(installations.len());
-        for (index, installation) in installations.iter().enumerate() {
+        let accounts = installations.into_iter().enumerate();
+        let accounts = accounts.map(|(index, installation)| async move {
             let is_listed = index < MAX_LISTED
                 && !installation.is_suspended()
                 && self.accounts().is_allowed(installation.account());
@@ -180,23 +201,18 @@ impl GitHubLink {
             } else {
                 None
             };
-            accounts.push(Account {
+            Account {
                 name: installation.account().to_owned(),
                 manage_url: installation.html_url().map(str::to_owned),
                 installed_at: installation.created_at,
                 is_suspended: installation.is_suspended(),
                 repos,
-            });
-        }
+            }
+        });
+        let accounts = stream::iter(accounts).buffered(LISTED_TOGETHER);
+        let accounts: Vec<Account> = accounts.collect().await;
         self.announce(&accounts);
-        // Only shown, so it is no reason to show nothing.
-        let requests = client.requesting_accounts().await.unwrap_or_default();
-        Ok(Overview {
-            identity,
-            accounts,
-            requests,
-            misses_replies,
-        })
+        Ok(accounts)
     }
 
     /// Lets the search for pull requests begin when the panel sees a repository first. GitHub may

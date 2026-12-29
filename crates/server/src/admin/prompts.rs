@@ -16,6 +16,7 @@ use super::notice::{Done, Refusal};
 use super::pages::Nav;
 use super::pages::agent_setup::{Explained, NewButton, SetupPage};
 use super::pages::columns::{Group, List, Question, Told};
+use super::pages::model_fields::value_of;
 use super::pages::prompts::{
     self as page, Chosen, CustomDetail, CustomForm, PromptDetail, Show, Spot, StepDetail, StepForm,
     Version,
@@ -174,7 +175,9 @@ async fn save_step(
         ..StepForm::default()
     };
     let providers = admin.providers.list().await?;
-    let edit = read_models(&chosen, &providers)
+    let settings = admin.settings.load().await?;
+    let settings = repo.map_or(settings.clone(), |repo| settings.in_repo(repo.repo_id));
+    let edit = read_models(&chosen, &providers, Some(settings.models(step)))
         .map_err(Refusal::Models)
         .and_then(|models| {
             Ok(StepEdit {
@@ -314,8 +317,14 @@ async fn show_new(
     };
     let settings = admin.settings.load().await?;
     // Most people want the model that already looks for bugs.
+    let mut chosen = Chosen::from(settings.models(CallStep::Find));
+    let providers = admin.providers.list().await?;
+    // A new prompt does not begin with a backup that cannot be used.
+    if choice(&chosen.backup, &providers).is_err() {
+        chosen.backup.clear();
+    }
     let mut form = CustomForm {
-        chosen: Chosen::from(settings.models(CallStep::Find)),
+        chosen,
         text: custom_text(CUSTOM_PLACE),
         repos: repos.preset(),
         ..CustomForm::default()
@@ -479,29 +488,40 @@ fn read_custom(fields: &Fields) -> CustomForm {
     }
 }
 
-/// Returns nothing when no model was chosen.
-fn read_models(chosen: &Chosen, providers: &[Provider]) -> Result<Option<StepModels>, InvalidStep> {
-    let choice = |text: &str| {
-        let (provider, model) = text.split_once(' ').ok_or(InvalidStep::MissingModel)?;
-        let kind = GatewayKind::from_id(provider).ok_or(InvalidStep::MissingModel)?;
-        let mut providers = providers.iter();
-        // It may have been switched off since the page was shown.
-        let is_on = providers.any(|provider| {
-            provider.kind == kind && provider.is_usable() && provider.model(model).is_some()
-        });
-        if !is_on {
-            return Err(InvalidStep::MissingModel);
-        }
-        ModelChoice::new(kind, model)
-    };
+/// A model that can be used now.
+fn choice(text: &str, providers: &[Provider]) -> Result<ModelChoice, InvalidStep> {
+    let (provider, model) = text.split_once(' ').ok_or(InvalidStep::MissingModel)?;
+    let kind = GatewayKind::from_id(provider).ok_or(InvalidStep::MissingModel)?;
+    let mut providers = providers.iter();
+    // It may have been switched off since the page was shown.
+    let is_on = providers.any(|provider| {
+        provider.kind == kind && provider.is_usable() && provider.model(model).is_some()
+    });
+    if !is_on {
+        return Err(InvalidStep::MissingModel);
+    }
+    ModelChoice::new(kind, model)
+}
+
+/// Returns nothing when no model was chosen. A stored backup stays although it cannot be used now,
+/// until somebody chooses something else.
+fn read_models(
+    chosen: &Chosen,
+    providers: &[Provider],
+    stored: Option<&StepModels>,
+) -> Result<Option<StepModels>, InvalidStep> {
     if chosen.model.is_empty() {
         return Ok(None);
     }
     let backup = match chosen.backup.as_str() {
         "" | "none" => None,
-        text => Some(choice(text)?),
+        text => {
+            let kept = stored.and_then(StepModels::backup);
+            let kept = kept.filter(|backup| value_of(backup) == text);
+            Some(kept.cloned().map_or_else(|| choice(text, providers), Ok)?)
+        }
     };
-    StepModels::try_from((choice(&chosen.model)?, backup)).map(Some)
+    StepModels::try_from((choice(&chosen.model, providers)?, backup)).map(Some)
 }
 
 /// What the page about a step shows besides the step.
@@ -544,7 +564,7 @@ impl Admin {
         let settings = self.settings.load().await?;
         let stored = id.and_then(|id| settings.prompts.custom(id));
         let providers = self.providers.list().await?;
-        let models = match read_models(&form.chosen, &providers) {
+        let models = match read_models(&form.chosen, &providers, stored.map(|own| &own.models)) {
             Ok(Some(models)) => models,
             Ok(None) => match stored {
                 Some(stored) => stored.models.clone(),
@@ -633,7 +653,7 @@ impl Admin {
             return Ok(unknown_repo());
         };
         let settings = match spot.repo {
-            Some(repo) => self.settings.load_for(repo).await?,
+            Some(repo) => self.settings.show_for(repo).await?,
             None => self.settings.load().await?,
         };
         if let Some(first) = settings.prompts.custom.first() {

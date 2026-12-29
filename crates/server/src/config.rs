@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Result, bail, ensure};
 use clap::Parser;
@@ -29,8 +29,6 @@ const COMMON_WORDS: [&str; 12] = [
 /// How many characters have to be left without common words, repetitions and rows like "1234".
 const MIN_FRESH_CHARS: usize = 8;
 const MIN_DIFFERENT_CHARS: usize = 5;
-/// Where the image looks for the key when no other place is named.
-const MOUNTED_KEY: &str = "/run/secrets/github-app.pem";
 
 /// Everything the server needs from its environment.
 #[derive(Debug, Parser)]
@@ -117,12 +115,6 @@ impl Config {
         // Anyone can sign a webhook with an empty secret.
         let secret = self.github_webhook_secret.as_ref();
         let secret = secret.filter(|secret| !secret.expose_secret().trim().is_empty());
-        let is_mounted = !client_id.is_empty() && secret.is_some();
-        let path = if path.is_empty() && is_mounted && Path::new(MOUNTED_KEY).exists() {
-            MOUNTED_KEY
-        } else {
-            path
-        };
         let values = [
             ("GITHUB_CLIENT_ID", !client_id.is_empty()),
             ("GITHUB_PRIVATE_KEY_PATH", !path.is_empty()),

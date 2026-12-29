@@ -429,6 +429,49 @@ async fn looking_for_lost_events_leaves_quota_for_reviews(pool: PgPool) {
     assert!(!swept(&pool).await, "the rest would never be looked at");
 }
 
+/// With the defaults, code could go where the owner does not want it.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn nothing_is_reviewed_while_the_settings_cannot_be_read(pool: PgPool) {
+    let site = Site::with_finding(pool).await;
+    let run = async |statement: &'static str| {
+        let done = sqlx::query(statement).execute(&site.pool).await;
+        done.unwrap();
+    };
+    run("CREATE TABLE kept AS SELECT data FROM settings").await;
+    run("UPDATE settings SET data = data - 'limits'").await;
+    // Nobody knows whether it has to wait for a person. The search finds it later.
+    let answer = site.event(&opened("aaa")).await;
+    assert_eq!(answer, StatusCode::INTERNAL_SERVER_ERROR);
+
+    run(
+        "INSERT INTO reviews (installation_id, repo_id, repo, number, head_sha, base_ref)
+         SELECT 5, 9, 'acme/web', 7, 'aaa', 'main'
+         WHERE NOT EXISTS (SELECT FROM reviews)",
+    )
+    .await;
+    let state = async || -> (String, i32, Option<String>) {
+        sqlx::query_as("SELECT status::text, attempts, error FROM reviews")
+            .fetch_one(&site.pool)
+            .await
+            .unwrap()
+    };
+    // Longer than the pause between two looks at the queue. Only a review that began before anybody
+    // had seen the damage uses up an attempt.
+    let pause = Duration::from_secs(6);
+    tokio::time::sleep(pause).await;
+    let first = state().await;
+    assert!(first.0 == "queued" && first.1 <= 1, "{first:?}");
+    let is_explained = |error: &String| error.contains("cannot be read");
+    assert!(first.2.as_ref().is_none_or(is_explained), "{first:?}");
+    run("UPDATE reviews SET available_at = now()").await;
+    tokio::time::sleep(pause).await;
+    assert_eq!(state().await, first, "waiting uses up no attempts");
+    assert!(site.fake.world().prompts.is_empty());
+
+    run("UPDATE settings SET data = kept.data FROM kept").await;
+    assert_eq!(site.outcome("aaa").await, "posted");
+}
+
 /// Whether the search has gone past the time at which the App was installed.
 pub async fn swept(pool: &PgPool) -> bool {
     let recent = "SELECT EXISTS (SELECT FROM sweeps WHERE swept_until > now() - interval '1 hour')";
@@ -916,6 +959,47 @@ async fn a_summary_github_accepted_without_answering_is_reused(pool: PgPool) {
         .open(7, "bbb", vec![file("b.py", "new()")]);
     assert_eq!(site.review("bbb").await, "posted");
     assert_eq!(site.fake.world().summaries.len(), 1);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_push_without_a_new_finding_writes_the_summary_once(pool: PgPool) {
+    let site = Site::with_finding(pool).await;
+    assert_eq!(site.review("aaa").await, "posted");
+    let writes = || {
+        let world = site.fake.world();
+        let asked = world.asked.iter();
+        asked
+            .filter(|path| path.contains("/issues/comments/"))
+            .count()
+    };
+    let files = |head: &str| vec![file("a.py", "wrong()"), file("b.py", &format!("{head}()"))];
+    let link = "#discussion_r1";
+    assert!(site.summary().contains(link), "{}", site.summary());
+
+    let before = writes();
+    site.fake.world().open(7, "bbb", files("bbb"));
+    assert_eq!(site.review("bbb").await, "posted");
+    assert_eq!(writes() - before, 1);
+    let summary = site.summary();
+    assert!(
+        summary.contains("commit `bbb`") && summary.contains(link),
+        "{summary}"
+    );
+
+    // Without the list of comments only the links are missing.
+    let refused = Trouble::Refuse(403, vec![], "no access");
+    {
+        let mut world = site.fake.world();
+        world.open(7, "ccc", files("ccc"));
+        world.go_wrong(Method::GET, "/pulls/7/comments", 100, refused);
+    }
+    assert_eq!(site.review("ccc").await, "posted");
+    let summary = site.summary();
+    assert!(
+        summary.contains("commit `ccc`") && !summary.contains(link),
+        "{summary}"
+    );
+    assert_eq!(site.review_count(), 1);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

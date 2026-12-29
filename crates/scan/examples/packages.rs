@@ -25,6 +25,10 @@ impl FileTexts for TwoFiles {
         };
         Ok((path == self.name).then(|| text.clone()))
     }
+
+    async fn files(&self) -> Result<Vec<String>, NoText> {
+        Ok(vec![self.name.clone()])
+    }
 }
 
 #[tokio::main]

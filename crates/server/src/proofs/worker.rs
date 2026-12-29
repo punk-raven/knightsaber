@@ -24,12 +24,12 @@ use tokio_util::sync::CancellationToken;
 use super::budget::ProofBudget;
 use super::comment::{MARKER, Report, running, write};
 use super::runner::{fallback, pick};
-use super::secret;
 use super::store::{Proof, ProofStatus, ProofStore};
 use crate::panics::without_message;
 use crate::prompts::{EditedPrompts, explained};
 use crate::reviewer::{LEASE, Reviewer, lose_lease, retry_wait};
 use crate::settings::{MissingModel, Mode};
+use crate::vault::random_secret;
 
 const GUIDE: &str = ".knightsaber/PROOF.md";
 const WORKFLOW: &str = "knightsaber-proof.yml";
@@ -247,7 +247,7 @@ impl Prover {
             );
             return Ok(Next::Forget);
         }
-        let change = repo.proposed_change(proof.number).await?;
+        let change = repo.pull_request(proof.number).await?;
         proof.title = knightsaber_proof::clean_line(&change.title, 300);
         if proof.is_automatic && !self.may_start_alone(proof, &repo, &change).await? {
             return Ok(Next::Forget);
@@ -334,7 +334,7 @@ impl Prover {
             .await?;
         if has_workflow == BranchFile::Missing {
             return Err(unprovable(format!(
-                "The default branch has no {workflow} yet. The README of knightsaber says how to add it."
+                "The default branch has no {workflow} yet. Proofs > Set up in the panel opens a pull request that adds it."
             )));
         }
         let file = match repo.branch_file(commit, GUIDE, MAX_GUIDE_BYTES).await? {
@@ -381,13 +381,18 @@ impl Prover {
             if let Some(run) = found {
                 return Ok(accept(proof, run.id));
             }
-            if proof.dispatched_at.is_some_and(|at| now - at < LOST_AFTER) {
+            let waited = proof
+                .dispatched_at
+                .map_or(time::Duration::ZERO, |at| now - at);
+            if proof.dispatched_at.is_some() && waited < LOST_AFTER {
                 return Ok(Next::After(LOOK_AGAIN));
             }
+            // Nothing ran since the last try to start it, so that time does not count.
+            proof.deadline = proof.deadline.map(|deadline| deadline + waited);
         }
         // Every run gets values of its own, so that no result fits another run.
-        proof.run_name = secret()?.chars().take(16).collect();
-        proof.nonce = secret()?;
+        proof.run_name = random_secret()?.chars().take(16).collect();
+        proof.nonce = random_secret()?;
         proof.run_id = None;
         proof.dispatching = true;
         proof.dispatched_at = Some(now);
@@ -718,7 +723,7 @@ impl Prover {
                 .await?;
         }
         let repo = self.repo(proof).await?;
-        let change = repo.proposed_change(proof.number).await?;
+        let change = repo.pull_request(proof.number).await?;
         if change.is_open && change.head_sha != proof.head_sha && !change.is_fork {
             // The event about the push did not arrive. What was seen is about an old commit.
             self.store
@@ -750,7 +755,7 @@ impl Prover {
 
     /// Writes the one comment about proofs. Returns false in silent mode, which posts nothing.
     async fn comment(&self, proof: &Proof, repo: &RepoClient, text: &str) -> Result<bool> {
-        if self.reviewer.settings.load().await?.mode == Mode::Silent {
+        if self.reviewer.settings.load_stored().await?.mode == Mode::Silent {
             return Ok(false);
         }
         let known = match self.store.comment(proof).await? {

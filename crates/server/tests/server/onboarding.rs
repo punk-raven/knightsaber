@@ -18,7 +18,7 @@ use tokio_util::sync::DropGuard;
 use tower::ServiceExt;
 
 use crate::admin::{form, open_page, page_at, sign_in, text};
-use crate::fake::{Fake, Trouble, app, file, findings};
+use crate::fake::{Fake, OtherAccount, Trouble, app, file, findings};
 use crate::faults::{hours_ago, wait_until};
 use crate::providers::{Panel, encoded};
 use crate::support::{SECRET_KEY, WEBHOOK_SECRET, opened, outcome, serve_with, signed, webhook};
@@ -184,9 +184,10 @@ impl Setup {
     }
 
     async fn own_app(&self, client_id: &str, key: &str, secret: &str) -> Response<Body> {
+        let replaces = self.saved_app().await.unwrap_or_default();
         let fields = [
             ("client_id", client_id),
-            ("replaces", ""),
+            ("replaces", &replaces),
             ("webhook_secret", secret),
             ("private_key", key),
         ];
@@ -447,6 +448,16 @@ async fn a_server_that_github_cannot_reach_gets_an_app_and_waits_for_no_event(po
     let html = later.page("/settings/github").await;
     assert!(html.contains(&format!("{ADDRESS}/webhooks/github")));
     assert!(html.contains("None yet") && !html.contains("no public address"));
+
+    // The browser does not send the field with the address from the environment.
+    let answer = later
+        .post(
+            "/setup/github",
+            "owner=organization&organization=a%2Fb&replaces=Iv1.new",
+        )
+        .await;
+    assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(address_field(&text(answer).await), ADDRESS);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -487,7 +498,7 @@ async fn whoever_comes_back_without_an_app_finds_what_they_entered(pool: PgPool)
     let body = format!("owner=organization&organization=acme&address={ADDRESS}&checked={ADDRESS}");
     let sent = setup.post("/setup/github", &body).await;
     let cookie = sent.headers()[SET_COOKIE].to_str().unwrap().to_owned();
-    assert!(cookie.contains("Secure; HttpOnly; SameSite=Strict"));
+    assert!(cookie.ends_with("; Path=/; Max-Age=86400; Secure; HttpOnly; SameSite=Strict"));
     assert!(text(sent).await.contains(again));
 
     let back = async |draft: &str| {
@@ -719,6 +730,11 @@ async fn a_forged_installation_id_changes_nothing(pool: PgPool) {
     tokio::time::sleep(OUTDATED).await;
     let html = setup.page("/setup/repositories").await;
     assert!(html.contains("only an owner of acme can allow it"));
+    let link = html.split_once("data-copy=\"").unwrap().1;
+    let link = link.split('"').next().unwrap();
+    assert!(link.ends_with("/installations/new"), "{link}");
+    // It can also be copied by hand.
+    assert!(html.contains(&format!("{link}</code>")), "{html}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -760,6 +776,51 @@ async fn an_account_costs_nothing_until_the_panel_allows_it(pool: PgPool) {
         .post("/settings/github/stop", "account=stranger")
         .await;
     assert_eq!(push("bbb").await, StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_setup_says_why_an_allowed_account_shows_no_repositories(pool: PgPool) {
+    let setup = Setup::start(pool).await;
+    setup
+        .connect("code-1", "Iv1.new", "knightsaber-acme", "")
+        .await;
+    setup.install();
+    {
+        let mut world = setup.fake.world();
+        world.is_suspended = true;
+        world.more_accounts = vec![OtherAccount {
+            installation: 6,
+            name: "stranger",
+            repos: Vec::new(),
+        }];
+    }
+    let html = setup.page("/setup/repositories").await;
+    assert!(html.contains("The App is suspended for acme"), "{html}");
+    let open = r#"href="/settings/github/open?account=acme""#;
+    assert!(
+        html.contains(open) && !html.contains("Install on GitHub"),
+        "{html}"
+    );
+    // The account that is not allowed is the only one named so.
+    assert!(html.contains("<b>stranger installed it, but"), "{html}");
+
+    {
+        let mut world = setup.fake.world();
+        world.is_suspended = false;
+        world.more_accounts.clear();
+        let refused = Trouble::Refuse(404, vec![], "Not Found");
+        world.go_wrong(Method::GET, "/installation/repositories", 1_000, refused);
+    }
+    tokio::time::sleep(OUTDATED).await;
+    let html = setup.page("/setup/repositories").await;
+    let missing = "The repositories of acme could not be listed";
+    assert!(html.contains(missing), "{html}");
+    assert!(!html.contains("allowed yet"), "{html}");
+
+    setup.fake.world().recover();
+    tokio::time::sleep(OUTDATED).await;
+    let html = setup.page("/setup/repositories").await;
+    assert!(html.contains("Repositories connected"), "{html}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -874,6 +935,22 @@ async fn an_own_app_is_checked_before_it_is_saved(pool: PgPool) {
     assert!(html.contains("Mine") && html.contains(ADDRESS));
     let answer = setup.send(webhook(&opened("aaa"), "hush-hush")).await;
     assert_eq!(answer.status(), StatusCode::ACCEPTED);
+}
+
+/// Reading the address is not worth failing for, and not worth forgetting it either.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_saved_address_stays_when_github_does_not_tell_it(pool: PgPool) {
+    let setup = Setup::start(pool).await;
+    setup.connect("code", "client", "Mine", "").await;
+    let before = setup.saved_address().await;
+    assert!(before.is_some());
+    let no = Trouble::Refuse(403, vec![], "Forbidden");
+    let hook = "/app/hook/config";
+    setup.fake.world().go_wrong(Method::GET, hook, 5, no);
+    let key = private_key().unwrap();
+    let response = setup.own_app("client", key.expose_secret(), "hush").await;
+    assert_eq!(location(&response), "/setup/repositories");
+    assert_eq!(setup.saved_address().await, before);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -1060,4 +1137,13 @@ async fn a_provider_key_from_the_environment_counts_as_done(pool: PgPool) {
         page.contains("MeshAPI") && page.contains("From .env"),
         "{page}"
     );
+    let key = page.split_once(r#"name="key""#).unwrap().1;
+    assert!(!key.split_once('>').unwrap().0.contains("required"));
+
+    // The provider that is chosen stays when all of them are shown.
+    let page = panel.page("/setup/provider?p=groq").await;
+    let all = "/setup/provider?p=groq&amp;all=true";
+    assert!(page.contains(all), "{page}");
+    let page = panel.page(&all.replace("&amp;", "&")).await;
+    assert!(page.contains(r#"name="provider" value="groq""#), "{page}");
 }

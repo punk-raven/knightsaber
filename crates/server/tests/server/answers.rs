@@ -1,5 +1,7 @@
 //! What happens when people reply to findings, on the pull request and in the panel.
 
+use std::time::Duration;
+
 use axum::http::{Method, StatusCode};
 use knightsaber_server::{AnswersMode, MIGRATIONS, Mode, Settings, SettingsStore};
 use serde_json::{Value, json};
@@ -10,13 +12,24 @@ use crate::admin::{form, open_page, sign_in};
 use crate::automation::know_repo;
 use crate::fake::{APP_LOGIN, Fake, Trouble, file, findings, said};
 use crate::faults::{Site, hours_ago, swept, wait_until};
+use crate::knowledge::{RULES, write};
 use crate::providers::encoded;
 use crate::scans::{commit, leaky, token};
-use crate::support::{WEBHOOK_SECRET, change, opened, signed};
+use crate::support::{PATIENCE, WEBHOOK_SECRET, change, opened, signed};
 
 const NO_ACCESS: &str = "I only answer people with write access to this repository.";
 const LINE: &str = "divide(total)";
 const PROOF: &str = "if total:";
+
+/// Two comments in a row, and an answer that quotes both.
+const FIRST: &str = "Hm, this looks odd.";
+const SECOND: &str = "Is that really true?";
+const GONE: &str = "This comment was deleted, and so was its text here.";
+const ANSWER_GONE: &str = "A comment of this conversation was deleted, and so was the answer here.";
+
+fn quoting() -> Value {
+    said("question", "stands", &format!("{FIRST} {SECOND} Yes."))
+}
 
 /// The file of the finding, with the line that proves it wrong.
 fn guarded(name: &str) -> Value {
@@ -156,6 +169,64 @@ impl Stage {
         let own = own.filter(|reply| reply["user"]["login"] == APP_LOGIN);
         own.map(|reply| reply["body"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    /// Deletes a comment on GitHub.
+    async fn delete(&self, comment: &Value) {
+        {
+            let mut world = self.site.fake.world();
+            world.replies.retain(|other| other["id"] != comment["id"]);
+        }
+        assert_eq!(self.hear("deleted", comment).await, StatusCode::ACCEPTED);
+    }
+
+    /// The questions with their answers that are still stored, the oldest first.
+    async fn kept(&self) -> Vec<(String, bool)> {
+        sqlx::query_as(
+            "SELECT question, reply IS NOT NULL FROM answers
+             WHERE question <> '' OR reply IS NOT NULL ORDER BY id",
+        )
+        .fetch_all(&self.site.pool)
+        .await
+        .unwrap()
+    }
+
+    /// Fails when a text is still stored anywhere that has to do with answers, or shown.
+    async fn assert_forgotten(&self, text: &str) {
+        for table in [
+            "answers",
+            "finding_decisions",
+            "lessons",
+            "model_calls",
+            "summary_comments",
+        ] {
+            let query = format!(
+                "SELECT count(*) FROM {table} AS own
+                 WHERE strpos(lower(own::text), lower('{text}')) > 0"
+            );
+            assert_eq!(self.number(&query).await, 0, "{table} still has {text:?}");
+        }
+        let page = self.findings_page("aaa").await.to_lowercase();
+        assert!(!page.contains(&text.to_lowercase()), "{page}");
+    }
+
+    /// Writes two comments in a row, and returns once the model is answering them slowly.
+    async fn write_two_and_wait(&self) -> [Value; 2] {
+        let slow = Trouble::Slow(Duration::from_secs(2));
+        {
+            let mut world = self.site.fake.world();
+            world.go_wrong(Method::POST, "/chat/completions", 1, slow);
+        }
+        let both = [
+            self.write("dana", FIRST).await,
+            self.write("dana", SECOND).await,
+        ];
+        wait_until(async || {
+            self.hurry().await;
+            self.asked_model() == 1
+        })
+        .await;
+        both
     }
 
     fn asked_model(&self) -> usize {
@@ -573,6 +644,32 @@ async fn an_answer_that_was_lost_on_the_way_is_not_posted_again(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "MIGRATIONS")]
+async fn an_answer_of_the_last_attempt_is_still_posted_when_github_fails(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    let down = Trouble::Refuse(502, vec![], "Bad Gateway");
+    let rounds = [
+        ("When would this happen?", down),
+        ("And when does it not?", Trouble::LoseReply),
+    ];
+    for (round, (question, trouble)) in (1..).zip(rounds) {
+        stage.write("dana", question).await;
+        // Four attempts have failed before the model answers.
+        sqlx::query("UPDATE answers SET attempts = 4 WHERE status = 'queued'")
+            .execute(&stage.site.pool)
+            .await
+            .unwrap();
+        stage
+            .site
+            .fake
+            .world()
+            .go_wrong(Method::POST, "/replies", 1, trouble);
+        stage.settle().await;
+        assert_eq!(stage.last().await.0, "posted", "{question}");
+        assert_eq!((stage.answers().len(), stage.asked_model()), (round, round));
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
 async fn a_restart_posts_what_was_decided_exactly_once(pool: PgPool) {
     let stage = Stage::set(pool, AnswersMode::Live).await;
     stage.say("kim", "won't fix").await;
@@ -616,6 +713,20 @@ async fn a_restart_posts_what_was_decided_exactly_once(pool: PgPool) {
     );
 }
 
+/// The answer stands in the row of the first comment and shows the text of the second one.
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn an_edit_of_the_second_of_two_comments_is_told_and_not_of_the_first(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    let [first, second] = stage.write_two_and_wait().await;
+    stage.settle().await;
+    let edited = "This comment was edited after the answer.";
+    stage.hear("edited", &first).await;
+    let page = stage.findings_page("aaa").await;
+    assert!(page.contains(SECOND) && !page.contains(edited), "{page}");
+    stage.hear("edited", &second).await;
+    assert!(stage.findings_page("aaa").await.contains(edited));
+}
+
 #[sqlx::test(migrator = "MIGRATIONS")]
 async fn an_edit_counts_before_the_answer_and_a_deleted_comment_is_forgotten(pool: PgPool) {
     let stage = Stage::set(pool, AnswersMode::Live).await;
@@ -651,6 +762,259 @@ async fn an_edit_counts_before_the_answer_and_a_deleted_comment_is_forgotten(poo
         (stage.last().await.0, stage.answers().len()),
         ("ignored".into(), 1)
     );
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn nothing_is_kept_of_a_comment_that_is_deleted_while_it_is_answered(pool: PgPool) {
+    let kept = "SELECT count(*) FROM answers WHERE question <> '' OR reply IS NOT NULL";
+    let stage = Stage::set(pool, AnswersMode::Silent).await;
+    let slow = Trouble::Slow(Duration::from_secs(2));
+    let model = "/chat/completions";
+    stage
+        .site
+        .fake
+        .world()
+        .go_wrong(Method::POST, model, 1, slow);
+    let comment = stage.write("dana", "When would this happen?").await;
+    wait_until(async || {
+        stage.hurry().await;
+        stage.asked_model() == 1
+    })
+    .await;
+    stage.site.fake.world().replies.pop();
+    stage.hear("deleted", &comment).await;
+    assert_eq!(stage.last().await, ("running".into(), None));
+    stage.settle().await;
+    assert_eq!(
+        stage.last().await,
+        ("saved".into(), Some("explained".into()))
+    );
+    assert_eq!(stage.number(kept).await, 0);
+    let page = stage.findings_page("aaa").await;
+    assert!(page.contains("This comment was deleted"), "{page}");
+    assert!(!page.contains("The code still does it."), "{page}");
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn nothing_is_kept_of_a_deleted_comment_when_its_answer_cannot_be_posted(pool: PgPool) {
+    let kept = "SELECT count(*) FROM answers WHERE reply IS NOT NULL";
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    let refuse = |status, message| {
+        let trouble = Trouble::Refuse(status, vec![], message);
+        let mut world = stage.site.fake.world();
+        world.go_wrong(Method::POST, "/replies", 1, trouble);
+    };
+    refuse(502, "Bad Gateway");
+    let first = stage.write("dana", FIRST).await;
+    stage.write("dana", SECOND).await;
+    stage.hurry().await;
+    let waits = "SELECT count(*) FROM answers WHERE status = 'posting' AND leased_until IS NULL";
+    wait_until(async || stage.number(waits).await == 1).await;
+    stage.delete(&first).await;
+    refuse(404, "Not Found");
+    stage.settle().await;
+    let failed = "SELECT count(*) FROM answers WHERE status = 'failed'";
+    assert_eq!(stage.number(failed).await, 1);
+    assert_eq!(stage.number(kept).await, 0);
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn an_answer_is_not_posted_once_its_comment_is_deleted(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    {
+        let mut world = stage.site.fake.world();
+        let down = Trouble::Refuse(502, vec![], "Bad Gateway");
+        world.go_wrong(Method::POST, "/replies", 1, down);
+    }
+    let comment = stage.write("dana", FIRST).await;
+    stage.hurry().await;
+    let waits = "SELECT count(*) FROM answers WHERE status = 'posting' AND leased_until IS NULL";
+    wait_until(async || stage.number(waits).await == 1).await;
+    stage.delete(&comment).await;
+    stage.settle().await;
+    assert_eq!(stage.last().await, ("ignored".into(), None));
+    assert_eq!((stage.answers().len(), stage.asked_model()), (0, 1));
+    assert_eq!(stage.kept().await, []);
+    stage.assert_forgotten(FIRST).await;
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn of_two_comments_with_one_answer_the_deleted_one_is_forgotten(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    stage.site.fake.world().answer = quoting();
+    let first = stage.write("dana", FIRST).await;
+    let second = stage.write("dana", SECOND).await;
+    stage.settle().await;
+    assert_eq!(stage.kept().await, [(SECOND.to_owned(), true)]);
+
+    // The second one is still on GitHub, but the answer quotes the first one.
+    stage.delete(&first).await;
+    assert_eq!(stage.kept().await, [(SECOND.to_owned(), false)]);
+    stage.assert_forgotten(FIRST).await;
+    let page = stage.findings_page("aaa").await;
+    assert!(
+        page.contains(SECOND) && page.contains(ANSWER_GONE),
+        "{page}"
+    );
+    assert!(!page.contains(GONE), "{page}");
+
+    stage.delete(&second).await;
+    assert_eq!(stage.kept().await, []);
+    stage.assert_forgotten(SECOND).await;
+    let page = stage.findings_page("aaa").await;
+    assert!(page.contains(GONE) && !page.contains(ANSWER_GONE), "{page}");
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn the_second_of_two_comments_with_one_answer_is_forgotten(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    stage.site.fake.world().answer = quoting();
+    stage.write("dana", FIRST).await;
+    let second = stage.write("dana", SECOND).await;
+    stage.settle().await;
+    stage.delete(&second).await;
+    assert_eq!(stage.kept().await, []);
+    stage.assert_forgotten(SECOND).await;
+    assert!(stage.findings_page("aaa").await.contains(GONE));
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_deleted_comment_takes_only_answers_along_that_knew_it(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    stage.say("dana", "When would this happen?").await;
+    stage.write("dana", "won't fix").await;
+    let covered = stage.write("dana", "Thanks anyway!").await;
+    stage.settle().await;
+    let later = stage.say("dana", "And when does it not?").await;
+    let texts = [
+        "When would this happen?",
+        "won't fix",
+        "And when does it not?",
+    ];
+    let kept = |answers: [bool; 3]| -> Vec<(String, bool)> {
+        texts
+            .iter()
+            .map(|text| (*text).to_owned())
+            .zip(answers)
+            .collect()
+    };
+    assert_eq!(stage.kept().await, kept([true, true, true]));
+
+    stage.delete(&later).await;
+    assert_eq!(stage.kept().await, kept([true, true, false])[..2]);
+    stage.delete(&covered).await;
+    assert_eq!(stage.kept().await, kept([true, false, false])[..2]);
+    // What was decided stays.
+    let decided = "SELECT count(*) FROM finding_decisions";
+    assert_eq!(stage.number(decided).await, 1);
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn one_of_two_comments_is_deleted_while_a_silent_answer_is_written(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Silent).await;
+    stage.site.fake.world().answer = quoting();
+    let [first, second] = stage.write_two_and_wait().await;
+    stage.delete(&second).await;
+    stage.settle().await;
+    assert_eq!(stage.kept().await, []);
+    stage.assert_forgotten(SECOND).await;
+    assert!(stage.findings_page("aaa").await.contains(GONE));
+    stage.delete(&first).await;
+    stage.assert_forgotten(FIRST).await;
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn the_other_comment_stays_when_the_first_is_deleted_during_the_answer(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Silent).await;
+    stage.site.fake.world().answer = quoting();
+    let [first, _] = stage.write_two_and_wait().await;
+    stage.delete(&first).await;
+    stage.settle().await;
+    assert_eq!(stage.kept().await, [(SECOND.to_owned(), false)]);
+    stage.assert_forgotten(FIRST).await;
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn both_comments_are_deleted_while_the_answer_is_written(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Silent).await;
+    stage.site.fake.world().answer = quoting();
+    let both = stage.write_two_and_wait().await;
+    for comment in &both {
+        stage.delete(comment).await;
+    }
+    stage.settle().await;
+    assert_eq!(stage.kept().await, []);
+    for text in [FIRST, SECOND] {
+        stage.assert_forgotten(text).await;
+    }
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_live_answer_starts_over_when_its_comment_is_deleted(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    let [_, second] = stage.write_two_and_wait().await;
+    stage.delete(&second).await;
+    stage.settle().await;
+    // The new answer has never seen the second comment, so it stays.
+    assert_eq!((stage.answers().len(), stage.asked_model()), (1, 2));
+    assert_eq!(stage.kept().await, [(FIRST.to_owned(), true)]);
+    stage.assert_forgotten(SECOND).await;
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn the_second_comment_is_deleted_while_the_answer_waits_to_be_posted(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    {
+        let mut world = stage.site.fake.world();
+        world.answer = quoting();
+        let down = Trouble::Refuse(502, vec![], "Bad Gateway");
+        world.go_wrong(Method::POST, "/replies", 1, down);
+    }
+    stage.write("dana", FIRST).await;
+    let second = stage.write("dana", SECOND).await;
+    stage.hurry().await;
+    let waits = "SELECT count(*) FROM answers WHERE status = 'posting' AND leased_until IS NULL";
+    wait_until(async || stage.number(waits).await == 1).await;
+    stage.site.fake.world().answer = said("question", "stands", &format!("{FIRST} Yes."));
+    stage.delete(&second).await;
+    let page = stage.findings_page("aaa").await;
+    assert!(page.contains(GONE) && !page.contains(SECOND), "{page}");
+    stage.settle().await;
+    let posted = "SELECT count(*) FROM answers WHERE status = 'posted'";
+    assert_eq!(stage.number(posted).await, 1);
+    // The first comment got an answer of its own, which has never seen the second one.
+    assert_eq!((stage.answers().len(), stage.asked_model()), (1, 2));
+    assert!(!stage.site.fake.world().answer_prompts[1].contains(SECOND));
+    assert_eq!(stage.kept().await, [(FIRST.to_owned(), true)]);
+    stage.assert_forgotten(SECOND).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn answers_from_before_the_upgrade_lose_all_texts_with_a_deleted_comment(pool: PgPool) {
+    MIGRATIONS.run_to(30, &pool).await.unwrap();
+    // The second answer covers two comments and does not say whose text it holds.
+    sqlx::raw_sql(
+        "INSERT INTO answers (comment_id, thread_id, installation_id, repo_id, repo, number,
+                              fingerprint, commenter, question, reply, covers, status, note)
+         VALUES (1000, 1, 5, 9, 'acme/web', 7, 'f1', 'dana', 'One', 'Yes', 1000, 'posted', NULL),
+                (1002, 1, 5, 9, 'acme/web', 7, 'f1', 'dana', 'Three', 'No', 1003, 'posted', NULL),
+                (1003, 1, 5, 9, 'acme/web', 7, NULL, 'dana', '', NULL, NULL, 'ignored', 'Together')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    MIGRATIONS.run(&pool).await.unwrap();
+    let site = Site::start(pool, Mode::Live).await;
+    let cookie = sign_in(&site.router).await;
+    let stage = Stage { site, cookie };
+    let both = [("One".to_owned(), true), ("Three".to_owned(), true)];
+    assert_eq!(stage.kept().await, both, "the upgrade changes no answer");
+    let deleted = json!({
+        "id": 1003, "in_reply_to_id": 1, "user": {"login": "dana", "type": "User"},
+        "pull_request_url": "https://api.github.com/repos/acme/web/pulls/7",
+    });
+    assert_eq!(stage.hear("deleted", &deleted).await, StatusCode::ACCEPTED);
+    assert_eq!(stage.kept().await, both[..1]);
 }
 
 #[sqlx::test(migrator = "MIGRATIONS")]
@@ -748,19 +1112,45 @@ async fn an_answer_waits_for_the_limit_of_the_day(pool: PgPool) {
         .execute(&stage.site.pool)
         .await
         .unwrap();
-    let waits = "SELECT count(*) FROM answers WHERE over_limit AND status = 'queued'";
+    let waits = "SELECT count(*) FROM answers
+                 WHERE over_limit AND status = 'queued' AND leased_until IS NULL";
+    let mut asked = Vec::new();
     for login in ["dana", "kim"] {
-        stage
-            .write(login, "@knightsaber-acme when would this happen?")
-            .await;
+        let question = "@knightsaber-acme when would this happen?";
+        asked.push(stage.write(login, question).await);
         wait_until(async || {
             stage.hurry().await;
-            stage.number(waits).await == 1
+            stage.number(waits).await == asked.len() as i64
         })
         .await;
     }
     assert_eq!(stage.answers().len(), 1);
     assert!(stage.answers()[0].contains("reached its spending limit"));
+
+    // Another look at the same answers says nothing more.
+    let looks = "SELECT sum(claim)::int8 FROM answers";
+    let before = stage.number(looks).await;
+    sqlx::query("UPDATE answers SET available_at = now()")
+        .execute(&stage.site.pool)
+        .await
+        .unwrap();
+    wait_until(async || stage.number(looks).await == before + 2 && stage.number(waits).await == 2)
+        .await;
+    assert_eq!(stage.answers().len(), 1);
+
+    // Nobody waits any more, so whoever comes next is told again.
+    for comment in &asked {
+        stage.delete(comment).await;
+    }
+    stage
+        .write("dana", "@knightsaber-acme is this still true?")
+        .await;
+    wait_until(async || {
+        stage.hurry().await;
+        stage.number(waits).await == 1
+    })
+    .await;
+    assert_eq!(stage.answers().len(), 2);
     assert_eq!(stage.asked_model(), 0);
 
     let body = "daily_usd=1000&review_usd=100&answers_usd=0.5";
@@ -991,6 +1381,80 @@ async fn the_same_reason_in_two_pull_requests_becomes_a_suggestion(pool: PgPool)
     assert_eq!(stage.send(&url, &body).await, StatusCode::SEE_OTHER);
     assert_eq!(stage.number("SELECT count(*) FROM own_knowledge").await, 1);
     assert!(!stage.page(knowledge).await.contains(lesson));
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_review_does_not_wait_for_the_models_of_answers_and_a_reading(pool: PgPool) {
+    let stage = Stage::set(pool, AnswersMode::Live).await;
+    let open = async |number: i64, head: &str| {
+        let name = format!("{head}.py");
+        {
+            let mut world = stage.site.fake.world();
+            world.open(number, head, vec![guarded(&name)]);
+            world.findings = about_the_line(&name);
+        }
+        let mut event = opened(head);
+        event["number"] = json!(number);
+        assert_eq!(stage.site.event(&event).await, StatusCode::ACCEPTED);
+    };
+    for (number, head) in [(8, "eight"), (9, "nine")] {
+        open(number, head).await;
+        assert_eq!(stage.site.outcome(head).await, "posted");
+    }
+    sqlx::query(
+        "INSERT INTO sweeps (repo_id, installation_id, repo, swept_until)
+         VALUES (9, 5, 'acme/web', now())",
+    )
+    .execute(&stage.site.pool)
+    .await
+    .unwrap();
+
+    // While they download, three answers and a reading reserve all the memory for code.
+    let replies: Vec<Value> = {
+        let mut world = stage.site.fake.world();
+        write(&mut world, "main", &[("AGENTS.md", RULES)]);
+        world.answer = said("question", "stands", "Nothing checks it.");
+        // Longer than the test lasts.
+        let slow = Trouble::Slow(PATIENCE);
+        world.go_wrong(Method::POST, "/chat/completions", 4, slow);
+        for number in 7..=9 {
+            world.reply(number, 1, "dana", "When would this happen?");
+        }
+        world.replies.clone()
+    };
+    for reply in &replies {
+        assert!(stage.hear("created", reply).await.is_success());
+    }
+    let read = "/agent-setup/knowledge/read";
+    assert_eq!(stage.send(read, "repo=9").await, StatusCode::SEE_OTHER);
+    wait_until(async || {
+        stage.hurry().await;
+        let world = stage.site.fake.world();
+        world.answer_prompts.len() == 3 && world.rule_prompts.len() == 1
+    })
+    .await;
+
+    // Two reviews that are still downloading leave room for a third only if all four gave back.
+    {
+        let mut world = stage.site.fake.world();
+        for path in ["/tarball/ten", "/tarball/eleven"] {
+            world.go_wrong(Method::GET, path, 1, Trouble::Slow(PATIENCE));
+        }
+    }
+    for (number, head) in [(10, "ten"), (11, "eleven"), (12, "twelve")] {
+        open(number, head).await;
+        let tarball = format!("/tarball/{head}");
+        let downloads = wait_until(async || {
+            let world = stage.site.fake.world();
+            world.asked.iter().any(|path| path.ends_with(&tarball))
+        });
+        // Less than the minute after which a download gives up and frees its share.
+        let waited = tokio::time::timeout(Duration::from_secs(20), downloads).await;
+        assert!(
+            waited.is_ok(),
+            "review {head} waits for a model of another job"
+        );
+    }
 }
 
 #[sqlx::test(migrations = false)]

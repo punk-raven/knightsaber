@@ -127,6 +127,8 @@ async fn one_huge_change_cannot_use_up_the_day(pool: PgPool) {
 async fn a_failed_verifier_does_not_make_the_finder_work_again(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     site.fake.world().verdicts = json!("odd");
+    // Postgres does not take this character.
+    site.fake.world().findings[0]["explanation"] = json!("Drops \0 tax.");
     site.push("aaa").await;
     wait_until(async || {
         sqlx::query_scalar("SELECT error IS NOT NULL AND status = 'queued' FROM reviews")

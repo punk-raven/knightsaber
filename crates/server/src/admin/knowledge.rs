@@ -667,7 +667,7 @@ impl Admin {
     }
 
     async fn search_question(&self, repo: &KnownRepo, spot: Spot) -> Result<Question, PageError> {
-        let settings = self.settings.load_for(repo.repo_id).await?;
+        let settings = self.settings.show_for(repo.repo_id).await?;
         let providers = self.providers.list().await?;
         let steps = ReadingKind::Unwritten.steps().iter();
         // The first model answers, unless its provider is down.
@@ -823,7 +823,7 @@ impl Admin {
                 let Some(stored) = self.knowledge.own_entry(id).await? else {
                     return Ok(Redirect::to(&spot.page("")).into_response());
                 };
-                question = view.asks_delete.then(|| ask_delete(&stored, spot));
+                question = question.or_else(|| view.asks_delete.then(|| ask_delete(&stored, spot)));
                 let form = view
                     .form
                     .unwrap_or_else(|| stored_form(&stored, &repos.known));
@@ -842,7 +842,8 @@ impl Admin {
                 let Some(entry) = self.reviewer.memories.entry(repo, number).await? else {
                     return Ok(Redirect::to(&spot.page("")).into_response());
                 };
-                question = view.asks_delete.then(|| ask_forgetting(&entry, spot));
+                question =
+                    question.or_else(|| view.asks_delete.then(|| ask_forgetting(&entry, spot)));
                 KnowledgeDetail::Merged(MergedDetail {
                     entry,
                     on_github,
@@ -979,7 +980,7 @@ impl Admin {
         );
         let reloads = entries.is_reading() && !entries.has_questions() && is_quiet;
         let settings = match spot.repo {
-            Some(repo) => self.settings.load_for(repo).await?,
+            Some(repo) => self.settings.show_for(repo).await?,
             None => self.settings.load().await?,
         };
         SetupPage {

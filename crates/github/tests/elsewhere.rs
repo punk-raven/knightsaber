@@ -63,7 +63,13 @@ async fn a_branch_or_tag_becomes_the_commit_that_it_is_now() {
     )
     .await;
     let commit = || ResponseTemplate::new(200).set_body_string(SHA);
-    for name in ["heads/main", "heads/feature/new", "tags/v1"] {
+    for name in [
+        "heads/main",
+        "heads/feature/new",
+        "tags/v1",
+        "tags/docs",
+        "heads/docs/new",
+    ] {
         answer(
             &server,
             &format!("/repos/other/guides/commits/{name}"),
@@ -71,8 +77,12 @@ async fn a_branch_or_tag_becomes_the_commit_that_it_is_now() {
         )
         .await;
     }
+    // Only the longer of two names that fit has the document.
+    answer(&server, "/repos/other/guides/contents/go.md", commit()).await;
     let guides = open(&app, "other/guides").await.unwrap().unwrap();
     for (rest, followed, path) in [
+        ("docs/new/go.md", "heads/docs/new", "go.md"),
+        ("docs/new/gone.md", "tags/docs", "new/gone.md"),
         ("main/docs/go.md", "heads/main", "docs/go.md"),
         ("feature/new/go.md", "heads/feature/new", "go.md"),
         ("v1/go.md", "tags/v1", "go.md"),

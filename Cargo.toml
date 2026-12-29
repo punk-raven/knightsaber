@@ -71,6 +71,7 @@ tree-sitter-python = "0.25.0"
 tree-sitter-rust = "0.24.2"
 tree-sitter-typescript = "0.23.2"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+url = "2.5.9"
 wiremock = "0.6.5"
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

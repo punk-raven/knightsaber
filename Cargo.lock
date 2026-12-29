@@ -1440,9 +1440,12 @@ dependencies = [
  "futures-util",
  "knightsaber-core",
  "knightsaber-engine",
+ "knightsaber-github",
  "knightsaber-llm",
+ "knightsaber-proof",
  "rmcp",
  "schemars",
+ "secrecy",
  "serde",
  "serde_json",
  "tokio",
@@ -1579,6 +1582,7 @@ dependencies = [
  "hex",
  "knightsaber-core",
  "knightsaber-engine",
+ "knightsaber-github",
  "knightsaber-llm",
  "png",
  "schemars",
@@ -1586,6 +1590,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "url",
  "zip",
 ]
 

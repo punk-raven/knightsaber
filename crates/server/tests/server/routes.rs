@@ -39,13 +39,36 @@ fn sources(folder: &Path, root: &Path, found: &mut Vec<Source>) {
             sources(&path, root, found);
         } else if path.extension().is_some_and(|kind| kind == "rs") {
             let text = fs::read_to_string(&path).unwrap();
-            let end = text.find("#[cfg(test)]\nmod ").unwrap_or(text.len());
             found.push(Source {
                 name: path.strip_prefix(root).unwrap().display().to_string(),
-                text: text[..end].to_owned(),
+                text: without_tests(&text),
             });
         }
     }
+}
+
+/// Leaves out every test module with its code. One in a file of its own is only named here, and code
+/// of the server follows.
+fn without_tests(text: &str) -> String {
+    let mut parts = text.split("#[cfg(test)]\nmod ");
+    let mut code = parts.next().unwrap().to_owned();
+    for part in parts {
+        let end = if part.lines().next().unwrap().ends_with(';') {
+            ";\n"
+        } else {
+            "\n}\n"
+        };
+        code += part.split_once(end).unwrap().1;
+    }
+    code
+}
+
+#[test]
+fn code_below_a_test_module_is_read_too() {
+    let text = "a();\n#[cfg(test)]\nmod tests;\n\nfn b() {\n    c();\n}\n\n#[cfg(test)]\nmod more {\n    \
+                fn d() {\n    }\n}\ne();\n";
+    let code = "a();\n\nfn b() {\n    c();\n}\n\ne();\n";
+    assert_eq!(without_tests(text), code);
 }
 
 /// The address behind the name of a constant or behind `Section::Name.page()`.

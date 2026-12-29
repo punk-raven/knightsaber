@@ -327,6 +327,8 @@ fn a_real_host_can_end_a_label_in_host_or_server() {
         "sqlserver.acme-prod.net",
         "dbhost.acme-prod.net",
         "db.acmedomain.com",
+        "172.104.20.5",
+        "172.32.0.1",
     ] {
         assert_eq!(scanned(real), 1, "{real}");
     }
@@ -342,6 +344,9 @@ fn a_real_host_can_end_a_label_in_host_or_server() {
         "your-domain.com",
         "db.yourdomain.net",
         "db.mydomain.net",
+        "172.16.0.1",
+        "172.31.255.1",
+        "172.x.x.x",
     ] {
         assert_eq!(scanned(harmless), 0, "{harmless}");
     }
@@ -501,8 +506,21 @@ fn an_ignore_comment_and_a_sample_make_a_match_quiet_but_not_invisible() {
     assert_eq!(why("src/a.py", &above), QuietReason::IgnoreComment);
     assert_eq!(why("tests/a.py", &line), QuietReason::Sample);
     assert_eq!(why("tests/key", &private_key("")), QuietReason::Sample);
-    let example = format!("placeholder: \"{line}\"");
-    assert_eq!(why("src/a.ts", &example), QuietReason::Sample);
+    for word in [
+        "placeholder",
+        "fake",
+        "FAKE_KEY",
+        "mockKey",
+        "mocked",
+        "mock2",
+    ] {
+        let example = format!("{word}: \"{line}\"");
+        assert_eq!(why("src/a.ts", &example), QuietReason::Sample, "{word}");
+    }
+    for name in ["MOCKUPS_API_KEY", "mockupsKey", "mockingbirdKey"] {
+        let real = scan("src/a.ts", &format!("{name}: \"{line}\""));
+        assert_eq!(real.findings.len(), 1, "{name}");
+    }
 }
 
 #[test]
@@ -686,6 +704,21 @@ fn a_flood_of_secrets_is_counted_and_not_listed() {
         .collect();
     let report = scan("a.ts", &lines.join("\n"));
     assert_eq!((report.findings.len(), report.more), (50, 12));
+}
+
+#[test]
+fn samples_take_no_room_from_a_real_secret() {
+    let line = |letter: char| format!("f('ghp_{letter}{}')", random(35));
+    let samples: Vec<String> = ('A'..='Z').chain('a'..='z').map(line).collect();
+    let samples = added("tests/a.ts", &samples.join("\n"));
+    // One of the samples that lost its place is in another file too.
+    let again = added("tests/b.ts", &[line('x'), line('z')].join("\n"));
+    let real = added("src/b.ts", &[line('0'), line('1')].join("\n"));
+    let report = find_secrets([&samples, &real, &again], []);
+    let found = report.findings.iter();
+    let found: Vec<_> = found.map(|own| (own.path.as_str(), own.line)).collect();
+    assert_eq!(found, [("src/b.ts", Some(1)), ("src/b.ts", Some(2))]);
+    assert_eq!((report.quiet.len(), report.more), (48, 4));
 }
 
 #[test]

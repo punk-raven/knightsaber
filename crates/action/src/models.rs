@@ -3,9 +3,9 @@
 use std::env;
 
 use anyhow::{Context, Result, bail};
-use knightsaber::models::ModelChoice;
-use knightsaber_llm::{CATALOG_URL, GatewayConfig, GatewayKind, HttpClient, Price, Retention};
-use knightsaber_server::{EnvKeys, PickedModels, ReviewModels, pick_models};
+use knightsaber::models::{ModelChoice, gateways};
+use knightsaber_llm::{CATALOG_URL, EnvKeys, GatewayConfig, GatewayKind, HttpClient};
+use knightsaber_server::{PickedModels, ReviewModels, pick_models};
 
 const STEPS: [&str; 3] = ["FINDER_MODEL", "VERIFIER_MODEL", "SUMMARIZER_MODEL"];
 
@@ -23,7 +23,7 @@ pub(crate) async fn find(http: &HttpClient) -> Result<ReviewModels> {
     };
     match STEPS.map(read) {
         [Some(finder), Some(verifier), Some(summarizer)] => {
-            let read = |name, choices: String| gateways(&keys, &choices).context(name);
+            let read = |name, choices: String| read_choices(&keys, &choices).context(name);
             Ok(ReviewModels {
                 finder: read(STEPS[0], finder)?,
                 verifier: read(STEPS[1], verifier)?,
@@ -48,26 +48,9 @@ pub(crate) async fn find(http: &HttpClient) -> Result<ReviewModels> {
 }
 
 /// Reads `provider:model`, with a comma before each backup.
-fn gateways(keys: &EnvKeys, choices: &str) -> Result<Vec<GatewayConfig>> {
-    let choices = choices.split(',').map(|choice| {
-        let ModelChoice { provider, model } = choice.parse()?;
-        let connection = keys.connection(provider).with_context(|| {
-            let missing = match provider {
-                GatewayKind::OwnServer => "OWN_SERVER_URL",
-                _ => provider.key_variable(),
-            };
-            format!("set {missing}")
-        })?;
-        Ok(GatewayConfig {
-            connection,
-            price: Price::of(&model),
-            model,
-            max_output_tokens: None,
-            context: None,
-            retention: Retention::Any,
-        })
-    });
-    choices.collect()
+fn read_choices(keys: &EnvKeys, choices: &str) -> Result<Vec<GatewayConfig>> {
+    let choices: Result<Vec<ModelChoice>> = choices.split(',').map(str::parse).collect();
+    gateways(&choices?, keys)
 }
 
 async fn pick(http: &HttpClient, keys: &EnvKeys, kind: GatewayKind) -> Result<ReviewModels> {

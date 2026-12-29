@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use knightsaber_engine::knowledge::default_packs;
 use knightsaber_engine::{DocChecks, Role};
@@ -63,7 +65,6 @@ impl ReviewStart {
 
 /// Whether the review comments that people write themselves are learned from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
 pub struct CommentLearning {
     pub is_on: bool,
     /// When it was last switched on, as a Unix time. Nobody agreed to it for older comments.
@@ -478,12 +479,10 @@ pub struct Settings {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MemorySettings {
     /// Whether merged changes are kept and shown to the search for bugs.
-    #[serde(default)]
     pub is_on: bool,
     /// Turns them into vectors, so that they are also found by what they mean. Without one, files and
     /// words have to be the same.
     pub embedding: Option<ModelChoice>,
-    #[serde(default)]
     pub comments: CommentLearning,
 }
 
@@ -802,12 +801,20 @@ pub(crate) struct UnreadableSettings(#[source] serde_json::Error);
 #[derive(Debug, Clone)]
 pub struct SettingsStore {
     pool: PgPool,
+    /// Whether they could be read when somebody last looked. Work waits until they can.
+    were_readable: Arc<AtomicBool>,
+    /// Whether the log already says why they cannot.
+    was_told: Arc<AtomicBool>,
 }
 
 impl SettingsStore {
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            were_readable: Arc::default(),
+            was_told: Arc::default(),
+        }
     }
 
     /// The common settings, with what single repositories have besides. The defaults count when they
@@ -816,8 +823,9 @@ impl SettingsStore {
         load(&self.pool, None).await
     }
 
-    /// The same for a change, which fails with [`UnreadableSettings`] when they cannot be read.
-    pub(crate) async fn load_to_change(&self) -> sqlx::Result<Settings> {
+    /// The same, but fails with [`UnreadableSettings`] when they cannot be read. For changes, and for
+    /// all that the defaults could do against the will of the owner.
+    pub(crate) async fn load_stored(&self) -> sqlx::Result<Settings> {
         only_readable(read(&self.pool, None).await?)
     }
 
@@ -825,8 +833,36 @@ impl SettingsStore {
         Ok(read(&self.pool, None).await?.1.is_none())
     }
 
-    /// What counts for one repository. Everything that works for one begins with this.
+    /// Whether work can begin. With the defaults, code could go to a provider that was not chosen, or
+    /// files that are to be ignored. Asks the database only until the settings can be read.
+    pub(crate) async fn allow_work(&self) -> sqlx::Result<bool> {
+        if self.were_readable.load(Ordering::Relaxed) {
+            return Ok(true);
+        }
+        let (_, problem) = read(&self.pool, None).await?;
+        let is_readable = problem.is_none();
+        self.were_readable.store(is_readable, Ordering::Relaxed);
+        let was_told = self.was_told.swap(!is_readable, Ordering::Relaxed);
+        if let Some(error) = problem
+            && !was_told
+        {
+            tracing::error!(%error, "all work waits, because the stored settings are unreadable");
+        }
+        Ok(is_readable)
+    }
+
+    /// What counts for one repository. Everything that works for one begins with this, and fails with
+    /// [`UnreadableSettings`] when they cannot be read. Then no other work begins until they can.
     pub(crate) async fn load_for(&self, repo_id: i64) -> sqlx::Result<Settings> {
+        let settings = only_readable(read(&self.pool, Some(repo_id)).await?);
+        if settings.is_err() {
+            self.were_readable.store(false, Ordering::Relaxed);
+        }
+        Ok(settings?.in_repo(repo_id))
+    }
+
+    /// The same to show it. The defaults count when they cannot be read.
+    pub(crate) async fn show_for(&self, repo_id: i64) -> sqlx::Result<Settings> {
         let settings = load(&self.pool, Some(repo_id)).await?;
         Ok(settings.in_repo(repo_id))
     }

@@ -356,7 +356,7 @@ async fn the_tree_shows_folders_types_and_findings(pool: PgPool) {
     assert_eq!(html.matches("data-jump=").count(), 2);
     assert!(html.contains(r##"href="#finding-0""##) && html.contains(r#"title="Small x""#));
     // The page allows no styles of its own.
-    assert!(!html.contains("style="));
+    assert!(!html.contains("style=") && !html.contains("<style"));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -466,6 +466,86 @@ async fn long_changes_come_in_parts(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_long_path_is_copied_as_a_whole(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    let path = format!("{}a.py", "deep/".repeat(100));
+    panel
+        .fake
+        .world()
+        .open(7, "aaa", vec![file(&path, "one()")]);
+    let id = panel.review("aaa", &json!([])).await;
+    let html = panel.html(&format!("/reviews/{id}/files")).await;
+    assert!(html.contains(&format!(r#"data-copy="{path}""#)), "{html}");
+}
+
+/// A file of 1200 lines that changed in lines 20 and 1000.
+fn changed_twice() -> Value {
+    let text: String = (1..=1200).map(|line| format!("call_{line}()\n")).collect();
+    json!({"filename": "long.py", "status": "modified", "sha": "s", "changes": 4, "blob": text,
+           "patch": "@@ -20 +20 @@\n-old()\n+call_20()\n@@ -1000 +1000 @@\n-old()\n+call_1000()"})
+}
+
+/// The addresses behind the links that show more lines.
+fn folds(html: &str) -> Vec<String> {
+    let links = html.split("data-lines=\"").skip(1);
+    links
+        .map(|rest| rest.split('"').next().unwrap().replace("&amp;", "&"))
+        .collect()
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_file_is_read_once_however_many_of_its_lines_are_unfolded(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    panel.fake.world().open(7, "aaa", vec![changed_twice()]);
+    let id = panel.review("aaa", &json!([])).await;
+    let part = panel.html(&format!("/reviews/{id}/diff/0/0")).await;
+    let mut next = folds(&part);
+    assert_eq!(next.len(), 2, "{part}");
+    let mut shown = String::new();
+    let mut clicks = 0;
+    // A long gap ends with a link to the rest of it.
+    while let Some(url) = next.pop() {
+        let lines = panel.html(&url).await;
+        next.extend(folds(&lines));
+        shown.push_str(&lines);
+        clicks += 1;
+    }
+    assert_eq!(clicks, 4);
+    for line in 1..=1200 {
+        let is_left_out = line < 1000 && line != 20;
+        let times = shown.matches(&format!("call_{line}<")).count();
+        assert_eq!(times, usize::from(is_left_out), "{line}");
+    }
+    let world = panel.fake.world();
+    let reads = world
+        .asked
+        .iter()
+        .filter(|path| path.ends_with("/git/blobs/s"));
+    assert_eq!(reads.count(), 1);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn lines_that_github_did_not_hand_out_are_asked_for_again(pool: PgPool) {
+    let panel = Panel::start(pool).await;
+    for (head, status) in [("aaa", 404), ("bbb", 503)] {
+        panel.fake.world().open(7, head, vec![changed_twice()]);
+        let id = panel.review(head, &json!([])).await;
+        let part = panel.html(&format!("/reviews/{id}/diff/0/0")).await;
+        let url = folds(&part).swap_remove(0);
+        let refuse = Trouble::Refuse(status, vec![], "no");
+        panel
+            .fake
+            .world()
+            .go_wrong(Method::GET, "/git/blobs/s", 99, refuse);
+        let lines = panel.html(&url).await;
+        assert!(lines.contains("GitHub did not hand out these lines."));
+        panel.fake.world().recover();
+        let lines = panel.html(&url).await;
+        assert!(lines.contains("call_19<"), "{status}: {lines}");
+    }
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_shared_call_is_shown_as_shared(pool: PgPool) {
     let panel = Panel::start(pool).await;
     let id = panel.review("aaa", &json!([])).await;
@@ -506,8 +586,8 @@ async fn a_call_that_a_backup_answered_names_both_providers(pool: PgPool) {
     );
     sqlx::query(
         "INSERT INTO model_call_shares VALUES
-             ($1, 0, 'gemini', 'gemini-x', 1200, 0, 0, 50, 20, 2, 0.05, 0, 'model_unavailable'),
-             ($1, 1, 'open_router', 'vendor/model', 1800, 0, 0, 550, NULL, 1, 0.2, 0, NULL)",
+             ($1, 0, 'gemini', 'gemini-x', 1200, 50, 20, 2, 0.05, 0, 'model_unavailable'),
+             ($1, 1, 'open_router', 'vendor/model', 1800, 550, NULL, 1, 0.2, 0, NULL)",
     )
     .bind(call)
     .execute(&panel.pool)
@@ -560,6 +640,7 @@ async fn reviews_from_before_the_logs_show_only_totals(pool: PgPool) {
     ] {
         let html = panel.html(&url).await;
         assert!(html.contains("1,200") && html.contains("$0.25"), "{html}");
+        assert!(!html.contains("were interrupted"), "{html}");
         assert!(!html.contains("data-pick"));
     }
 }

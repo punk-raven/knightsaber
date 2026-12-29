@@ -58,7 +58,7 @@ pub(crate) struct ChangedRules {
     pub broken: Vec<BrokenRule>,
     /// Rules that the last look let go, and why.
     pub rejected: Vec<(BrokenRule, String)>,
-    /// Files with changed rules that a limit kept from being compared.
+    /// Files with changed rules that a limit or a failure kept from being compared.
     pub unfinished: BTreeSet<String>,
     /// Files with more changed rules than are compared.
     pub too_long: BTreeSet<String>,
@@ -93,13 +93,14 @@ enum Verdict {
 }
 
 impl Repository {
-    /// Makes no call when the files say the same as before.
+    /// Makes no call when the files say the same as before. After an error, `result` still has what
+    /// was checked and paid for.
     pub(crate) async fn check_changes(
         &self,
         crew: &Crew,
         earlier: &[EarlierFile<'_>],
-    ) -> Result<ChangedRules, LlmError> {
-        let mut result = ChangedRules::default();
+        result: &mut ChangedRules,
+    ) -> Result<(), LlmError> {
         let (files, known) = self.changed_since(earlier);
         let mut chunks = chunks(&files, &known);
         let paths = |sections: &[Section<'_>]| -> Vec<String> {
@@ -147,8 +148,11 @@ impl Repository {
 
         let rules: Vec<Rule<'_>> = found.iter().map(|(claim, _)| self.rule(claim)).collect();
         let Checked {
-            evidence, usage, ..
-        } = check(asker(1), &self.code, &rules).await?;
+            evidence,
+            usage,
+            failed_by,
+            ..
+        } = check(asker(1), &self.code, &rules).await;
         result.usage += usage;
         let mut broken = Vec::new();
         for ((claim, found_by), evidence) in found.into_iter().zip(evidence) {
@@ -174,9 +178,9 @@ impl Repository {
             result.too_long.insert(rule.claim.path);
         }
         if !broken.is_empty() {
-            self.weigh(asker(1), broken, earlier, &mut result).await?;
+            self.weigh(asker(1), broken, earlier, result).await?;
         }
-        Ok(result)
+        failed_by.map_or(Ok(()), Err)
     }
 
     /// The changed files as they are now, and the names of all their blocks that are not new.

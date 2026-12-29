@@ -94,7 +94,7 @@ async fn add(
                 patterns,
             };
             let by = admin.proxies.client(socket, &headers).to_string();
-            let added = admin.knowledge.add_guide(&admin.github, &repo, &draft, &by);
+            let added = admin.knowledge.add_guide(&admin.github, &repo, &draft);
             match added.await? {
                 Ok(id) => {
                     tracing::info!(repo = repo.repo, id, by, "rule file added");

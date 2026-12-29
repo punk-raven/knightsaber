@@ -28,7 +28,7 @@ use crate::publish::finding_of;
 use crate::queue::{History, ReviewStatus};
 use crate::record::{FindingKind, StoredFinding};
 use crate::reviewer::{
-    LEASE, REVIEW_MIB, Reviewer, fetch_codebase, limit_wait, lose_lease, retry_wait,
+    LEASE, REVIEW_MIB, Reviewer, fetch_codebase, give_back, limit_wait, lose_lease, retry_wait,
 };
 use crate::scans::Scanner;
 use crate::settings::Settings;
@@ -65,6 +65,8 @@ struct Asked<'a> {
     before: &'a [CodeComment],
     /// The newest comment that is answered too.
     newest: CommentId,
+    /// Every comment of people up to that one.
+    read: Vec<CommentId>,
 }
 
 /// What everything is judged by, as it is right now.
@@ -196,8 +198,10 @@ impl Answerer {
     async fn fail(&self, job: &Job, error: &anyhow::Error) -> sqlx::Result<()> {
         let message = format!("{error:#}");
         tracing::warn!(error = message, "a reply could not be answered");
-        match retry_wait(error, job.attempts) {
-            Some(wait) if job.attempts < MAX_ATTEMPTS => self.store.release(job, wait, true).await,
+        // The job may still count what the answer needed. Posting it has attempts of its own.
+        let attempts = self.store.attempts(job).await?;
+        match retry_wait(error, attempts) {
+            Some(wait) if attempts < MAX_ATTEMPTS => self.store.release(job, wait, true).await,
             _ => self.store.fail(job, &message).await,
         }
     }
@@ -221,8 +225,13 @@ impl Answerer {
         }
         let slug = self.reviewer.github.slug().await?;
         let us = Us(&slug);
-        let thread = repo.review_thread(job.number, comment).await?;
-        if job.status == AnswerStatus::Posting {
+        // The comment itself can be gone while its answer waits to be posted.
+        let is_waiting = job.status == AnswerStatus::Posting;
+        let first = job.thread_id.filter(|_| is_waiting).map(CommentId);
+        let thread = repo
+            .review_thread(job.number, first.unwrap_or(comment))
+            .await?;
+        if is_waiting {
             if !settings.answers_live() {
                 let note = "Answers were switched to silent before this one was posted.";
                 self.store.fail(job, note).await?;
@@ -270,6 +279,11 @@ impl Answerer {
             comment: &thread[at],
             before: &thread[1..at],
             newest: thread[newest].id,
+            read: thread[1..=newest]
+                .iter()
+                .filter(|other| !us.wrote(other))
+                .map(|other| other.id)
+                .collect(),
         };
         let case = self.open_case(job, &repo, pull, finding, is_listed).await?;
         let talk = conversation(us, &asked);
@@ -290,9 +304,10 @@ impl Answerer {
             fingerprint: &fingerprint.to_string(),
             commenter: &asked.comment.author,
             question: &asked.comment.body,
-            head_sha: &case.pull.head_sha,
             reply: &text,
             covers: Some(asked.newest),
+            asked: Some(asked.comment.id),
+            read: &asked.read,
         };
         if !settings.answers_live() {
             let pool = self.store.pool();
@@ -357,9 +372,10 @@ impl Answerer {
             fingerprint: &fingerprint,
             commenter: &newest.author,
             question: "",
-            head_sha: "",
             reply: text::NO_ACCESS,
             covers: Some(newest.id),
+            asked: Some(newest.id),
+            read: &[newest.id],
         };
         let pool = self.store.pool();
         if !self
@@ -412,7 +428,8 @@ impl Answerer {
         Ok(true)
     }
 
-    /// Posts the stored answer, unless it is on GitHub already, and writes the summary again.
+    /// Posts the stored answer, unless it is on GitHub already or its comment is gone, and writes the
+    /// summary again.
     async fn post(
         &self,
         job: &Job,
@@ -428,6 +445,14 @@ impl Answerer {
         let covers = job.covers.map(CommentId);
         let mut own = thread.iter().filter(|other| us.wrote(other));
         let known = own.find(|own| covers.is_some() && text::answered_by(&own.body) == covers);
+        let is_there = |asked| thread.iter().any(|comment| comment.id.0 == asked);
+        if known.is_none() && !job.asked_id.is_none_or(is_there) {
+            let there: Vec<_> = thread.iter().map(|comment| comment.id).collect();
+            // What the comment has decided stays.
+            self.reviewer.rewrite_summary(job.pull(), repo).await?;
+            self.store.take_back(job, &there).await?;
+            return Ok(Next::Done);
+        }
         let posted = match known {
             Some(own) => Ok(own.id),
             None => {
@@ -511,9 +536,10 @@ impl Answerer {
             fingerprint: &fingerprint.to_string(),
             commenter: "",
             question: &job.question,
-            head_sha: &case.pull.head_sha,
             reply: &case.write(&decided, &self.reviewer.github),
             covers: None,
+            asked: None,
+            read: &[],
         };
         let pool = self.store.pool();
         self.store
@@ -596,13 +622,14 @@ impl Answerer {
         let Some(wait) = limit_wait(&error) else {
             return Err(error);
         };
-        if self.store.hold(job).await?
-            && settings.answers_live()
+        if settings.answers_live()
             && let Some(first) = job.thread_id
+            && self.store.is_first_to_wait(job).await?
         {
             let body = text::with_marker(text::WAITS, None);
             self.say(repo, job.number, CommentId(first), &body).await?;
         }
+        self.store.hold(job).await?;
         Ok(Err(Next::After(wait)))
     }
 
@@ -615,7 +642,7 @@ impl Answerer {
         talk: &[Said],
     ) -> Result<(Answer, Vec<KnownLesson>)> {
         let crew = self.crew(job, settings).await?;
-        let _room = Arc::clone(&self.reviewer.memory)
+        let mut room = Arc::clone(&self.reviewer.memory)
             .acquire_many_owned(REVIEW_MIB)
             .await?;
         // The finding already says which rule of a pack it is about.
@@ -643,6 +670,8 @@ impl Answerer {
             tracing::warn!(error, "answering without the rest of the repository");
             Codebase::default()
         });
+        let text = case.file.as_ref().and_then(|file| file.content.as_ref());
+        give_back(&mut room, codebase.size() + text.map_or(0, String::len));
         let known = known?;
         let lessons: Vec<String> = known.iter().map(|own| own.text.clone()).collect();
         let finding = case.place.as_ref().unwrap_or(&case.finding).as_finding();
@@ -661,9 +690,9 @@ impl Answerer {
 
     async fn crew(&self, job: &Job, settings: &Settings) -> Result<Crew> {
         let Reviewer { http, spending, .. } = &*self.reviewer;
-        let payer = Payer::Answer(job.id);
-        let log = self.reviewer.call_log(payer, job.claim, settings);
         let (list, settings) = self.reviewer.current_models(settings, job.repo_id).await?;
+        let payer = Payer::Answer(job.id);
+        let log = self.reviewer.call_log(&list, payer, job.claim, &settings);
         let budget = spending.answer_budget(job.id, settings.answers_usd, settings.limits);
         let model = |step| -> Result<ModelClient> {
             let gateways = settings.gateways(step, &list)?;

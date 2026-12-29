@@ -107,8 +107,11 @@ impl<L: DataLoader> WebRenderSync<L> for Exchange<'_> {
         let answer = self.answer;
         let commenter = words::name(&answer.commenter);
         let question = words::prose(&answer.question);
+        let is_answered = matches!(answer.status, AnswerStatus::Posted | AnswerStatus::Saved);
         let changed = if answer.was_deleted {
             Some("This comment was deleted, and so was its text here.")
+        } else if is_answered && answer.reply.is_none() {
+            Some("A comment of this conversation was deleted, and so was the answer here.")
         } else if answer.was_edited {
             Some("This comment was edited after the answer.")
         } else {

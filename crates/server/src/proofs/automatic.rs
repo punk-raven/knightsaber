@@ -3,19 +3,20 @@
 
 use std::time::Duration;
 
-use knightsaber_core::diff::{FileDiff, LineKind, PatchKind};
+use knightsaber_core::diff::{DiffLine, FileDiff, LineKind, PatchKind};
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_core::secret::Syntax;
 use knightsaber_engine::is_test;
-use knightsaber_github::{ProposedChange, RepoClient};
+use knightsaber_github::{PullRequestInfo, RepoClient};
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use time::OffsetDateTime;
 
-use super::secret;
 use super::store::{Proof, ProofStore};
 use super::worker::{Prover, unprovable};
+use crate::locks::begin_locked;
 use crate::repos::ChosenRepos;
+use crate::vault::random_secret;
 
 /// How long nobody may have pushed.
 const QUIET: Duration = Duration::from_secs(5 * 60);
@@ -129,7 +130,7 @@ impl ProofStore {
         .bind(LONGEST_AGO.as_secs_f64())
         .bind(QUIET.as_secs_f64())
         .bind(Json(&settings.repos))
-        .bind(secret()?)
+        .bind(random_secret()?)
         .execute(self.pool())
         .await?;
         Ok(queued.rows_affected() > 0)
@@ -153,11 +154,7 @@ impl ProofStore {
 
     /// Counts a proof for today, unless a limit is reached.
     async fn take_turn(&self, proof: &Proof, a_day: u32) -> sqlx::Result<Turn> {
-        let mut transaction = self.pool().begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(COUNT_LOCK)
-            .execute(&mut *transaction)
-            .await?;
+        let mut transaction = begin_locked(self.pool(), COUNT_LOCK).await?;
         let (is_taken, of_pull_request, today): (bool, i64, i64) = sqlx::query_as(
             "SELECT
                  EXISTS (SELECT FROM proofs WHERE repo_id = $1 AND number = $2 AND id <> $3
@@ -198,7 +195,7 @@ impl Prover {
         &self,
         proof: &mut Proof,
         repo: &RepoClient,
-        change: &ProposedChange,
+        change: &PullRequestInfo,
     ) -> anyhow::Result<bool> {
         let settings = self.store.settings().await?.automatic;
         if !settings.is_for(proof.repo_id) {
@@ -260,8 +257,14 @@ fn can_run(file: &FileDiff, filter: &ReviewFilter) -> bool {
         PatchKind::Binary => false,
         PatchKind::TooLarge => true,
         PatchKind::Text => {
-            let mut lines = file.hunks.iter().flat_map(|hunk| &hunk.lines);
-            lines.any(|line| line.kind != LineKind::Context && !is_comment(&file.path, &line.text))
+            let runs = |lines: &[DiffLine], at: usize| {
+                let DiffLine { kind, text, .. } = &lines[at];
+                *kind != LineKind::Context
+                    && (!is_comment(&file.path, text)
+                        || text.trim_start().starts_with("* ") && !is_in_comment(lines, at))
+            };
+            let mut hunks = file.hunks.iter().map(|hunk| &hunk.lines);
+            hunks.any(|lines| (0..lines.len()).any(|at| runs(lines, at)))
         }
     };
     has_code
@@ -299,6 +302,21 @@ fn is_beside_the_app(path: &str) -> bool {
         || is_docs
         || FILES.contains(&name)
         || folders.any(|folder| folder.starts_with('.') && folder != ".well-known")
+}
+
+/// Whether a line that begins with a star belongs to a long comment, and not to a product like
+/// `price\n    * quantity`. All lines around it that begin with one belong together.
+fn is_in_comment(lines: &[DiffLine], at: usize) -> bool {
+    let has_star = |line: &&DiffLine| line.text.trim_start().starts_with('*');
+    match lines[..at].iter().rev().find(|line| !has_star(line)) {
+        Some(above) => above.text.trim_start().starts_with("/*"),
+        // The beginning is not shown, so only the end can tell.
+        None => {
+            let mut own = lines[at..].iter().take_while(has_star);
+            own.any(|line| line.text.contains("*/"))
+                || lines[at..].iter().all(|line| has_star(&line))
+        }
+    }
 }
 
 /// Whether a changed line is empty or only a comment. What it cannot tell counts as code.
@@ -394,6 +412,7 @@ mod tests {
             ("a.c", "+#include <stdio.h>"),
             ("a.rs", "+#[inline]"),
             ("a.ts", "+run(); // new"),
+            ("a.rs", "-    * quantity\n+    * amount"),
         ] {
             assert!(can_run_with(path, patch), "{path} {patch}");
         }

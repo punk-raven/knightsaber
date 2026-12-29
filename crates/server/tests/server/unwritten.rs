@@ -124,6 +124,24 @@ async fn a_rule_is_found_shown_with_its_places_and_used_only_after_add(pool: PgP
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_search_can_begin_when_the_list_starts_with_own_knowledge(pool: PgPool) {
+    let panel = start(pool).await;
+    let own = "seen=&kind=rule&name=Refunds&text=Refunds+need+two+people.&repos=acme%2Fweb";
+    let next = panel.post("new?repo=9", own).await;
+    assert!(next.contains("/agent-setup/knowledge/own/"), "{next}");
+    for show in ["", "&show=own", "&show=used"] {
+        let (_, html) = panel
+            .get(&format!("/agent-setup/knowledge/search?repo=9{show}"))
+            .await;
+        assert!(html.contains("Refunds need two people."), "{html}");
+        let question = "Find unwritten rules in acme/web?";
+        assert!(html.contains(question), "no question with {show:?}");
+    }
+    assert_eq!(panel.search().await, "done");
+    assert_eq!(number(&panel.site.pool, OPEN).await, 1);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_dismissed_rule_does_not_come_back_in_other_words(pool: PgPool) {
     let panel = start(pool).await;
     assert_eq!(panel.search().await, "done");

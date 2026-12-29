@@ -132,7 +132,7 @@ fn spell_out(pattern: &str) -> Vec<String> {
 pub fn is_valid(pattern: &str) -> bool {
     let bare = pattern.trim_start_matches('!').trim();
     !bare.is_empty()
-        && pattern.len() <= MAX_GLOB_CHARS
+        && pattern.chars().count() <= MAX_GLOB_CHARS
         && !pattern.contains(char::is_control)
         && set(&[pattern]).is_ok()
 }

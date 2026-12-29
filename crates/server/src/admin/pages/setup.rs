@@ -3,7 +3,7 @@
 use axum::response::{Html, IntoResponse, Response};
 use knightsaber_llm::GatewayKind;
 use knightsaber_ui::assets::Asset;
-use knightsaber_ui::components::{Button, ButtonColor, ButtonVariant};
+use knightsaber_ui::components::{ButtonColor, ButtonVariant};
 use knightsaber_ui::icons::{CHECK, CLOCK, CROSS};
 use knightsaber_ui::layouts::{Brand, Document};
 use knightsaber_ui::parts::{AmountStepper, AmountUnit, ButtonLink, TextField, TextKind, TileTone};
@@ -11,8 +11,9 @@ use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::app_look::{AppPreview, LogoBox};
+use super::connection::manage;
 use super::provider_parts::tile;
-use super::{SCRIPT, counted, main_button, quiet_link, small_link};
+use super::{SCRIPT, counted, link_button, main_button, quiet_link, small_link};
 use crate::admin::PageError;
 use crate::admin::notice::Refusal;
 use crate::admin::setup::{APP, OWN, Owner, PROVIDER, REPOS, START};
@@ -273,6 +274,25 @@ impl<L: DataLoader> WebRenderSync<L> for Notice<'_> {
             <div class="ob-notice pb-cut" data-tone={self.tone} role="status">
                 <b>{self.title}</b>
                 {(!self.text.is_empty()).then(|| html_sync! { <span>{self.text}</span> })}
+            </div>
+        }
+        .render(cx)
+    }
+}
+
+/// An account that has switched the App off. Installing it again would change nothing.
+struct Suspended<'a>(&'a str);
+
+impl<L: DataLoader> WebRenderSync<L> for Suspended<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let title = format!("The App is suspended for {}", self.0);
+        let href = manage(self.0);
+        let label = format!("Open the App of {} on GitHub", self.0);
+        html_sync! {
+            <div class="ob-notice pb-cut" data-tone="warn" role="status">
+                <b>{title}</b>
+                <span>"Turn it on again on GitHub."</span>
+                <div>{link_button(&href, "Open on GitHub", Some(&label))}</div>
             </div>
         }
         .render(cx)
@@ -950,6 +970,10 @@ pub(in crate::admin) enum ReposPage {
         settings_url: String,
         /// Accounts that have the App, but are not allowed.
         strangers: Vec<String>,
+        /// Allowed accounts that have switched the App off on GitHub.
+        suspended: Vec<String>,
+        /// Allowed accounts whose repositories GitHub did not list.
+        unlisted: Vec<String>,
     },
     AskedOwner {
         app_name: String,
@@ -1001,14 +1025,28 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                 install_url,
                 settings_url,
                 strangers,
+                suspended,
+                unlisted,
             } => {
                 let strangers = (!strangers.is_empty())
                     .then(|| format!("{} installed it, but not allowed yet", names(&strangers)));
+                let unlisted = (!unlisted.is_empty())
+                    .then(|| format!("The repositories of {} could not be listed", names(&unlisted)));
                 html_sync! {
                     {AppIsReady(&app_name)}
                     {Head {
                         title: "Choose repositories",
                         lead: "You choose them on GitHub and come back here.",
+                    }}
+                    {for account in &suspended {
+                        Suspended(account).render(cx)?;
+                    }}
+                    {if let Some(title) = &unlisted {
+                        Notice {
+                            tone: "bad",
+                            title,
+                            text: "This page asks GitHub again by itself.",
+                        }.render(cx)?;
                     }}
                     {if let Some(title) = &strangers {
                         Notice {
@@ -1020,7 +1058,11 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                     }}
                     {LogoBox { settings_url: &settings_url }}
                     <div class="ob-act">
-                        {go(&install_url, "Install on GitHub")}
+                        {if suspended.is_empty() {
+                            go(&install_url, "Install on GitHub").render(cx)?;
+                        } else {
+                            quiet_link(&install_url, "Install on another account").render(cx)?;
+                        }}
                         {quiet_link(PROVIDER, "Skip for now")}
                     </div>
                 }
@@ -1042,17 +1084,18 @@ impl<L: DataLoader> WebRenderSync<L> for ReposPage {
                     </div>
                     <p class="ob-copy">
                         <span>"Link for the owner"</span>
-                        <code id="owner-link">{install_url.as_str()}</code>
+                        <code>{install_url.as_str()}</code>
                     </p>
                     <div class="ob-act">
-                        <span data-copy="owner-link" hidden>
-                            {Button {
-                                color: Some(ButtonColor::Secondary),
-                                variant: Some(ButtonVariant::Outline),
-                                children: Some("Copy link for the owner"),
-                                ..Button::default()
-                            }}
-                        </span>
+                        <button
+                            type="button"
+                            data-button
+                            data-color="secondary"
+                            data-variant="outline"
+                            data-copy={install_url.as_str()}
+                        >
+                            "Copy link for the owner"
+                        </button>
                         {quiet_link(PROVIDER, "Skip for now")}
                     </div>
                 }
@@ -1200,6 +1243,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
         } else {
             format!("Saved, ends with {key_end}")
         };
+        let all = format!("{PROVIDER}?p={}&all=true", kind.id());
         let needs_secret = !self.can_save_keys && !is_connected && !is_own;
         html_sync! {
             {Head {
@@ -1224,7 +1268,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
                 }}
             </nav>
             {(!shows_all).then(|| html_sync! {
-                <p class="ob-all">{Link { href: "/setup/provider?all=true", text: "Show all providers" }}</p>
+                <p class="ob-all">{Link { href: &all, text: "Show all providers" }}</p>
             })}
             <form class="ob-form" method="post" action={PROVIDER} data-busy>
                 <input type="hidden" name="provider" value={kind.id()} />

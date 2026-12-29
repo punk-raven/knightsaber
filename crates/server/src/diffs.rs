@@ -22,6 +22,7 @@ const KEPT: Duration = Duration::from_secs(15 * 60);
 const KEPT_PROBLEM: Duration = Duration::from_secs(5);
 const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// More than this of one change would fill the cache, so later files are listed without their lines.
+/// The texts of its files may take as much again.
 const MAX_DIFF_BYTES: usize = 16 * 1024 * 1024;
 /// Each can hold a large answer of GitHub in memory.
 const PARALLEL_LOADS: usize = 3;
@@ -91,6 +92,8 @@ struct Entry {
     /// When it was last asked for or, for a problem, when that came up.
     since: Instant,
     ended: Option<Instant>,
+    /// Whole files that someone unfolded lines of, by the hash of their content.
+    texts: HashMap<String, Arc<str>>,
 }
 
 #[derive(Clone)]
@@ -140,6 +143,7 @@ impl Diffs {
             state: state.clone(),
             since: now,
             ended: None,
+            texts: HashMap::new(),
         };
         entries.insert(id, entry);
         drop(entries);
@@ -202,11 +206,26 @@ impl Diffs {
         })
     }
 
-    /// Reads a whole file of the reviewed commit, or nothing when GitHub does not hand it out.
-    pub async fn text(&self, review: &NewReview, file: &PatchFile) -> Option<String> {
+    /// Returns a whole file of the reviewed commit, or nothing when GitHub does not hand it out.
+    /// It is kept as long as the changes. A missing one is asked for again the next time.
+    pub async fn text(&self, id: i64, review: &NewReview, file: &PatchFile) -> Option<Arc<str>> {
         if file.blob_sha.is_empty() {
             return None;
         }
+        let kept = |entry: &Entry| entry.texts.get(&file.blob_sha).cloned();
+        if let Some(text) = self.entries().get(&id).and_then(kept) {
+            return Some(text);
+        }
+        let text: Arc<str> = self.read(review, file).await?.into();
+        let mut entries = self.entries();
+        if let Some(entry) = entries.get_mut(&id) {
+            entry.keep(&file.blob_sha, &text);
+            make_room(&mut entries, id);
+        }
+        Some(text)
+    }
+
+    async fn read(&self, review: &NewReview, file: &PatchFile) -> Option<String> {
         let read = async {
             let repo = self.repo(review).await.map_err(|(error, _)| error)?;
             anyhow::Ok(repo.file_content(&file.blob_sha).await?)
@@ -232,21 +251,7 @@ impl Diffs {
         if let Some(entry) = entries.get_mut(&id) {
             entry.ended = Some(Instant::now());
         }
-        let mut sizes: Vec<_> = entries
-            .iter()
-            .map(|(id, entry)| (entry.since, *id, entry.bytes()))
-            .collect();
-        sizes.sort_unstable();
-        let mut total: usize = sizes.iter().map(|(_, _, bytes)| bytes).sum();
-        for (_, oldest, bytes) in sizes {
-            if total <= MAX_CACHE_BYTES {
-                break;
-            }
-            if bytes > 0 && oldest != id {
-                entries.remove(&oldest);
-                total -= bytes;
-            }
-        }
+        make_room(&mut entries, id);
     }
 
     fn entries(&self) -> MutexGuard<'_, HashMap<i64, Entry>> {
@@ -254,7 +259,38 @@ impl Diffs {
     }
 }
 
+/// Drops what was not asked for the longest until the rest fits, but never the one in use.
+fn make_room(entries: &mut HashMap<i64, Entry>, in_use: i64) {
+    let mut sizes: Vec<_> = entries
+        .iter()
+        .map(|(id, entry)| (entry.since, *id, entry.bytes()))
+        .collect();
+    sizes.sort_unstable();
+    let mut total: usize = sizes.iter().map(|(_, _, bytes)| bytes).sum();
+    for (_, oldest, bytes) in sizes {
+        if total <= MAX_CACHE_BYTES {
+            break;
+        }
+        if bytes > 0 && oldest != in_use {
+            entries.remove(&oldest);
+            total -= bytes;
+        }
+    }
+}
+
 impl Entry {
+    /// Keeps the text of a file, if need be instead of the earlier ones.
+    fn keep(&mut self, blob_sha: &str, text: &Arc<str>) {
+        if self.text_bytes() + text.len() > MAX_DIFF_BYTES {
+            self.texts.clear();
+        }
+        self.texts.insert(blob_sha.to_owned(), Arc::clone(text));
+    }
+
+    fn text_bytes(&self) -> usize {
+        self.texts.values().map(|text| text.len()).sum()
+    }
+
     fn is_fresh(&self, now: Instant) -> bool {
         let Some(ended) = self.ended else {
             // A load without an end notes its own time limit, unless its task has died.
@@ -268,10 +304,11 @@ impl Entry {
     }
 
     fn bytes(&self) -> usize {
-        match &*self.state.borrow() {
+        let diff = match &*self.state.borrow() {
             DiffState::Ready(diff) => diff.bytes,
             DiffState::Loading | DiffState::Missing(_) => 0,
-        }
+        };
+        diff + self.text_bytes()
     }
 }
 
@@ -381,5 +418,43 @@ mod tests {
         let large = PatchKind::TooLarge;
         assert_eq!(kinds, [PatchKind::Text, large, large]);
         assert!(diff.bytes <= MAX_DIFF_BYTES);
+    }
+
+    fn entry(since: Instant) -> Entry {
+        Entry {
+            state: watch::channel(DiffState::Loading).1,
+            since,
+            ended: None,
+            texts: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn the_texts_of_one_change_stay_within_their_limit() {
+        let mut entry = entry(Instant::now());
+        let text: Arc<str> = "x".repeat(MAX_DIFF_BYTES / 2).into();
+        entry.keep("a", &text);
+        entry.keep("b", &text);
+        assert_eq!(entry.bytes(), MAX_DIFF_BYTES);
+        entry.keep("c", &text);
+        assert_eq!(entry.bytes(), text.len());
+        assert!(entry.texts.contains_key("c"));
+    }
+
+    #[test]
+    fn texts_make_room_by_dropping_what_was_not_used_the_longest() {
+        let start = Instant::now();
+        let text: Arc<str> = "x".repeat(MAX_DIFF_BYTES).into();
+        let mut entries = HashMap::new();
+        // The first one is the oldest, but it is in use.
+        for id in 0..6 {
+            let mut entry = entry(start + Duration::from_secs(id));
+            entry.keep("a", &text);
+            entries.insert(id.cast_signed(), entry);
+        }
+        make_room(&mut entries, 0);
+        let mut left: Vec<_> = entries.into_keys().collect();
+        left.sort_unstable();
+        assert_eq!(left, [0, 3, 4, 5]);
     }
 }

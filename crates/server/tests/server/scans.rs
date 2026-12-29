@@ -200,7 +200,11 @@ impl Stage {
         let world = self.site.fake.world();
         let posted = world.reviews.iter().map(|(_, review)| review.to_string());
         let summaries = world.summaries.iter().map(|(_, text)| text.clone());
-        for text in rows.into_iter().chain(posted).chain(summaries) {
+        let sent = world.model_calls.iter().map(Value::to_string);
+        let checks = world.checks.iter();
+        let checks = checks.map(|check| format!("{} {}", check.title, check.text));
+        let public = posted.chain(summaries).chain(checks);
+        for text in rows.into_iter().chain(public).chain(sent) {
             assert!(!text.contains(&secret), "{text}");
         }
     }
@@ -247,7 +251,7 @@ async fn a_secret_gets_a_comment_and_is_never_shown(pool: PgPool) {
         assert!(log.contains("Secret check") && !log.contains("Package check"));
         assert!(!log.contains(&token()) && !log.contains("a.py"));
     }
-    let marks = stage.panel("/reviews").await;
+    let marks = stage.panel("/reviews/marks").await;
     assert!(marks.contains("<b>Secret check</b>"), "{marks}");
 }
 
@@ -796,7 +800,7 @@ async fn programs_report_beside_the_models_and_can_be_missing(pool: PgPool) {
     let dropped = stage.column("dropped", "aaa").await;
     assert_eq!(dropped[0]["path"], "tests/a.py");
     assert_eq!(dropped[0]["scanner"], "patterns");
-    let marks = stage.panel("/reviews").await;
+    let marks = stage.panel("/reviews/marks").await;
     assert!(marks.contains("<b>Code pattern check</b>"), "{marks}");
     assert!(stage.overview("aaa").await.contains("Not installed"));
 }

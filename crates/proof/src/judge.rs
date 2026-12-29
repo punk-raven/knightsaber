@@ -431,7 +431,8 @@ fn look_at<'a>(item: &'a Item, attempt: &Attempt) -> Seen<'a> {
     }
     let mut failed = None;
     for (check, says_it_holds) in item.checks.iter().zip(&attempt.checks) {
-        if agrees(check, attempt) != *says_it_holds {
+        let is_clear_miss = !says_it_holds && holds_something_else(check, &attempt.outline);
+        if agrees(check, attempt) != *says_it_holds && !is_clear_miss {
             return Seen::Unclear;
         }
         if !says_it_holds {
@@ -466,4 +467,83 @@ fn agrees(check: &Check, attempt: &Attempt) -> bool {
         Check::Field { value, .. } => value.is_empty() || shows(outline, value),
         Check::Address { path } => attempt.address == *path,
     }
+}
+
+/// Whether the outline shows something else in the field of a check. With several fields of that name,
+/// all of them have to. Anything that is not sure counts as no.
+fn holds_something_else(check: &Check, outline: &str) -> bool {
+    let Check::Field { label, value } = check else {
+        return false;
+    };
+    let lines: Vec<&str> = outline.lines().collect();
+    let fields = lines.iter().enumerate().filter_map(|(at, line)| {
+        let (role, name, rest) = read_line(line)?;
+        let is_field = matches!(role, "textbox" | "searchbox" | "spinbutton" | "combobox");
+        if !is_field || !mentions(&name, label) {
+            return None;
+        }
+        let depth = indent(line);
+        let inside = lines[at + 1..].iter().copied();
+        let inside = inside.take_while(move |line| indent(line) > depth);
+        Some(if role == "combobox" {
+            is_other_option(inside, value)
+        } else {
+            is_other_text(&rest, inside, value)
+        })
+    });
+    let mut fields = fields.peekable();
+    fields.peek().is_some() && fields.all(|is_other| is_other)
+}
+
+/// The wanted option has to be there without being chosen. Otherwise it could go by another name.
+fn is_other_option<'a>(inside: impl Iterator<Item = &'a str>, wanted: &str) -> bool {
+    let options = inside.filter_map(read_line);
+    let options = options.filter(|(role, ..)| *role == "option");
+    let (chosen, others): (Vec<_>, Vec<_>) =
+        options.partition(|(.., rest)| rest.contains("[selected]"));
+    let has_wanted =
+        |options: &[(&str, String, String)]| options.iter().any(|(_, name, _)| shows(name, wanted));
+    !chosen.is_empty() && !has_wanted(&chosen) && (wanted.is_empty() || has_wanted(&others))
+}
+
+fn is_other_text<'a>(rest: &str, inside: impl Iterator<Item = &'a str>, wanted: &str) -> bool {
+    let mut text = rest.split_once(": ").map_or("", |(_, text)| text);
+    for line in inside {
+        let line = line.trim_start();
+        if let Some(inner) = line.strip_prefix("- text: ") {
+            text = inner;
+        } else if !line.starts_with("- /") {
+            return false;
+        }
+    }
+    let text = serde_json::from_str(text).unwrap_or_else(|_| text.to_owned());
+    if wanted.is_empty() {
+        !text.trim().is_empty()
+    } else {
+        !shows(&text, wanted)
+    }
+}
+
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// Role, name and the rest of a line such as `- textbox "Name" [disabled]: Ann`.
+fn read_line(line: &str) -> Option<(&str, String, String)> {
+    let line = line.trim_start().strip_prefix("- ")?;
+    // YAML puts a line with special characters in quotes and doubles those inside.
+    let (line, is_quoted) = match line.strip_prefix('\'') {
+        Some(line) => (line, true),
+        None => (line, false),
+    };
+    let (role, rest) = line.split_once(' ')?;
+    let rest = if is_quoted {
+        rest.replace("''", "'")
+    } else {
+        rest.to_owned()
+    };
+    let mut names = serde_json::Deserializer::from_str(&rest).into_iter::<String>();
+    let name = names.next()?.ok()?;
+    let rest = rest[names.byte_offset()..].to_owned();
+    Some((role, name, rest))
 }

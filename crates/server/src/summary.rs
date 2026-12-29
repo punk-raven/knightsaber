@@ -15,7 +15,7 @@ use crate::admin::encode_path;
 use crate::answers::Decisions;
 use crate::finding_text::{MAX_LINE_BYTES, prompt_to_fix_all};
 use crate::look::Look;
-use crate::markdown::{Fold, NOTE_BYTES, all_fit, code, fill, safe_line, shorten};
+use crate::markdown::{Fold, NOTE_BYTES, all_fit, code, fill, more, safe_line, shorten};
 use crate::publish::MAX_BODY_BYTES;
 use crate::queue::FileVersions;
 use crate::record::{FindingKind, StoredFinding};
@@ -308,8 +308,8 @@ impl Report {
                 named.join(", ")
             );
             let hidden = self.unchecked.len().saturating_sub(MAX_NAMED_UNCHECKED);
-            if hidden > 0 {
-                let _ = write!(closing, " and {hidden} more files");
+            if let Some(more) = more(hidden, "file") {
+                let _ = write!(closing, " and {more}");
             }
             closing.push('.');
         }
@@ -324,8 +324,8 @@ impl Report {
                 let _ = write!(closing, "\n- {}", safe_line(note, MAX_SENTENCE_BYTES));
             }
             let hidden = notes.len().saturating_sub(MAX_SCAN_NOTES);
-            if hidden > 0 {
-                let _ = write!(closing, "\n- {hidden} more notes");
+            if let Some(more) = more(hidden, "note") {
+                let _ = write!(closing, "\n- {more}");
             }
         }
         closing.push_str("\n\n<sub>");
@@ -362,9 +362,7 @@ impl Report {
             })
             .collect();
         let hidden = all.count().saturating_sub(MAX_LISTED_FILES);
-        if hidden > 0 {
-            files.push(format!("\n- {hidden} more files"));
-        }
+        files.extend(more(hidden, "file").map(|more| format!("\n- {more}")));
         files
     }
 }
@@ -374,11 +372,7 @@ fn unread_places(unread: &UnreadCode) -> Vec<String> {
     let mut lines: Vec<String> = places
         .map(|place| format!("\n- {}: {}", code(&place.path), place.reason))
         .collect();
-    match unread.unnamed() {
-        0 => {}
-        1 => lines.push("\n- 1 more file".to_owned()),
-        count => lines.push(format!("\n- {count} more files")),
-    }
+    lines.extend(more(unread.unnamed(), "file").map(|more| format!("\n- {more}")));
     lines
 }
 
@@ -752,9 +746,6 @@ mod tests {
         // A summary from before these lines.
         let mut stored = serde_json::to_value(report()).unwrap();
         stored.as_object_mut().unwrap().remove("code_at");
-        for name in ["copies", "switched_off"] {
-            stored["clarity"].as_object_mut().unwrap().remove(name);
-        }
         assert!(serde_json::from_value::<Report>(stored).is_ok());
     }
 
@@ -892,6 +883,8 @@ mod tests {
         assert!(shown.folds.contains(&"Not reviewed (23)".to_owned()));
         assert!(body.contains("- `19.py`: the change is too large\n- 3 more files"));
         assert!(shown.text.contains("Review score 3 of 5"));
+        partial.not_reviewed.truncate(21);
+        assert!(written(&partial, &[]).contains("\n- 1 more file\n"));
 
         // What was left out on purpose is named too, but costs nothing.
         let on_purpose = Unread {

@@ -151,6 +151,11 @@ fn a_text_is_found_when_it_decides_something_twice() {
                 "class A {\n  boolean f(String a) {\n    if (\"one\".equals(a)) { return true; }\n    switch (a) {\n      case \"one\": return true;\n    }\n    return a.equals(\"one\");\n  }\n}",
                 &[3, 5, 7],
             ),
+            (
+                "a.java",
+                "class A {\n  boolean f(String a) {\n    if (\"one\".equalsIgnoreCase(a)) { return true; }\n    return a.equalsIgnoreCase(\"one\");\n  }\n}",
+                &[3, 4],
+            ),
         ],
     );
 }
@@ -225,6 +230,11 @@ fn a_chain_has_three_branches_about_the_same_value() {
             (
                 "a.java",
                 "class A { void f(String a) {\n  if (a.equals(\"x\")) { b(); } else if (a.equals(\"y\")) { c(); } else if (a.equals(\"z\")) { d(); }\n} }",
+                &[2],
+            ),
+            (
+                "a.java",
+                "class A { void f(String a) {\n  if (a.equalsIgnoreCase(\"x\")) { b(); } else if (a.equalsIgnoreCase(\"y\")) { c(); } else if (a.equalsIgnoreCase(\"z\")) { d(); }\n} }",
                 &[2],
             ),
         ],

@@ -323,7 +323,7 @@ async fn a_change_is_listed_for_free_and_then_reviewed() {
 async fn a_printed_review_cannot_control_the_terminal() {
     let repo = checkout("print-review");
     let too_large = "x = 1\n".repeat(3_000);
-    fs::write(repo.join("src/\u{1b}[2J\u{1b}[Hnext.py"), too_large).unwrap();
+    fs::write(repo.join("src/\u{1b}[2J\u{1b}[H\nnext.py"), too_large).unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "--quiet", "-m", "More"]);
     let model = model().await;
@@ -335,7 +335,8 @@ async fn a_printed_review_cannot_control_the_terminal() {
         .env("VERIFIER_MODEL", "ownserver:verifier")
         .env("SUMMARIZER_MODEL", "ownserver:summarizer")
         .env("OWN_SERVER_URL", model.uri())
-        .env("OWN_SERVER_API_KEY", KEY)
+        // As a file gives it that ends in a line break.
+        .env("OWN_SERVER_API_KEY", format!("{KEY}\n"))
         .output()
         .await
         .unwrap();
@@ -346,10 +347,20 @@ async fn a_printed_review_cannot_control_the_terminal() {
     assert!(!shown.contains(is_control), "{shown:?}");
     for part in [
         "\nThe tax is missing\nThe total no longer contains the tax. [2K\nEveryone pays less.\n",
-        "\nNot reviewed: src/ [2J [Hnext.py (",
+        "\nNot reviewed: src/ [2J [H next.py (",
     ] {
         assert!(shown.contains(part), "{part:?} is missing: {shown:?}");
     }
+
+    let failed = Command::new(env!("CARGO_BIN_EXE_knightsaber"))
+        .args(["review", "--dry-run", "--base", "gone\u{1b}[2J", "--repo"])
+        .arg(&repo)
+        .output()
+        .await
+        .unwrap();
+    let error = String::from_utf8(failed.stderr).unwrap();
+    assert!(!failed.status.success() && error.starts_with("Error: git failed: "));
+    assert!(!error.contains(is_control), "{error:?}");
 }
 
 #[tokio::test]

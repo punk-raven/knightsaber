@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use knightsaber_core::diff::{FileDiff, FileStatus, PatchKind};
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
-use reqwest::{Method, Response, StatusCode};
+use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -32,6 +32,11 @@ pub struct PullRequestInfo {
     pub head_ref: String,
     /// The branch it is to be merged into.
     pub base_ref: String,
+    pub base_sha: String,
+    /// It comes from another repository, or from one that was deleted. Such code must never run.
+    pub is_fork: bool,
+    /// Of the repository that it is to be merged into.
+    pub default_branch: String,
     pub is_open: bool,
     pub is_merged: bool,
     /// Missing until it is merged.
@@ -114,6 +119,15 @@ pub struct FolderEntry {
     pub sha: String,
 }
 
+/// Everything in a commit, also in its folders.
+#[derive(Deserialize)]
+pub(crate) struct Tree {
+    pub tree: Vec<FolderEntry>,
+    /// GitHub ends the list of a huge repository early.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 /// Files of a commit, each with a hash that changes with its content.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Versions {
@@ -146,20 +160,42 @@ impl RepoClient {
         struct Head {
             sha: String,
             r#ref: String,
+            /// Missing when it was deleted.
+            repo: Option<Repo>,
         }
         #[derive(Deserialize)]
         struct Base {
+            #[serde(default)]
+            sha: String,
             r#ref: String,
+            repo: Option<Repo>,
+        }
+        #[derive(Deserialize)]
+        struct Repo {
+            id: i64,
+            default_branch: String,
         }
         let request = self.request(Method::GET, &format!("/pulls/{number}"));
         let response = self.send("reading the pull request", request).await?;
         let pull: Pull = response.json().await?;
+        // A repository that is missing never counts as the same one.
+        let is_same = match (&pull.head.repo, &pull.base.repo) {
+            (Some(head), Some(base)) => head.id == base.id,
+            _ => false,
+        };
         Ok(PullRequestInfo {
             title: pull.title,
             description: pull.body.unwrap_or_default(),
             head_sha: pull.head.sha,
             head_ref: pull.head.r#ref,
             base_ref: pull.base.r#ref,
+            base_sha: pull.base.sha,
+            is_fork: !is_same,
+            default_branch: pull
+                .base
+                .repo
+                .map(|repo| repo.default_branch)
+                .unwrap_or_default(),
             is_open: pull.state == "open",
             is_merged: pull.merged,
             // The commit alone proves nothing: before the merge, it is one that GitHub tries out.
@@ -279,11 +315,26 @@ impl RepoClient {
 
     /// Lists what is directly in a folder of the default branch, and nothing for a missing one.
     pub async fn folder(&self, folder: &str) -> Result<Vec<FolderEntry>, GitHubError> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Listing {
+            Folder(Vec<FolderEntry>),
+            /// A file, a link or a submodule, so there is no such folder.
+            Other {},
+        }
         let request = self.request(Method::GET, &format!("/contents/{}", in_address(folder)));
         match self.send("listing a folder", request).await {
             Err(error) if error.is_not_found() => Ok(Vec::new()),
-            response => Ok(response?.json().await?),
+            response => match response?.json().await? {
+                Listing::Folder(entries) => Ok(entries),
+                Listing::Other {} => Ok(Vec::new()),
+            },
         }
+    }
+
+    pub(crate) fn all_files(&self, commit: &str) -> RequestBuilder {
+        self.request(Method::GET, &format!("/git/trees/{commit}"))
+            .query(&[("recursive", "1")])
     }
 
     /// Lists the wanted files of a commit, each with its version.
@@ -292,16 +343,9 @@ impl RepoClient {
         commit: &str,
         is_wanted: impl Fn(&str) -> bool,
     ) -> Result<Versions, GitHubError> {
-        #[derive(Deserialize)]
-        struct Tree {
-            tree: Vec<FolderEntry>,
-            #[serde(default)]
-            truncated: bool,
-        }
-        let request = self
-            .request(Method::GET, &format!("/git/trees/{commit}"))
-            .query(&[("recursive", "1")]);
-        let response = self.send("listing the files", request).await?;
+        let response = self
+            .send("listing the files", self.all_files(commit))
+            .await?;
         let Tree { tree, truncated } = response.json().await?;
         let wanted = tree.into_iter();
         let wanted = wanted.filter(|entry| is_wanted(&entry.path));

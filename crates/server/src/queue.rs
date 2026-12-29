@@ -10,7 +10,7 @@ use sqlx::types::Json;
 use time::OffsetDateTime;
 use tokio::sync::Notify;
 
-use crate::publish::Draft;
+use crate::publish::{Draft, remove_nul_in};
 use crate::record::{FindingKind, Mark, StoredDrop, StoredFinding, StoredList};
 use crate::reviewer::MAX_ATTEMPTS;
 use crate::scans::{Placed, Scanner, Scans};
@@ -584,6 +584,9 @@ impl Queue {
 
     /// Keeps what the finder answered, for the next attempt.
     pub(crate) async fn keep_found(&self, job: &Job, found: &FinderMemory) -> sqlx::Result<()> {
+        let mut found =
+            serde_json::to_value(found).map_err(|error| sqlx::Error::Encode(error.into()))?;
+        remove_nul_in(&mut found);
         sqlx::query(
             "UPDATE reviews SET found = $3
              WHERE id = $1 AND claim = $2 AND status IN ('queued', 'running')",
@@ -620,9 +623,8 @@ impl Queue {
         sqlx::query(
             "UPDATE reviews
              SET summary = $3, findings = $4, reviewed_files = $5, gateways = $6,
-                 input_tokens = $7, output_tokens = $8, cost_usd = $9, unpriced_calls = $10,
-                 dropped = $11, notes = $12, draft = $13, finder_models = $14,
-                 is_partial = $15, clarity = $16
+                 input_tokens = $7, output_tokens = $8, dropped = $9, notes = $10, draft = $11,
+                 finder_models = $12, is_partial = $13, clarity = $14
              WHERE id = $1 AND claim = $2",
         )
         .bind(job.id)
@@ -633,8 +635,6 @@ impl Queue {
         .bind(gateways)
         .bind(i64::try_from(review.usage.input_tokens).unwrap_or(i64::MAX))
         .bind(i64::try_from(review.usage.output_tokens).unwrap_or(i64::MAX))
-        .bind(review.usage.cost_usd)
-        .bind(i32::try_from(review.usage.unpriced_calls).unwrap_or(i32::MAX))
         .bind(Json(kept.dropped))
         .bind(kept.notes)
         .bind(draft.map(Json))

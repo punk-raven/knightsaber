@@ -235,7 +235,6 @@ impl KnowledgeStore {
         github: &GitHubLink,
         repo: &KnownRepo,
         draft: &GuideDraft,
-        by: &str,
     ) -> Outcome<i64> {
         let web = github.urls().web();
         let address = DocumentAddress::read(web, &draft.address);
@@ -262,8 +261,8 @@ impl KnowledgeStore {
         }
         let id: Option<i64> = sqlx::query_scalar(
             "INSERT INTO rule_guides (repo_id, installation_id, source_id, source, path, followed,
-                                      commit_sha, content, patterns, is_private, added_by)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                                      commit_sha, content, patterns, is_private)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
              ON CONFLICT (repo_id, source, path) DO NOTHING RETURNING id",
         )
         .bind(repo.repo_id)
@@ -276,7 +275,6 @@ impl KnowledgeStore {
         .bind(&guide.text)
         .bind(&guide.patterns)
         .bind(from.about.is_private)
-        .bind(by)
         .fetch_optional(&mut *transaction)
         .await?;
         transaction.commit().await?;

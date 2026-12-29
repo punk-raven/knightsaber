@@ -29,11 +29,12 @@ use std::time::{Duration, Instant};
 use knightsaber_core::finding::Finding;
 use tokio::task::spawn_blocking;
 
-use self::altered::{Altered, How, altered, before, deleted_text};
+use self::altered::{Altered, How, altered, deleted_text};
 use self::modules::module_path;
 use self::outline::{Kind, read};
 use self::search::{Certainty, Relation, Search, Use, Words};
 use crate::batch::Batch;
+use crate::docs::before;
 use crate::redact::{Syntax, show_line, show_lines};
 use crate::related::{SourceFile, is_test};
 use crate::review::{ChangedFile, PullRequest, SkippedFile};

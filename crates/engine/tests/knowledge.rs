@@ -336,6 +336,31 @@ async fn searches_that_do_not_work_are_asked_for_once_more() {
 }
 
 #[tokio::test]
+async fn a_pattern_that_matches_everywhere_hides_nothing_from_the_others() {
+    let mut files = vec![
+        ("AGENTS.md".to_owned(), "- Never use eval.\n".to_owned()),
+        ("src/a.py".into(), "value = read()\neval(value)\n".into()),
+    ];
+    let many = (0..2_000).map(|number| (format!("src/m{number}.py"), "value = 1\n".to_owned()));
+    files.extend(many);
+    let search = json!([ban(1, &["value", r"eval\("])]);
+    let mut answers = Answers::new(
+        json!([rule("Never use eval.")]),
+        search.clone(),
+        json!([judged(1, &["breaks"])]),
+    );
+    answers.searches[1] = search;
+    let (server, client) = model(answers).await;
+    let part = read(&repository(&files), &client).await;
+    let evidence = evidence(&part.claims[0]);
+    assert_eq!(evidence.outcome, Outcome::Disagrees);
+    let tally = evidence.tally;
+    assert_eq!((tally.found, tally.against, tally.files), (1, 1, 2_001));
+    // The rules, one search, the places and a second look at them.
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}
+
+#[tokio::test]
 async fn a_count_is_claimed_only_from_what_was_looked_at() {
     let files: Vec<String> = (0..40).map(|number| format!("src/m{number}.py")).collect();
     let mut code: Vec<(&str, &str)> = files
@@ -569,6 +594,42 @@ async fn a_second_reading_asks_only_about_new_text() {
     let more = read_with(&more, &client, &known, &[]).await.unwrap();
     let quotes: Vec<_> = more.claims.iter().map(|own| &own.claim.quote).collect();
     assert_eq!(quotes, ["Never sleep."]);
+}
+
+#[tokio::test]
+async fn a_sentence_that_stands_twice_gives_a_rule_at_each_place() {
+    let python = "# Rules\n\n## Python\n\n- Use tabs for indentation.\n";
+    let both = format!("{python}\n## Go\n\n- Use tabs for indentation.\n");
+    let read_rules = async |text: &str, languages: &[&str], known: &HashSet<String>| {
+        let rules = languages.iter().map(|language| {
+            let mut own = rule("Use tabs for indentation.");
+            own["rule"] = json!(format!("{language} is indented with tabs."));
+            own
+        });
+        let answers = Answers::new(rules.collect(), json!([]), json!([]));
+        let (_server, client) = model(answers).await;
+        let files = repository(&[("AGENTS.md", text), ("src/a.py", "x = 1\n")]);
+        read_with(&files, &client, known, &[]).await.unwrap()
+    };
+    let places = |part: &Part| -> Vec<(String, u32)> {
+        let claims = part.claims.iter().map(|own| &own.claim);
+        claims.map(|own| (own.text.clone(), own.lines.0)).collect()
+    };
+    let python_rule = ("Python is indented with tabs.".to_owned(), 5);
+    let go_rule = ("Go is indented with tabs.".to_owned(), 9);
+    let nothing = HashSet::new();
+    let first = read_rules(python, &["Python"], &nothing).await;
+    assert_eq!(places(&first), std::slice::from_ref(&python_rule));
+
+    // The model sees the whole file, so it can name the known rule once more or not.
+    let known: HashSet<String> = first.blocks.into_iter().collect();
+    let later = read_rules(&both, &["Go"], &known).await;
+    assert_eq!(places(&later), std::slice::from_ref(&go_rule));
+    let later = read_rules(&both, &["Python", "Go"], &known).await;
+    assert_eq!(places(&later), std::slice::from_ref(&go_rule));
+
+    let at_once = read_rules(&both, &["Python", "Go"], &nothing).await;
+    assert_eq!(places(&at_once), [python_rule, go_rule]);
 }
 
 #[tokio::test]

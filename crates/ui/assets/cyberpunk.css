@@ -901,7 +901,7 @@ svg {
 
 /* 14. Messages after saving: Proa's Sonner ------------------------------------------------- */
 
-/* Proa sets these in a style element, which the page does not allow. */
+/* Proa sets the first three in a style element, which the page does not allow. */
 [data-sonner-toaster] {
   --width: 356px;
   --gap: 14px;

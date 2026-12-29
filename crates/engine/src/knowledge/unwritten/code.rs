@@ -59,11 +59,17 @@ pub(super) fn without_comments(path: &str, content: &str) -> String {
             lines.collect::<Vec<_>>().join("\n")
         }
     };
-    // Rust keeps the tests of a file at its end.
-    if path.ends_with(".rs")
-        && let Some(tests) = text.find("\n#[cfg(test)]\nmod ")
-    {
-        text.truncate(tests);
+    // Rust keeps the tests of a file at its end. A module with a file of its own is only named, and
+    // code can follow.
+    if path.ends_with(".rs") {
+        let mut modules = text.match_indices("\n#[cfg(test)]\nmod ");
+        let has_body = |(at, mark): &(usize, &str)| {
+            let name = text[at + mark.len()..].lines().next();
+            name.is_some_and(|name| !name.trim_end().ends_with(';'))
+        };
+        if let Some((tests, _)) = modules.find(has_body) {
+            text.truncate(tests);
+        }
     }
     text
 }

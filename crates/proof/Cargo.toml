@@ -13,11 +13,13 @@ gif.workspace = true
 png.workspace = true
 knightsaber-core.workspace = true
 knightsaber-engine.workspace = true
+knightsaber-github.workspace = true
 knightsaber-llm.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+url.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

@@ -98,6 +98,26 @@ async fn a_file_is_read_at_a_commit_also_when_it_is_large_or_has_an_odd_name() {
 }
 
 #[tokio::test]
+async fn all_files_of_a_commit_are_listed_or_none() {
+    let (server, repo) = setup().await;
+    for (commit, is_cut_off) in [("small", false), ("huge", true)] {
+        let tree = json!({
+            "tree": [{"path": "a", "sha": "1"}, {"path": "a/b.txt", "sha": "2"}],
+            "truncated": is_cut_off,
+        });
+        Mock::given(path(format!("/repos/acme/web/git/trees/{commit}")))
+            .and(query_param("recursive", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(tree))
+            .mount(&server)
+            .await;
+    }
+    let reads = repo.limited(ReadLimits::default());
+    assert_eq!(reads.files("small").await.unwrap(), ["a", "a/b.txt"]);
+    let huge = reads.files("huge").await;
+    assert!(matches!(huge, Err(ReadError::Unusable)), "{huge:?}");
+}
+
+#[tokio::test]
 async fn every_limit_ends_the_reading_of_files_with_a_clear_result() {
     let (server, repo) = setup().await;
     let text = ResponseTemplate::new(200).set_body_string("x".repeat(1_000));

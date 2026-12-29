@@ -143,6 +143,9 @@ struct Inner {
     env_address: Option<PublicUrl>,
     accounts: Arc<AllowedAccounts>,
     state: RwLock<State>,
+    /// Held from the first look at the database until the state is replaced, so that an older look
+    /// never wins over a newer one.
+    reloading: tokio::sync::Mutex<()>,
     changed: Notify,
     /// The repositories that the panel saw last.
     announced: Mutex<HashSet<i64>>,
@@ -192,6 +195,7 @@ impl GitHubLink {
             env_address,
             accounts,
             state: RwLock::default(),
+            reloading: tokio::sync::Mutex::default(),
             changed: Notify::new(),
             announced: Mutex::default(),
             last_answer: Mutex::default(),
@@ -223,6 +227,7 @@ impl GitHubLink {
     /// Reads what is saved. Reviews that are running keep the App they began with.
     pub async fn reload(&self) -> Result<()> {
         let inner = &self.0;
+        let _turn = inner.reloading.lock().await;
         let setup: SetupRow = sqlx::query_as(
             "SELECT address, finished_at, last_event_at, last_event_app FROM server_setup",
         )
@@ -260,7 +265,13 @@ impl GitHubLink {
             state.last_event = setup.last_event_at;
         }
         inner.accounts.set_saved(accounts);
-        *inner.state.write().unwrap_or_else(PoisonError::into_inner) = state;
+        let mut current = inner.state.write().unwrap_or_else(PoisonError::into_inner);
+        let before = current.app.as_ref().map(|app| app.client.client_id());
+        if before.is_some() && before == state.app.as_ref().map(|app| app.client.client_id()) {
+            // An event can have arrived since the look at the database.
+            state.last_event = state.last_event.max(current.last_event);
+        }
+        *current = state;
         Ok(())
     }
 
@@ -460,10 +471,7 @@ impl GitHubLink {
     }
 
     pub async fn allow(&self, account: &str) -> Result<()> {
-        sqlx::query("INSERT INTO allowed_accounts (name) VALUES ($1) ON CONFLICT DO NOTHING")
-            .bind(account.to_lowercase())
-            .execute(&self.0.pool)
-            .await?;
+        connect::allow(&self.0.pool, account).await?;
         self.reload().await?;
         self.outdate_overview();
         self.look_for_changes();

@@ -17,7 +17,7 @@ use super::pages::answers::Conversations;
 use super::pages::files::{FilesTab, Layout, LinesFragment, MAX_GAP, PartFragment};
 use super::pages::list::{ListQuery, weight};
 use super::pages::review::{Asked, Marks, ReviewDetail, ReviewView, Shows, Tab};
-use super::pages::reviews::ReviewsPage;
+use super::pages::reviews::{MarksPage, ReviewsPage};
 use super::pages::{Nav, Page};
 use super::{Admin, PageError};
 use crate::answers::{Decisions, Trial, reopen};
@@ -105,8 +105,21 @@ pub(super) async fn show_list(
             known: admin.knowledge.repos().await?,
             asked,
             has_no_address: admin.github.has_no_address(),
-            totals: admin.queue.mark_totals().await?,
             query,
+        },
+    }
+    .respond()
+}
+
+/// Counts the marks of all reviews.
+pub(super) async fn show_mark_totals(State(admin): State<Admin>) -> Result<Response, PageError> {
+    let settings = admin.settings.load().await?;
+    Page {
+        nav: Nav::Reviews,
+        refresh_seconds: None,
+        starts: admin.starts(&settings).await?,
+        content: MarksPage {
+            totals: admin.queue.mark_totals().await?,
         },
     }
     .respond()
@@ -322,7 +335,7 @@ pub(super) async fn show_lines(
         return Ok(no_changes());
     };
     let text = match diff.files.get(file) {
-        Some(file) => admin.diffs.text(&view.subject(), file).await,
+        Some(file) => admin.diffs.text(id, &view.subject(), file).await,
         None => None,
     };
     fragment(LinesFragment {

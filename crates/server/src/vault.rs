@@ -3,9 +3,12 @@
 use std::sync::Arc;
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
+use aws_lc_rs::error::Unspecified;
 use aws_lc_rs::hkdf::{HKDF_SHA256, Salt};
+use aws_lc_rs::rand;
 use knightsaber_llm::GatewayKind;
 use secrecy::{ExposeSecret, SecretString};
+use sha2::{Digest, Sha256};
 
 const MIN_SECRET_CHARS: usize = 32;
 /// Names what the derived key is for, and the format of what it encrypts. This one has the name
@@ -50,6 +53,18 @@ pub struct WeakSecret;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("a saved secret cannot be decrypted")]
 pub(crate) struct Unreadable;
+
+/// What is stored of a secret that only has to be recognized again.
+pub(crate) fn hash(secret: &str) -> [u8; 32] {
+    Sha256::digest(secret).into()
+}
+
+/// 32 random bytes in hex that nobody can guess.
+pub(crate) fn random_secret() -> Result<String, Unspecified> {
+    let mut bytes = [0_u8; 32];
+    rand::fill(&mut bytes)?;
+    Ok(hex::encode(bytes))
+}
 
 impl Vault {
     /// Derives the keys from a secret that is random, like the output of `openssl rand`.

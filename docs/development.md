@@ -34,10 +34,13 @@ cargo test --release -p knightsaber-server -- --ignored --nocapture burst
 cargo test --release -p knightsaber-server -- --ignored --nocapture minute
 cargo test --release -p knightsaber-server -- --ignored --nocapture eight_large
 proof-runner/test/isolation.sh
+proof-runner/test/endless.sh
 cargo test -p knightsaber-server -- --ignored --nocapture real_recordings
 ```
 
-Server tests need the Postgres from [Develop](#develop). The next three measure a burst of webhooks, a minute of reviews with a GitHub that keeps failing, and the memory of eight large reviews at once. The last two need Docker: a hostile app looks for something to steal, and the sample app is recorded with a good change, a broken one and a regression.
+Server tests need the Postgres from [Develop](#develop). The next three measure a burst of webhooks, a minute of reviews with a GitHub that keeps failing, and the memory of eight large reviews at once. The last three need Docker: a hostile app looks for something to steal, pages hang without spoiling the rest of the proof, and the sample app is recorded with a good change, a broken one and a regression.
+
+`proof-runner/test/videos.sh` needs Docker too. It tries a page with large recordings several times and looks at which recording is kept.
 
 ## Make a release
 
@@ -69,6 +72,8 @@ cargo run -p knightsaber-eval -- judge <case/bug/finding> confirmed
 ```sh
 cargo run -p knightsaber-eval -- --manifest <cases> run --repo <folder> --dry-run --as-server --callers
 ```
+
+When you stop a run, the cases under way count towards `--max-usd` with all that was set aside for them. The next run tries them again.
 
 A finding near a known bug is only a possible hit until you confirm or reject it.
 

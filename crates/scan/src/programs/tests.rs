@@ -140,6 +140,17 @@ fn is_running(fake: &Fake, note: &str) -> bool {
     signal.status.success()
 }
 
+/// Whether this process ends long before it would by itself. After it was killed, it still needs a
+/// moment on the processor to end, and with the lowest priority it can wait long for one.
+async fn ends(fake: &Fake, note: &str) -> bool {
+    let is_gone = async {
+        while is_running(fake, note) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), is_gone).await.is_ok()
+}
+
 const HANGS: &str = r#"/bin/sleep 60 & echo $! > "$notes/child"
     /bin/pwd > "$notes/pwd"
     wait"#;
@@ -155,9 +166,19 @@ async fn a_slow_program_is_stopped_with_all_that_it_started() {
     assert!(start.elapsed() < Duration::from_secs(30));
     assert_eq!(report.failure(), Some(WhyUnseen::TooSlow));
     assert!(report.notes("code patterns")[0].contains("took too long"));
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!is_running(&fake, "child"));
+    assert!(ends(&fake, "child").await);
     assert!(!Path::new(fake.note("pwd").trim()).exists());
+}
+
+#[tokio::test]
+async fn what_a_program_leaves_behind_is_stopped() {
+    let fake = Fake::new(
+        r#"/bin/sleep 60 > /dev/null 2>&1 & echo $! > "$notes/child"
+           echo '{"results": []}'"#,
+    );
+    let report = patterns(&fake.programs(), &python()).await;
+    assert_eq!(report, ProgramReport::default());
+    assert!(ends(&fake, "child").await);
 }
 
 #[tokio::test]
@@ -166,8 +187,7 @@ async fn a_program_ends_when_nobody_waits_for_it() {
     let programs = fake.programs();
     let left = timeout(Duration::from_secs(8), patterns(&programs, &python())).await;
     assert!(left.is_err());
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!is_running(&fake, "child"));
+    assert!(ends(&fake, "child").await);
     assert!(!Path::new(fake.note("pwd").trim()).exists());
 }
 
@@ -194,6 +214,26 @@ async fn bad_answers_fail_the_check_and_nothing_else() {
     assert!(!programs.can_check_patterns() && !programs.can_check_setup());
     let report = patterns(&programs, &python()).await;
     assert_eq!(report.failure(), Some(WhyUnseen::NotInstalled));
+}
+
+#[tokio::test]
+async fn samples_take_no_room_from_a_real_finding() {
+    let fake = Fake::new(
+        r#"at() { echo "{\"check_id\": \"r\", \"path\": \"new/$1\", \"start\": {\"line\": $2}, \"end\": {\"line\": $2}, \"extra\": {}}"; }
+        echo '{"results": ['
+        line=1
+        while [ $line -le 52 ]; do at examples/a.py $line; echo ,; line=$((line + 1)); done
+        at src/a.py 1; echo ,; at src/a.py 2
+        echo ']}'"#,
+    );
+    let code = "eval(x)\n".repeat(52);
+    let repo = Repo::default()
+        .with("examples/a.py", None, &code)
+        .with("src/a.py", None, &code);
+    let report = patterns(&fake.programs(), &repo).await;
+    let found: Vec<_> = report.findings.iter().map(|own| &*own.path).collect();
+    assert_eq!(found, ["src/a.py", "src/a.py"], "{:?}", report.not_checked);
+    assert_eq!((report.quiet.len(), report.more), (48, 4));
 }
 
 #[tokio::test]

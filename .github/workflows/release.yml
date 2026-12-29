@@ -68,7 +68,14 @@ jobs:
         run: |
           rustup toolchain install
           cargo fetch --locked
-          cargo install --locked --features cli cargo-about@0.9.3
+          # Change the version and the checksum together with those in the Dockerfile.
+          VERSION=0.9.3
+          SHA256=3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+          NAME="cargo-about-$VERSION-x86_64-unknown-linux-musl"
+          curl --fail --silent --show-error --location --output about.tar.gz \
+            "https://github.com/EmbarkStudios/cargo-about/releases/download/$VERSION/$NAME.tar.gz"
+          echo "$SHA256  about.tar.gz" | sha256sum --check
+          tar -xzf about.tar.gz -C "$HOME/.cargo/bin" --strip-components=1 "$NAME/cargo-about"
           mkdir dist
           cargo about generate --fail --manifest-path crates/action/Cargo.toml \
             --config about.toml --output-file dist/licenses.txt about.hbs

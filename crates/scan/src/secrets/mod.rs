@@ -204,10 +204,11 @@ static IGNORE_NEXT: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)pragma:\s?(?:allow|white)list\snextline|ggignore-start|secretlint-disable-next-line",
     )
 });
-/// Words around a value that say that it is made up.
+/// Words around a value that say that it is made up. A name can go on after them, as in "mockKey" and
+/// "FAKE_KEY", but "mockups" is another word.
 static EXAMPLE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(?i)\bplaceholder\b|\bexamples?\b|\be\.g\.|\bdummy\b|\bfake|\bnot.?real\b|\bmock|\bfor (?:testing|tests)\b|\btests? only\b",
+        r"(?i)\bplaceholder\b|\bexamples?\b|\be\.g\.|\bdummy\b|\bnot.?real\b|\bfor (?:testing|tests)\b|\btests? only\b|\b(?:fake|mock)(?:s|d|r|ed|er|ing)?(?:_|\d|\b)|\b(?-i:[fF]ake|[mM]ock)(?-i:[A-Z])",
     )
 });
 /// The settings of a Firebase app, whose key is made to be public.
@@ -407,8 +408,21 @@ impl Search {
         }
         let report = &mut self.report;
         let mut index = None;
-        if report.findings.len() + report.quiet.len() >= MAX_FINDINGS {
+        let mut has_room = report.findings.len() + report.quiet.len() < MAX_FINDINGS;
+        if !has_room {
             report.more += 1;
+            // A quiet one makes room for one that somebody should see.
+            if why.is_none() && report.quiet.pop().is_some() {
+                has_room = true;
+                let last = Some(report.quiet.len());
+                let mut quiet = self.seen.iter_mut().filter(|((_, is_quiet), _)| *is_quiet);
+                if let Some((_, place)) = quiet.find(|(_, place)| place.index == last) {
+                    place.index = None;
+                }
+            }
+        }
+        if !has_room {
+            // It is only counted.
         } else if let Some(why) = why {
             index = Some(report.quiet.len());
             let finding = finding(path, number, found);

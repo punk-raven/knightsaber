@@ -9,7 +9,6 @@ use std::time::Instant;
 use knightsaber_core::diff::{FileDiff, LineKind};
 use serde::{Deserialize, Serialize};
 
-use super::altered::before;
 use super::copies::{Changed, OneMoreCopy, Version};
 use super::numbers::{Function, Measured, Numbers, measure, measure_tree};
 use super::outline::{Family, parse};
@@ -18,6 +17,7 @@ use super::signature::new_risks;
 use super::switched_off::SwitchedOff;
 use super::{MAX_LOOK, MAX_TIME, promises, switched_off};
 use crate::batch::Batch;
+use crate::docs::before;
 use crate::knowledge::blocking;
 use crate::redact::show_line;
 use crate::related::{SourceFile, is_test};
@@ -151,10 +151,8 @@ pub struct Clarity {
     /// Files with syntax errors that were not there before.
     pub half_read: Vec<String>,
     /// Functions that are now there at least three times.
-    #[serde(default)]
     pub copies: Vec<OneMoreCopy>,
     /// Checks of other tools that the change switches off.
-    #[serde(default)]
     pub switched_off: Vec<SwitchedOff>,
 }
 
@@ -210,7 +208,8 @@ pub(crate) struct Compared {
 }
 
 impl Compared {
-    /// Like [`Compared::of`] with [`Compared::search`], but does not hold up other work.
+    /// Like [`Compared::of`], but does not hold up other work. The search for copies is only part of
+    /// it when they are wanted as hints. If not, [`Compared::copies_aside`] finds the others.
     pub async fn look_up(pull_request: &PullRequest, wants_copies: bool) -> Self {
         // The text of the other files is not needed.
         let files = pull_request.files.iter().map(|file| ChangedFile {
@@ -223,8 +222,42 @@ impl Compared {
             return Self::default();
         }
         let skipped = pull_request.skipped.clone();
-        let code = pull_request.codebase.code().to_vec();
-        blocking(move || Self::of(&files, &skipped).search(&files, &code, wants_copies)).await
+        let code = wants_copies.then(|| pull_request.codebase.code().to_vec());
+        blocking(move || {
+            let found = Self::of(&files, &skipped);
+            match code {
+                Some(code) => found.search(&files, &code, true),
+                None => found,
+            }
+        })
+        .await
+    }
+
+    /// Looks for the copies that [`Compared::look_up`] left out. Reading the repository for them can
+    /// take seconds, and no model is told about them.
+    pub fn copies_aside(
+        &mut self,
+        pull_request: &PullRequest,
+    ) -> impl Future<Output = Clarity> + use<> {
+        let functions = std::mem::take(&mut self.functions);
+        let search = functions.has_added().then(|| {
+            let files = pull_request.files.iter().filter(|file| is_measured(file));
+            let changed: Vec<String> = files.map(|file| file.diff.path.clone()).collect();
+            (changed, pull_request.codebase.code().to_vec())
+        });
+        async move {
+            let Some((changed, code)) = search else {
+                return Clarity::default();
+            };
+            let copies = blocking(move || {
+                let changed = changed.iter().map(String::as_str).collect();
+                functions.search(&code, &changed, false).1
+            });
+            Clarity {
+                copies: copies.await,
+                ..Clarity::default()
+            }
+        }
     }
 
     /// Looks for functions that are built like those of the change. Copies that were not changed are
@@ -310,11 +343,12 @@ impl Compared {
         }
         let added = added_lines(diff);
         let old_root = old_tree.root_node();
-        let promises = promises::touched(old_root, &old_content, content, diff).into_iter();
-        self.hints
-            .extend(promises.map(|text| (path.clone(), Hint::Promise, text + ".")));
         let removed = (old_root, old_content.as_str(), &old_lines(diff));
         let new_root = (new_tree.root_node(), content.as_str(), &added);
+        let promises = promises::touched((removed.0, removed.1), (new_root.0, new_root.1), diff);
+        let promises = promises.into_iter();
+        self.hints
+            .extend(promises.map(|text| (path.clone(), Hint::Promise, text + ".")));
         let marks = switched_off::new_marks(path, removed, new_root);
         self.clarity.switched_off.extend(marks);
         let before = Version {

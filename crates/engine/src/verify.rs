@@ -52,10 +52,10 @@ pub struct Verdict {
 }
 
 impl Verdict {
-    /// A refutation that quotes no code that was shown is only an opinion. Tells whether it quotes
-    /// some.
+    /// A refutation that quotes no code that was shown is only an opinion, and a bracket alone says
+    /// nothing. Tells whether it quotes some.
     fn demand_proof(&mut self, shown: &str) -> bool {
-        let is_proven = is_shown(&self.proof, shown);
+        let is_proven = self.proof.contains(char::is_alphanumeric) && is_shown(&self.proof, shown);
         if self.ruling == Ruling::Refuted && !is_proven {
             self.ruling = Ruling::Unclear;
         }

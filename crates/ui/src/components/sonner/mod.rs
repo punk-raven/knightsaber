@@ -12,6 +12,6 @@ mod sonner;
 
 pub use recipe::{
     SonnerRecipe, SonnerRecipeProps, SonnerStyle, ToastPosition, ToastVariant,
-    SONNER_RECIPE, SONNER_THEME_CSS,
+    SONNER_RECIPE,
 };
 pub use sonner::Toaster;

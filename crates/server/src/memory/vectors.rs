@@ -10,6 +10,7 @@ use sqlx::PgTransaction;
 
 use super::Memories;
 use super::search::{MOST_COMPARED, Question};
+use crate::locks::begin_locked;
 use crate::reviewer::Reviewer;
 use crate::settings::ModelChoice;
 
@@ -176,11 +177,7 @@ impl Memories {
         if !self.has_pgvector().await? {
             return Ok(false);
         }
-        let mut transaction = self.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(LOCK)
-            .execute(&mut *transaction)
-            .await?;
+        let mut transaction = begin_locked(&self.pool, LOCK).await?;
         sqlx::raw_sql(
             "CREATE EXTENSION IF NOT EXISTS vector;
              CREATE TABLE IF NOT EXISTS memory_vectors (

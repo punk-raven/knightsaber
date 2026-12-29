@@ -137,6 +137,3 @@ pub const SONNER_RECIPE: SonnerRecipe = SonnerRecipe {
     position_default: ToastPosition::BottomRight,
 };
 
-/// CSS variables consumed by the runtime-generated toast stack.
-pub const SONNER_THEME_CSS: &str = "[data-sonner-toaster]{--width:356px;--gap:14px;--offset:16px}";
-

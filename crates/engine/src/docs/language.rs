@@ -78,6 +78,21 @@ static LANGUAGES: [Language; 2] = [
     },
 ];
 
+/// Languages that write comments like C. Close enough to tell the lines of a comment from code, but
+/// not to compare each comment with its code.
+static LIKE_C: Language = Language {
+    endings: &[
+        "rs", "go", "java", "kt", "kts", "scala", "swift", "dart", "c", "h", "cc", "cpp", "cxx",
+        "hh", "hpp", "cs",
+    ],
+    line_comment: "//",
+    block_comment: Some(("/*", "*/")),
+    // A quote without an end, as in a lifetime of Rust, then only hides the rest of its line.
+    strings: &[quote("\""), quote("'"), long_quote("`")],
+    has_patterns: false,
+    docstrings_after: &[],
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Form {
     /// Text up to the end of the line.
@@ -120,6 +135,13 @@ impl Language {
         );
         let (_, ending) = path.rsplit_once('.')?;
         LANGUAGES.iter().find(|own| own.endings.contains(&ending))
+    }
+
+    /// The same with languages of which only the marks of comments are known.
+    pub fn with_marks(path: &str) -> Option<&'static Self> {
+        let is_like_c = |ending| LIKE_C.endings.contains(&ending);
+        let like_c = || path.rsplit_once('.').is_some_and(|(_, own)| is_like_c(own));
+        Self::of(path).or_else(|| like_c().then_some(&LIKE_C))
     }
 
     /// Lists the comments from top to bottom. Neighboring comments that take the rest of their line
@@ -401,6 +423,7 @@ mod tests {
         for path in ["a.rs", "a.md", "py", "Makefile"] {
             assert!(Language::of(path).is_none(), "{path}");
         }
+        assert!(Language::with_marks("a.rs").is_some() && Language::with_marks("a.md").is_none());
     }
 
     #[test]

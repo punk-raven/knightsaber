@@ -13,9 +13,13 @@ const FORMAT = 1;
 const SIZE = { width: 1280, height: 720 };
 /// How long a page may take to show what a step or a check looks for.
 const PATIENCE_MS = 8_000;
+/// How long a page may take to answer at all. One whose script never ends does not.
+const ANSWER_MS = 15_000;
 const STEP_PAUSE_MS = 700;
 const MAX_TEXT = 20_000;
 const MAX_LOG = 4_000;
+/// The server leaves out a larger one.
+const MAX_VIDEO_BYTES = 16 * 1024 * 1024;
 const MAX_VIDEOS_BYTES = 36 * 1024 * 1024;
 /// Kept free for what the job did before this program, for stopping the app and for uploading.
 const OTHER_MINUTES = 5;
@@ -172,9 +176,24 @@ async function isReady() {
 /// A step that could not be done. Nothing after it was tried.
 class Stopped extends Error {}
 
+/// For the calls that Playwright would wait for without an end.
+async function answered(call) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('It does not answer')), ANSWER_MS);
+  });
+  try {
+    return await Promise.race([call, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function shown(locator) {
-  const all = await locator.all();
-  const seen = await Promise.all(all.slice(0, 30).map((one) => one.isVisible().catch(() => false)));
+  const all = await answered(locator.all());
+  const seen = await answered(
+    Promise.all(all.slice(0, 30).map((one) => one.isVisible().catch(() => false))),
+  );
   return all.filter((_, index) => seen[index]);
 }
 
@@ -214,7 +233,7 @@ async function doStep(page, step) {
     case 'tick':
       return (await only(field(page, step.label))).setChecked(step.on, options);
     case 'press':
-      return page.keyboard.press(step.key);
+      return answered(page.keyboard.press(step.key));
     default:
       throw new Stopped('failed');
   }
@@ -313,12 +332,12 @@ async function attempt(browser, session, item, side) {
       }
       if (target) {
         await target.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
-        seen.target = await target.evaluate(middle).catch(() => null);
+        seen.target = await answered(target.evaluate(middle)).catch(() => null);
       }
     }
     seen.checked_ms = Date.now() - start;
     seen.address = address(page);
-    seen.text = (await page.evaluate(() => document.body?.innerText ?? '')).slice(0, MAX_TEXT);
+    seen.text = (await answered(page.evaluate(() => document.body?.innerText ?? ''))).slice(0, MAX_TEXT);
     seen.outline = (await page.locator('body').ariaSnapshot({ timeout: 5000 })).slice(0, MAX_TEXT);
     await picture('end');
     // Lets the recording rest on the result.
@@ -345,12 +364,15 @@ function middle(element) {
 /// The last attempt is the one that is shown.
 function keepVideo(from, name) {
   const { size } = statSync(from);
-  if (videoBytes + size > MAX_VIDEOS_BYTES) {
+  const to = join(out, name);
+  videoBytes -= statSync(to, { throwIfNoEntry: false })?.size ?? 0;
+  rmSync(to, { force: true });
+  if (size > MAX_VIDEO_BYTES || videoBytes + size > MAX_VIDEOS_BYTES) {
     rmSync(from);
     return;
   }
   videoBytes += size;
-  renameSync(from, join(out, name));
+  renameSync(from, to);
 }
 
 /// An attempt that broke off before its last check does not hold.
@@ -375,7 +397,7 @@ async function signIn(browser, settings) {
     for (const step of app.sign_in) await doStep(page, step);
     await page.waitForLoadState('load');
     await sleep(500);
-    return await context.storageState();
+    return await answered(context.storageState());
   } finally {
     await context.close();
   }

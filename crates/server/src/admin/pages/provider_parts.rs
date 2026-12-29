@@ -28,8 +28,16 @@ impl Provider {
     }
 
     pub(super) fn state(&self) -> State {
+        if self.is_on {
+            self.key_state()
+        } else {
+            State::Off
+        }
+    }
+
+    /// What is known about the key, also of a provider that is off.
+    pub(super) fn key_state(&self) -> State {
         match self.problem {
-            _ if !self.is_on => State::Off,
             _ if self.source == KeySource::Unreadable => State::Unreadable,
             Some(CallProblem::KeyRefused) => State::KeyRefused,
             Some(CallProblem::OutOfCredit) => State::OutOfCredit,

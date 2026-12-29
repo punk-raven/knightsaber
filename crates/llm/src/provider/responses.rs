@@ -57,7 +57,7 @@ pub(super) fn read(text: &str) -> Result<Answer, Unread> {
     if !reply.error.is_null() {
         return Err(Unread::Rejected(Rejection::inside(&reply.error)));
     }
-    let usage = reply.usage.count();
+    let usage = reply.usage.unwrap_or_default().count();
     let reason = reply.incomplete_details.and_then(|details| details.reason);
     let text = match (reply.status.as_str(), reason.as_deref()) {
         ("completed", _) => written(reply.output),
@@ -94,8 +94,8 @@ struct Reply {
     incomplete_details: Option<IncompleteDetails>,
     #[serde(default)]
     output: Vec<Item>,
-    #[serde(default)]
-    usage: ReplyUsage,
+    /// OpenAI writes `null` for a call that failed.
+    usage: Option<ReplyUsage>,
 }
 
 #[derive(Deserialize)]

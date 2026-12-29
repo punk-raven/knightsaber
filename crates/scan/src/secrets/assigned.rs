@@ -198,9 +198,17 @@ fn is_real_host(host: &str) -> bool {
     let host = host.to_ascii_lowercase();
     let host = host.trim_end_matches('.');
     let has_name = host.contains('.') && !host.contains(['$', '{', '}', '%', '*', '[', '\\', '(']);
-    let is_local = ["127.", "10.", "192.168.", "172.", "0.0.0.0"]
+    let is_local = ["127.", "10.", "192.168.", "0.0.0.0"]
         .iter()
-        .any(|start| host.starts_with(start));
+        .any(|start| host.starts_with(start))
+        || host.strip_prefix("172.").is_some_and(|rest| {
+            // Only this part of them is private. Without a number it is a placeholder.
+            let second = rest.split('.').next().unwrap_or_default();
+            second
+                .parse()
+                .is_ok_and(|second: u8| (16..32).contains(&second))
+                || second == "x"
+        });
     let is_reserved = [
         ".test",
         ".local",

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
+// Changed for knightsaber: parts that the panel does not use were removed.
 
 //! Sonner (Toast) component implementation
 //!
@@ -11,9 +12,9 @@
 //! Proa.Sonner.success("File uploaded");
 //! Proa.Sonner.error("Something went wrong");
 //! ```
-use super::recipe::{SonnerRecipeProps, ToastPosition, SONNER_RECIPE, SONNER_THEME_CSS};
+use super::recipe::{SonnerRecipeProps, ToastPosition, SONNER_RECIPE};
 use proa::html_sync;
-use proa::{DataLoader, UnsafeRaw, WebContext, WebRenderSync, WriteError};
+use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
 /// Toaster container component.
 ///
 /// Place this once in your layout (typically at the root). It renders a
@@ -96,10 +97,6 @@ impl<L: DataLoader> WebRenderSync<L> for Toaster {
                     tabindex="-1"
                 ></ol>
             </section>
-        }
-        .render(cx)?;
-        html_sync! {
-            <style data-slot="sonner-theme">{UnsafeRaw(SONNER_THEME_CSS)}</style> // proa-perf-ok: trusted static markup emitted through the low-level writer
         }
         .render(cx)
     }

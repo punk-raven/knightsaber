@@ -140,7 +140,7 @@ mod tests {
 
     #[test]
     fn imports_of_typed_languages_are_found_too() {
-        let go = "package a\n\nimport \"acme.test/shop/b\"";
+        let go = "package a\n\nimport (\n\t\"fmt\" // text (of all kinds)\n\t/* b) */\n\t\"acme.test/shop/b\"\n)\n";
         let rust = "use crate::b::B;";
         let java = "import com.b.B;";
         let files = [

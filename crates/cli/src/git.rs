@@ -72,12 +72,14 @@ pub async fn load(
             "--dst-prefix=b/",
             "--end-of-options",
             &range,
+            // Or a name with a bracket that leads to no commit counts as a pattern for files.
+            "--",
         ],
     )
     .await?;
     let message = run(
         repo,
-        &["log", "-1", "--format=%B", "--end-of-options", head],
+        &["log", "-1", "--format=%B", "--end-of-options", head, "--"],
     )
     .await?;
     let message = String::from_utf8_lossy(&message);
@@ -178,6 +180,7 @@ pub async fn run(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
+/// Returns nothing for a name with a line break in it, because git takes one name from each line.
 async fn read_blobs(repo: &Path, names: &[String]) -> Result<Vec<Option<String>>> {
     let mut child = Command::new("git")
         .arg("-C")
@@ -188,8 +191,12 @@ async fn read_blobs(repo: &Path, names: &[String]) -> Result<Vec<Option<String>>
         .spawn()
         .context("could not start git")?;
     let mut stdin = child.stdin.take().context("git stdin is unavailable")?;
-    let mut request = names.join("\n");
-    request.push('\n');
+    let mut request = String::new();
+    for name in names {
+        // Git answers an empty line like the name of a missing file.
+        request.push_str(if name.contains('\n') { "" } else { name });
+        request.push('\n');
+    }
     let writer = tokio::spawn(async move { stdin.write_all(request.as_bytes()).await });
     let output = child.wait_with_output().await?;
     writer.await??;

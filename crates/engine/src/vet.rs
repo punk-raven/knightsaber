@@ -181,7 +181,6 @@ impl Checked {
             reason: reason.to_owned(),
             ruling: self.ruling,
             impact: self.impact,
-            prompt: self.prompt,
             calls: self.calls,
         }
     }

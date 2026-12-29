@@ -45,8 +45,11 @@ pub async fn sign_in(router: &Router) -> String {
     let response = router.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
-    assert!(cookie.contains("Secure; HttpOnly; SameSite=Strict"));
-    cookie.split(';').next().unwrap().to_owned()
+    let (session, flags) = cookie.split_once("; ").unwrap();
+    let expected = "Path=/; Max-Age=43200; Secure; HttpOnly; SameSite=Strict";
+    assert_eq!(flags, expected);
+    assert!(session.starts_with("__Host-session="));
+    session.to_owned()
 }
 
 /// Opens a page that has to be there, and returns its text.
@@ -82,6 +85,35 @@ async fn the_panel_needs_a_valid_session(pool: PgPool) {
         .await;
     let after = server.send(page(&cookie)).await;
     assert_eq!(after.status(), StatusCode::SEE_OTHER);
+}
+
+/// Without https, browsers do not say where a request comes from.
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_sign_in_says_that_it_needs_https(pool: PgPool) {
+    let server = TestServer::start(pool, Mode::Silent).await;
+    let explained = "This page needs https";
+    let shown = server.send(page_at("/sign-in", "")).await;
+    assert_eq!(shown.status(), StatusCode::OK);
+    let shown = text(shown).await;
+    assert!(
+        shown.contains(explained) && !shown.contains("<form"),
+        "{shown}"
+    );
+
+    let mut sent = form("/sign-in", "", "", "password=guess");
+    sent.headers_mut().remove("sec-fetch-site");
+    let refused = server.send(sent).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(text(refused).await.contains(explained));
+
+    let mut safe = page_at("/sign-in", "");
+    let site = "none".parse().unwrap();
+    safe.headers_mut().insert("sec-fetch-site", site);
+    let form = text(server.send(safe).await).await;
+    assert!(
+        form.contains("<form") && !form.contains(explained),
+        "{form}"
+    );
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -230,7 +262,7 @@ async fn findings_of_a_silent_review_can_be_marked_and_are_counted_once(pool: Pg
     };
     // Useful, trivial, wrong and not marked, for each place in turn.
     let totals = async || {
-        let html = text(send(page_at("/reviews", cookie)).await).await;
+        let html = text(send(page_at("/reviews/marks", cookie)).await).await;
         let start = html.find("mark-totals").unwrap();
         let table = &html[start..start + html[start..].find("</tbody>").unwrap()];
         assert_eq!(table.matches(">reviewer<").count(), 3, "{table}");
@@ -241,6 +273,10 @@ async fn findings_of_a_silent_review_can_be_marked_and_are_counted_once(pool: Pg
         });
         numbers.collect::<Vec<_>>()
     };
+    // Counting reads every review, so the list only leads to the numbers.
+    let list = text(send(page_at("/reviews", cookie)).await).await;
+    assert!(list.contains(r#"href="/reviews/marks""#), "{list}");
+    assert!(!list.contains("data-count="), "{list}");
     let unmarked = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
     assert_eq!(totals().await, unmarked);
 

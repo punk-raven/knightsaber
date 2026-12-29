@@ -112,7 +112,8 @@ pub(super) fn folder_of(path: &str) -> Option<&str> {
     match name {
         "AGENTS.md" | "CLAUDE.md" | "GEMINI.md" | ".cursorrules" => {
             return Some(match folder.strip_suffix(".claude") {
-                Some(parent) => parent.trim_end_matches('/'),
+                Some("") => "",
+                Some(parent) => parent.strip_suffix('/').unwrap_or(folder),
                 None => folder,
             });
         }
@@ -687,7 +688,7 @@ fn front_matter(lines: &[&str]) -> Result<(Vec<String>, usize), UnreadableScope>
     for line in &lines[1..end] {
         let text = line.trim();
         if in_list && let Some(entry) = text.strip_prefix("- ") {
-            globs.extend(split_list(entry));
+            globs.extend(split_list(without_comment(entry)));
             continue;
         }
         if text.is_empty() || text.starts_with('#') {
@@ -698,7 +699,7 @@ fn front_matter(lines: &[&str]) -> Result<(Vec<String>, usize), UnreadableScope>
         let Some((key, value)) = text.split_once(':').filter(|_| indent_of(line) == 0) else {
             continue;
         };
-        let value = value.trim();
+        let value = without_comment(value).trim();
         match key.trim().to_ascii_lowercase().as_str() {
             "alwaysapply" => applies_always = value.eq_ignore_ascii_case("true"),
             "paths" | "globs" | "applyto" => {
@@ -718,6 +719,23 @@ fn front_matter(lines: &[&str]) -> Result<(Vec<String>, usize), UnreadableScope>
         return Err(UnreadableScope);
     }
     Ok((globs, end + 1))
+}
+
+/// Leaves out a comment at the end. It begins with `#` after a space and outside of quotes.
+fn without_comment(text: &str) -> &str {
+    let mut quote = None;
+    let mut before = ' ';
+    for (at, own) in text.char_indices() {
+        match quote {
+            Some(open) if own == open => quote = None,
+            Some(_) => {}
+            None if own == '#' && before.is_whitespace() => return &text[..at],
+            None if matches!(own, '"' | '\'') => quote = Some(own),
+            None => {}
+        }
+        before = own;
+    }
+    text
 }
 
 /// Splits at commas, except for those between braces.
@@ -772,6 +790,8 @@ mod tests {
             (".cursor/rules/a.mdc", Some("")),
             (".cursor/rules/a.json", None),
             ("my.claude/rules/a.md", None),
+            ("my.claude/CLAUDE.md", Some("my.claude")),
+            ("web/my.claude/AGENTS.md", Some("web/my.claude")),
             (".github/copilot-instructions.md", Some("")),
             (".github/instructions/deep/a.instructions.md", Some("")),
             (".github/CONTRIBUTING.md", Some("")),
@@ -801,6 +821,13 @@ mod tests {
             ("description: x\nglobs:\nalwaysApply: false\n", &[]),
             ("globs: a/**\nalwaysApply: true\n", &[]),
             ("meta:\n  paths: a/**\n", &[]),
+            ("paths: src/** # only the product\n", &["src/**"]),
+            (
+                "paths: # two\n  - \"src/**\" # one\n  - 'b #1/**'\n  - c#/**\n",
+                &["src/**", "b #1/**", "c#/**"],
+            ),
+            ("paths: [\"a/**\", b] # both\n", &["a/**", "b"]),
+            ("globs: a/**\nalwaysApply: true # all\n", &[]),
         ] {
             let text = format!("---\n{matter}---\nBody\n");
             let lines: Vec<&str> = text.lines().collect();

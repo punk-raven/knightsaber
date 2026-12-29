@@ -10,7 +10,7 @@ use knightsaber_llm::{LlmError, ModelClient};
 use serde_json::{Value, json};
 use support::{client, pays_for, reply, repository};
 use wiremock::matchers::method;
-use wiremock::{Mock, MockServer, Request};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 const RULE: &str = "Every route checks access through require_access.";
 const SECRET: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
@@ -147,6 +147,34 @@ async fn places_are_counted_in_the_whole_repository_and_exceptions_are_named() {
         sent[1]
     );
     assert!(!sent[1].contains("test_a.py") && !sent[1].contains("web/other.py"));
+}
+
+#[tokio::test]
+async fn rust_code_below_the_name_of_a_test_module_counts() {
+    let route = |name: &str, guard: &str| {
+        format!("#[get(\"/{name}\")]\nfn {name}(user: User) {{\n    {guard}(user);\n}}\n\n")
+    };
+    let code = route("a", "require_access") + &route("b", "require_access");
+    let mut files: Vec<_> = (0..20)
+        .map(|number| (format!("api/orders{number}.rs"), code.clone()))
+        .collect();
+    let start = "use db::load;\n\n#[cfg(test)]\nmod tests;\n\n";
+    let old = route("ok", "require_access") + &route("old", "load");
+    // Tests in the file itself still do not count.
+    let tests = format!(
+        "#[cfg(test)]\nmod more_tests {{\n{}}}\n",
+        route("x", "load")
+    );
+    files.push(("api/old.rs".into(), format!("{start}{old}{tests}")));
+    let mut rule = proposal();
+    rule["about"] = json!(r"#\[(get|post)\(");
+    let model = Model::start(json!([rule]), honest, "none").await;
+    let found = model.find(&files, &[]).await;
+    let [rule] = &found.rules[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(rule.following, 41);
+    assert_eq!(paths(rule), [("api/old.rs", 11)]);
 }
 
 #[tokio::test]
@@ -347,6 +375,44 @@ async fn a_huge_repository_is_counted_whole_and_shown_in_part() {
     for text in model.sent().await {
         assert!(text.len() < 120_000, "{}", text.len());
     }
+}
+
+#[tokio::test]
+async fn what_was_found_stays_when_the_look_at_another_rule_fails() {
+    // Each rule comes with so much code that it gets a request of its own.
+    let filler = format!("    note(\"{}\")\n", "x".repeat(140)).repeat(35);
+    let files = (0..6).map(|number| {
+        let text = format!(
+            "@router.get(\"/a\")\ndef a(user=require_access()):\n{filler}    audit(user)\n"
+        );
+        (format!("api/orders{number}.py"), text)
+    });
+    let files: Vec<_> = files.collect();
+    let mut other = proposal();
+    other["rule"] = "Every route is logged.".into();
+    other["keeps"] = r"audit\(".into();
+    other["within"] = "function".into();
+    let model = Model::start(json!([proposal(), other]), |_| "follows", "none").await;
+    let is_about_other = |request: &Request| {
+        let body: Value = request.body_json().unwrap();
+        let user = body["messages"][1]["content"].as_str().unwrap();
+        user.contains("\nRule 1. Every route is logged.")
+    };
+    Mock::given(is_about_other)
+        .respond_with(ResponseTemplate::new(400))
+        .with_priority(1)
+        .expect(1)
+        .mount(&model.server)
+        .await;
+    let found = model.find(&files, &[]).await;
+    let rules: Vec<_> = found.rules.iter().map(|rule| rule.text.as_str()).collect();
+    assert_eq!(rules, [RULE], "{found:?}");
+    assert!(found.failed_by.is_some() && found.stopped_by.is_none());
+    // The search and the look that worked, each once.
+    assert_eq!(
+        (found.usage.input_tokens, found.usage.output_tokens),
+        (20, 10)
+    );
 }
 
 #[tokio::test]

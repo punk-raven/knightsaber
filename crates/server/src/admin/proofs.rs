@@ -25,6 +25,7 @@ use super::pages::proofs::{
     self as page, LastRun, OwnDetail, OwnForm, ProofDetail, ProofPage, ResultDetail,
 };
 use super::pages::{Nav, Page};
+use super::proof_setup::SETUP;
 use super::settings::done;
 use super::{Admin, MAX_LIST_BYTES, PageError};
 use crate::draft::{Invalid, Refused};
@@ -53,6 +54,7 @@ pub(super) fn routes() -> Router<Admin> {
         .route("/agent-setup/proofs/results/{id}/full", get(show))
         // Comments on GitHub show pictures and link to them under this address.
         .route("/proofs/{id}/files/{name}", get(file))
+        .merge(super::proof_setup::routes())
         .merge(forms)
 }
 
@@ -264,7 +266,7 @@ async fn show_result(
 }
 
 /// What the list shows.
-enum Listed {
+pub(super) enum Listed {
     Own {
         own: Vec<StoredOwn>,
         current: Option<i64>,
@@ -276,6 +278,8 @@ enum Listed {
         current: Option<i64>,
         is_running: bool,
     },
+    /// The repositories that can be set up.
+    Setup { current: Option<i64> },
 }
 
 impl Admin {
@@ -399,7 +403,7 @@ impl Admin {
         self.proofs_page(shown, detail, repos, None, told).await
     }
 
-    async fn proofs_page(
+    pub(super) async fn proofs_page(
         &self,
         shown: Listed,
         detail: ProofDetail,
@@ -409,12 +413,13 @@ impl Admin {
     ) -> Result<Response, PageError> {
         let place = repos.place;
         let settings = match place.repo {
-            Some(repo) => self.settings.load_for(repo).await?,
+            Some(repo) => self.settings.show_for(repo).await?,
             None => self.settings.load().await?,
         };
         let stay = match &shown {
             Listed::Own { .. } => PROOFS.to_owned(),
             Listed::Results { .. } => RESULTS.to_owned(),
+            Listed::Setup { .. } => SETUP.to_owned(),
         };
         let own = match &shown {
             Listed::Own { own, .. } => own.len(),
@@ -439,6 +444,7 @@ impl Admin {
                 RESULTS,
                 matches!(shown, Listed::Results { .. }),
             ),
+            filter("Set up", None, SETUP, matches!(shown, Listed::Setup { .. })),
         ];
         let prompts = PromptSpot {
             repo: place.repo,
@@ -446,6 +452,20 @@ impl Admin {
         };
         let mut refresh_seconds = None;
         let mut list = match shown {
+            Listed::Setup { current } => {
+                let known = repos.known.iter();
+                let known = known.filter(|repo| place.repo.is_none_or(|id| id == repo.repo_id));
+                List {
+                    groups: vec![Group {
+                        rows: known
+                            .map(|repo| page::setup_row(repo, current, place))
+                            .collect(),
+                        ..Group::default()
+                    }],
+                    empty: "The GitHub App is not installed on a repository yet.",
+                    ..List::default()
+                }
+            }
             Listed::Own { own, current } => {
                 let rows = own.iter();
                 let rows = rows.map(|own| page::own_row(own, current, &repos));
@@ -589,10 +609,15 @@ fn content_type(name: &str) -> Option<&'static str> {
 
 fn wanted_part(range: &str, size: i32) -> Option<Range<i32>> {
     let (first, last) = range.strip_prefix("bytes=")?.split_once('-')?;
-    let (start, end) = match (first.parse::<i32>(), last.parse::<i32>()) {
-        (Ok(start), Ok(last)) if last >= start => (start, last.min(size - 1) + 1),
-        (Ok(start), Err(_)) if last.is_empty() => (start, size),
-        (Err(_), Ok(count)) if first.is_empty() && count > 0 => (size - count.min(size), size),
+    // A browser may name an end that is far behind the last byte.
+    let number = |text: &str| {
+        let number = text.parse::<u64>().ok()?;
+        Some(i32::try_from(number).unwrap_or(i32::MAX))
+    };
+    let (start, end) = match (number(first), number(last)) {
+        (Some(start), Some(last)) if last >= start => (start, last.min(size - 1) + 1),
+        (Some(start), None) if last.is_empty() => (start, size),
+        (None, Some(count)) if first.is_empty() && count > 0 => (size - count.min(size), size),
         _ => return None,
     };
     let is_inside = (0..size).contains(&start);
@@ -683,7 +708,9 @@ mod tests {
         assert_eq!(wanted_part("bytes=0-", 100), Some(0..100));
         assert_eq!(wanted_part("bytes=10-19", 100), Some(10..20));
         assert_eq!(wanted_part("bytes=90-500", 100), Some(90..100));
+        assert_eq!(wanted_part("bytes=0-4294967295", 100), Some(0..100));
         assert_eq!(wanted_part("bytes=-10", 100), Some(90..100));
+        assert_eq!(wanted_part("bytes=-4294967296", 100), Some(0..100));
         assert_eq!(wanted_part("bytes=0-", i32::MAX), Some(0..MAX_PART_BYTES));
         for wrong in [
             "bytes=100-",

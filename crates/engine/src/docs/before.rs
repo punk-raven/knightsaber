@@ -19,44 +19,47 @@ pub(super) fn after(file: &ChangedFile) -> Option<Cow<'_, str>> {
     })
 }
 
-/// Returns `None` when the change does not belong to this text.
-pub(super) fn before(diff: &FileDiff, content: &str) -> Option<String> {
+/// Returns `None` when the change does not belong to this text. Untouched lines stay exactly as they
+/// are, with their line ends, so that both versions can be compared.
+pub(crate) fn before(diff: &FileDiff, content: &str) -> Option<String> {
     if diff.status == FileStatus::Added {
         return Some(String::new());
     }
-    let now: Vec<&str> = content.lines().collect();
-    let mut old: Vec<&str> = Vec::with_capacity(now.len());
+    let now: Vec<&str> = content.split_inclusive('\n').collect();
+    let mut old = String::with_capacity(content.len());
     // How many lines of the new text are done.
     let mut done = 0;
     for hunk in &diff.hunks {
-        let Some(first) = hunk.lines.iter().find_map(|line| line.new_line) else {
+        let start = match hunk.lines.iter().find_map(|line| line.new_line) {
+            Some(first) => usize::try_from(first).ok()?.checked_sub(1)?,
             // Nothing around it tells where the lines stood, unless no text is left.
-            if !now.is_empty() {
-                return None;
-            }
-            old.extend(hunk.lines.iter().map(|line| line.text.as_str()));
-            continue;
+            None if now.is_empty() => 0,
+            None => return None,
         };
-        let start = usize::try_from(first).ok()?.checked_sub(1)?;
-        old.extend(now.get(done..start)?);
+        old.extend(now.get(done..start)?.iter().copied());
         done = start;
         for line in &hunk.lines {
-            let text = line.text.trim_end_matches('\r');
-            if line.kind != LineKind::Removed {
-                if now.get(done)?.trim_end_matches('\r') != text {
-                    return None;
+            if line.kind == LineKind::Removed {
+                // The last line of the new text can have no end.
+                if !old.is_empty() && !old.ends_with('\n') {
+                    old.push('\n');
                 }
-                done += 1;
+                old.push_str(&line.text);
+                old.push('\n');
+                continue;
             }
-            if line.kind != LineKind::Added {
-                old.push(text);
+            let own = now.get(done)?;
+            if own.trim_end_matches(['\r', '\n']) != line.text.trim_end_matches('\r') {
+                return None;
             }
+            if line.kind == LineKind::Context {
+                old.push_str(own);
+            }
+            done += 1;
         }
     }
-    old.extend(now.get(done..)?);
-    let mut text = old.join("\n");
-    text.push('\n');
-    Some(text)
+    old.extend(now.get(done..)?.iter().copied());
+    Some(old)
 }
 
 #[cfg(test)]
@@ -68,14 +71,18 @@ mod tests {
 
     #[test]
     fn the_old_text_comes_back_from_the_new_one() {
-        let diff = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n\
+        let text = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n\
                     @@ -6,2 +6,3 @@\n six\n+new\n seven\n";
-        let diff = parse(diff).unwrap().remove(0);
+        let diff = parse(text).unwrap().remove(0);
         let now = "one\n2\nthree\nfour\nfive\nsix\nnew\nseven\n";
         let old = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
         assert_eq!(before(&diff, now).as_deref(), Some(old));
         assert_eq!(before(&diff, "something else\n"), None);
         assert_eq!(before(&diff, ""), None);
+
+        let windows = |text: &str| text.replace('\n', "\r\n");
+        let diff = parse(&windows(text)).unwrap().remove(0);
+        assert_eq!(before(&diff, &windows(now)), Some(windows(old)));
     }
 
     proptest! {

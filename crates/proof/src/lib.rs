@@ -12,6 +12,7 @@ mod judge;
 mod plan;
 mod preview;
 mod script;
+mod setup;
 mod wire;
 
 pub use clean::clean_line;
@@ -22,6 +23,7 @@ pub use judge::{Counts, Judged, Outcome, ProofResult, Verdict, judge};
 pub use plan::{Gap, MAX_OWN, OwnProof, Plan, Request, plan, plan_own, repair};
 pub use preview::{Clip, Tone, preview};
 pub use script::{Check, Item, Kind, Own, Role, Step};
+pub use setup::open_setup;
 /// What the steps of a proof tell their models, in the order in which they are asked.
 #[must_use]
 pub fn default_prompts() -> [&'static knightsaber_engine::DefaultPrompt; 3] {
@@ -50,7 +52,7 @@ mod tests {
         assert_eq!(
             hashes,
             [
-                "de1d2c8adfe2eb9fdc1df387be810de0d0559c12c15201c62eff43b1b354e034",
+                "04f0f9bcd1d05fe2133004e14340e4588b5d0ecd62b94b33e9ff1ae8ae10714d",
                 "5bc8538a33f6e382d3f50707436512f71604b513e04ea2c5ef3a88556dc59090",
                 "926752306f653425fb08f75b0ab0cb1bc15171a973659a8cde0cceaa51ab626a",
             ]

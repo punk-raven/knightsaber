@@ -42,8 +42,8 @@ const OWN: &str = r#"
     INSERT INTO repo_prompts (repo_id, installation_id, step, models, is_on)
     SELECT repo, 5, 'summarize', '[["open_router", "x"], null]', false FROM unnest(ARRAY[8, 9]) AS repo;
     INSERT INTO rule_guides (repo_id, installation_id, source_id, source, path, followed, commit_sha,
-                             content, patterns, is_private, added_by)
-    SELECT repo, 5, 70, 'other/guides', 'go.md', 'heads/main', 'aaa', 'Be brief.', '{}', false, 'admin'
+                             content, patterns, is_private)
+    SELECT repo, 5, 70, 'other/guides', 'go.md', 'heads/main', 'aaa', 'Be brief.', '{}', false
     FROM unnest(ARRAY[8, 9]) AS repo;
     INSERT INTO secret_searches
     SELECT repo, 5, 7, ARRAY['aaa'], '[]', '{}' FROM unnest(ARRAY[8, 9]) AS repo;

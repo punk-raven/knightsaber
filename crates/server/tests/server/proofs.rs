@@ -77,6 +77,8 @@ struct Hub {
     may_start: bool,
     /// The next start is carried out, but its answer gets lost.
     loses_answer: bool,
+    /// The next start is refused for a moment.
+    is_busy: bool,
     files: HashMap<&'static str, String>,
     default_commit: &'static str,
     /// What a new run is like, and whether it ends at once.
@@ -93,6 +95,11 @@ struct Hub {
     prompts: Vec<String>,
     /// Every request that changes something on GitHub.
     writes: Vec<String>,
+    /// Whether GitHub lists the repository as one that the App is installed on.
+    is_listed: bool,
+    /// Whether the installation lets the App write code, and what it wrote.
+    may_write: bool,
+    pushed: Option<Value>,
 }
 
 impl Hub {
@@ -107,6 +114,7 @@ impl Hub {
             permission: "write",
             may_start: true,
             loses_answer: false,
+            is_busy: false,
             files: HashMap::from([
                 (".knightsaber/PROOF.md", GUIDE.to_owned()),
                 (
@@ -125,6 +133,9 @@ impl Hub {
             agrees: true,
             prompts: Vec::new(),
             writes: Vec::new(),
+            is_listed: false,
+            may_write: false,
+            pushed: None,
         }
     }
 
@@ -188,14 +199,29 @@ impl Hub {
             if is_for_workflows && !self.may_start {
                 return refuse(422);
             }
+            if body["permissions"]["contents"] == "write" {
+                assert_eq!(body["repositories"], json!(["web"]));
+                if !self.may_write {
+                    return refuse(422);
+                }
+            }
             return ok(json!({"token": "t"}));
+        }
+        if (verb, path) == ("DELETE", "/installation/token") {
+            self.writes.push("access ended".into());
+            return StatusCode::NO_CONTENT.into_response();
         }
         if path == "/app/installations" {
             let created_at = "2026-01-01T00:00:00Z";
             return ok(json!([{"id": 5, "account": {"login": "acme"}, "created_at": created_at}]));
         }
         if path == "/installation/repositories" {
-            return ok(json!({"repositories": []}));
+            let web = json!({
+                "id": 9, "full_name": "acme/web", "archived": false,
+                "pushed_at": "2026-01-01T00:00:00Z",
+            });
+            let listed = self.is_listed.then_some(web);
+            return ok(json!({"repositories": listed.into_iter().collect::<Value>()}));
         }
         if path == "/app" {
             return ok(json!({
@@ -287,6 +313,9 @@ impl Hub {
                 ],
             ) => {
                 assert_eq!(body["ref"], "main");
+                if std::mem::take(&mut self.is_busy) {
+                    return refuse(502);
+                }
                 let (status, head_sha) = self.new_run;
                 let inputs = body["inputs"].clone();
                 self.runs.push(Run {
@@ -325,6 +354,30 @@ impl Hub {
             ("GET", ["pulls", "7", "comments" | "reviews"]) => ok(json!([])),
             ("POST", ["pulls", "7", "reviews"]) => ok(json!({"id": 1})),
             ("GET", ["tarball", _]) => refuse(404),
+            ("GET", []) => ok(json!({"default_branch": "main", "owner": {"login": "acme"}})),
+            ("GET", ["git", "matching-refs", "heads", "knightsaber", "proofs"]) => {
+                let refs = self
+                    .pushed
+                    .iter()
+                    .map(|pushed| json!({"ref": pushed["ref"]}));
+                ok(refs.collect())
+            }
+            ("GET", ["pulls"]) if self.pushed.is_none() => ok(json!([])),
+            ("GET", ["pulls"]) => {
+                assert_eq!(query, "state=open&head=acme%3Aknightsaber%2Fproofs");
+                ok(json!([{"number": 12, "html_url": "https://elsewhere.test/"}]))
+            }
+            ("GET", ["git", "commits", _]) => ok(json!({"tree": {"sha": "old-tree"}})),
+            ("POST", ["git", "trees"]) if std::mem::take(&mut self.is_busy) => refuse(502),
+            ("POST", ["git", "trees" | "commits"]) => ok(json!({"sha": "new"})),
+            ("POST", ["git", "refs"]) => {
+                self.pushed = Some(body.clone());
+                ok(body.clone())
+            }
+            ("POST", ["pulls"]) => {
+                assert_eq!(body["base"], "main");
+                ok(json!({"number": 12, "html_url": "https://elsewhere.test/"}))
+            }
             // A push starts a review too, which has its own tests.
             ("POST", ["check-runs"]) | ("PATCH", ["check-runs", _]) => refuse(403),
             other => panic!("nobody expected {other:?}"),
@@ -512,7 +565,11 @@ fn attempt(item: &Value, page: Page) -> Value {
         Page::Shows(text) => {
             let checks = item["checks"].as_array().unwrap().iter();
             let checks: Vec<bool> = checks
-                .map(|check| text.contains(check["text"].as_str().unwrap()))
+                .map(|check| match check["path"].as_str() {
+                    // The runner compares it with the address of the page, without a part after "#".
+                    Some(path) => path == "/invoices",
+                    None => text.contains(check["text"].as_str().unwrap()),
+                })
                 .collect();
             (Value::Null, steps, checks, text)
         }
@@ -712,6 +769,26 @@ async fn a_broken_change_never_passes(pool: PgPool) {
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);
 }
 
+/// The page is right, but the runner cannot see the part after "#".
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn an_address_that_cannot_be_compared_is_no_failure(pool: PgPool) {
+    let pages = runner(|id| good(if id == "c2" { "c1" } else { id }));
+    let mut hub = Hub::new(pages);
+    let address = json!({"kind": "address", "role": null, "target": "/invoices#open", "value": ""});
+    let mut claim = hub.plan["claims"][0].clone();
+    claim["title"] = json!("The list opens at the open invoices");
+    claim["checks"] = json!([check(TOTAL), address]);
+    hub.plan["claims"].as_array_mut().unwrap().push(claim);
+    let site = Site::start(pool, Mode::Live, hub).await;
+    site.ask(1).await;
+    let result = site.result().await;
+    let comment = site.last_comment();
+    let counts = "**Proven** 1 · **Failed** 0 · **Got worse** 0 · **Not checked** 1";
+    assert!(comment.contains(counts), "{comment}");
+    let title = "The list opens at the open invoices";
+    assert_eq!(result["gaps"][0]["title"], title, "{result}");
+}
+
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_regression_is_shown_first_and_silent_mode_posts_nothing(pool: PgPool) {
     let regression = runner(|id| match id {
@@ -840,6 +917,13 @@ async fn a_new_push_replaces_the_running_proof(pool: PgPool) {
         site.hub().runs[0].conclusion == Some("cancelled")
     })
     .await;
+    let cookie = sign_in(&site.router).await;
+    for page in ["1", "1/full"] {
+        let page = format!("/agent-setup/proofs/results/{page}");
+        let page = site.page(&page, &cookie).await;
+        assert!(page.contains("took its place"), "{page}");
+        assert!(!page.contains("as soon as there is one"), "{page}");
+    }
     let hub = site.hub();
     assert_eq!(hub.runs[1].inputs["head"], newer);
     assert_ne!(hub.runs[0].inputs["order"], hub.runs[1].inputs["order"]);
@@ -874,7 +958,7 @@ async fn age(site: &Site, minutes: i32) {
         let aged = sqlx::query(
             "UPDATE proofs SET dispatched_at = dispatched_at - make_interval(mins => $1),
                                deadline = deadline - make_interval(mins => $1)
-             WHERE status = 'running' AND leased_until IS NULL",
+             WHERE (status = 'running' OR dispatching) AND leased_until IS NULL",
         )
         .bind(minutes)
         .execute(&site.pool)
@@ -993,6 +1077,20 @@ async fn waiting_for_a_runner_takes_nothing_from_the_time_limit(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_late_start_takes_nothing_from_the_time_limit(pool: PgPool) {
+    store_settings(&pool, json!({"limit_minutes": 10})).await;
+    let site = Site::start(pool, Mode::Live, Hub::new(runner(good))).await;
+    site.hub().is_busy = true;
+    site.ask(1).await;
+    site.until("it could not start", async || !site.hub().is_busy)
+        .await;
+    age(&site, 40).await;
+    let result = site.result().await;
+    assert_eq!(result["items"][0]["verdict"], "proven", "{result}");
+    assert_eq!(site.hub().runs[0].inputs["minutes"], "10");
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_lost_answer_does_not_start_a_second_run(pool: PgPool) {
     let site = Site::start(pool, Mode::Live, Hub::new(runner(good))).await;
     site.hub().loses_answer = true;
@@ -1090,7 +1188,7 @@ async fn the_spending_limit_ends_a_proof(pool: PgPool) {
     assert!(site.hub().prompts.is_empty());
 }
 
-/// Unless the month ends within a day, when the proof waits for the new one.
+/// On the last day of a month, the proof waits for the new one instead.
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn the_monthly_limit_of_a_provider_ends_a_proof(pool: PgPool) {
     let site = Site::start(pool, Mode::Live, Hub::new(runner(good))).await;
@@ -1104,10 +1202,17 @@ async fn the_monthly_limit_of_a_provider_ends_a_proof(pool: PgPool) {
     .fetch_one(&site.pool)
     .await
     .unwrap();
+    site.ask(1).await;
     if is_last_day {
+        let waits = "SELECT count(*) FROM proofs WHERE status = 'queued' AND result IS NULL
+                        AND available_at > now() AND leased_until IS NULL AND attempts > 0";
+        site.until("the proof waits", async || {
+            number(&site.pool, waits).await == 1
+        })
+        .await;
+        assert!(site.hub().prompts.is_empty());
         return;
     }
-    site.ask(1).await;
     let result = site.result().await;
     let expected = "The spending limit for MeshAPI was reached.";
     assert_eq!(result["problem"], expected, "{result}");
@@ -1183,6 +1288,69 @@ async fn settings_are_checked_and_kept(pool: PgPool) {
                           "limit_minutes": 45,
                           "automatic": {"is_on": false, "repos": [], "a_day": 10, "since": 0}});
     assert_eq!(stored, expected);
+}
+
+/// The button needs more than reviews do, so nothing may go wrong where it is not allowed.
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_button_opens_the_pull_request_that_sets_proofs_up(pool: PgPool) {
+    let mut hub = Hub::new(runner(good));
+    hub.files.clear();
+    hub.is_listed = true;
+    let site = Site::start(pool, Mode::Silent, hub).await;
+    let cookie = sign_in(&site.router).await;
+    let setup = "/agent-setup/proofs/setup";
+    let one = format!("{setup}/9");
+    let is_known = async || site.page(setup, &cookie).await.contains("acme/web");
+    site.until("the repository is listed", is_known).await;
+    let page = site.page(setup, &cookie).await;
+    for part in [
+        "acme/web",
+        "Open the pull request",
+        "knightsaber setup-proofs acme/web",
+    ] {
+        assert!(page.contains(part), "{part} is missing in {page}");
+    }
+
+    let press = async || site.send(form(&one, &cookie, "same-origin", "")).await;
+    let refused = press().await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(text(refused).await.contains("may only read code"));
+    assert!(site.hub().pushed.is_none());
+
+    // What went wrong while a file was written is said too, and the access ends all the same.
+    site.hub().may_write = true;
+    site.hub().is_busy = true;
+    let failed = press().await;
+    assert_eq!(failed.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let page = text(failed).await;
+    assert!(
+        page.contains("The pull request was not opened: GitHub answered 502"),
+        "{page}"
+    );
+    assert_eq!(site.hub().writes.last().unwrap(), "access ended");
+
+    let opened = press().await;
+    let to = opened.headers()[LOCATION].to_str().unwrap().to_owned();
+    assert_eq!(to, format!("{one}?news=opened&pull=12#detail"));
+    assert_eq!(site.hub().writes.last().unwrap(), "access ended");
+    let page = site.page(to.trim_end_matches("#detail"), &cookie).await;
+    // The address is made here and never taken from an answer.
+    assert!(
+        page.contains("/acme/web/pull/12") && !page.contains("elsewhere.test"),
+        "{page}"
+    );
+
+    let writes = site.hub().writes.len();
+    let again = press().await;
+    assert!(
+        again.headers()[LOCATION]
+            .to_str()
+            .unwrap()
+            .contains("news=still_open&pull=12")
+    );
+    assert_eq!(site.hub().writes.len(), writes + 1);
+    let unknown = form(&format!("{setup}/10"), &cookie, "same-origin", "");
+    assert_eq!(site.send(unknown).await.status(), StatusCode::NOT_FOUND);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

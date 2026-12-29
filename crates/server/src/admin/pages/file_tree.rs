@@ -16,8 +16,6 @@ use crate::runs::Weight;
 /// What lies deeper shares one line. Nobody has that many folders, but someone could make them to
 /// break the page.
 const MAX_DEPTH: usize = 24;
-/// Git allows no longer path.
-const MAX_PATH_CHARS: usize = 4_096;
 
 /// Folders and files by name. A file is a number, which is its place in the list of paths.
 #[derive(Debug, Default)]
@@ -138,7 +136,7 @@ struct Leaf<'a> {
 impl<L: DataLoader> WebRenderSync<L> for Leaf<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let Self { name, index, file } = self;
-        let path = words::plain(file.path, MAX_PATH_CHARS);
+        let path = words::whole_path(file.path);
         let name = words::name(name);
         // The type of a file is still clear when its name is not.
         let name = if name.is_empty() { &path } else { &name };

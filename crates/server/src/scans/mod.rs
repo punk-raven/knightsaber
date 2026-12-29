@@ -386,10 +386,12 @@ fn unknown_packages(
     let is_unknown = |path: &str| {
         let Ok(report) = report else { return true };
         let mut missing = report.not_checked.iter();
-        missing.any(|NotChecked { what, .. }| match what {
-            Unchecked::Everything | Unchecked::Packages(_) => true,
-            Unchecked::File(file) => file == path,
-        })
+        // It can be among those that the report had no room for.
+        report.more > 0
+            || missing.any(|NotChecked { what, .. }| match what {
+                Unchecked::Everything | Unchecked::Packages(_) => true,
+                Unchecked::File(file) => file == path,
+            })
     };
     let is_always_unknown = report.is_err();
     let found = report.iter().flat_map(|report| &report.findings);

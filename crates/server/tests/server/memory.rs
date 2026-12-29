@@ -1,5 +1,7 @@
 //! What outlives a pull request: what people ask to remember, and the changes that were merged.
 
+use std::time::Duration;
+
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -252,6 +254,14 @@ async fn what_no_longer_stands_is_marked_or_forgotten(pool: PgPool) {
     assert!(!reverted.contains("#40,"), "{reverted}");
     let texts = "SELECT count(*) FROM memories WHERE number IN (20, 40) AND summary IS NOT NULL";
     assert_eq!(stage.number(texts).await, 0);
+
+    // A revert on another branch leaves alone what still stands on this one.
+    stage.learn(50, 5, PRICES, "src/price.py").await;
+    stage.review(51, "Revert the cents", "undo.py").await;
+    stage.panel.world().pulls.get_mut(&51).unwrap().base = "release".into();
+    stage.merge(51, 6, Some("Reverts acme/web#50")).await;
+    let kept = stage.review(52, "Unrelated", "src/price.py").await;
+    assert!(kept.contains("#50,"), "{kept}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -285,6 +295,9 @@ async fn only_reviewed_merges_count_and_missed_ones_are_found(pool: PgPool) {
         .unwrap();
     let (router, _stop) = serve_saved(pool.clone(), &fake.url, |_| {}).await;
     wait_until(async || number(&pool, memories).await == 1).await;
+    // The server crosses the merge off only after it has kept the memory.
+    let waiting = "SELECT count(*) FROM merges";
+    wait_until(async || number(&pool, waiting).await == 0).await;
 
     // Switched off, nothing new is kept.
     change(&pool, |settings| settings.memory.is_on = false).await;
@@ -296,7 +309,26 @@ async fn only_reviewed_merges_count_and_missed_ones_are_found(pool: PgPool) {
     let request = webhook(&event, WEBHOOK_SECRET);
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::ACCEPTED);
-    assert_eq!(number(&pool, "SELECT count(*) FROM merges").await, 0);
+    assert_eq!(number(&pool, waiting).await, 0);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn many_merges_after_an_outage_are_taken_without_a_pause(pool: PgPool) {
+    let stage = Stage::set(pool.clone()).await;
+    stage.has_files(&[("src/price.py", "cents")]);
+    stage.review(20, "Cents", "src/price.py").await;
+    // GitHub does not know any of these, so nothing is kept of them.
+    sqlx::query(
+        "INSERT INTO merges (installation_id, repo_id, repo, number)
+         SELECT 5, 9, 'acme/web', number FROM generate_series(100, 199) AS number",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let taken = stage.merge(20, 1, None);
+    let waited = tokio::time::timeout(Duration::from_secs(20), taken).await;
+    assert!(waited.is_ok(), "the rest waits for the next sweep");
+    assert_eq!(stage.number("SELECT count(*) FROM memories").await, 1);
 }
 
 /// What a memory says may only lead to more findings. Whoever drops findings never sees it.
@@ -478,6 +510,18 @@ async fn the_panel_shows_what_is_remembered_and_what_can_go(pool: PgPool) {
         .unwrap();
     let (_, stale) = stage.panel.get(clean_up).await;
     assert!(stale.contains("Not used for 90 days"), "{stale}");
+    // Nothing could use one while it was off.
+    let id = stage
+        .number("SELECT id FROM own_knowledge WHERE title = 'Old'")
+        .await;
+    let switch = format!("/agent-setup/knowledge/own/{id}/switch");
+    for state in ["off", "on"] {
+        let form = format!("switch={state}&back={}", encoded(clean_up));
+        stage.panel.send(&switch, &form).await;
+    }
+    let unused =
+        "SELECT count(*) FROM own_knowledge WHERE counted_since < now() - interval '1 day'";
+    assert_eq!(stage.number(unused).await, 1);
 
     // Before something is added, the page shows what is there already.
     sqlx::query(
@@ -544,4 +588,14 @@ async fn merged_changes_are_forgotten_after_180_days_also_when_they_are_used(poo
         [2, 3],
         "3 was forgotten by somebody and must not come back"
     );
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_search_for_rules_can_begin_from_the_list_of_merged_changes(pool: PgPool) {
+    let stage = Stage::set(pool).await;
+    stage.learn(20, 1, PRICES, "src/price.py").await;
+    let search = "/agent-setup/knowledge/search?repo=9&show=merged";
+    let (_, html) = stage.panel.get(search).await;
+    assert!(html.contains(PRICES), "{html}");
+    assert!(html.contains("Find unwritten rules in acme/web?"), "{html}");
 }

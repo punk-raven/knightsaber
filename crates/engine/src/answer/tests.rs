@@ -114,6 +114,34 @@ fn only_shown_code_of_the_product_is_a_proof() {
 }
 
 #[test]
+fn proofs_are_told_from_comments_and_tests_in_other_languages_too() {
+    let mut case = case("See src/cart/mod.rs and src/cart/tests.rs");
+    let cart = "/* The total\n   is never negative here. */\nfn add(total: &mut u32, price: u32) {\n    // Only once, for all.\n    *total += price;\n}\n";
+    case.codebase = Codebase::new(vec![
+        source("src/cart/mod.rs", cart),
+        source("src/cart/tests.rs", "assert_eq!(total(&[]), 0);\n"),
+    ]);
+    let at = |path: &str, line| Some((path.to_owned(), line));
+    assert_eq!(case.proof("*total += price;"), at("src/cart/mod.rs", 5));
+    for quote in [
+        "is never negative here. */",
+        "// Only once, for all.",
+        "assert_eq!(total(&[]), 0);",
+    ] {
+        assert_eq!(case.proof(quote), None, "{quote}");
+    }
+}
+
+#[test]
+fn a_secret_is_seen_anywhere_in_a_long_finding() {
+    let key = format!("ghp_{}", "a1B2".repeat(9));
+    let mut case = case("won't fix");
+    case.file.content = Some(format!("{}key = \"{key}\"\n", "x = 1\n".repeat(149)));
+    let hides = |end| hides_secret(&case.file, 1, end);
+    assert!(hides(200) && hides(u32::MAX) && !hides(149));
+}
+
+#[test]
 fn only_the_words_of_the_person_set_a_finding_aside() {
     let wish = json!({"kind": "set_aside", "wish": "leave it like this"});
     let outcome = |comment: &str| case(comment).weigh(wish.clone()).outcome;
@@ -122,6 +150,15 @@ fn only_the_words_of_the_person_set_a_finding_aside() {
     assert_eq!(
         outcome("```\nleave it like this\n```\nWhy?"),
         Outcome::Stands
+    );
+    // Only the marks that began a block end it, and code within a line begins none.
+    assert_eq!(
+        outcome("```\n~~~\nleave it like this\n~~~\n```\nWhy?"),
+        Outcome::Stands
+    );
+    assert_eq!(
+        outcome("```total()``` is fine.\nLeave it like this."),
+        Outcome::SetAside
     );
     assert_eq!(outcome("Why is this bad?"), Outcome::Stands);
     let empty = json!({"kind": "set_aside", "wish": ""});

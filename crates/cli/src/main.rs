@@ -1,5 +1,6 @@
 use std::fmt::Write;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -7,7 +8,8 @@ use clap::{Args, Parser, Subcommand};
 use knightsaber::budget::{RunBudget, dollars};
 use knightsaber::mcp::{self, McpArgs};
 use knightsaber::models::{ModelArgs, VerifierArgs};
-use knightsaber::rules::printable;
+use knightsaber::rules::{one_line, printable};
+use knightsaber::setup::{self, SetupArgs};
 use knightsaber::{ReviewSettings, git, rules};
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_core::placement::Placement;
@@ -32,6 +34,9 @@ enum Command {
     /// Let a coding tool ask for reviews, over the Model Context Protocol on standard input and
     /// output.
     Mcp(McpArgs),
+    /// Open a pull request with the files that a repository on GitHub needs for proofs, or that are
+    /// out of date there.
+    SetupProofs(SetupArgs),
 }
 
 #[derive(Args)]
@@ -64,7 +69,18 @@ struct ReviewArgs {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            // It can quote a path or the answer of a provider.
+            eprintln!("Error: {}", printable(&format!("{error:?}")));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -84,6 +100,10 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Mcp(args) => mcp::serve(args).await,
+        Command::SetupProofs(args) => {
+            println!("{}", printable(&setup::run(args).await?));
+            Ok(())
+        }
     }
 }
 
@@ -145,7 +165,7 @@ fn describe_review(review: &Review) -> String {
             } else {
                 ""
             },
-            finding.path,
+            one_line(&finding.path),
             finding.start_line,
             finding.end_line,
             finding.title,
@@ -157,10 +177,12 @@ fn describe_review(review: &Review) -> String {
         let _ = writeln!(
             text,
             "\nNot reviewed: {} ({})",
-            skipped.path, skipped.reason
+            one_line(&skipped.path),
+            skipped.reason
         );
     }
     for NotReviewed { path, reason } in &review.unchecked {
+        let path = one_line(path);
         let _ = writeln!(text, "\nNot compared with the code: {path} ({reason})");
     }
     for GuideGap { files, reason } in &review.guide_gaps {
