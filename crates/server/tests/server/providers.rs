@@ -376,9 +376,18 @@ async fn a_saved_key_wins_over_the_environment_which_comes_back_when_it_is_remov
     let shown = panel.page(&saved).await;
     assert!(shown.contains("wxyz") && !shown.contains("From .env"));
 
+    sqlx::query("INSERT INTO provider_models (provider, id, name, is_refused) VALUES ('open_router', 'x', 'X', true)")
+        .execute(&panel.pool)
+        .await
+        .unwrap();
     let question = panel.page(&format!("{page}/remove")).await;
     assert!(question.contains("uses the key for OpenRouter from .env again"));
     panel.send(&format!("{page}/remove"), "").await;
+    let refused: bool = sqlx::query_scalar("SELECT bool_or(is_refused) FROM provider_models")
+        .fetch_one(&panel.pool)
+        .await
+        .unwrap();
+    assert!(!refused, "that was about the other key");
     assert!(panel.page(page).await.contains("abcd"));
     panel.send(&format!("{page}/switch"), "switch=off").await;
     assert!(panel.page(page).await.contains("Switch on"));
