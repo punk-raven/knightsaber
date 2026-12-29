@@ -47,7 +47,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let name = texts.name.clone();
     let file = FileDiff::from_hunks(name.clone(), name, FileStatus::Modified, "")?;
     let start = Instant::now();
-    let report = check_packages(&[&file], &texts, &private, &Osv::new()?).await;
+    let report = check_packages(&[file], &texts, &private, &Osv::new()?).await;
     let time = start.elapsed();
     for found in &report.findings {
         let line = found.line.unwrap_or_default();

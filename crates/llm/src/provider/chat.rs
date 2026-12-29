@@ -89,11 +89,12 @@ pub(super) fn read(style: &Style, reply: &Reply<'_>) -> Result<Answer, Unread> {
         .flatten()
         .filter(|cost: &f64| cost.is_finite() && *cost >= 0.0)
         .reduce(f64::max);
-    let mut thinking = counted.completion_tokens_details.reasoning_tokens;
+    let output = counted.completion_tokens_details.unwrap_or_default();
+    let mut thinking = output.reasoning_tokens;
     if style.hides_unknown_thinking {
         thinking.take_if(|thinking| *thinking == 0);
     }
-    let input = &counted.prompt_tokens_details;
+    let input = counted.prompt_tokens_details.unwrap_or_default();
     let usage = Usage {
         input_tokens: counted.prompt_tokens,
         cached_tokens: input
@@ -193,24 +194,13 @@ struct ReplyUsage {
     prompt_tokens: u64,
     completion_tokens: u64,
     total_tokens: Option<u64>,
-    #[serde(deserialize_with = "or_default")]
-    prompt_tokens_details: InputDetails,
+    prompt_tokens_details: Option<InputDetails>,
     /// Where some models at Together put it.
     cached_tokens: Option<u64>,
-    #[serde(deserialize_with = "or_default")]
-    completion_tokens_details: OutputDetails,
+    completion_tokens_details: Option<OutputDetails>,
     cost: Option<f64>,
     is_byok: bool,
-    #[serde(deserialize_with = "or_default")]
-    cost_details: CostDetails,
-}
-
-fn or_default<'de, D, T>(source: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de> + Default,
-{
-    Option::deserialize(source).map(Option::unwrap_or_default)
+    cost_details: Option<CostDetails>,
 }
 
 #[derive(Deserialize, Default)]
@@ -236,7 +226,7 @@ impl ReplyUsage {
     /// With a provider key of your own at OpenRouter, the provider charges you on top of its fee.
     fn charged(&self) -> Option<f64> {
         if self.is_byok {
-            Some(self.cost? + self.cost_details.upstream_inference_cost?)
+            Some(self.cost? + self.cost_details.as_ref()?.upstream_inference_cost?)
         } else {
             self.cost
         }

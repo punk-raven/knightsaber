@@ -147,7 +147,7 @@ impl Packages {
         let is_root = self.root(package)? == package;
         let (parent, _) = package.rsplit_once('/').filter(|_| !is_root)?;
         // A folder does not need a file of its own.
-        Some(self.known(parent).unwrap_or_else(|| parent.into()))
+        Some(parent.into())
     }
 
     /// The crate that a Rust module belongs to.

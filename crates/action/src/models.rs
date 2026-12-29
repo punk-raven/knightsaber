@@ -23,16 +23,11 @@ pub(crate) async fn find(http: &HttpClient) -> Result<ReviewModels> {
     };
     match STEPS.map(read) {
         [Some(finder), Some(verifier), Some(summarizer)] => {
-            let [finder, verifier, summarizer] = [
-                (STEPS[0], finder),
-                (STEPS[1], verifier),
-                (STEPS[2], summarizer),
-            ]
-            .map(|(name, choices)| gateways(&keys, &choices).context(name));
+            let read = |name, choices: String| gateways(&keys, &choices).context(name);
             Ok(ReviewModels {
-                finder: finder?,
-                verifier: verifier?,
-                summarizer: summarizer?,
+                finder: read(STEPS[0], finder)?,
+                verifier: read(STEPS[1], verifier)?,
+                summarizer: read(STEPS[2], summarizer)?,
             })
         }
         [None, None, None] => {

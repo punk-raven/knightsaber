@@ -128,7 +128,7 @@ struct Place {
 ///
 /// `files` are all changed files of the pull request. Those that are no lock files are skipped.
 pub async fn check_packages(
-    files: &[&FileDiff],
+    files: &[FileDiff],
     texts: &impl FileTexts,
     private: &PrivateNames,
     osv: &Osv,
@@ -187,7 +187,7 @@ struct Versions {
 }
 
 async fn read_changes(
-    files: &[&FileDiff],
+    files: &[FileDiff],
     texts: &impl FileTexts,
     deadline: Instant,
     report: &mut PackageReport,
@@ -233,19 +233,19 @@ async fn read_changes(
             .packages
             .iter()
             .chain(gone.into_iter().flatten());
-        compare(files[versions.file], versions.kind, old, versions.new)
+        compare(&files[versions.file], versions.kind, old, versions.new)
     });
     changes.collect()
 }
 
 /// Returns `None` for a file that says nothing about the packages in use.
 async fn read_both(
-    files: &[&FileDiff],
+    files: &[FileDiff],
     index: usize,
     kind: LockfileKind,
     texts: &impl FileTexts,
 ) -> Result<Option<Versions>, WhyNotChecked> {
-    let file = files[index];
+    let file = &files[index];
     let folder = file.path.rsplit_once('/').map_or("", |(folder, _)| folder);
     let beside = |name: &str| {
         if folder.is_empty() {

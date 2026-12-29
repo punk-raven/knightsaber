@@ -233,9 +233,7 @@ impl RepoClient {
             .send("reading a file of the base branch", request)
             .await
         {
-            Err(GitHubError::Rejected { status, .. }) if status == StatusCode::NOT_FOUND => {
-                return Ok(BranchFile::Missing);
-            }
+            Err(error) if error.is_not_found() => return Ok(BranchFile::Missing),
             response => response?,
         };
         let text = read_text(response, max_bytes).await?;

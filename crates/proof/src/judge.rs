@@ -160,8 +160,8 @@ enum Seen<'a> {
 
 pub fn judge(items: &[Item], evidence: &Evidence) -> Vec<Judged> {
     let report = &evidence.report;
-    let old = report.old.clone().unwrap_or_default();
-    let is_old_fine = report.old.is_some() && old.problem.is_none();
+    let old = report.old.as_ref();
+    let is_old_fine = old.is_some_and(|old| old.problem.is_none());
     let new_on_time = report.new.as_ref().filter(|side| !side.late);
     let new_problem = new_on_time.and_then(|side| side.problem);
     let mut judged = Vec::new();

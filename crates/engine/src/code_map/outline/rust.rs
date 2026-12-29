@@ -430,10 +430,9 @@ impl<'a> Reader<'a> {
             // `use shop::{self}` brings in the module.
             let is_module = whole == "self" && !path.is_empty();
             let (before, name) = whole.rsplit_once("::").unwrap_or(("", whole));
-            let own = path.rsplit("::").next().unwrap_or_default().len();
             let link = if is_module {
                 let place = self.content.get(node.byte_range()).unwrap_or_default();
-                let word = &path[path.len() - own..];
+                let word = path.rsplit("::").next().unwrap_or_default();
                 let found = place.find(word).map(|at| &place[at..at + word.len()]);
                 Link {
                     module: Some(Cow::Owned(path)),
