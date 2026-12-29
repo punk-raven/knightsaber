@@ -1,7 +1,6 @@
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
-use super::flag;
 use crate::components::Anatomy;
 use crate::icons::CHEVRON;
 
@@ -22,7 +21,7 @@ pub struct ComboboxOption<'a> {
 
 /// One choice from a long list, with a field to search it. It is a plain dropdown that `parts.js`
 /// puts the field in front of, so forms and pages without a script see only the dropdown.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Combobox<'a> {
     /// Also starts the id of the list.
     pub id: &'a str,
@@ -32,25 +31,8 @@ pub struct Combobox<'a> {
     /// Told when nothing matches what was typed.
     pub empty: &'a str,
     pub autofocus: bool,
-    pub invalid: bool,
     pub aria_label: Option<&'a str>,
     pub described_by: Option<&'a str>,
-}
-
-impl Default for Combobox<'_> {
-    fn default() -> Self {
-        Self {
-            id: "combobox",
-            name: "combobox",
-            options: &[],
-            value: "",
-            empty: "Nothing matches",
-            autofocus: false,
-            invalid: false,
-            aria_label: None,
-            described_by: None,
-        }
-    }
 }
 
 struct Choice<'a> {
@@ -85,7 +67,6 @@ impl<L: DataLoader> WebRenderSync<L> for Combobox<'_> {
                     autofocus={self.autofocus}
                     aria-label={self.aria_label}
                     aria-describedby={self.described_by}
-                    aria-invalid={flag(self.invalid)}
                     data-select
                     data-slot="select"
                 >
@@ -104,7 +85,6 @@ impl<L: DataLoader> WebRenderSync<L> for Combobox<'_> {
                             role="combobox"
                             aria-label={self.aria_label}
                             aria-describedby={self.described_by}
-                            aria-invalid={flag(self.invalid)}
                             aria-autocomplete="list"
                             aria-expanded="false"
                             aria-controls={list}

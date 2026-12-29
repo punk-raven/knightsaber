@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
+// Changed for knightsaber: parts that the panel does not use were removed.
 
 //! Table component implementation
 //!
 //! Renders a responsive data table with header, body, footer, and caption sections.
-use super::recipe::{TableRecipeProps, TABLE_RECIPE};
+use super::recipe::TABLE_RECIPE;
 use super::TABLE_ANATOMY;
 use proa::html_sync;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError};
@@ -14,14 +15,6 @@ pub struct Table<C = ()> {
     pub class: Option<&'static str>,
     /// The table content
     pub children: Option<C>,
-}
-impl Table<()> {
-    pub const fn new() -> Self {
-        Self {
-            class: None,
-            children: None,
-        }
-    }
 }
 impl<C> Default for Table<C> {
     fn default() -> Self {
@@ -33,7 +26,6 @@ impl<C> Default for Table<C> {
 }
 impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for Table<C> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let style = TABLE_RECIPE.resolve(TableRecipeProps);
         html_sync! {
             <div
                 data-scope={TABLE_ANATOMY.scope()}
@@ -46,7 +38,7 @@ impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for Table<C> {
                     data-scope={TABLE_ANATOMY.scope()}
                     data-part="root"
                     data-slot="table"
-                    class={proa::text!("{} {}", style, self.class)}
+                    class={proa::text!("{} {}", TABLE_RECIPE.root, self.class)}
                 >
                     {self.children}
                 </table>
@@ -113,37 +105,6 @@ impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for TableBody<C> {
             >
                 {self.children}
             </tbody>
-        }
-        .render(cx)
-    }
-}
-/// TableFooter component - groups footer rows
-pub struct TableFooter<C = ()> {
-    /// Additional CSS classes
-    pub class: Option<&'static str>,
-    /// The footer content
-    pub children: Option<C>,
-}
-impl<C> Default for TableFooter<C> {
-    fn default() -> Self {
-        Self {
-            class: None,
-            children: None,
-        }
-    }
-}
-impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for TableFooter<C> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        html_sync! {
-            <tfoot
-                data-table-footer
-                data-scope={TABLE_ANATOMY.scope()}
-                data-part="footer"
-                data-slot="table-footer"
-                class={proa::text!("{} {}", TABLE_RECIPE.footer, self.class)}
-            >
-                {self.children}
-            </tfoot>
         }
         .render(cx)
     }
@@ -237,37 +198,6 @@ impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for TableCell<C> {
             >
                 {self.children}
             </td>
-        }
-        .render(cx)
-    }
-}
-/// TableCaption component - a table caption
-pub struct TableCaption<C = ()> {
-    /// Additional CSS classes
-    pub class: Option<&'static str>,
-    /// The caption content
-    pub children: Option<C>,
-}
-impl<C> Default for TableCaption<C> {
-    fn default() -> Self {
-        Self {
-            class: None,
-            children: None,
-        }
-    }
-}
-impl<L: DataLoader, C: WebRenderSync<L>> WebRenderSync<L> for TableCaption<C> {
-    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        html_sync! {
-            <caption
-                data-table-caption
-                data-scope={TABLE_ANATOMY.scope()}
-                data-part="caption"
-                data-slot="table-caption"
-                class={proa::text!("{} {}", TABLE_RECIPE.caption, self.class)}
-            >
-                {self.children}
-            </caption>
         }
         .render(cx)
     }

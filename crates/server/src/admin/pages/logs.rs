@@ -77,10 +77,9 @@ impl<L: DataLoader> WebRenderSync<L> for LogsPage {
                     </div>
                 }.render(cx)?;
             } else {
-                EmptyState::<()> {
+                EmptyState {
                     title: "Nothing has run yet",
                     description: "Reviews and rule readings appear here.",
-                    action: None,
                 }.render(cx)?;
             }}
         }

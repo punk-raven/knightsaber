@@ -37,9 +37,7 @@ pub struct FolderSearch<'a, S> {
     pub placeholder: &'a str,
     /// What is searched, for one and for many of them.
     pub noun: (&'a str, &'a str),
-    pub disabled: bool,
     pub invalid: bool,
-    pub described_by: Option<&'a str>,
 }
 
 impl<S> Default for FolderSearch<'_, S> {
@@ -51,9 +49,7 @@ impl<S> Default for FolderSearch<'_, S> {
             folders: &[],
             placeholder: "Search folders…",
             noun: ("folder", "folders"),
-            disabled: false,
             invalid: false,
-            described_by: None,
         }
     }
 }
@@ -61,7 +57,6 @@ impl<S> Default for FolderSearch<'_, S> {
 struct Chip<'a> {
     name: &'a str,
     pattern: &'a str,
-    disabled: bool,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for Chip<'_> {
@@ -74,14 +69,12 @@ impl<L: DataLoader> WebRenderSync<L> for Chip<'_> {
                     type="hidden"
                     name={self.name}
                     value={self.pattern}
-                    disabled={self.disabled}
                 />
                 <button
                     type="button"
                     data-scope={scope}
                     data-part="chip-remove"
                     aria-label={proa::text!("Remove {}", self.pattern)}
-                    disabled={self.disabled}
                 >
                     {StaticRaw(CROSS)}
                 </button>
@@ -95,13 +88,11 @@ impl<L: DataLoader, S: AsRef<str>> WebRenderSync<L> for FolderSearch<'_, S> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let scope = FOLDER_SEARCH_ANATOMY.scope();
         let (one, many) = self.noun;
-        let invalid = if self.invalid { "true" } else { "false" };
         html_sync! {
             <div
                 data-scope={scope}
                 data-part="root"
                 data-noun={one}
-                data-disabled={flag(self.disabled)}
                 data-invalid={flag(self.invalid)}
             >
                 <div data-scope={scope} data-part="control">
@@ -110,7 +101,6 @@ impl<L: DataLoader, S: AsRef<str>> WebRenderSync<L> for FolderSearch<'_, S> {
                             Chip {
                                 name: self.name,
                                 pattern: pattern.as_ref(),
-                                disabled: self.disabled,
                             }
                             .render(cx)?;
                         }}
@@ -121,14 +111,12 @@ impl<L: DataLoader, S: AsRef<str>> WebRenderSync<L> for FolderSearch<'_, S> {
                         data-part="input"
                         id={self.id}
                         name={self.name}
+                        aria-invalid={flag(self.invalid)}
                         list={proa::text!("{}-suggestions", self.id)}
                         placeholder={self.placeholder}
                         autocomplete="off"
                         autocapitalize="none"
                         spellcheck="false"
-                        aria-invalid={invalid}
-                        aria-describedby={self.described_by}
-                        disabled={self.disabled}
                     />
                 </div>
                 <div data-scope={scope} data-part="popup" hidden>
@@ -149,7 +137,7 @@ impl<L: DataLoader, S: AsRef<str>> WebRenderSync<L> for FolderSearch<'_, S> {
                         }.render(cx)?;
                     }}
                 </datalist>
-                <template>{Chip { name: self.name, pattern: "", disabled: false }}</template>
+                <template>{Chip { name: self.name, pattern: "" }}</template>
             </div>
         }
         .render(cx)

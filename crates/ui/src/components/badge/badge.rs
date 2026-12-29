@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
+// Changed for knightsaber: parts that the panel does not use were removed.
 
 //! Badge component implementation
 //!
@@ -15,15 +16,6 @@ pub struct Badge<C = ()> {
     pub class: Option<&'static str>,
     /// The badge content (text or other elements)
     pub children: Option<C>,
-}
-impl Badge<()> {
-    pub const fn new() -> Self {
-        Self {
-            variant: BadgeVariant::Default,
-            class: None,
-            children: None,
-        }
-    }
 }
 impl<C> Default for Badge<C> {
     fn default() -> Self {

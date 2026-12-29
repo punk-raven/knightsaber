@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
+// Changed for knightsaber: parts that the panel does not use were removed.
 
 //! Alert recipe - type-safe styling system for Alert component
 //!
@@ -45,8 +46,7 @@ mod variants {
 }
 
 /// Variant options for the alert
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, proa::ProaVariant)]
-#[variant(name = "variant", path = "crate::components::_proa::variant_spec")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AlertVariant {
     /// Default alert style
     #[default]
@@ -83,7 +83,6 @@ pub struct AlertRecipeProps {
 #[derive(Debug, Clone, Copy)]
 pub struct AlertRecipe {
     pub root: &'static str,
-    pub title: &'static str,
     pub description: &'static str,
     variant_default: AlertVariant,
 }
@@ -132,41 +131,13 @@ impl AttrValue for AlertStyle {
     }
 }
 
-/// AlertTitle slot classes.
-pub const ALERT_TITLE_CLASSES: &str =
-    tw_join!("mb-1", "font-medium", "leading-none", "tracking-tight");
-
 /// AlertDescription slot classes.
 pub const ALERT_DESCRIPTION_CLASSES: &str = tw_join!("text-sm", "[&_p]:leading-relaxed");
 
 /// Global alert recipe instance.
 pub const ALERT_RECIPE: AlertRecipe = AlertRecipe {
     root: base::ALERT_BASE,
-    title: ALERT_TITLE_CLASSES,
     description: ALERT_DESCRIPTION_CLASSES,
     variant_default: AlertVariant::Default,
 };
 
-/// Get the global alert recipe
-pub const fn alert_recipe() -> &'static AlertRecipe {
-    &ALERT_RECIPE
-}
-
-/// Compatibility resolver for callers of the former helper.
-pub const fn alert_classes(variant: AlertVariant) -> AlertStyle {
-    ALERT_RECIPE.resolve(AlertRecipeProps {
-        variant: Some(variant),
-    })
-}
-
-impl crate::components::_proa::variant_spec::ComponentSpec for AlertRecipe {
-    const NAME: &'static str = "Alert";
-
-    fn base_classes(&self) -> &'static str {
-        self.root
-    }
-
-    fn variant_metadata(&self) -> Vec<crate::components::_proa::variant_spec::VariantMetadata> {
-        vec![crate::components::_proa::variant_spec::variant_metadata::<AlertVariant>()]
-    }
-}

@@ -210,7 +210,6 @@ impl<L: DataLoader> WebRenderSync<L> for ShortText<'_> {
                         required: self.is_required,
                         invalid: self.invalid,
                         described_by: Some(&hint),
-                        ..TextArea::default()
                     },
                 }}
                 <p class="pb-text-limit" id={hint.as_str()}>"At most " {most} " characters."</p>
@@ -291,7 +290,6 @@ impl<L: DataLoader> WebRenderSync<L> for ReposField<'_> {
                         placeholder: "Search repositories",
                         noun: ("repository", "repositories"),
                         invalid: self.invalid,
-                        ..FolderSearch::default()
                     },
                 }}
                 {(!self.picked.is_empty()).then_some(Clear { name: "clear_repos", what: "Remove these repositories" })}

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Proa Labs, Inc.
 // SPDX-License-Identifier: Apache-2.0
+// Changed for knightsaber: parts that the panel does not use were removed.
 
 //! Sonner recipe — typed toaster placement and named mount-point slots.
 //!
@@ -34,8 +35,7 @@ impl ToastVariant {
 }
 
 /// Position of the toaster on the viewport.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, proa::ProaVariant)]
-#[variant(name = "position", path = "crate::components::_proa::variant_spec")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ToastPosition {
     TopLeft,
     TopCenter,
@@ -137,21 +137,6 @@ pub const SONNER_RECIPE: SonnerRecipe = SonnerRecipe {
     position_default: ToastPosition::BottomRight,
 };
 
-pub const fn sonner_recipe() -> &'static SonnerRecipe {
-    &SONNER_RECIPE
-}
-
 /// CSS variables consumed by the runtime-generated toast stack.
 pub const SONNER_THEME_CSS: &str = "[data-sonner-toaster]{--width:356px;--gap:14px;--offset:16px}";
 
-impl crate::components::_proa::variant_spec::ComponentSpec for SonnerRecipe {
-    const NAME: &'static str = "Sonner";
-
-    fn base_classes(&self) -> &'static str {
-        self.viewport
-    }
-
-    fn variant_metadata(&self) -> Vec<crate::components::_proa::variant_spec::VariantMetadata> {
-        vec![crate::components::_proa::variant_spec::variant_metadata::<ToastPosition>()]
-    }
-}

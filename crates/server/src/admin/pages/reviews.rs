@@ -99,14 +99,13 @@ pub(super) struct NoReviews {
 
 impl<L: DataLoader> WebRenderSync<L> for NoReviews {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        EmptyState::<()> {
+        EmptyState {
             title: "No reviews yet",
             description: if self.has_no_address {
                 "They appear here up to an hour after a pull request is opened."
             } else {
                 "They appear here when a pull request is opened."
             },
-            action: None,
         }
         .render(cx)
     }
