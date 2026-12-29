@@ -185,6 +185,27 @@ fn the_conversation_is_quoted_short_and_without_secrets() {
 }
 
 #[test]
+fn no_part_of_a_secret_is_left_where_a_comment_is_cut() {
+    let key = format!("ghp_{}", "a1B2".repeat(9));
+    for shown_part in [4, 25, 39] {
+        let before = ".".repeat(MAX_THREAD_CHARS - shown_part);
+        let one = case(&format!("{before}{key} and more"));
+        // The same for an older comment, which gets the room that the newer ones leave.
+        let mut two = case("Why?");
+        let older = Said {
+            by: Speaker::Reviewer,
+            text: format!("{}{key} and more", &before["Why?".len()..]),
+        };
+        two.thread.insert(0, older);
+        for case in [one, two] {
+            let shown = case.talk(|talk| talk.conversation());
+            let shown = hide_tokens(&shown);
+            assert!(!shown.contains("ghp_"), "{shown_part}");
+        }
+    }
+}
+
+#[test]
 fn a_long_reply_ends_with_a_sentence() {
     let long = "One sentence. ".repeat(100);
     let short = check::shorten(&long);
