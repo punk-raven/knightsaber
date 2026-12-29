@@ -66,34 +66,27 @@ fn below(text: &str, heading: &str, lines: &str) -> String {
 mod tests {
     use super::*;
 
-    fn rules(ids: &str) -> Vec<&'static PackRule> {
-        read(ids)
-    }
-
     #[test]
     fn unknown_and_repeated_ids_are_skipped() {
-        let found = rules("go-style/long-line,made-up,,go-style/long-line,readable/magic-number");
+        let found = read("go-style/long-line,made-up,,go-style/long-line,readable/magic-number");
         let ids: Vec<_> = found.iter().map(|rule| rule.id).collect();
         assert_eq!(ids, ["go-style/long-line", "readable/magic-number"]);
-        assert!(rules("").is_empty());
+        assert!(read("").is_empty());
     }
 
     #[test]
     fn a_default_prompt_gets_one_list_that_grows() {
-        let (one, count) = add("Look for bugs.\n", &rules("go-style/long-line"));
+        let (one, count) = add("Look for bugs.\n", &read("go-style/long-line"));
         assert_eq!(count, 1);
         assert!(one.starts_with("Look for bugs.\n\nRules that the team picked"));
-        let (two, count) = add(&one, &rules("go-style/long-line,go-style/needless-else"));
+        let (two, count) = add(&one, &read("go-style/long-line,go-style/needless-else"));
         assert_eq!((count, two.matches(HEADING).count()), (1, 1));
         assert_eq!(two.matches("\n- ").count(), 2);
-        assert_eq!(
-            add(&two, &rules("go-style/needless-else")),
-            (two.clone(), 0)
-        );
+        assert_eq!(add(&two, &read("go-style/needless-else")), (two.clone(), 0));
 
         // What stands after the list stays there.
         let own = format!("{one}\n\nAnswer in short.");
-        let (own, _) = add(&own, &rules("go-style/needless-else"));
+        let (own, _) = add(&own, &read("go-style/needless-else"));
         assert!(
             own.starts_with(&two) && own.ends_with("\n\nAnswer in short."),
             "{own}"
@@ -102,19 +95,19 @@ mod tests {
 
     #[test]
     fn a_custom_prompt_keeps_its_template_and_what_it_asks_for() {
-        let (new, count) = add(&custom_text(CUSTOM_PLACE), &rules("readable/magic-number"));
+        let (new, count) = add(&custom_text(CUSTOM_PLACE), &read("readable/magic-number"));
         let wish = custom_wish(&new).unwrap();
         assert!(count == 1 && wish.starts_with(WISH) && !new.contains(CUSTOM_PLACE));
         let (own, _) = add(
             &custom_text("Slow queries."),
-            &rules("readable/magic-number"),
+            &read("readable/magic-number"),
         );
         let wish = custom_wish(&own).unwrap();
         assert!(
             wish.starts_with("Slow queries.\n\nAdded code that breaks"),
             "{wish}"
         );
-        let (more, _) = add(&own, &rules("readable/magic-string"));
+        let (more, _) = add(&own, &read("readable/magic-string"));
         assert_eq!(more.matches(WISH).count(), 1);
     }
 }

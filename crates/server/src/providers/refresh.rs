@@ -214,6 +214,17 @@ mod tests {
     use crate::providers::EnvKeys;
     use crate::settings::Settings;
 
+    /// Asks only this Mistral.
+    async fn refresher(pool: PgPool, url: &str, catalog_url: Option<String>) -> Refresher {
+        let env = EnvKeys::default().with(GatewayKind::Mistral, "key", Some(url));
+        let providers = Providers::new(pool, HttpClient::new().unwrap(), env, None);
+        providers.take_over(&Settings::default()).await.unwrap();
+        Refresher {
+            providers,
+            catalog_url,
+        }
+    }
+
     #[sqlx::test(migrator = "crate::MIGRATIONS")]
     async fn prices_come_from_the_catalog_and_outlive_a_failed_update(pool: PgPool) {
         let outside = MockServer::start().await;
@@ -231,13 +242,7 @@ mod tests {
             .mount(&outside)
             .await;
         let url = outside.uri();
-        let env = EnvKeys::default().with(GatewayKind::Mistral, "key", Some(&url));
-        let providers = Providers::new(pool.clone(), HttpClient::new().unwrap(), env, None);
-        providers.take_over(&Settings::default()).await.unwrap();
-        let refresher = Refresher {
-            providers: providers.clone(),
-            catalog_url: Some(format!("{url}/api.json")),
-        };
+        let refresher = refresher(pool.clone(), &url, Some(format!("{url}/api.json"))).await;
         // The second time there is no catalog any more.
         for _ in 0..2 {
             refresher.refresh(&mut Round::default()).await.unwrap();
@@ -245,7 +250,8 @@ mod tests {
                 .execute(&pool)
                 .await
                 .unwrap();
-            let found = providers.models(GatewayKind::Mistral).await.unwrap();
+            let found = refresher.providers.models(GatewayKind::Mistral);
+            let found = found.await.unwrap();
             let [coder] = &found[..] else {
                 panic!("{found:?}");
             };
@@ -286,17 +292,12 @@ mod tests {
                 .await;
         }
         let url = outside.uri();
-        let env = EnvKeys::default().with(GatewayKind::Mistral, "key", Some(&url));
-        let providers = Providers::new(pool, HttpClient::new().unwrap(), env, None);
-        providers.take_over(&Settings::default()).await.unwrap();
-        let refresher = Refresher {
-            providers: providers.clone(),
-            catalog_url: Some(format!("{url}/api.json")),
-        };
+        let refresher = refresher(pool, &url, Some(format!("{url}/api.json"))).await;
         let work = refresher.finish_round(Duration::from_millis(5));
         let in_time = tokio::time::timeout(Duration::from_secs(120), work).await;
         in_time.expect("it does not wait for the next day");
-        let found = providers.models(GatewayKind::Mistral).await.unwrap();
+        let found = refresher.providers.models(GatewayKind::Mistral);
+        let found = found.await.unwrap();
         assert!(found[0].price().is_some(), "{found:?}");
         // A price list that has arrived is not fetched again.
         let asked = outside.received_requests().await.unwrap();
@@ -312,13 +313,7 @@ mod tests {
             .expect(1)
             .mount(&outside)
             .await;
-        let env = EnvKeys::default().with(GatewayKind::Mistral, "key", Some(&outside.uri()));
-        let providers = Providers::new(pool, HttpClient::new().unwrap(), env, None);
-        providers.take_over(&Settings::default()).await.unwrap();
-        let refresher = Refresher {
-            providers,
-            catalog_url: None,
-        };
+        let refresher = refresher(pool, &outside.uri(), None).await;
         assert!(refresher.refresh(&mut Round::default()).await.unwrap());
     }
 

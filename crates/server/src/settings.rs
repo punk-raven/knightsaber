@@ -888,7 +888,6 @@ pub(crate) async fn store(database: impl PgExecutor<'_>, settings: &Settings) ->
 
 #[cfg(test)]
 mod tests {
-    use knightsaber_llm::Connection;
     use serde_json::json;
 
     use super::*;
