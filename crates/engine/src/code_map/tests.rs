@@ -105,6 +105,32 @@ fn names_are_followed_through_files_that_pass_them_on() {
 }
 
 #[test]
+fn another_name_is_followed_into_files_that_also_have_the_first_one() {
+    let old = "export function Pick() { return 1; }\n";
+    let new = "export function Pick() { return 2; }\n";
+    let others = [
+        ("ui/index.ts", "export { Pick as Choose } from './pick';\n"),
+        (
+            "app/a.tsx",
+            "import { Choose } from '../ui';\n// Pick one.\nexport const A = () => <Choose />;\n",
+        ),
+        (
+            "app/b.tsx",
+            "import { Choose } from '../ui';\nimport { Pick } from '../ui/pick';\n\
+             export const B = () => <Pick />;\n\n\n\n\n\n\n\n\n\
+             export const C = () => <Choose />;\n",
+        ),
+    ];
+    let found = shown(&change(&[("ui/pick.ts", old, new)], &others));
+    let expected = [
+        "app/a.tsx (uses Pick in A)",
+        "app/b.tsx (uses Pick in B)",
+        "app/b.tsx (uses Pick in C)",
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn methods_are_told_apart_by_what_else_the_file_names() {
     let class = |body: &str| format!("class Cart:\n    def total(self):\n        return {body}\n");
     let others = [
