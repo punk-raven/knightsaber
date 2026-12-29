@@ -34,10 +34,11 @@ cargo test --release -p knightsaber-server -- --ignored --nocapture burst
 cargo test --release -p knightsaber-server -- --ignored --nocapture minute
 cargo test --release -p knightsaber-server -- --ignored --nocapture eight_large
 proof-runner/test/isolation.sh
+proof-runner/test/endless.sh
 cargo test -p knightsaber-server -- --ignored --nocapture real_recordings
 ```
 
-Server tests need the Postgres from [Develop](#develop). The next three measure a burst of webhooks, a minute of reviews with a GitHub that keeps failing, and the memory of eight large reviews at once. The last two need Docker: a hostile app looks for something to steal, and the sample app is recorded with a good change, a broken one and a regression.
+Server tests need the Postgres from [Develop](#develop). The next three measure a burst of webhooks, a minute of reviews with a GitHub that keeps failing, and the memory of eight large reviews at once. The last three need Docker: a hostile app looks for something to steal, pages hang without spoiling the rest of the proof, and the sample app is recorded with a good change, a broken one and a regression.
 
 ## Make a release
 
