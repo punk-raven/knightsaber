@@ -660,6 +660,10 @@ async fn find_and_sort(
         return Err(ReviewError::EditedPrompt(CallStep::Find));
     }
     merged.add_looks(looks);
+    // Before those about texts are added, whose lines were looked up.
+    for finding in &mut merged.repeated {
+        take_quoted_lines(finding, &pull_request.files);
+    }
     // Only now, so that the search for bugs has the first claim on the money.
     if matches!(source, Finder::Model(_)) {
         let found = docs::check(crew, options.docs, pull_request).await;
@@ -766,9 +770,6 @@ async fn conclude(
     sorted: Sorted,
     pull_request: &PullRequest,
 ) -> Review {
-    for finding in &mut merged.repeated {
-        take_quoted_lines(finding, &pull_request.files);
-    }
     let place_all = |findings: Vec<Checked>| -> Vec<PlacedFinding> {
         let diffs = || pull_request.files.iter().map(|file| &file.diff);
         let findings = findings.into_iter().map(|mut checked| {
