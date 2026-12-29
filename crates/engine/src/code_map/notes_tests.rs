@@ -6,8 +6,8 @@ use super::readability::Compared;
 use super::readability_tests::{change, hints};
 use crate::batch::plan;
 use crate::fixtures;
-use crate::related::SourceFile;
-use crate::review::ChangedFile;
+use crate::related::{Codebase, SourceFile};
+use crate::review::{ChangedFile, PullRequest};
 
 fn told(path: &str, old: &str, new: &str) -> String {
     hints(&[change(path, old, new)], 2_000)
@@ -249,6 +249,28 @@ fn a_copy_that_the_change_leaves_alone_is_told_when_it_is_wanted() {
         &other.replace(".total >", ".total >="),
     )];
     assert_eq!(told(&files, true), "");
+}
+
+#[tokio::test]
+async fn the_finder_waits_only_for_copies_that_it_is_told_about() {
+    let change = PullRequest {
+        files: vec![change("shop/new.py", "", &paid("pay", "cart", 9))],
+        codebase: Codebase::new(
+            [
+                source("shop/b.py", &paid("refund", "bill", 70)),
+                source("lib/c.py", &paid("charge", "fee", 1)),
+            ]
+            .map(Arc::unwrap_or_clone),
+        ),
+        ..PullRequest::default()
+    };
+    // What the finder waits for, and what is found beside it.
+    for (wants_copies, expected) in [(false, (0, 1)), (true, (1, 0))] {
+        let mut compared = Compared::look_up(&change, wants_copies).await;
+        let aside = compared.copies_aside(&change).await;
+        let found = (compared.clarity.copies.len(), aside.copies.len());
+        assert_eq!(found, expected, "{wants_copies}");
+    }
 }
 
 #[test]

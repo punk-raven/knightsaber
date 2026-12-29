@@ -461,6 +461,103 @@ async fn a_review_names_what_became_harder_without_a_finding() {
     assert_eq!(result.clarity, knightsaber_engine::Clarity::default());
 }
 
+/// A function whose names and values are its own.
+fn paid(name: &str, thing: &str, limit: u32) -> String {
+    format!(
+        "def {name}({thing}, user):\n    if {thing}.total > {limit}:\n        user.warn({thing}.id)\n        return None\n    {thing}.state = \"{name}\"\n    return save({thing}, user)\n"
+    )
+}
+
+/// The change of `shop/a.py` next to two functions that are built like `paid`.
+fn beside_copies(file: ChangedFile) -> PullRequest {
+    let copy = |path: &str, content| SourceFile {
+        path: path.into(),
+        content,
+    };
+    PullRequest {
+        codebase: Codebase::new([
+            copy("shop/b.py", paid("refund", "bill", 70)),
+            copy("lib/c.py", paid("charge", "fee", 1)),
+        ]),
+        ..pull_request(vec![file])
+    }
+}
+
+#[tokio::test]
+async fn a_review_names_a_third_copy_without_telling_the_finder() {
+    let models = Models::start(|step, _| match step {
+        "summarizer" => summary(),
+        _ => found(&[]),
+    })
+    .await;
+    let change = beside_copies(added("shop/a.py", &paid("pay", "cart", 9)));
+    let options = ReviewOptions::default();
+    let result = models.review(&options, &change).await;
+    let named = |review: &Review| {
+        let [own] = &review.clarity.copies[..] else {
+            panic!("{:?}", review.clarity);
+        };
+        let others = own.others.iter().map(|other| other.path.clone());
+        (own.name.clone(), others.collect::<Vec<_>>())
+    };
+    let expected = ("pay".into(), vec!["shop/b.py".into(), "lib/c.py".into()]);
+    assert_eq!(named(&result), expected);
+    let sent = models.sent_to("finder").await.remove(0);
+    let asked = finder_requests(&Prompts::default(), &options, &change).remove(0);
+    assert_eq!(asked.user, sent);
+    assert!(!sent.contains("was built like"));
+
+    // Without a finder there is nothing to wait for.
+    let again = recheck(&models.crew(), &result.candidates, &options, &change).await;
+    assert_eq!(named(&again.unwrap()), expected);
+}
+
+#[tokio::test]
+async fn the_finder_is_told_about_copies_when_they_are_wanted() {
+    let models = Models::start(|step, _| match step {
+        "summarizer" => summary(),
+        _ => found(&[]),
+    })
+    .await;
+    let new = paid("pay", "cart", 9).replace(".total >", ".total >=");
+    let diff = "diff --git a/shop/a.py b/shop/a.py\n--- a/shop/a.py\n+++ b/shop/a.py\n@@ -2,1 +2,1 @@\n-    if cart.total > 9:\n+    if cart.total >= 9:\n";
+    let change = beside_copies(ChangedFile {
+        diff: parse(diff).unwrap().remove(0),
+        content: Some(new),
+        already_reviewed: false,
+    });
+    let options = ReviewOptions {
+        finds_copies: true,
+        ..ReviewOptions::default()
+    };
+    models.review(&options, &change).await;
+    let sent = models.sent_to("finder").await.remove(0);
+    let hint = "- shop/a.py: pay was built like refund at shop/b.py:1, charge at lib/c.py:1.\n";
+    assert!(sent.contains(hint), "{sent}");
+    let asked = finder_requests(&Prompts::default(), &options, &change).remove(0);
+    assert_eq!(asked.user, sent);
+}
+
+#[tokio::test]
+async fn a_failed_search_for_bugs_ends_a_review_that_also_looks_for_copies() {
+    let models = Models::start(|_, _| found(&[])).await;
+    models.server.reset().await;
+    let refused = ResponseTemplate::new(401);
+    Mock::given(method("POST"))
+        .respond_with(refused)
+        .mount(&models.server)
+        .await;
+    let change = beside_copies(added("shop/a.py", &paid("pay", "cart", 9)));
+    let options = ReviewOptions {
+        summarize: false,
+        ..ReviewOptions::default()
+    };
+    let result = models
+        .try_review(&options, &change, &FinderMemory::default())
+        .await;
+    assert!(matches!(result, Err(ReviewError::Model(_))), "{result:?}");
+}
+
 #[tokio::test]
 async fn the_verifier_decides_what_is_reported_and_what_is_uncertain() {
     let models = Models::start(|step, _| match step {
