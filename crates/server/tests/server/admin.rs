@@ -210,7 +210,7 @@ async fn the_panel_keeps_bugs_remarks_missing_tests_and_dropped_findings_apart(p
     ];
     assert!(order.map(place).is_sorted(), "{html}");
     assert!(place("Unproven bug") < place("Left out"));
-    assert_eq!(html.matches("Not certain").count(), 1);
+    assert_eq!(html.matches("📡 Please check").count(), 1);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

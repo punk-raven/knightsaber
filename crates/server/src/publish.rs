@@ -480,10 +480,12 @@ mod tests {
             let found = vec![placed(finding, INLINE, uncertain)];
             let draft = draft_under(&rules, found, &look);
             let body = &draft.findings.unwrap().comments[0].body;
-            prop_assert_eq!(body.contains(UNCERTAIN_NOTE), uncertain);
+            // On the line below the picture, and only there.
+            let doubt = format!("</picture>\n\n{UNCERTAIN_NOTE}\n\n**");
+            prop_assert_eq!(body.contains(&doubt), uncertain);
+            prop_assert_eq!(body.matches(UNCERTAIN_NOTE).count(), usize::from(uncertain));
             prop_assert_eq!(body.contains("Breaks a rule of this repository"), !is_own);
             prop_assert_eq!(body.contains("Breaks the rule \""), is_own);
-            prop_assert_eq!(body.contains("_Not certain_"), uncertain);
             let shown = read(body);
             shown.assert_reaches_nobody();
             prop_assert!(shown.links.is_empty(), "{:?}", body);

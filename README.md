@@ -219,7 +219,7 @@ The price depends on the models, the size of the change and the guides that are 
 ## How it works
 
 1. A model reads the change and the code around it, and lists possible problems.
-2. A second model checks each one against the code. What it cannot confirm is dropped or marked as not certain.
+2. A second model checks each one against the code. What it cannot confirm is dropped or marked with "📡 Please check".
 3. A last step sorts the rest and keeps only what is worth interrupting someone for.
 4. Beside that, the security checks run without a model. No model can drop what they find.
 5. The server posts the summary, the comments and the score.
