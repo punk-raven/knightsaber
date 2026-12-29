@@ -932,7 +932,7 @@ pub(in crate::admin) struct LinesFragment {
     pub file: usize,
     pub gap: Gap,
     /// The whole file. Missing when GitHub does not hand it out.
-    pub text: Option<String>,
+    pub text: Option<Arc<str>>,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for LinesFragment {
