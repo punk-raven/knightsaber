@@ -27,6 +27,21 @@ fn a_promise_is_told_when_the_change_touches_its_code() {
     let new = old.replace("    return a\n", "    a -= 1\n    return a\n");
     assert!(told("a.py", old, &new).ends_with(line));
 
+    // At the end of the code, also with nothing below it.
+    let line = "- a.py: \"invariant: never negative\" is about code that the change touches.\n";
+    for code in [
+        "# invariant: never negative\ndef apply(cart):\n    if cart:\n        cart.total = 1\n",
+        "def apply(cart):\n    # invariant: never negative\n    cart.total = 1\n",
+    ] {
+        for below in ["", "\n\nx = 1\n"] {
+            let old = format!("{code}{below}");
+            let appended = |text: &str| told("a.py", &old, &format!("{code}{text}{below}"));
+            let text = appended("    cart.total -= 5\n");
+            assert!(text.ends_with(line), "{old}{text}");
+            assert_eq!(appended("\n\ndef more():\n    return 1\n"), "", "{old}");
+        }
+    }
+
     // Other code, a comment without a promise, and a promise that is new.
     assert_eq!(told("a.py", old, &old.replace("return 1", "return 2")), "");
     let plain = old.replace("Invariant: the", "The");
@@ -64,6 +79,22 @@ fn a_promise_that_goes_while_its_code_stays_is_told() {
         "",
         "below its statement"
     );
+
+    let old =
+        "# Invariant: the total is\n# never negative.\ndef total(cart):\n    return cart.sum\n";
+    for (from, to) in [
+        ("the total is\n", "the total is mostly\n"),
+        ("never", "sometimes"),
+        ("negative.\n", "negative.\n# Or it is zero.\n"),
+    ] {
+        let text = told("a.py", old, &old.replace(from, to));
+        assert!(
+            text.contains("never negative.\" is gone or worded anew"),
+            "{to}: {text}"
+        );
+    }
+    let wrapped = old.replace("total is\n# never", "total\n# is never");
+    assert_eq!(told("a.py", old, &wrapped), "");
 }
 
 #[test]

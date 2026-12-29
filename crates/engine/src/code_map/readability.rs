@@ -345,11 +345,12 @@ impl Compared {
         }
         let added = added_lines(diff);
         let old_root = old_tree.root_node();
-        let promises = promises::touched(old_root, &old_content, content, diff).into_iter();
-        self.hints
-            .extend(promises.map(|text| (path.clone(), Hint::Promise, text + ".")));
         let removed = (old_root, old_content.as_str(), &old_lines(diff));
         let new_root = (new_tree.root_node(), content.as_str(), &added);
+        let promises = promises::touched((removed.0, removed.1), (new_root.0, new_root.1), diff);
+        let promises = promises.into_iter();
+        self.hints
+            .extend(promises.map(|text| (path.clone(), Hint::Promise, text + ".")));
         let marks = switched_off::new_marks(path, removed, new_root);
         self.clarity.switched_off.extend(marks);
         let before = Version {
