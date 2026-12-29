@@ -3,9 +3,9 @@ use std::time::{Duration, Instant};
 use axum::http::StatusCode;
 use futures_util::{StreamExt, stream};
 use knightsaber_server::Mode;
-use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
+use crate::knowledge::number;
 use crate::support::{TestServer, WEBHOOK_SECRET, opened, webhook};
 
 const EVENTS: i64 = 5_000;
@@ -43,7 +43,8 @@ async fn a_burst_of_webhooks_is_accepted_and_every_review_runs_once(
         .collect()
         .await;
     let accepted_in = started.elapsed();
-    while unfinished(&pool).await > 0 {
+    let unfinished = "SELECT count(*) FROM reviews WHERE finished_at IS NULL";
+    while number(&pool, unfinished).await > 0 {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let finished_in = started.elapsed();
@@ -61,11 +62,4 @@ async fn a_burst_of_webhooks_is_accepted_and_every_review_runs_once(
         waits[waits.len() * 99 / 100],
         waits.len() as f64 / finished_in.as_secs_f64(),
     );
-}
-
-async fn unfinished(pool: &PgPool) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM reviews WHERE finished_at IS NULL")
-        .fetch_one(pool)
-        .await
-        .unwrap()
 }

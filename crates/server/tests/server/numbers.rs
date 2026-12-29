@@ -1,7 +1,7 @@
 //! What became of the findings of each rule, from the review to the suggestion to stop using it.
 
 use axum::http::StatusCode;
-use knightsaber_server::{AnswersMode, MIGRATIONS, Mode, SettingsStore};
+use knightsaber_server::{AnswersMode, MIGRATIONS, Mode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -11,7 +11,7 @@ use crate::fake::{Fake, file, findings};
 use crate::faults::{Site, wait_until};
 use crate::knowledge::{Panel, RULES, SERVICE, number, write};
 use crate::providers::encoded;
-use crate::support::{WEBHOOK_SECRET, signed, triage};
+use crate::support::{WEBHOOK_SECRET, change, signed, triage};
 
 const KNOWLEDGE: &str = "/agent-setup/knowledge";
 const CLEAN_UP: &str = "/agent-setup/knowledge?repo=9&show=clean_up";
@@ -34,10 +34,10 @@ struct Stage {
 impl Stage {
     async fn set(pool: PgPool) -> Self {
         let panel = Panel::start(pool).await;
-        let store = SettingsStore::new(panel.site.pool.clone());
-        let mut settings = store.load().await.unwrap();
-        settings.answers = AnswersMode::Live;
-        store.save(&settings).await.unwrap();
+        change(&panel.site.pool, |settings| {
+            settings.answers = AnswersMode::Live
+        })
+        .await;
         assert_eq!(panel.read().await, "done");
         panel.answer(SERVICE, "use").await;
         let own = format!(
@@ -71,8 +71,7 @@ impl Stage {
     async fn push(&self, head: &str, files: &[(&str, &str)]) {
         let files = files.iter().map(|(name, line)| file(name, line));
         self.panel.world().open(7, head, files.collect());
-        self.panel.site.push(head).await;
-        assert_eq!(self.panel.site.outcome(head).await, "posted");
+        assert_eq!(self.panel.site.review(head).await, "posted");
     }
 
     /// Copies the first review into other pull requests, where every finding has this mark.
@@ -231,10 +230,9 @@ async fn every_kind_of_rule_counts_what_became_of_its_findings(pool: PgPool) {
 async fn a_mostly_rejected_rule_is_suggested_until_somebody_keeps_or_stops_it(pool: PgPool) {
     let stage = Stage::set(pool).await;
     let pool = &stage.panel.site.pool;
-    let filters = async || stage.panel.page().await.contains("Clean up");
     stage.repeat(100..104, Some("wrong")).await;
     assert_eq!(stage.suggested().await, [false; 3], "four are too few");
-    assert!(!filters().await);
+    assert!(!stage.panel.page().await.contains("Clean up"));
     stage.repeat(104..105, Some("trivial")).await;
     stage.assert_numbers([[6, 0, 5]; 3]).await;
     assert_eq!(stage.suggested().await, [true; 3]);
@@ -340,8 +338,7 @@ async fn one_rule_of_a_pack_can_be_off_while_the_others_go_on(pool: PgPool) {
         panel.guides();
         let line = format!("s.items = {head}");
         panel.world().open(7, head, vec![file("src/c.go", &line)]);
-        panel.site.push(head).await;
-        assert_eq!(panel.site.outcome(head).await, "posted");
+        assert_eq!(panel.site.review(head).await, "posted");
         panel.guides()
     };
     let (text, other) = ("Copy a slice or map before", "Close files, response bodies");
@@ -424,8 +421,7 @@ async fn a_server_with_old_findings_is_upgraded_and_counts_only_new_ones(pool: P
     let html = page().await;
     assert!(html.contains("<b>0 fired</b>"), "{html}");
     assert!(!html.contains("Mostly rejected"), "{html}");
-    panel.site.push("new").await;
-    assert_eq!(panel.site.outcome("new").await, "posted");
+    assert_eq!(panel.site.review("new").await, "posted");
     let html = page().await;
     assert!(html.contains("<b>1 fired</b>"), "{html}");
     assert!(html.contains("<b>0 rejected</b>"), "{html}");

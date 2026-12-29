@@ -28,7 +28,7 @@ impl StoredCall {
     }
 }
 
-async fn stored_findings(pool: &PgPool, head_sha: &str) -> Value {
+pub async fn stored_findings(pool: &PgPool, head_sha: &str) -> Value {
     sqlx::query_scalar("SELECT findings FROM reviews WHERE head_sha = $1")
         .bind(head_sha)
         .fetch_one(pool)
@@ -40,8 +40,7 @@ async fn stored_findings(pool: &PgPool, head_sha: &str) -> Value {
 async fn a_review_keeps_its_calls_and_every_finding_names_its_own(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     site.fake.world().reported_cost = Some(0.5);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
 
     let calls = StoredCall::all(&site.pool).await;
     let id_of = |step: &str| {
@@ -76,8 +75,7 @@ async fn a_review_keeps_its_calls_and_every_finding_names_its_own(pool: PgPool) 
     let listed = vec![file("a.py", "wrong()"), file("b.py", "fine()")];
     world().open(7, "bbb", listed);
     world().findings = self::findings(&[]);
-    site.push("bbb").await;
-    assert_eq!(site.outcome("bbb").await, "posted");
+    assert_eq!(site.review("bbb").await, "posted");
     let later = stored_findings(&site.pool, "bbb").await;
     assert_eq!(later[0]["carried"], true, "{later}");
     assert_eq!(later[0]["calls"], findings[0]["calls"]);
@@ -91,8 +89,7 @@ async fn failed_and_repeated_calls_are_counted_and_quote_nobody(pool: PgPool) {
     site.fake
         .world()
         .go_wrong(Method::POST, "/chat/completions", 9, down);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
 
     let calls = StoredCall::all(&site.pool).await;
     let failed: Vec<_> = calls.iter().filter(|call| call.problem.is_some()).collect();

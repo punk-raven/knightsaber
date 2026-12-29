@@ -36,8 +36,7 @@ async fn told(site: &Site, head: &str) -> Value {
         world.open(7, head, vec![file("a.py", &line)]);
         world.custom_findings = findings(&[("a.py", &line)]);
     }
-    site.push(head).await;
-    assert_eq!(site.outcome(head).await, "posted");
+    assert_eq!(site.review(head).await, "posted");
     let world = site.fake.world();
     let messages: Value = serde_json::from_str(world.custom_prompts.last().unwrap()).unwrap();
     messages[0]["content"].clone()

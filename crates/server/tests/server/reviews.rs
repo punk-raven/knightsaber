@@ -2,14 +2,14 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use crate::support::{
-    TestServer, WEBHOOK_SECRET, finding, found, models, opened, signed, summary, webhook,
+    TestServer, WEBHOOK_SECRET, change, finding, found, models, opened, signed, summary, webhook,
 };
 use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode};
 use futures_util::future::join_all;
 use futures_util::{StreamExt, stream};
 use knightsaber_llm::GatewayKind;
-use knightsaber_server::{Mode, NewReview, Queue, SettingsStore};
+use knightsaber_server::{Mode, NewReview, Queue};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -209,15 +209,8 @@ async fn silent_mode_saves_the_review_without_writing_to_github(pool: PgPool) {
 async fn a_review_without_a_key_says_so_at_once_and_does_not_block(pool: PgPool) {
     let server = TestServer::start(pool, Mode::Live).await;
     server.pull_request("aaa", &[("a.py", "a1", "bad")]).await;
-    let mut settings = SettingsStore::new(server.pool.clone())
-        .load()
-        .await
-        .unwrap();
-    settings.finder = models(GatewayKind::Anthropic, "claude-x");
-    SettingsStore::new(server.pool.clone())
-        .save(&settings)
-        .await
-        .unwrap();
+    let finder = models(GatewayKind::Anthropic, "claude-x");
+    change(&server.pool, |settings| settings.finder = finder).await;
     server.push("aaa").await;
     assert_eq!(server.outcome("aaa").await, "failed");
     let check = server.sent("PATCH", "/repos/acme/web/check-runs/1").await;

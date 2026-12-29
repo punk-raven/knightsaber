@@ -760,18 +760,13 @@ impl World {
                 }
             }
             ("GET", ["pulls", number, "files"]) => page(self.pulls[&id(number)].files.clone()),
-            ("GET", ["git", "blobs", sha]) if self.tree.values().any(|text| blob_sha(text) == *sha) => {
-                let mut texts = self.tree.values();
-                let text = texts.find(|text| blob_sha(text) == *sha);
-                text.unwrap().clone().into_response()
-            }
             ("GET", ["git", "blobs", sha]) => {
-                let text = self
-                    .pulls
-                    .values()
-                    .flat_map(|pull| &pull.files)
-                    .find(|file| file["sha"] == *sha)
-                    .and_then(|file| file["blob"].as_str());
+                let mut texts = self.tree.values().map(String::as_str);
+                let mut files = self.pulls.values().flat_map(|pull| &pull.files);
+                let text = texts.find(|text| blob_sha(text) == *sha).or_else(|| {
+                    let file = files.find(|file| file["sha"] == *sha);
+                    file.and_then(|file| file["blob"].as_str())
+                });
                 text.map_or_else(not_found, |text| text.to_owned().into_response())
             }
             ("POST", ["check-runs"]) => {
@@ -973,7 +968,6 @@ impl Fake {
             rule_breaks: json!([]),
             guide_findings: json!([]),
             guide_breaks: json!([]),
-            guide_prompts: Vec::new(),
             verdicts: json!([]),
             lookups: json!([]),
             later_verdicts: json!([]),
@@ -1115,5 +1109,4 @@ fn meaning(text: &str) -> [f32; 4] {
         is_about(&["login", "password"]),
         0.1,
     ]
-    .map(|about: f32| about)
 }

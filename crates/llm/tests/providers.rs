@@ -15,7 +15,7 @@ use knightsaber_llm::{
     Price, ReservationId, Usage,
 };
 use serde_json::{Value, json};
-use support::{Answer, PROMPT, client, connection, gateway, gateway_for};
+use support::{Answer, PROMPT, answers, client, connection, gateway, gateway_for};
 use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -435,10 +435,7 @@ fn good(kind: GatewayKind) -> Value {
 
 async fn ask(kind: GatewayKind, status: u16, body: &Value) -> (Result<Usage, LlmError>, usize) {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(status).set_body_json(body))
-        .mount(&server)
-        .await;
+    answers(&server, ResponseTemplate::new(status).set_body_json(body)).await;
     let answer = client(vec![gateway_for("coder", kind, &server)])
         .complete::<Answer>(&PROMPT)
         .await
@@ -657,10 +654,13 @@ async fn a_model_that_the_key_may_not_use_is_named_and_left_to_the_backup() {
         (OpenRouter, 404, &gone),
     ] {
         let (first, second) = (MockServer::start().await, MockServer::start().await);
-        for (server, status, body) in [(&first, status, body), (&second, 200, &good(Groq))] {
+        // The first is asked alone, and then again before the backup.
+        for (server, status, body, calls) in
+            [(&first, status, body, 2), (&second, 200, &good(Groq), 1)]
+        {
             Mock::given(method("POST"))
                 .respond_with(ResponseTemplate::new(status).set_body_json(body))
-                .expect(1)
+                .expect(calls)
                 .mount(server)
                 .await;
         }
@@ -671,11 +671,6 @@ async fn a_model_that_the_key_may_not_use_is_named_and_left_to_the_backup() {
                 if *gateway == kind && model == "vendor/model"),
             "{kind}: {error}"
         );
-        first.reset().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(status).set_body_json(body))
-            .mount(&first)
-            .await;
         let both = client(vec![gateway(kind, &first), gateway(Groq, &second)]);
         let answer = both.complete::<Answer>(&PROMPT).await.unwrap();
         assert_eq!(answer.gateway, Groq);
@@ -794,10 +789,8 @@ async fn each_platform_gets_the_fields_that_it_needs() {
             .unwrap();
     }
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(good(Together)))
-        .mount(&server)
-        .await;
+    let answer = ResponseTemplate::new(200).set_body_json(good(Together));
+    answers(&server, answer).await;
     client(vec![gateway(Together, &server)])
         .complete::<Answer>(&PROMPT)
         .await
@@ -864,10 +857,7 @@ async fn a_server_that_cuts_the_prompt_is_noticed() {
         let server = MockServer::start().await;
         let mut answer = good(OwnServer);
         answer["usage"] = json!({"prompt_tokens": counted, "completion_tokens": 5});
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
-            .mount(&server)
-            .await;
+        answers(&server, ResponseTemplate::new(200).set_body_json(answer)).await;
         let prompt = knightsaber_llm::Prompt {
             user: &long,
             ..PROMPT
@@ -965,10 +955,7 @@ async fn a_cost_that_the_provider_reports_is_used() {
     let reply = ResponseTemplate::new(200)
         .set_body_json(good(OwnServer))
         .insert_header("x-litellm-response-cost", "0.25");
-    Mock::given(method("POST"))
-        .respond_with(reply)
-        .mount(&server)
-        .await;
+    answers(&server, reply).await;
     let answer = client(vec![gateway(OwnServer, &server)])
         .complete::<Answer>(&PROMPT)
         .await
@@ -1156,10 +1143,7 @@ impl Budget for Closed {
 async fn a_reached_limit_of_one_provider_leads_to_the_backup_or_to_waiting() {
     let server = MockServer::start().await;
     let answered = ResponseTemplate::new(200).set_body_json(good(Groq));
-    Mock::given(method("POST"))
-        .respond_with(answered)
-        .mount(&server)
-        .await;
+    answers(&server, answered).await;
     for may_use_backup in [true, false] {
         let budget = Arc::new(Closed {
             provider: OpenRouter,

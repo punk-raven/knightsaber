@@ -6,12 +6,13 @@ use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
 use tower::ServiceExt;
 
-use crate::admin::{form, page_at, sign_in, text};
+use crate::admin::{form, open_page, sign_in};
+use crate::automation::know_repo;
 use crate::fake::{APP_LOGIN, Fake, Trouble, file, findings, said};
 use crate::faults::{Site, hours_ago, swept, wait_until};
 use crate::providers::encoded;
 use crate::scans::{commit, leaky, token};
-use crate::support::{WEBHOOK_SECRET, opened, signed};
+use crate::support::{WEBHOOK_SECRET, change, opened, signed};
 
 const NO_ACCESS: &str = "I only answer people with write access to this repository.";
 const LINE: &str = "divide(total)";
@@ -54,13 +55,6 @@ struct Stage {
     cookie: String,
 }
 
-async fn change(pool: &PgPool, change: impl FnOnce(&mut Settings)) {
-    let store = SettingsStore::new(pool.clone());
-    let mut settings = store.load().await.unwrap();
-    change(&mut settings);
-    store.save(&settings).await.unwrap();
-}
-
 impl Stage {
     async fn set(pool: PgPool, mode: AnswersMode) -> Self {
         Self::set_with(pool, mode, vec![guarded("a.py")], about_the_line("a.py")).await
@@ -78,8 +72,7 @@ impl Stage {
             }
             world.people.insert("visitor".into(), "read".into());
         }
-        site.push("aaa").await;
-        assert_eq!(site.outcome("aaa").await, "posted");
+        assert_eq!(site.review("aaa").await, "posted");
         assert_eq!(site.fake.world().inline.len(), 1);
         let cookie = sign_in(&site.router).await;
         Self { site, cookie }
@@ -174,10 +167,7 @@ impl Stage {
     }
 
     async fn page(&self, url: &str) -> String {
-        let request = page_at(url, &self.cookie);
-        let response = self.site.router.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK, "{url}");
-        text(response).await
+        open_page(&self.site.router, &self.cookie, url).await
     }
 
     async fn send(&self, url: &str, body: &str) -> StatusCode {
@@ -197,8 +187,7 @@ impl Stage {
     async fn push_more(&self, head: &str) {
         let files = vec![guarded("a.py"), file("b.py", &format!("more_{head}()"))];
         self.site.fake.world().open(7, head, files);
-        self.site.push(head).await;
-        assert_eq!(self.site.outcome(head).await, "posted");
+        assert_eq!(self.site.review(head).await, "posted");
     }
 }
 
@@ -675,8 +664,7 @@ async fn a_leaked_secret_stays_and_never_reaches_a_model(pool: PgPool) {
         world.commits.insert(7, vec![commit("aaa", files)]);
         world.people.insert("dana".into(), "admin".into());
     }
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let cookie = sign_in(&site.router).await;
     let stage = Stage { site, cookie };
     let mut wish = said("set_aside", "stands", &format!("The value is {}.", token()));
@@ -966,13 +954,7 @@ async fn the_same_reason_in_two_pull_requests_becomes_a_suggestion(pool: PgPool)
     answer["lesson"] = json!(lesson);
     stage.site.fake.world().answer = answer.clone();
     stage.say("dana", "Totals are never zero here.").await;
-    sqlx::query(
-        "INSERT INTO sweeps (repo_id, installation_id, repo, swept_until)
-         VALUES (9, 5, 'acme/web', now())",
-    )
-    .execute(&stage.site.pool)
-    .await
-    .unwrap();
+    know_repo(&stage.site.pool).await;
     let knowledge = "/agent-setup/knowledge?repo=9";
     assert!(!stage.page(knowledge).await.contains("Suggested"));
 

@@ -150,20 +150,33 @@ fn completion(content: &Value) -> ResponseTemplate {
     }))
 }
 
-struct Clients(Crew);
-
-impl Clients {
-    /// The answers carry their own price.
-    fn setup(&self) -> Setup<'_> {
-        Setup {
-            steps: Steps::All(&self.0),
-            prices: StepPrices::default(),
-        }
-    }
+/// Reviews every case of the manifest that has no result yet.
+async fn attempt(
+    shop: &Shop,
+    manifest: &Manifest,
+    models: &Crew,
+    max_usd: f64,
+    results: &RunDir,
+) -> Progress {
+    // The answers carry their own price.
+    let setup = Setup {
+        steps: Steps::All(models),
+        prices: StepPrices::default(),
+    };
+    run(
+        whole(&shop.repo()),
+        manifest,
+        setup,
+        &options(),
+        limits(max_usd),
+        results,
+    )
+    .await
+    .unwrap()
 }
 
 /// Reports the lost tax in every change, so it is not grounded in the clean one.
-async fn fake_models() -> (MockServer, Clients) {
+async fn fake_models() -> (MockServer, Crew) {
     let server = MockServer::start().await;
     let summary = json!({"overview": "Changes a shop.", "walkthrough": [], "focus": []});
     answer(&server, "summarizer", summary).await;
@@ -209,12 +222,8 @@ async fn fake_models() -> (MockServer, Clients) {
         ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
             .with_retry_delay(Duration::from_millis(1))
     };
-    let clients = Clients(Crew::new(
-        client("reviewer"),
-        client("verifier"),
-        client("summarizer"),
-    ));
-    (server, clients)
+    let crew = Crew::new(client("reviewer"), client("verifier"), client("summarizer"));
+    (server, crew)
 }
 
 #[tokio::test]
@@ -317,29 +326,10 @@ async fn preview_counts_every_call() {
 async fn a_run_stops_at_the_limit_resumes_and_is_scored() {
     let shop = Shop::new("run");
     let (server, models) = fake_models().await;
-    let (repo, manifest, results) = (shop.repo(), shop.manifest(2), shop.results());
-    let options = options();
+    let (manifest, results) = (shop.manifest(2), shop.results());
 
-    let first = run(
-        whole(&repo),
-        &manifest,
-        models.setup(),
-        &options,
-        limits(4.0),
-        &results,
-    )
-    .await
-    .unwrap();
-    let second = run(
-        whole(&repo),
-        &manifest,
-        models.setup(),
-        &options,
-        limits(5.0),
-        &results,
-    )
-    .await
-    .unwrap();
+    let first = attempt(&shop, &manifest, &models, 4.0, &results).await;
+    let second = attempt(&shop, &manifest, &models, 5.0, &results).await;
 
     // Each case reserves four calls at 1.00. Then the bug costs 1.00, and the clean one has nothing
     // to verify or sort.
@@ -396,34 +386,15 @@ async fn a_run_stops_at_the_limit_resumes_and_is_scored() {
 #[tokio::test]
 async fn failed_reviews_are_charged_and_tried_again() {
     let shop = Shop::new("failed");
-    let (repo, manifest, results) = (shop.repo(), shop.manifest(2), shop.results());
-    let options = options();
+    let (manifest, results) = (shop.manifest(2), shop.results());
     let nowhere = ModelClient::new(HttpClient::new().unwrap(), Vec::new());
-    let offline = Clients(Crew::from(nowhere));
-    let failed = run(
-        whole(&repo),
-        &manifest,
-        offline.setup(),
-        &options,
-        limits(9.0),
-        &results,
-    )
-    .await
-    .unwrap();
+    let offline = Crew::from(nowhere);
+    let failed = attempt(&shop, &manifest, &offline, 9.0, &results).await;
     assert_eq!((failed.failed, failed.charged_usd), (2, 8.0));
     assert_eq!(score(&manifest, &results, 0).unwrap().failed, 2);
 
     let (_server, models) = fake_models().await;
-    let retried = run(
-        whole(&repo),
-        &manifest,
-        models.setup(),
-        &options,
-        limits(16.0),
-        &results,
-    )
-    .await
-    .unwrap();
+    let retried = attempt(&shop, &manifest, &models, 16.0, &results).await;
     assert_eq!((retried.reviewed, retried.charged_usd), (2, 9.5));
 }
 

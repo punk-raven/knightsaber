@@ -21,7 +21,6 @@ async fn pick(panel: &Panel, url: &str, body: &str) -> (StatusCode, String) {
     (response.status(), to)
 }
 
-/// What stands in the editor of a prompt.
 fn editor(html: &str) -> &str {
     let editor = html.split("name=\"text\"").nth(1).unwrap();
     editor.split("</textarea>").next().unwrap()

@@ -57,8 +57,7 @@ pub fn open(site: &Site, head: &str, in_archive: bool) {
 async fn rules_and_comments_that_do_not_fit_the_code_get_a_comment(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     open(&site, "aaa", true);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     {
         let world = site.fake.world();
         let text = |path: &str| {
@@ -94,8 +93,7 @@ async fn rules_and_comments_that_do_not_fit_the_code_get_a_comment(pool: PgPool)
 async fn a_rule_file_that_could_not_be_compared_is_named(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     open(&site, "aaa", false);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let note = "AGENTS.md was not compared with the code: its rules could not be read.";
     assert_eq!(site.notes("aaa").await, [note]);
     let world = site.fake.world();
@@ -117,8 +115,7 @@ async fn a_check_that_is_switched_off_says_nothing(pool: PgPool) {
     assert!(!stored.rules && stored.comments);
 
     open(&site, "aaa", true);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let world = site.fake.world();
     let paths: Vec<_> = world.inline.iter().map(|own| &own["path"]).collect();
     assert_eq!(paths, ["src/d.py"]);
@@ -151,8 +148,7 @@ async fn review_with_callers(site: &Site, cookie: &str, is_on: bool, more: &[(St
         world.prompts.clear();
         world.open(7, head, vec![change]);
     }
-    site.push(head).await;
-    site.outcome(head).await;
+    site.review(head).await;
     let world = site.fake.world();
     let mut prompts = world.prompts.iter();
     let sees = prompts.any(|text| text.contains("=== app.py (uses total) ==="));
@@ -252,8 +248,7 @@ async fn the_finder_hears_about_copies_once_it_is_switched_on(pool: PgPool) {
             world.prompts.clear();
             world.open(7, head, vec![change]);
         }
-        site.push(head).await;
-        assert_eq!(site.outcome(head).await, "posted");
+        assert_eq!(site.review(head).await, "posted");
         let seen = site.fake.world().prompts.join("\n");
         assert_eq!(seen.contains("order.py:1"), is_on, "{seen}");
     }
@@ -266,8 +261,7 @@ async fn the_finder_hears_about_copies_once_it_is_switched_on(pool: PgPool) {
 async fn files_that_were_not_compared_with_the_guides_are_counted(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     site.fake.world().guide_findings = json!("an answer in the wrong shape");
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let world = site.fake.world();
     assert_eq!(world.inline.len(), 1);
     let summary = &world.summaries.last().unwrap().1;
@@ -302,8 +296,7 @@ async fn seen_for(site: &Site, head: &str, new: &[(&str, &str)], more: &Texts) -
         world.prompts.clear();
         world.open(7, head, new.iter().map(change).collect());
     }
-    site.push(head).await;
-    site.outcome(head).await;
+    site.review(head).await;
     site.fake.world().prompts.join("\n")
 }
 
@@ -352,8 +345,7 @@ async fn the_check_looks_up_what_is_unclear_once_it_is_switched_on(pool: PgPool)
             world.later_verdicts = verdict("confirmed", "return 0");
             world.verifier_prompts.clear();
         }
-        site.push(head).await;
-        assert_eq!(site.outcome(head).await, "posted");
+        assert_eq!(site.review(head).await, "posted");
         let world = site.fake.world();
         assert_eq!(world.inline.len(), usize::from(is_on), "{:?}", world.inline);
         assert_eq!(world.verifier_prompts.len(), 1 + usize::from(is_on));

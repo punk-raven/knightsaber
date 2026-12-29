@@ -12,7 +12,7 @@ use sqlx::PgPool;
 use tokio_util::sync::DropGuard;
 use tower::ServiceExt;
 
-use crate::admin::{form, page_at, sign_in, text};
+use crate::admin::{form, open_page, page_at, sign_in, text};
 use crate::fake::{Fake, OtherAccount, Trouble};
 use crate::faults::wait_until;
 use crate::support::{WEBHOOK_SECRET, serve_with, signed};
@@ -63,9 +63,7 @@ impl Home {
     }
 
     async fn page(&self, url: &str) -> String {
-        let response = self.get(url).await;
-        assert_eq!(response.status(), StatusCode::OK, "{url}");
-        text(response).await
+        open_page(&self.router, &self.cookie, url).await
     }
 
     /// Where a page leads.

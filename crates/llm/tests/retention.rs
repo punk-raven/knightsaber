@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use support::{Answer, PROMPT, client, connection, gateway_for};
+use support::{Answer, PROMPT, answers, client, connection, gateway_for, good};
 
 const SOL: &str = "openai/gpt-6.2-sol";
 const LUNA: &str = "openai/gpt-6-luna";
@@ -60,13 +60,6 @@ fn demanding(
     }
 }
 
-async fn answers(server: &MockServer, response: ResponseTemplate) {
-    Mock::given(method("POST"))
-        .respond_with(response)
-        .mount(server)
-        .await;
-}
-
 async fn ask(gateway: GatewayConfig) -> Result<Completion<Answer>, LlmError> {
     client(vec![gateway]).complete(&PROMPT).await
 }
@@ -79,18 +72,11 @@ async fn sent(server: &MockServer) -> Vec<Value> {
     posts.map(|request| request.body_json().unwrap()).collect()
 }
 
-fn chat() -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({
-        "choices": [{"message": {"content": r#"{"word": "hi"}"#}, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "cost": 0.1},
-    }))
-}
-
 #[tokio::test]
 async fn openrouter_may_only_ask_companies_that_keep_nothing() {
     let server = MockServer::start().await;
     lists(&server).await;
-    answers(&server, chat()).await;
+    answers(&server, good()).await;
     let kind = GatewayKind::OpenRouter;
     assert_eq!(route(kind, SOL, &server).await, None);
     let route = route(kind, LUNA, &server).await.unwrap();
@@ -115,7 +101,7 @@ async fn openrouter_may_only_ask_companies_that_keep_nothing() {
 async fn vercel_is_told_with_the_call() {
     let server = MockServer::start().await;
     lists(&server).await;
-    answers(&server, chat()).await;
+    answers(&server, good()).await;
     let kind = GatewayKind::Vercel;
     assert_eq!(route(kind, SOL, &server).await, None);
     let route = route(kind, LUNA, &server).await.unwrap();
@@ -130,7 +116,7 @@ async fn vercel_is_told_with_the_call() {
 async fn without_the_demand_nothing_is_added() {
     for kind in [GatewayKind::OpenRouter, GatewayKind::Vercel] {
         let server = MockServer::start().await;
-        answers(&server, chat()).await;
+        answers(&server, good()).await;
         ask(gateway_for(LUNA, kind, &server)).await.unwrap();
         let body = &sent(&server).await[0];
         assert!(body["provider"].get("zdr").is_none());
@@ -143,7 +129,7 @@ async fn without_the_demand_nothing_is_added() {
 #[tokio::test]
 async fn nothing_is_sent_to_a_provider_that_cannot_promise_it() {
     let server = MockServer::start().await;
-    answers(&server, chat()).await;
+    answers(&server, good()).await;
     for (kind, assurance) in [
         (GatewayKind::DeepSeek, Assurance::Confirmed),
         (GatewayKind::MeshApi, Assurance::Documented),

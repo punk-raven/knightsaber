@@ -4,7 +4,7 @@ mod support;
 
 use knightsaber_llm::{GatewayKind, LlmError};
 use serde_json::{Value, json};
-use support::{Answer, PROMPT, client, gateway};
+use support::{Answer, PROMPT, answers, client, gateway};
 use wiremock::matchers::{body_partial_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -104,10 +104,7 @@ async fn a_backup_with_a_lasting_problem_does_not_hide_a_passing_outage() {
     for status in [503, 402] {
         for (server, status) in [(&primary, status), (&backup, 401)] {
             server.reset().await;
-            Mock::given(method("POST"))
-                .respond_with(ResponseTemplate::new(status))
-                .mount(server)
-                .await;
+            answers(server, ResponseTemplate::new(status)).await;
         }
 
         let error = client(gateways())

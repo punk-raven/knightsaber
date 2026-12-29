@@ -1,18 +1,16 @@
 //! What people write on the code of a pull request, and what is learned from it after the merge.
 
-use axum::http::header::LOCATION;
 use axum::http::{Method, StatusCode};
-use knightsaber_server::{Limits, Settings, SettingsStore};
+use knightsaber_server::{Limits, SettingsStore};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-use crate::admin::form;
 use crate::fake::{APP_LOGIN, Trouble, file};
 use crate::faults::{hours_ago, wait_until};
 use crate::knowledge::{Panel, number};
 use crate::providers::encoded;
-use crate::support::{WEBHOOK_SECRET, opened, serve_saved, webhook};
+use crate::support::{WEBHOOK_SECRET, change, opened, serve_saved, webhook};
 
 const RULE: &str = "Prices are stored as whole cents.";
 const SAID: &str = "We always store prices as whole cents.";
@@ -47,22 +45,8 @@ impl Stage {
 
     async fn switch(&self, is_on: bool) {
         let body = format!("comments={is_on}");
-        let request = form(
-            "/settings/memory/comments",
-            &self.panel.cookie,
-            "same-origin",
-            &body,
-        );
-        let response = self.panel.site.router.clone().oneshot(request).await;
-        let next = response.unwrap().headers()[LOCATION].clone();
+        let next = self.panel.send("/settings/memory/comments", &body).await;
         assert_eq!(next, "/settings/memory?done=saved");
-    }
-
-    async fn change(&self, change: impl FnOnce(&mut Settings)) {
-        let store = SettingsStore::new(self.panel.site.pool.clone());
-        let mut settings = store.load().await.unwrap();
-        change(&mut settings);
-        store.save(&settings).await.unwrap();
     }
 
     fn open(&self, number: i64, comments: &[(&str, &str)]) {
@@ -374,9 +358,8 @@ async fn a_reached_daily_limit_is_waited_for_and_every_call_counts_for_it(pool: 
     let spent = "SELECT (sum(usd) * 100)::int8 FROM spending";
     assert_eq!(stage.number(spent).await, 25);
 
-    stage
-        .change(|settings| settings.limits = Limits::new(0.5, 0.5).unwrap())
-        .await;
+    let limits = Limits::new(0.5, 0.5).unwrap();
+    change(&stage.panel.site.pool, |settings| settings.limits = limits).await;
     stage.run("UPDATE spending SET usd = 0.4999999").await;
     stage.open(21, &[("kim", SAID)]);
     stage.merge(21).await;
@@ -397,13 +380,10 @@ async fn a_reached_daily_limit_is_waited_for_and_every_call_counts_for_it(pool: 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn no_provider_that_may_keep_the_comments_gets_them(pool: PgPool) {
     let stage = Stage::set(pool).await;
-    stage
-        .change(|settings| {
-            let mut stored = serde_json::to_value(&*settings).unwrap();
-            stored["zero_retention"]["is_on"] = json!(true);
-            *settings = serde_json::from_value(stored).unwrap();
-        })
-        .await;
+    change(&stage.panel.site.pool, |settings| {
+        settings.zero_retention.is_on = true
+    })
+    .await;
     stage.learn(20, &[("kim", SAID)]).await;
     assert_eq!((stage.asked(), stage.number(LESSONS).await), (0, 0));
 }

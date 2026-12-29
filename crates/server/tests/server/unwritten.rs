@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use knightsaber_llm::Price;
-use knightsaber_server::SettingsStore;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::types::Json;
@@ -13,6 +12,7 @@ use tower::ServiceExt;
 use crate::admin::form;
 use crate::fake::{Trouble, World};
 use crate::knowledge::{Panel, number, write};
+use crate::support::change;
 
 const RULE: &str = "Every route checks access through require_access.";
 const OPEN: &str = "SELECT count(*) FROM unwritten_rules WHERE NOT is_settled";
@@ -193,10 +193,7 @@ async fn a_cancelled_search_suggests_nothing_and_never_runs_twice_at_once(pool: 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn the_spending_limit_ends_a_search_and_its_calls_are_in_the_logs(pool: PgPool) {
     let panel = start(pool).await;
-    let store = SettingsStore::new(panel.site.pool.clone());
-    let mut settings = store.load().await.unwrap();
-    settings.reading_usd = 1.0;
-    store.save(&settings).await.unwrap();
+    change(&panel.site.pool, |settings| settings.reading_usd = 1.0).await;
     set_price(&panel.site.pool, "verifier", &Price::flat(1.5, 7.5)).await;
     let (_, html) = panel.get("/agent-setup/knowledge/search?repo=9").await;
     let price = "It costs about $0.21 and never more than $1.00.";

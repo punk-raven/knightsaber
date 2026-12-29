@@ -17,7 +17,7 @@ use sqlx::PgPool;
 use tokio_util::sync::DropGuard;
 use tower::ServiceExt;
 
-use crate::admin::{form, page_at, sign_in, text};
+use crate::admin::{form, open_page, page_at, sign_in, text};
 use crate::fake::{Fake, Trouble, app, file, findings};
 use crate::faults::{hours_ago, wait_until};
 use crate::providers::{Panel, encoded};
@@ -112,9 +112,7 @@ impl Setup {
     }
 
     async fn page(&self, url: &str) -> String {
-        let response = self.get(url).await;
-        assert_eq!(response.status(), StatusCode::OK, "{url}");
-        text(response).await
+        open_page(&self.router, &self.cookie, url).await
     }
 
     async fn post(&self, url: &str, body: &str) -> Response<Body> {
@@ -512,8 +510,7 @@ async fn whoever_comes_back_without_an_app_finds_what_they_entered(pool: PgPool)
     let html = text(setup.send(request).await).await;
     assert_eq!(address_field(&html), "");
     // Nothing that this server would not have saved.
-    let name = draft.split('=').next().unwrap();
-    let forged = format!("{name}=owner=me&organization=a%2Fb&address=http%3A%2F%2F10.0.0.1");
+    let forged = format!("{draft_name}=owner=me&organization=a%2Fb&address=http%3A%2F%2F10.0.0.1");
     let html = back(&forged).await;
     assert_eq!(address_field(&html), "");
     assert!(!html.contains("a/b"));

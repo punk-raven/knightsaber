@@ -16,7 +16,9 @@ use tokio_util::sync::DropGuard;
 use tower::ServiceExt;
 
 use crate::fake::{Fake, Trouble, comment_url, file, findings};
-use crate::support::{PATIENCE, WEBHOOK_SECRET, opened, serve, serve_with, triage, webhook};
+use crate::support::{
+    PATIENCE, WEBHOOK_SECRET, opened, serve, serve_with, status, triage, webhook,
+};
 
 pub struct Site {
     pub fake: Fake,
@@ -103,13 +105,7 @@ impl Site {
     }
 
     pub async fn status(&self, head_sha: &str) -> Option<String> {
-        sqlx::query_scalar(
-            "SELECT status::text FROM reviews WHERE head_sha = $1 AND finished_at IS NOT NULL",
-        )
-        .bind(head_sha)
-        .fetch_optional(&self.pool)
-        .await
-        .unwrap()
+        status(&self.pool, head_sha).await
     }
 
     pub async fn outcome(&self, head_sha: &str) -> String {
@@ -125,6 +121,12 @@ impl Site {
                 .unwrap();
         println!("{head_sha} {status}: {error:?}");
         status
+    }
+
+    /// Pushes a commit, waits until its review has ended and returns the status.
+    pub async fn review(&self, head_sha: &str) -> String {
+        self.push(head_sha).await;
+        self.outcome(head_sha).await
     }
 
     pub async fn no_check_is_left_spinning(&self) {
@@ -148,6 +150,10 @@ impl Site {
         self.fake.world().checks.last().unwrap().title.clone()
     }
 
+    pub fn summary(&self) -> String {
+        self.fake.world().summaries.last().unwrap().1.clone()
+    }
+
     pub fn review_count(&self) -> usize {
         self.fake.world().reviews.len()
     }
@@ -159,14 +165,12 @@ async fn a_review_github_accepted_without_answering_counts_as_posted(pool: PgPoo
     site.fake
         .world()
         .go_wrong(Method::POST, "/pulls/7/reviews", 1, Trouble::LoseReply);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     assert_eq!(site.last_check(), "Reviewed");
 
     let files = vec![file("a.py", "wrong()"), file("b.py", "fine()")];
     site.fake.world().open(7, "bbb", files);
-    site.push("bbb").await;
-    assert_eq!(site.outcome("bbb").await, "posted");
+    assert_eq!(site.review("bbb").await, "posted");
     assert_eq!(site.review_count(), 1, "the finding was repeated");
 }
 
@@ -179,8 +183,7 @@ async fn a_review_is_never_posted_twice_while_nobody_can_tell_whether_it_arrived
         let down = Trouble::Refuse(503, vec![], "Unavailable");
         world.go_wrong(Method::GET, "/pulls/7/reviews", 6, down);
     }
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     assert_eq!(site.review_count(), 1);
     assert_eq!(site.fake.world().prompts.len(), 1);
 }
@@ -226,8 +229,7 @@ async fn a_long_outage_delays_a_review_and_a_lasting_refusal_ends_it(pool: PgPoo
     site.fake
         .world()
         .go_wrong(Method::POST, "/access_tokens", 4, down);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
 
     site.fake
         .world()
@@ -236,8 +238,7 @@ async fn a_long_outage_delays_a_review_and_a_lasting_refusal_ends_it(pool: PgPoo
     site.fake
         .world()
         .go_wrong(Method::POST, "/check-runs", 1, gone);
-    site.push("bbb").await;
-    assert_eq!(site.outcome("bbb").await, "failed");
+    assert_eq!(site.review("bbb").await, "failed");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -297,8 +298,7 @@ async fn another_base_branch_reviews_only_what_became_visible(pool: PgPool) {
     site.fake
         .world()
         .open(7, "aaa", vec![same.clone(), line("a.py", short)]);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
 
     let mut edited = opened("aaa");
     edited["action"] = json!("edited");
@@ -436,6 +436,11 @@ pub async fn swept(pool: &PgPool) -> bool {
 }
 
 pub async fn wait_until(is_done: impl AsyncFn() -> bool) {
+    wait_for("it is done", is_done).await;
+}
+
+/// Like [`wait_until`], and says what did not happen.
+pub async fn wait_for(what: &str, is_done: impl AsyncFn() -> bool) {
     let began = Instant::now();
     while began.elapsed() < PATIENCE {
         if is_done().await {
@@ -443,7 +448,7 @@ pub async fn wait_until(is_done: impl AsyncFn() -> bool) {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("gave up waiting");
+    panic!("gave up waiting until {what}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -469,8 +474,7 @@ async fn the_finder_sees_related_code_and_only_the_instructions_of_the_base_bran
             world.tree.insert((at.into(), path.into()), text.into());
         }
     }
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     assert_eq!(site.notes("aaa").await, Vec::<String>::new());
     let world = site.fake.world();
     assert!(world.prompts[0].contains("return price * 2"));
@@ -488,8 +492,7 @@ async fn a_review_goes_on_without_the_archive_and_oversized_instructions_and_say
         let instructions = ("main".into(), ".knightsaber/instructions.md".into());
         world.tree.insert(instructions, "word ".repeat(4_000));
     }
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let notes = site.notes("aaa").await;
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert!(notes[0].contains("without the rest of the repository"));
@@ -509,8 +512,7 @@ async fn an_unproven_finding_is_posted_as_not_certain(pool: PgPool) {
         site.fake.world().findings = findings(&[("a.py", line)]);
         site.fake.world().verdicts = verdict(ruling);
         site.fake.world().triage = triage(&["stop"]);
-        site.push(head).await;
-        assert_eq!(site.outcome(head).await, "posted");
+        assert_eq!(site.review(head).await, "posted");
     }
     let world = site.fake.world();
     let comment = |index: usize| world.inline[index]["body"].as_str().unwrap();
@@ -531,8 +533,7 @@ async fn a_minor_finding_is_only_listed_in_the_summary_and_never_posted_later(po
         world.verdicts = json!([{"finding": 1, "proof": "", "reason": "", "ruling": "confirmed", "impact": "low"}]);
         world.triage = triage(&["list"]);
     }
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let list = "**Functional correctness** · Small &lt;/details> slip for @\u{200b}acme \
                 `a.py:1`\n\n</details>";
     let summary = site.fake.world().summaries[0].1.clone();
@@ -547,8 +548,7 @@ async fn a_minor_finding_is_only_listed_in_the_summary_and_never_posted_later(po
     changed["sha"] = json!("a2");
     site.fake.world().open(7, "bbb", vec![changed]);
     site.fake.world().triage = triage(&["comment"]);
-    site.push("bbb").await;
-    assert_eq!(site.outcome("bbb").await, "posted");
+    assert_eq!(site.review("bbb").await, "posted");
     assert_eq!(site.fake.world().prompts.len(), 2);
     assert_eq!(site.review_count(), 0, "a known finding came back");
 }
@@ -566,8 +566,7 @@ async fn a_minor_finding_stays_in_the_summary_until_its_code_changes(pool: PgPoo
     };
     let push = async |head: &str, files: Vec<Value>, outcome: &str| {
         site.fake.world().open(7, head, files);
-        site.push(head).await;
-        assert_eq!(site.outcome(head).await, outcome);
+        assert_eq!(site.review(head).await, outcome);
         let world = site.fake.world();
         assert_eq!(world.summaries.len(), 1);
         world.summaries[0].1.clone()
@@ -611,8 +610,7 @@ async fn the_summary_follows_a_finding_until_its_code_changes(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     let push = async |head: &str, files: Vec<Value>| {
         site.fake.world().open(7, head, files);
-        site.push(head).await;
-        assert_eq!(site.outcome(head).await, "posted");
+        assert_eq!(site.review(head).await, "posted");
         let world = site.fake.world();
         assert_eq!(world.summaries.len(), 1);
         world.summaries[0].1.clone()
@@ -686,8 +684,7 @@ async fn an_architecture_finding_survives_when_the_summary_cannot_be_posted(pool
         let locked = Trouble::Refuse(403, vec![], "Locked");
         world.go_wrong(Method::POST, "/issues/7/comments", 9, locked);
     }
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let world = site.fake.world();
     assert_eq!(world.reviews.len(), 1);
     let body = world.reviews[0].1["body"].as_str().unwrap();
@@ -701,8 +698,7 @@ async fn an_architecture_finding_survives_when_the_summary_cannot_be_posted(pool
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn an_upgrade_keeps_what_was_posted_and_repeats_nothing(pool: PgPool) {
     let site = Site::with_finding(pool).await;
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     for old in [
         "UPDATE reviews SET
              findings = jsonb_set(findings, '{0}', findings -> 0
@@ -717,15 +713,13 @@ async fn an_upgrade_keeps_what_was_posted_and_repeats_nothing(pool: PgPool) {
     site.fake
         .world()
         .open(7, "bbb", vec![file("a.py", "wrong()")]);
-    site.push("bbb").await;
-    assert_eq!(site.outcome("bbb").await, "skipped");
+    assert_eq!(site.review("bbb").await, "skipped");
     assert_eq!(site.fake.world().summaries[0].1, before);
 
     let mut touched = file("a.py", "wrong()");
     touched["sha"] = json!("a2");
     site.fake.world().open(7, "ccc", vec![touched]);
-    site.push("ccc").await;
-    assert_eq!(site.outcome("ccc").await, "posted");
+    assert_eq!(site.review("ccc").await, "posted");
     assert_eq!(site.review_count(), 1, "the finding was posted twice");
     let world = site.fake.world();
     assert_eq!(world.summaries.len(), 1);
@@ -743,8 +737,7 @@ async fn findings_survive_when_github_refuses_the_inline_comments(pool: PgPool) 
     site.fake
         .world()
         .go_wrong(Method::POST, "/pulls/7/reviews", 1, refuse);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let world = site.fake.world();
     assert!(
         world.reviews[0].1["body"]
@@ -758,8 +751,7 @@ async fn findings_survive_when_github_refuses_the_inline_comments(pool: PgPool) 
 async fn a_draft_is_reviewed_only_once_it_is_ready(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     site.fake.world().pulls.get_mut(&7).unwrap().is_draft = true;
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "closed");
+    assert_eq!(site.review("aaa").await, "closed");
     assert_eq!(site.review_count(), 0);
 
     site.fake.world().pulls.get_mut(&7).unwrap().is_draft = false;
@@ -773,8 +765,7 @@ async fn a_draft_is_reviewed_only_once_it_is_ready(pool: PgPool) {
 async fn a_pull_request_closed_before_its_review_is_reviewed_after_reopening(pool: PgPool) {
     let site = Site::with_finding(pool).await;
     site.fake.world().pulls.get_mut(&7).unwrap().is_open = false;
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "closed");
+    assert_eq!(site.review("aaa").await, "closed");
 
     site.fake.world().pulls.get_mut(&7).unwrap().is_open = true;
     let mut reopened = opened("aaa");
@@ -863,8 +854,7 @@ async fn files_github_does_not_list_are_reported_as_not_reviewed(pool: PgPool) {
     let files = (0..3_000).map(|index| file(&format!("{index}.py"), "fine()"));
     site.fake.world().open(7, "aaa", files.collect());
     site.fake.world().pulls.get_mut(&7).unwrap().changed_files = 3_500;
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let world = site.fake.world();
     assert!(
         world.summaries[0].1.contains("500 more files"),
@@ -883,8 +873,7 @@ async fn unusual_model_text_is_still_stored_and_posted(pool: PgPool) {
         world.findings[0]["replacement"] = json!("x".repeat(70_000));
         world.summary["overview"] = json!(format!("nul \0 {}", "<@[".repeat(9_000)));
     }
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let world = site.fake.world();
     let comment = world.inline[0]["body"].as_str().unwrap();
     assert!(comment.ends_with("<!-- ai-review -->"));
@@ -900,8 +889,7 @@ async fn no_check_spins_forever_when_github_answers_are_lost(pool: PgPool) {
         let down = Trouble::Refuse(502, vec![], "Bad Gateway");
         world.go_wrong(Method::PATCH, "/check-runs", 4, down);
     }
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     sqlx::query("UPDATE reviews SET finished_at = now() - interval '1 hour', available_at = now()")
         .execute(&site.pool)
         .await
@@ -922,8 +910,7 @@ async fn a_rate_limit_delays_a_review_instead_of_losing_it(pool: PgPool) {
         let absurd = Trouble::Refuse(429, absurd, message);
         world.go_wrong(Method::GET, "/pulls/7", 1, absurd);
     }
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     assert_eq!(site.review_count(), 1);
 }
 
@@ -947,8 +934,7 @@ async fn a_brief_outage_after_the_model_answered_is_waited_out(pool: PgPool) {
     site.fake
         .world()
         .open(7, "bbb", vec![file("b.py", "new()")]);
-    site.push("bbb").await;
-    assert_eq!(site.outcome("bbb").await, "posted");
+    assert_eq!(site.review("bbb").await, "posted");
     let world = site.fake.world();
     assert_eq!(world.prompts.len(), 2, "the model was paid twice");
     assert!(world.summaries[0].1.contains("commit `bbb`"));
@@ -960,21 +946,18 @@ async fn a_summary_github_accepted_without_answering_is_reused(pool: PgPool) {
     site.fake
         .world()
         .go_wrong(Method::POST, "/issues/7/comments", 1, Trouble::LoseReply);
-    site.push("aaa").await;
-    site.outcome("aaa").await;
+    site.review("aaa").await;
     site.fake
         .world()
         .open(7, "bbb", vec![file("b.py", "new()")]);
-    site.push("bbb").await;
-    assert_eq!(site.outcome("bbb").await, "posted");
+    assert_eq!(site.review("bbb").await, "posted");
     assert_eq!(site.fake.world().summaries.len(), 1);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_renamed_repository_keeps_its_history(pool: PgPool) {
     let site = Site::with_finding(pool).await;
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
 
     let files = vec![file("a.py", "wrong()"), file("b.py", "fine()")];
     site.fake.world().open(7, "bbb", files);
@@ -999,8 +982,7 @@ async fn a_push_while_a_review_is_being_posted_repeats_nothing(pool: PgPool) {
         .await;
     let files = vec![file("a.py", "wrong()"), file("b.py", "fine()")];
     site.fake.world().open(7, "bbb", files);
-    site.push("bbb").await;
-    assert_eq!(site.outcome("bbb").await, "posted");
+    assert_eq!(site.review("bbb").await, "posted");
     assert_eq!(site.review_count(), 1, "the finding was repeated");
 }
 
@@ -1095,14 +1077,10 @@ async fn health_fails_once_reviews_have_stopped_running(pool: PgPool) {
     };
     assert_eq!(health().await, StatusCode::OK);
     drop(site.stop);
-    let began = Instant::now();
-    while began.elapsed() < PATIENCE {
-        if health().await == StatusCode::SERVICE_UNAVAILABLE {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("still healthy although nothing is being reviewed");
+    wait_for("the server is unhealthy", async || {
+        health().await == StatusCode::SERVICE_UNAVAILABLE
+    })
+    .await;
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

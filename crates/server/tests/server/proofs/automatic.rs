@@ -1,8 +1,12 @@
 //! Proofs that nobody asked for.
 
 use super::*;
+use crate::automation::know_repo;
 
 const OTHER: &str = "cccccccccccccccccccccccccccccccccccccccc";
+/// Makes every review 6 minutes older. A proof starts by itself 5 minutes after the last push.
+const MINUTES_LATER: &str = "UPDATE reviews SET created_at = created_at - interval '6 minutes',
+                                available_at = available_at - interval '6 minutes'";
 
 async fn switch_on(pool: &PgPool) {
     store_settings(pool, json!({"automatic": {"is_on": true}})).await;
@@ -21,10 +25,6 @@ async fn reviewed(pool: &PgPool, head: &str, minutes: i32) {
     .execute(pool)
     .await
     .unwrap();
-}
-
-async fn number(pool: &PgPool, query: &'static str) -> i64 {
-    sqlx::query_scalar(query).fetch_one(pool).await.unwrap()
 }
 
 /// Every proof that ended, with why it did not start.
@@ -46,34 +46,27 @@ async fn a_reviewed_change_is_proven_by_itself_and_only_once(pool: PgPool) {
     let mut hub = Hub::new(runner(good));
     hub.reviews = true;
     let site = Site::start(pool.clone(), Mode::Live, hub).await;
-    let mut event = opened(HEAD);
-    event["repository"]["id"] = json!(9);
-    let answer = site.send(webhook(&event, WEBHOOK_SECRET)).await;
-    assert_eq!(answer.status(), StatusCode::ACCEPTED);
+    assert_eq!(site.push(HEAD, "opened").await, StatusCode::ACCEPTED);
     let ended = crate::support::outcome(&pool, HEAD).await;
     assert_eq!(ended, "posted");
     // Somebody could still be pushing.
     a_while().await;
     assert_eq!(number(&pool, "SELECT count(*) FROM proofs").await, 0);
 
-    let quiet = "UPDATE reviews SET created_at = created_at - interval '6 minutes',
-                                    available_at = available_at - interval '6 minutes'";
-    sqlx::query(quiet).execute(&pool).await.unwrap();
+    sqlx::query(MINUTES_LATER).execute(&pool).await.unwrap();
     let result = site.result().await;
     assert_eq!(result["items"][0]["verdict"], "proven", "{result}");
     let comment = site.last_comment();
     assert!(comment.contains("started by itself"), "{comment}");
     let cookie = sign_in(&site.router).await;
-    let page = site.send(get("/agent-setup/proofs/results", &cookie)).await;
-    let page = text(page).await;
+    let page = site.page("/agent-setup/proofs/results", &cookie).await;
     assert!(page.contains("by itself"), "{page}");
 
     a_while().await;
     assert_eq!(number(&pool, "SELECT count(*) FROM proofs").await, 1);
     // Asking for one still works, and does not count.
     site.ask(1).await;
-    site.until("the second ends", async || site.count("done").await == 2)
-        .await;
+    site.wait_for("done", 2).await;
     let counted = "SELECT count(*) FROM proofs WHERE counts_on IS NOT NULL";
     assert_eq!(number(&pool, counted).await, 1);
     assert_eq!(site.hub().runs.len(), 2);
@@ -125,8 +118,7 @@ async fn nothing_starts_without_every_condition(pool: PgPool) {
         assert!(hub.prompts.is_empty(), "{reason}");
     }
     let cookie = sign_in(&site.router).await;
-    let page = site.send(get("/agent-setup/proofs/results", &cookie)).await;
-    let page = text(page).await;
+    let page = site.page("/agent-setup/proofs/results", &cookie).await;
     assert!(page.contains("Not started"), "{page}");
     assert!(page.contains("has no .github/workflows"), "{page}");
 }
@@ -140,11 +132,7 @@ async fn a_draft_starts_once_it_is_ready(pool: PgPool) {
     reviewed(&pool, HEAD, 10).await;
     site.result().await;
     site.hub().is_draft = false;
-    let mut event = opened(HEAD);
-    event["action"] = json!("ready_for_review");
-    event["repository"]["id"] = json!(9);
-    let answer = site.send(webhook(&event, WEBHOOK_SECRET)).await;
-    assert!(answer.status().is_success());
+    assert!(site.push(HEAD, "ready_for_review").await.is_success());
     site.until("it runs", async || {
         site.count("done").await == 1 && site.hub().runs.len() == 1
     })
@@ -201,15 +189,10 @@ async fn a_push_ends_it_and_the_new_commit_waits_for_its_review(pool: PgPool) {
     hub.new_run = ("in_progress", DEFAULT);
     let site = Site::start(pool.clone(), Mode::Live, hub).await;
     reviewed(&pool, HEAD, 10).await;
-    site.until("it runs", async || site.count("running").await == 1)
-        .await;
+    site.wait_for("running", 1).await;
     assert!(site.hub().comments.is_empty());
     site.hub().head = OTHER.into();
-    let mut event = opened(OTHER);
-    event["action"] = json!("synchronize");
-    event["repository"]["id"] = json!(9);
-    let answer = site.send(webhook(&event, WEBHOOK_SECRET)).await;
-    assert!(answer.status().is_success());
+    assert!(site.push(OTHER, "synchronize").await.is_success());
     site.until("the old run is stopped", async || {
         site.hub().runs[0].conclusion == Some("cancelled")
     })
@@ -236,10 +219,7 @@ async fn two_servers_and_a_restart_start_it_once(pool: PgPool) {
     let outside = Router::new().fallback(handle).with_state(hub.clone());
     tokio::spawn(async { axum::serve(listener, outside).await.unwrap() });
     let (_router, _stop) = serve_with(pool.clone(), Mode::Live, &url, |_| {}).await;
-    sqlx::query("UPDATE reviews SET created_at = created_at - interval '5 minutes', available_at = available_at - interval '5 minutes'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(MINUTES_LATER).execute(&pool).await.unwrap();
     first.result().await;
     a_while().await;
     assert_eq!(number(&pool, "SELECT count(*) FROM proofs").await, 1);
@@ -248,13 +228,7 @@ async fn two_servers_and_a_restart_start_it_once(pool: PgPool) {
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn the_choice_is_kept_and_starts_nothing_old(pool: PgPool) {
-    sqlx::raw_sql(
-        "INSERT INTO sweeps (repo_id, installation_id, swept_until, searched, repo)
-         VALUES (9, 5, now(), true, 'acme/web')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    know_repo(&pool).await;
     // A GitHub that answers would say that the repository is missing.
     let (router, _stop) =
         serve_with(pool.clone(), Mode::Silent, "http://127.0.0.1:1", |_| {}).await;
@@ -302,13 +276,8 @@ async fn with_manual_reviews_a_proof_follows_the_one_that_someone_starts(pool: P
         assert_eq!(sent.status(), StatusCode::SEE_OTHER, "{page}");
     };
     send("/settings/automatic-reviews", "mode=manual").await;
-    let mut event = opened(HEAD);
-    event["repository"]["id"] = json!(9);
-    let answer = site.send(webhook(&event, WEBHOOK_SECRET)).await;
-    assert_eq!(answer.status(), StatusCode::ACCEPTED);
-    let quiet = "UPDATE reviews SET created_at = created_at - interval '6 minutes',
-                                    available_at = available_at - interval '6 minutes'";
-    sqlx::query(quiet).execute(&pool).await.unwrap();
+    assert_eq!(site.push(HEAD, "opened").await, StatusCode::ACCEPTED);
+    sqlx::query(MINUTES_LATER).execute(&pool).await.unwrap();
     a_while().await;
     assert_eq!(number(&pool, "SELECT count(*) FROM proofs").await, 0);
 
@@ -323,7 +292,7 @@ async fn with_manual_reviews_a_proof_follows_the_one_that_someone_starts(pool: P
             == 1
     })
     .await;
-    sqlx::query(quiet).execute(&pool).await.unwrap();
+    sqlx::query(MINUTES_LATER).execute(&pool).await.unwrap();
     let result = site.result().await;
     assert_eq!(result["items"][0]["verdict"], "proven", "{result}");
 }
@@ -343,12 +312,11 @@ async fn the_panel_starts_a_proof_like_a_comment(pool: PgPool) {
         let sent = site.send(form(&page, &cookie, "same-origin", "")).await;
         let next = format!("/reviews/{id}?asked=proof_queued");
         assert_eq!(sent.headers()[LOCATION], *next);
-        let told = text(site.send(get(&next, &cookie)).await).await;
+        let told = site.page(&next, &cookie).await;
         assert!(told.contains("The proof is on its way"), "{told}");
     }
     assert_eq!(number(&pool, "SELECT count(*) FROM proofs").await, 1);
-    site.until("it runs", async || site.count("running").await == 1)
-        .await;
+    site.wait_for("running", 1).await;
 
     // A push starts it over, still without asking who commented.
     {
@@ -356,11 +324,7 @@ async fn the_panel_starts_a_proof_like_a_comment(pool: PgPool) {
         hub.head = OTHER.into();
         hub.new_run = Hub::new(runner(good)).new_run;
     }
-    let mut event = opened(OTHER);
-    event["action"] = json!("synchronize");
-    event["repository"]["id"] = json!(9);
-    let answer = site.send(webhook(&event, WEBHOOK_SECRET)).await;
-    assert!(answer.status().is_success());
+    assert!(site.push(OTHER, "synchronize").await.is_success());
     site.result().await;
     let done = "SELECT count(*) FROM proofs WHERE from_panel AND NOT is_automatic
                 AND (status = 'replaced' OR head_sha = 'cccccccccccccccccccccccccccccccccccccccc')";

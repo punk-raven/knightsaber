@@ -1,9 +1,10 @@
 //! Pull requests that leave rules, comments or docstrings in disagreement with the code.
 #![expect(clippy::unwrap_used, reason = "a panic is how a test helper fails")]
 
+mod support;
+
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
 use knightsaber_core::diff::{FileDiff, FileStatus};
 use knightsaber_core::finding::{Category, Severity};
@@ -11,11 +12,9 @@ use knightsaber_engine::{
     ChangedFile, Codebase, Crew, DocChecks, DropCause, FinderMemory, PullRequest, Review,
     ReviewOptions, SourceFile, review,
 };
-use knightsaber_llm::{
-    CallId, CallLog, CallRecord, CallStep, Connection, GatewayConfig, GatewayKind, HttpClient,
-    ModelClient, Pending, Retention,
-};
+use knightsaber_llm::{CallLog, CallStep, ModelClient};
 use serde_json::{Value, json};
+use support::{Log, client, reply};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -28,18 +27,6 @@ struct Models {
     server: MockServer,
     client: ModelClient,
     calls: Arc<Log>,
-}
-
-#[derive(Debug, Default)]
-struct Log(Mutex<Vec<CallStep>>);
-
-impl CallLog for Log {
-    fn record(&self, call: CallRecord) -> Pending<'_, Option<CallId>> {
-        let mut calls = self.0.lock().unwrap();
-        calls.push(call.purpose.step);
-        let id = i64::try_from(calls.len()).unwrap();
-        Box::pin(std::future::ready(Some(CallId(id))))
-    }
 }
 
 fn step(body: &Value) -> &'static str {
@@ -135,31 +122,12 @@ impl Models {
                     return ResponseTemplate::new(400).set_body_string("no");
                 }
                 let content = answer.unwrap_or_else(|| usual_answer(step, user));
-                ResponseTemplate::new(200).set_body_json(json!({
-                    "choices": [{
-                        "message": {"content": content.to_string()}, "finish_reason": "stop",
-                    }],
-                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": cost},
-                }))
+                reply(&content, cost)
             })
             .mount(&server)
             .await;
-        let gateway = GatewayConfig {
-            connection: Connection {
-                kind: GatewayKind::OpenRouter,
-                base_url: server.uri(),
-                api_key: Some("key".into()),
-            },
-            model: "m".into(),
-            price: None,
-            max_output_tokens: None,
-            context: None,
-            retention: Retention::Any,
-        };
         let calls = Arc::new(Log::default());
-        let client = ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
-            .with_retry_delay(Duration::from_millis(1))
-            .with_log(Arc::clone(&calls) as Arc<dyn CallLog>);
+        let client = client(&server, "m", None).with_log(Arc::clone(&calls) as Arc<dyn CallLog>);
         Self {
             server,
             client,
@@ -202,7 +170,7 @@ impl Models {
         };
         calls
             .iter()
-            .copied()
+            .map(|call| call.purpose.step)
             .filter(|step| !is_usual(step))
             .collect()
     }

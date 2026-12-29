@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
-use axum::http::header::{COOKIE, LOCATION, RANGE};
+use axum::http::header::{LOCATION, RANGE};
 use axum::http::{Request as HttpRequest, StatusCode};
 use axum::response::{IntoResponse, Response};
 use knightsaber_server::{MIGRATIONS, Mode, PublicUrl};
@@ -22,7 +22,8 @@ use tower::ServiceExt;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::admin::{form, sign_in, text};
+use crate::admin::{form, page_at as get, sign_in, text};
+use crate::knowledge::number;
 use crate::support::{
     PATIENCE, WEBHOOK_SECRET, found, opened, serve_with, signed, summary, webhook,
 };
@@ -362,6 +363,18 @@ impl Site {
         self.router.clone().oneshot(request).await.unwrap()
     }
 
+    /// The text of a page in the panel.
+    async fn page(&self, url: &str, cookie: &str) -> String {
+        text(self.send(get(url, cookie)).await).await
+    }
+
+    /// Tells the server about a commit of the pull request, and returns what it answers.
+    async fn push(&self, head: &str, action: &str) -> StatusCode {
+        let mut event = opened(head);
+        event["action"] = json!(action);
+        self.send(webhook(&event, WEBHOOK_SECRET)).await.status()
+    }
+
     async fn ask(&self, comment: i64) {
         let event = json!({
             "action": "created", "installation": {"id": 5},
@@ -402,6 +415,12 @@ impl Site {
         panic!("gave up waiting until {what}: {rows:?}, {reviews:?}");
     }
 
+    async fn wait_for(&self, status: &str, count: i64) {
+        let what = format!("{count} proofs are {status}");
+        self.until(&what, async || self.count(status).await == count)
+            .await;
+    }
+
     async fn count(&self, status: &str) -> i64 {
         sqlx::query_scalar("SELECT count(*) FROM proofs WHERE status::text = $1")
             .bind(status)
@@ -412,8 +431,7 @@ impl Site {
 
     /// Waits for the end of one proof and returns its result.
     async fn result(&self) -> Value {
-        self.until("the proof ends", async || self.count("done").await == 1)
-            .await;
+        self.wait_for("done", 1).await;
         sqlx::query_scalar("SELECT result FROM proofs WHERE status = 'done'")
             .fetch_one(&self.pool)
             .await
@@ -560,11 +578,6 @@ fn good(id: &str) -> (Page, Page) {
     }
 }
 
-fn get(url: &str, cookie: &str) -> HttpRequest<Body> {
-    let request = HttpRequest::get(url).header(COOKIE, cookie);
-    request.body(Body::empty()).unwrap()
-}
-
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_good_change_is_proven_and_shown(pool: PgPool) {
     let site = Site::start(pool, Mode::Live, Hub::new(runner(good))).await;
@@ -577,7 +590,6 @@ async fn a_good_change_is_proven_and_shown(pool: PgPool) {
     assert_eq!(result["items"][1]["verdict"], "same", "{result}");
 
     let comment = site.last_comment();
-    println!("{comment}");
     for part in [
         "proof-matches.svg",
         "**Proven** 1 · **Failed** 0 · **Got worse** 0 · **Not checked** 0",
@@ -594,7 +606,7 @@ async fn a_good_change_is_proven_and_shown(pool: PgPool) {
     ] {
         assert!(comment.contains(part), "{part} is missing in {comment}");
     }
-    assert!(comment.ends_with("<!-- ai-review-proof -->"));
+    assert!(comment.ends_with("<!-- ai-review-proof -->"), "{comment}");
     {
         let hub = site.hub();
         assert_eq!(hub.comments.len(), 1);
@@ -658,7 +670,7 @@ async fn a_good_change_is_proven_and_shown(pool: PgPool) {
     let moved = site.send(get(link, &cookie)).await;
     let full = "/agent-setup/proofs/results/1/full?item=c1&side=new&t=4";
     assert_eq!(moved.headers()[LOCATION], full);
-    let page = text(site.send(get(full, &cookie)).await).await;
+    let page = site.page(full, &cookie).await;
     assert!(page.contains("c1-new.webm#t=4"), "{page}");
     let mut part = get("/proofs/1/files/c1-new.webm", &cookie);
     part.headers_mut()
@@ -668,11 +680,8 @@ async fn a_good_change_is_proven_and_shown(pool: PgPool) {
     assert_eq!(part.headers()["content-type"], "video/webm");
     let part = to_bytes(part.into_body(), 100).await.unwrap();
     assert_eq!(&part[..], &VIDEO[..4]);
-    assert!(
-        text(site.send(get("/agent-setup/proofs/results", &cookie)).await)
-            .await
-            .contains("Matches")
-    );
+    let page = site.page("/agent-setup/proofs/results", &cookie).await;
+    assert!(page.contains("Matches"), "{page}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -731,11 +740,8 @@ async fn a_regression_is_shown_first_and_silent_mode_posts_nothing(pool: PgPool)
         .await;
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);
     let cookie = sign_in(&site.router).await;
-    let page = text(
-        site.send(get("/agent-setup/proofs/results/1/full", &cookie))
-            .await,
-    )
-    .await;
+    let full = "/agent-setup/proofs/results/1/full";
+    let page = site.page(full, &cookie).await;
     assert!(page.contains("Got worse"), "{page}");
     let gif = site.send(get("/proofs/1/files/after.gif", &cookie)).await;
     assert_eq!(gif.status(), StatusCode::OK);
@@ -768,18 +774,12 @@ async fn results_that_do_not_belong_to_the_run_are_refused(pool: PgPool) {
             Some(pack(&report, &[]))
         });
         site.ask(number).await;
-        site.until("the proof ends", async || {
-            site.count("done").await == number
-        })
-        .await;
+        site.wait_for("done", number).await;
         let comment = site.last_comment();
         assert!(comment.contains("proof-not-checked.svg"), "{comment}");
         assert!(comment.contains("was not accepted"), "{comment}");
     }
-    let files: i64 = sqlx::query_scalar("SELECT count(*) FROM proof_files")
-        .fetch_one(&site.pool)
-        .await
-        .unwrap();
+    let files = number(&site.pool, "SELECT count(*) FROM proof_files").await;
     assert_eq!(files, 0);
 }
 
@@ -795,10 +795,7 @@ async fn hostile_archives_are_refused(pool: PgPool) {
         site.hub().runner =
             Arc::new(move |inputs, run| Some(pack(&report(inputs, run, good), &[file])));
         site.ask(number).await;
-        site.until("the proof ends", async || {
-            site.count("done").await == number
-        })
-        .await;
+        site.wait_for("done", number).await;
         assert!(site.last_comment().contains("was not accepted"));
     }
 }
@@ -808,14 +805,8 @@ async fn only_people_with_write_access_and_no_forks(pool: PgPool) {
     let site = Site::start(pool, Mode::Live, Hub::new(runner(good))).await;
     site.hub().permission = "read";
     site.ask(1).await;
-    site.until("the request is gone", async || {
-        site.count("queued").await == 0
-    })
-    .await;
-    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM proofs")
-        .fetch_one(&site.pool)
-        .await
-        .unwrap();
+    site.wait_for("queued", 0).await;
+    let left = number(&site.pool, "SELECT count(*) FROM proofs").await;
     assert_eq!(left, 0);
     assert!(site.hub().writes.is_empty());
 
@@ -834,17 +825,12 @@ async fn a_new_push_replaces_the_running_proof(pool: PgPool) {
     let site = Site::start(pool, Mode::Live, Hub::new(runner(good))).await;
     site.hub().new_run = ("in_progress", DEFAULT);
     site.ask(1).await;
-    site.until("it runs", async || site.count("running").await == 1)
-        .await;
+    site.wait_for("running", 1).await;
 
     let newer = "cccccccccccccccccccccccccccccccccccccccc";
     site.hub().head = newer.into();
     site.hub().new_run = ("completed", DEFAULT);
-    let mut event = opened(newer);
-    event["action"] = json!("synchronize");
-    event["repository"]["id"] = json!(9);
-    let answer = site.send(webhook(&event, WEBHOOK_SECRET)).await;
-    assert!(answer.status().is_success());
+    assert!(site.push(newer, "synchronize").await.is_success());
     site.result().await;
     assert_eq!(site.count("replaced").await, 1);
     assert!(site.last_comment().contains("Proof on `ccccccc`"));
@@ -865,8 +851,7 @@ async fn a_job_that_blacksmith_leaves_waiting_moves_to_github(pool: PgPool) {
     let ci = "runs-on: blacksmith-2vcpu-ubuntu-2404-arm".to_owned();
     site.hub().files.insert(".github/workflows/ci.yml", ci);
     site.ask(1).await;
-    site.until("it waits", async || site.count("running").await == 1)
-        .await;
+    site.wait_for("running", 1).await;
     site.hub().new_run = ("completed", DEFAULT);
     age(&site, 4).await;
     let result = site.result().await;
@@ -938,8 +923,7 @@ async fn a_silent_run_is_given_up_at_the_time_limit(pool: PgPool) {
         let site = Site::start(pool.clone(), Mode::Live, Hub::new(runner(good))).await;
         site.hub().new_run = ("in_progress", DEFAULT);
         site.ask(1).await;
-        site.until("it runs", async || site.count("running").await == 1)
-            .await;
+        site.wait_for("running", 1).await;
         assert_eq!(
             site.hub().runs[0].inputs["minutes"],
             minutes.to_string().as_str()
@@ -963,16 +947,14 @@ async fn a_started_proof_keeps_its_time_limit(pool: PgPool) {
     let ci = "runs-on: blacksmith-2vcpu-ubuntu-2404-arm".to_owned();
     site.hub().files.insert(".github/workflows/ci.yml", ci);
     site.ask(1).await;
-    site.until("it waits", async || site.count("running").await == 1)
-        .await;
+    site.wait_for("running", 1).await;
     store_settings(&site.pool, json!({"limit_minutes": 120})).await;
     // It moves to GitHub, where its second job gets the limit of the first.
     site.hub().new_run = ("in_progress", DEFAULT);
     age(&site, 4).await;
     site.until("it moves", async || site.hub().runs.len() == 2)
         .await;
-    site.until("it runs again", async || site.count("running").await == 1)
-        .await;
+    site.wait_for("running", 1).await;
     let minutes = site.hub().runs[1].inputs["minutes"].clone();
     // A moment has passed since the first start.
     assert!(minutes == "30" || minutes == "29", "{minutes}");
@@ -988,8 +970,7 @@ async fn waiting_for_a_runner_takes_nothing_from_the_time_limit(pool: PgPool) {
     let site = Site::start(pool, Mode::Live, Hub::new(runner(good))).await;
     site.hub().new_run = ("queued", DEFAULT);
     site.ask(1).await;
-    site.until("it waits", async || site.count("running").await == 1)
-        .await;
+    site.wait_for("running", 1).await;
     let deadline = async || -> time::OffsetDateTime {
         sqlx::query_scalar("SELECT deadline FROM proofs")
             .fetch_one(&site.pool)
@@ -1064,10 +1045,7 @@ async fn says_what_is_missing(pool: PgPool) {
     let site = Site::start(pool, Mode::Live, Hub::new(runner(good))).await;
     let ask = async |number: i64| {
         site.ask(number).await;
-        site.until("the proof ends", async || {
-            site.count("done").await == number
-        })
-        .await;
+        site.wait_for("done", number).await;
         site.last_comment()
     };
     site.hub().may_start = false;
@@ -1097,10 +1075,7 @@ async fn says_what_is_missing(pool: PgPool) {
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn the_spending_limit_ends_a_proof(pool: PgPool) {
     let site = Site::start(pool, Mode::Live, Hub::new(runner(good))).await;
-    sqlx::query("INSERT INTO proof_settings (data) VALUES ('{\"limit_usd\": 0.0001}')")
-        .execute(&site.pool)
-        .await
-        .unwrap();
+    store_settings(&site.pool, json!({"limit_usd": 0.0001})).await;
     site.ask(1).await;
     let result = site.result().await;
     assert!(
@@ -1149,11 +1124,8 @@ async fn text_from_the_pull_request_stays_text(pool: PgPool) {
     let comment = site.last_comment();
     crate_reads_as_text(&comment);
     let cookie = sign_in(&site.router).await;
-    let page = text(
-        site.send(get("/agent-setup/proofs/results/1/full", &cookie))
-            .await,
-    )
-    .await;
+    let full = "/agent-setup/proofs/results/1/full";
+    let page = site.page(full, &cookie).await;
     assert!(!page.contains("<img src=x"), "{page}");
 }
 
@@ -1190,24 +1162,16 @@ async fn settings_are_checked_and_kept(pool: PgPool) {
         let refused = site.send(post(body)).await;
         assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     }
-    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM proof_settings")
-        .fetch_one(&site.pool)
-        .await
-        .unwrap();
+    let stored = number(&site.pool, "SELECT count(*) FROM proof_settings").await;
     assert_eq!(stored, 0);
     for body in [
         "runner=auto&proof_usd=1&proof_minutes=10&reading_usd=1",
         "runner=auto&proof_usd=1&proof_minutes=120&reading_usd=1",
+        "runner=blacksmith&proof_usd=3.5&proof_minutes=45&reading_usd=1",
     ] {
         let saved = site.send(post(body)).await;
         assert_eq!(saved.status(), StatusCode::SEE_OTHER, "{body}");
     }
-    let saved = site
-        .send(post(
-            "runner=blacksmith&proof_usd=3.5&proof_minutes=45&reading_usd=1",
-        ))
-        .await;
-    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
     let stored: Value = sqlx::query_scalar("SELECT data FROM proof_settings")
         .fetch_one(&site.pool)
         .await

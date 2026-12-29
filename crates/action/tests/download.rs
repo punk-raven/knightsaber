@@ -3,13 +3,14 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::process::{Command, Output};
 
 use tempfile::TempDir;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+/// The folder of `action.yml`.
+const ACTION: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const PROGRAM: &str = "#!/bin/sh\necho it runs\n";
 /// The SHA-256 of [`PROGRAM`].
 const CHECKSUM: &str = "dec4bdebd6c0da2f8ccaa20e65784423dd123b373a0b575166f473e6196991ca";
@@ -52,16 +53,15 @@ impl Runner {
     }
 
     fn run(&self, arch: &str) -> Output {
-        let action = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let folder = self.folder.path();
         let search = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", folder.display());
         Command::new("bash")
             .args(["--noprofile", "--norc", "-eo", "pipefail", "-c"])
-            .arg(script(&action, "Download knightsaber"))
+            .arg(script("Download knightsaber"))
             .env_clear()
             .env("PATH", search)
             .env("STAND_IN", self.releases.uri())
-            .env("GITHUB_ACTION_PATH", action)
+            .env("GITHUB_ACTION_PATH", ACTION)
             .env("GITHUB_OUTPUT", folder.join("output"))
             .env("RUNNER_TEMP", folder)
             .env("RUNNER_OS", "Linux")
@@ -85,8 +85,8 @@ impl Runner {
 }
 
 /// Takes the command of a step out of `action.yml`, as the runner would.
-fn script(action: &Path, step: &str) -> String {
-    let text = fs::read_to_string(action.join("action.yml")).unwrap();
+fn script(step: &str) -> String {
+    let text = fs::read_to_string(format!("{ACTION}/action.yml")).unwrap();
     let (_, step) = text.split_once(&format!("name: {step}")).unwrap();
     let mut lines = step.lines().map(str::trim);
     let run = lines.find_map(|line| line.strip_prefix("run: ")).unwrap();
@@ -101,9 +101,8 @@ async fn a_program_with_the_right_checksum_can_be_started() {
     runner.offer("SHA256SUMS", &sums).await;
     let output = runner.run("X64");
     assert!(output.status.success(), "{output:?}");
-    let action = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let started = Command::new("bash")
-        .args(["-c", &script(&action, "Review the pull request")])
+        .args(["-c", &script("Review the pull request")])
         .env("PROGRAM", runner.program().unwrap())
         .output()
         .unwrap();
@@ -143,8 +142,7 @@ async fn a_missing_release_and_another_platform_are_explained() {
 
 #[test]
 fn the_action_has_the_limit_of_the_server_and_puts_nothing_into_its_scripts() {
-    let action = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text = fs::read_to_string(action.join("action.yml")).unwrap();
+    let text = fs::read_to_string(format!("{ACTION}/action.yml")).unwrap();
     let (_, limit) = text.split_once("max-usd:").unwrap();
     let mut limit = limit.lines().map(str::trim);
     let limit = limit
@@ -154,6 +152,6 @@ fn the_action_has_the_limit_of_the_server_and_puts_nothing_into_its_scripts() {
     let of_server = knightsaber_server::Limits::default().review_usd();
     assert!((limit - of_server).abs() < f64::EPSILON);
     for step in ["Download knightsaber", "Review the pull request"] {
-        assert!(!script(&action, step).contains("${{"));
+        assert!(!script(step).contains("${{"));
     }
 }

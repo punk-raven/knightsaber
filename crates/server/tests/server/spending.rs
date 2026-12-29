@@ -2,7 +2,7 @@
 
 use axum::http::StatusCode;
 use futures_util::future::join_all;
-use knightsaber_server::{Limits, Mode, SettingsStore};
+use knightsaber_server::{Limits, Mode};
 use serde_json::json;
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -10,13 +10,12 @@ use tower::ServiceExt;
 use crate::admin::{form, sign_in};
 use crate::fake::{Trouble, file, findings};
 use crate::faults::{Site, wait_until};
-use crate::support::opened;
+use crate::knowledge::number;
+use crate::support::{change, opened};
 
 async fn set_limits(pool: &PgPool, daily_usd: f64, review_usd: f64) {
-    let store = SettingsStore::new(pool.clone());
-    let mut settings = store.load().await.unwrap();
-    settings.limits = Limits::new(daily_usd, review_usd).unwrap();
-    store.save(&settings).await.unwrap();
+    let limits = Limits::new(daily_usd, review_usd).unwrap();
+    change(pool, |settings| settings.limits = limits).await;
 }
 
 /// What was spent today, of it estimated, and what is still set aside.
@@ -78,10 +77,7 @@ async fn parallel_reviews_do_not_overshoot_the_daily_limit(pool: PgPool) {
     // Every call costs nearly as much as the most it could. One about guides could not cost as much.
     site.fake.world().reported_cost = Some(1.6);
     set_limits(&site.pool, 10.0, 10.0).await;
-    let store = SettingsStore::new(site.pool.clone());
-    let mut settings = store.load().await.unwrap();
-    settings.packs.clear();
-    store.save(&settings).await.unwrap();
+    change(&site.pool, |settings| settings.packs.clear()).await;
     let events = (1..=12).map(|number| {
         let head = format!("head-{number}");
         site.fake
@@ -94,13 +90,8 @@ async fn parallel_reviews_do_not_overshoot_the_daily_limit(pool: PgPool) {
     let events: Vec<_> = events.collect();
     join_all(events.iter().map(|event| site.event(event))).await;
     wait_until(async || {
-        let busy: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM reviews WHERE finished_at IS NULL AND NOT over_limit",
-        )
-        .fetch_one(&site.pool)
-        .await
-        .unwrap();
-        busy == 0
+        let busy = "SELECT count(*) FROM reviews WHERE finished_at IS NULL AND NOT over_limit";
+        number(&site.pool, busy).await == 0
     })
     .await;
     let (total, _, held) = spent(&site.pool).await;
@@ -116,8 +107,7 @@ async fn one_huge_change_cannot_use_up_the_day(pool: PgPool) {
     let line = format!("huge(\"{}\")", "x".repeat(15_000));
     let files = (0..20).map(|n| file(&format!("f{n}.py"), &line)).collect();
     site.fake.world().open(7, "aaa", files);
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
+    assert_eq!(site.review("aaa").await, "posted");
     let (total, ..) = spent(&site.pool).await;
     assert!(total <= 5.0, "spent {total}");
     let summary = site.fake.world().summaries[0].1.clone();
@@ -129,8 +119,7 @@ async fn one_huge_change_cannot_use_up_the_day(pool: PgPool) {
     // Too little for even one call.
     set_limits(&site.pool, 100.0, 0.5).await;
     site.fake.world().open(7, "bbb", vec![file("b.py", "b()")]);
-    site.push("bbb").await;
-    assert_eq!(site.outcome("bbb").await, "failed");
+    assert_eq!(site.review("bbb").await, "failed");
     assert_eq!(site.last_check(), "Not reviewed, spending limit");
 }
 

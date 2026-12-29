@@ -2,18 +2,15 @@
 //! repository can reach.
 #![expect(clippy::unwrap_used, reason = "a panic is how a test helper fails")]
 
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+mod support;
 
-use knightsaber_engine::knowledge::{Area, KnownRule, Repository, Unwritten, UnwrittenRule};
-use knightsaber_engine::{Crew, SourceFile};
-use knightsaber_llm::{
-    Budget, Connection, Cost, GatewayConfig, GatewayKind, HttpClient, LlmError, ModelClient,
-    Pending, PlannedCall, ReservationId, Retention,
-};
+use knightsaber_engine::Crew;
+use knightsaber_engine::knowledge::{Area, KnownRule, Unwritten, UnwrittenRule};
+use knightsaber_llm::{LlmError, ModelClient};
 use serde_json::{Value, json};
+use support::{client, pays_for, reply, repository};
 use wiremock::matchers::method;
-use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request};
 
 const RULE: &str = "Every route checks access through require_access.";
 const SECRET: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
@@ -65,28 +62,11 @@ impl Model {
                 } else {
                     json!({"rules": rules})
                 };
-                ResponseTemplate::new(200).set_body_json(json!({
-                    "choices": [{"message": {"content": content.to_string()},
-                                 "finish_reason": "stop"}],
-                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01},
-                }))
+                reply(&content, 0.01)
             })
             .mount(&server)
             .await;
-        let gateway = GatewayConfig {
-            connection: Connection {
-                kind: GatewayKind::OpenRouter,
-                base_url: server.uri(),
-                api_key: Some("key".into()),
-            },
-            model: "verifier".into(),
-            price: None,
-            max_output_tokens: None,
-            context: None,
-            retention: Retention::Any,
-        };
-        let client = ModelClient::new(HttpClient::new().unwrap(), vec![gateway])
-            .with_retry_delay(Duration::from_millis(1));
+        let client = client(&server, "verifier", None);
         Self { server, client }
     }
 
@@ -107,14 +87,6 @@ impl Model {
         });
         bodies.collect()
     }
-}
-
-fn repository(files: &[(String, String)]) -> Repository {
-    let files = files.iter().map(|(path, content)| SourceFile {
-        path: path.clone(),
-        content: content.clone(),
-    });
-    Repository::new(files.collect())
 }
 
 fn proposal() -> Value {
@@ -377,34 +349,11 @@ async fn a_huge_repository_is_counted_whole_and_shown_in_part() {
     }
 }
 
-/// Lets some calls through and refuses the others.
-#[derive(Debug)]
-struct Allowed(Mutex<usize>);
-
-impl Budget for Allowed {
-    fn reserve<'a>(
-        &'a self,
-        _call: PlannedCall<'a>,
-    ) -> Pending<'a, Result<ReservationId, LlmError>> {
-        Box::pin(async move {
-            let mut left = self.0.lock().unwrap();
-            let next = left.checked_sub(1);
-            *left = next.ok_or(LlmError::ReviewLimit { limit_usd: 1.0 })?;
-            Ok(ReservationId(1))
-        })
-    }
-
-    fn settle(&self, _reservation: ReservationId, _cost: Cost) -> Pending<'_, ()> {
-        Box::pin(async {})
-    }
-}
-
 #[tokio::test]
 async fn nothing_is_shown_that_the_limit_kept_from_a_second_look() {
     for calls in [0, 1] {
         let model = Model::start(json!([proposal()]), honest, "none").await;
-        let budget = Arc::new(Allowed(Mutex::new(calls)));
-        let crew = Crew::from(model.client.clone().with_budget(budget));
+        let crew = Crew::from(model.client.clone().with_budget(pays_for(calls)));
         let repository = repository(&guarded(6));
         let found = repository.find_unwritten(&crew, &[]).await.unwrap();
         assert_eq!(found.rules, []);
