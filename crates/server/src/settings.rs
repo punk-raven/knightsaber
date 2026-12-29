@@ -807,6 +807,11 @@ impl ModelChoice {
     }
 }
 
+/// Nothing may be saved then, because the defaults would replace what is stored.
+#[derive(Debug, thiserror::Error)]
+#[error("the stored settings cannot be read")]
+pub(crate) struct UnreadableSettings(#[source] serde_json::Error);
+
 #[derive(Debug, Clone)]
 pub struct SettingsStore {
     pool: PgPool,
@@ -818,9 +823,19 @@ impl SettingsStore {
         Self { pool }
     }
 
-    /// The common settings, with what single repositories have besides.
+    /// The common settings, with what single repositories have besides. The defaults count when they
+    /// cannot be read.
     pub async fn load(&self) -> sqlx::Result<Settings> {
         load(&self.pool, None).await
+    }
+
+    /// The same for a change, which fails with [`UnreadableSettings`] when they cannot be read.
+    pub(crate) async fn load_to_change(&self) -> sqlx::Result<Settings> {
+        only_readable(read(&self.pool, None).await?)
+    }
+
+    pub(crate) async fn are_readable(&self) -> sqlx::Result<bool> {
+        Ok(read(&self.pool, None).await?.1.is_none())
     }
 
     /// What counts for one repository. Everything that works for one begins with this.
@@ -842,13 +857,14 @@ impl SettingsStore {
         transaction.commit().await
     }
 
-    /// Keeps all others from changing the settings or the prompts until the transaction ends.
+    /// Keeps all others from changing the settings or the prompts until the transaction ends. Fails
+    /// with [`UnreadableSettings`] when they cannot be read.
     pub(crate) async fn lock(&self) -> sqlx::Result<(PgTransaction<'static>, Settings)> {
         let mut transaction = self.pool.begin().await?;
         sqlx::query("LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE")
             .execute(&mut *transaction)
             .await?;
-        let settings = load(&mut *transaction, None).await?;
+        let settings = only_readable(read(&mut *transaction, None).await?)?;
         Ok((transaction, settings))
     }
 
@@ -857,9 +873,27 @@ impl SettingsStore {
     }
 }
 
+/// The settings, and why they are the defaults when the stored ones cannot be read.
+type Read = (Settings, Option<serde_json::Error>);
+
+fn only_readable((settings, problem): Read) -> sqlx::Result<Settings> {
+    match problem {
+        None => Ok(settings),
+        Some(error) => Err(sqlx::Error::Decode(Box::new(UnreadableSettings(error)))),
+    }
+}
+
+async fn load(database: impl PgExecutor<'_>, repo_id: Option<i64>) -> sqlx::Result<Settings> {
+    let (settings, problem) = read(database, repo_id).await?;
+    if let Some(error) = problem {
+        tracing::error!(%error, "stored settings are unreadable, using the defaults");
+    }
+    Ok(settings)
+}
+
 /// Reads everything in one statement, so that a review never sees half of a change. With a repository,
 /// what is only for others is left out.
-async fn load(database: impl PgExecutor<'_>, repo_id: Option<i64>) -> sqlx::Result<Settings> {
+async fn read(database: impl PgExecutor<'_>, repo_id: Option<i64>) -> sqlx::Result<Read> {
     type Rows = Json<Vec<Value>>;
     let (stored, steps, custom, versions): (Option<Json<Value>>, Rows, Rows, Rows) =
         sqlx::query_as(
@@ -877,13 +911,13 @@ async fn load(database: impl PgExecutor<'_>, repo_id: Option<i64>) -> sqlx::Resu
         .fetch_one(database)
         .await?;
     let settings = stored.map(|Json(data)| serde_json::from_value(data));
-    let settings = settings.unwrap_or_else(|| Ok(Settings::default()));
-    let mut settings = settings.unwrap_or_else(|error| {
-        tracing::error!(%error, "stored settings are unreadable, using the defaults");
-        Settings::default()
-    });
+    let (mut settings, problem) = match settings {
+        None => (Settings::default(), None),
+        Some(Ok(settings)) => (settings, None),
+        Some(Err(error)) => (Settings::default(), Some(error)),
+    };
     settings.prompts = OwnPrompts::read(steps.0, custom.0, versions.0);
-    Ok(settings)
+    Ok((settings, problem))
 }
 
 pub(crate) async fn store(database: impl PgExecutor<'_>, settings: &Settings) -> sqlx::Result<()> {

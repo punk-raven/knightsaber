@@ -771,7 +771,7 @@ impl Admin {
             mode: settings.mode,
             starts: self.starts(&settings).await?,
             refresh_seconds: None,
-            alerts: self.missing_models(&settings).await?,
+            alerts: self.alerts(&settings).await?,
             actions: NewButton {
                 href: spot.new_page(),
                 text: "New prompt",
@@ -785,15 +785,11 @@ impl Admin {
         .respond()
     }
 
-    /// What cannot run for want of a model.
-    pub(super) async fn missing_models(
-        &self,
-        settings: &Settings,
-    ) -> Result<Vec<String>, PageError> {
+    /// What cannot run for want of a model, and whether the settings can be read at all.
+    async fn alerts(&self, settings: &Settings) -> Result<Vec<String>, PageError> {
+        let mut alerts = Vec::from_iter(self.unreadable_settings().await?);
         let missing = settings.missing(&self.providers.list().await?);
-        Ok(missing
-            .iter()
-            .map(|missing| format!("{missing}."))
-            .collect())
+        alerts.extend(missing.iter().map(|missing| format!("{missing}.")));
+        Ok(alerts)
     }
 }

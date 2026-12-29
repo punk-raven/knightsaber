@@ -155,6 +155,10 @@
     sending = sending.then(async () => {
       try {
         const response = await fetch(url, options);
+        if (response.status === 409) {
+          complain(await response.text());
+          return;
+        }
         // Every other answer is a page, also one that says what is wrong.
         if (!response.ok && response.status !== 422) {
           throw new Error(`the server answered ${response.status}`);

@@ -54,6 +54,15 @@ pub(super) async fn show(
     let overview = admin.runs.overview(place.repo).await?;
     let spent = admin.spending.today().await?;
     let mut needs = needs(&settings, &providers);
+    if let Some(text) = admin.unreadable_settings().await? {
+        let need = Need {
+            is_bad: true,
+            text,
+            action: "Open",
+            href: Section::Reviews.page().to_owned(),
+        };
+        needs.insert(0, need);
+    }
     let waiting = admin.queue.count_over_limit().await?;
     if waiting > 0 {
         let waiting = counted(waiting, "review waits", "reviews wait");

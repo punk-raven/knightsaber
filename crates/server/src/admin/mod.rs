@@ -47,7 +47,7 @@ use crate::providers::Providers;
 use crate::queue::Queue;
 use crate::reviewer::Reviewer;
 use crate::runs::Runs;
-use crate::settings::SettingsStore;
+use crate::settings::{SettingsStore, UnreadableSettings};
 use crate::spending::Spending;
 pub use guard::TrustedProxies;
 use knightsaber_ui::assets;
@@ -300,6 +300,10 @@ async fn protect_page(mut response: Response) -> Response {
     response
 }
 
+/// Also what `pages.js` shows for this status.
+const NOT_CHANGED: &str = "Nothing was saved, because the stored settings cannot be read. They are \
+    still there, and the log of the server says what is wrong with them.";
+
 struct PageError(anyhow::Error);
 
 impl<E: Into<anyhow::Error>> From<E> for PageError {
@@ -310,6 +314,13 @@ impl<E: Into<anyhow::Error>> From<E> for PageError {
 
 impl IntoResponse for PageError {
     fn into_response(self) -> Response {
+        if self.0.chain().any(|cause| cause.is::<UnreadableSettings>()) {
+            tracing::error!(
+                error = format!("{:#}", self.0),
+                "refused to change settings"
+            );
+            return (StatusCode::CONFLICT, NOT_CHANGED).into_response();
+        }
         tracing::error!(
             error = format!("{:#}", self.0),
             "could not serve the admin panel"

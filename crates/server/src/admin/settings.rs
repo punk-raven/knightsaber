@@ -30,6 +30,9 @@ use crate::unread::read_ignored;
 pub(super) const LOWEST_PROOF_USD: f64 = 0.1;
 pub(super) const HIGHEST_PROOF_USD: f64 = 100.0;
 
+const UNREADABLE: &str = "The stored settings cannot be read. Until they are repaired, the \
+    defaults count and no change is saved. The log of the server says what is wrong with them.";
+
 /// The parts of the settings. Each has its own address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Section {
@@ -392,6 +395,11 @@ async fn save_proofs_and_rules(
         return admin.refuse(section, Refusal::Limits).await;
     }
     let runner = form.runner;
+    // First, because it is refused when the stored settings cannot be read.
+    admin
+        .settings
+        .change(|settings| settings.reading_usd = reading)
+        .await?;
     admin
         .proofs
         .change_settings(|settings| {
@@ -399,10 +407,6 @@ async fn save_proofs_and_rules(
             settings.limit_minutes = limit_minutes;
             settings.runner = runner;
         })
-        .await?;
-    admin
-        .settings
-        .change(|settings| settings.reading_usd = reading)
         .await?;
     admin.queue.resume_over_limit().await?;
     tracing::info!(
@@ -657,21 +661,23 @@ impl Admin {
         })
     }
 
+    /// Says that the defaults count, when they do.
+    pub(super) async fn unreadable_settings(&self) -> Result<Option<String>, PageError> {
+        let is_readable = self.settings.are_readable().await?;
+        Ok((!is_readable).then(|| UNREADABLE.to_owned()))
+    }
+
     pub(super) async fn settings_page(&self, extra: Extra) -> Result<Response, PageError> {
         let settings = self.settings.load().await?;
         let mode = settings.mode;
         let starts = self.starts(&settings).await?;
         let providers = self.providers.list().await?;
-        let alerts = if providers.is_empty() {
-            // The part with the providers already says that one is needed.
-            Vec::new()
-        } else {
+        let mut alerts = Vec::from_iter(self.unreadable_settings().await?);
+        // The part with the providers already says that one is needed.
+        if !providers.is_empty() {
             let missing = settings.missing(&providers);
-            missing
-                .iter()
-                .map(|missing| format!("{missing}."))
-                .collect()
-        };
+            alerts.extend(missing.iter().map(|missing| format!("{missing}.")));
+        }
         let content = match extra.section {
             Section::Reviews => SectionContent::Reviews(ReviewSettings {
                 mode,
