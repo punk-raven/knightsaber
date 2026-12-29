@@ -67,7 +67,7 @@ static OPEN_AI: Provider = Provider {
     headers: &[],
     format: Format::Responses(responses::Style {
         stores: true,
-        bills_cache_writes_from: Some((5, 6)),
+        bills_cache_writes_from: Some(responses::GPT_BILLS_CACHE_WRITES_FROM),
     }),
     // It reports all of these as 429, like a rate limit.
     rules: &[rule(
@@ -312,6 +312,21 @@ static OPEN_ROUTER: Provider = Provider {
 fn for_open_router(body: &mut Map<String, Value>) {
     let provider = json!({"data_collection": "deny", "require_parameters": true});
     body.insert("provider".into(), provider);
+
+    let model = body["model"].as_str().unwrap_or_default();
+    let version = model
+        .strip_prefix("openai/")
+        .and_then(responses::gpt_version);
+    if version >= Some(responses::GPT_BILLS_CACHE_WRITES_FROM) {
+        // Otherwise the whole prompt is written to the cache, which costs more than sending it.
+        // Only the instructions come again in later calls.
+        let explicit = json!({"mode": "explicit"});
+        let system = &mut body["messages"][0]["content"];
+        *system = json!([
+            {"type": "text", "text": system.take(), "prompt_cache_breakpoint": explicit},
+        ]);
+        body.insert("prompt_cache_options".into(), explicit);
+    }
 }
 
 static MESH_API: Provider = Provider {
