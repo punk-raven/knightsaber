@@ -277,22 +277,19 @@ impl Look<'_> {
             &mut checked,
         )
         .await;
-        match result {
-            Ok(()) => {
-                let found_by = |finding| calls.get(&Fingerprint::of(finding)).copied();
-                for own in &mut checked.findings {
-                    own.calls.found_by = found_by(&own.finding);
-                }
-                for own in &mut checked.dropped {
-                    own.calls.found_by = found_by(&own.finding);
-                }
-                review.add(checked);
-            }
-            Err(error) => {
-                let reason = self.explain(&error);
-                missed.extend(batch.paths().map(|path| (path.to_owned(), reason)));
-            }
+        if let Err(error) = result {
+            let reason = self.explain(&error);
+            missed.extend(batch.paths().map(|path| (path.to_owned(), reason)));
         }
+        // Also after an error, because a part can have been checked and paid for before it.
+        let found_by = |finding| calls.get(&Fingerprint::of(finding)).copied();
+        for own in &mut checked.findings {
+            own.calls.found_by = found_by(&own.finding);
+        }
+        for own in &mut checked.dropped {
+            own.calls.found_by = found_by(&own.finding);
+        }
+        review.add(checked);
         (review, missed)
     }
 

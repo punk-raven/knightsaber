@@ -222,12 +222,10 @@ impl Look<'_> {
             let own = own.map(|(_, finding)| finding.clone()).collect();
             self.check(at, batch, own, calls[at])
         });
-        for (batch, checked) in plan.batches.iter().zip(join_all(checks).await) {
-            match checked {
-                Ok(checked) => review.add(checked),
-                Err(error) => {
-                    *gaps.entry(self.explain(&error, &share)).or_default() += batch.files.len();
-                }
+        for (batch, (checked, result)) in plan.batches.iter().zip(join_all(checks).await) {
+            review.add(checked);
+            if let Err(error) = result {
+                *gaps.entry(self.explain(&error, &share)).or_default() += batch.files.len();
             }
         }
         let gaps = gaps.into_iter().map(|(reason, files)| PromptGap {
@@ -270,13 +268,14 @@ impl Look<'_> {
         Ok(answer)
     }
 
+    /// Also returns what was checked and paid for before an error.
     async fn check(
         self,
         at: usize,
         batch: &Batch<'_>,
         findings: Vec<Finding>,
         found_by: Option<CallId>,
-    ) -> Result<BatchReview, LlmError> {
+    ) -> (BatchReview, Result<(), LlmError>) {
         let mut review = BatchReview::default();
         let suspects = Suspects {
             findings,
@@ -284,7 +283,7 @@ impl Look<'_> {
             found_by,
             asked_by: Some(self.prompt),
         };
-        check(
+        let result = check(
             self.crew,
             suspects,
             self.options,
@@ -293,8 +292,8 @@ impl Look<'_> {
             self.pull_request,
             &mut review,
         )
-        .await?;
-        Ok(review)
+        .await;
+        (review, result)
     }
 
     fn explain(self, error: &LlmError, share: &Share) -> &'static str {
