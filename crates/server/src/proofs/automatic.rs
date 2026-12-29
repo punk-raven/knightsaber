@@ -7,7 +7,7 @@ use knightsaber_core::diff::{FileDiff, LineKind, PatchKind};
 use knightsaber_core::filter::ReviewFilter;
 use knightsaber_core::secret::Syntax;
 use knightsaber_engine::is_test;
-use knightsaber_github::{ProposedChange, RepoClient};
+use knightsaber_github::{PullRequestInfo, RepoClient};
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use time::OffsetDateTime;
@@ -198,7 +198,7 @@ impl Prover {
         &self,
         proof: &mut Proof,
         repo: &RepoClient,
-        change: &ProposedChange,
+        change: &PullRequestInfo,
     ) -> anyhow::Result<bool> {
         let settings = self.store.settings().await?.automatic;
         if !settings.is_for(proof.repo_id) {

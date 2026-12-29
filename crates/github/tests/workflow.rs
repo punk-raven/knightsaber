@@ -174,13 +174,15 @@ async fn code_from_another_repository_is_a_fork() {
         (3, Value::Null, true),
     ] {
         let pull = json!({
-            "title": "Title", "body": null, "state": "open",
-            "head": {"sha": "abc", "repo": head}, "base": {"sha": "def", "repo": own},
+            "title": "Title", "body": null, "state": "open", "draft": false, "changed_files": 1,
+            "head": {"sha": "abc", "ref": "change", "repo": head},
+            "base": {"sha": "def", "ref": "main", "repo": own},
         });
         get(&server, &format!("/repos/acme/web/pulls/{number}"), pull).await;
-        let change = repo.proposed_change(number).await.unwrap();
+        let change = repo.pull_request(number).await.unwrap();
         assert_eq!(change.is_fork, is_fork, "{number}");
         assert_eq!(change.default_branch, "main");
+        assert_eq!(change.base_sha, "def");
     }
 }
 

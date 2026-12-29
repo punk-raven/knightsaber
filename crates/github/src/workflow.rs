@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::app::{GitHubError, RepoClient};
-use crate::pull_request::{Account, Author, CHECK_NAME, in_address};
+use crate::pull_request::{CHECK_NAME, in_address};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
@@ -47,22 +47,6 @@ pub enum RunStatus {
     /// Waits for a runner. GitHub has several names for that.
     #[serde(other)]
     Waiting,
-}
-
-/// A pull request with what decides whether its code may run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProposedChange {
-    pub title: String,
-    pub description: String,
-    pub head_sha: String,
-    pub base_sha: String,
-    pub is_open: bool,
-    pub is_draft: bool,
-    /// Missing when the account was deleted.
-    pub author: Option<Author>,
-    /// It comes from another repository, or from one that was deleted.
-    pub is_fork: bool,
-    pub default_branch: String,
 }
 
 /// What the checks of the repository say about a commit.
@@ -155,8 +139,6 @@ impl WorkflowClient {
             size_in_bytes: usize,
             expired: bool,
         }
-        // The name of a branch can hold signs that mean something else in an address.
-        let (base, head) = (in_address(base), in_address(head));
         let request = self
             .0
             .request(Method::GET, &format!("/actions/runs/{}/artifacts", run.0))
@@ -186,57 +168,6 @@ impl WorkflowClient {
 }
 
 impl RepoClient {
-    pub async fn proposed_change(&self, number: i64) -> Result<ProposedChange, GitHubError> {
-        #[derive(Deserialize)]
-        struct Pull {
-            title: String,
-            body: Option<String>,
-            state: String,
-            #[serde(default)]
-            draft: bool,
-            head: Side,
-            base: Side,
-            user: Option<Account>,
-            #[serde(default)]
-            author_association: String,
-        }
-        #[derive(Deserialize)]
-        struct Side {
-            sha: String,
-            /// Missing when it was deleted.
-            repo: Option<Repo>,
-        }
-        #[derive(Deserialize)]
-        struct Repo {
-            id: i64,
-            default_branch: String,
-        }
-        let request = self.request(Method::GET, &format!("/pulls/{number}"));
-        let response = self.send("reading the pull request", request).await?;
-        let pull: Pull = response.json().await?;
-        let is_same = match (&pull.head.repo, &pull.base.repo) {
-            (Some(head), Some(base)) => head.id == base.id,
-            _ => false,
-        };
-        Ok(ProposedChange {
-            title: pull.title,
-            description: pull.body.unwrap_or_default(),
-            head_sha: pull.head.sha,
-            base_sha: pull.base.sha,
-            is_open: pull.state == "open",
-            is_draft: pull.draft,
-            author: pull
-                .user
-                .map(|user| user.into_author(&pull.author_association)),
-            is_fork: !is_same,
-            default_branch: pull
-                .base
-                .repo
-                .map(|repo| repo.default_branch)
-                .unwrap_or_default(),
-        })
-    }
-
     /// Returns the commit at which a change left its base branch.
     pub async fn merge_base(&self, base: &str, head: &str) -> Result<String, GitHubError> {
         #[derive(Deserialize)]
@@ -247,6 +178,8 @@ impl RepoClient {
         struct Commit {
             sha: String,
         }
+        // The name of a branch can hold signs that mean something else in an address.
+        let (base, head) = (in_address(base), in_address(head));
         let request = self
             .request(Method::GET, &format!("/compare/{base}...{head}"))
             .query(&[("per_page", "1")]);
