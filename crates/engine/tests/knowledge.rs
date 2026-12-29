@@ -594,14 +594,14 @@ async fn a_sentence_that_stands_twice_gives_a_rule_at_each_place() {
     let go_rule = ("Go is indented with tabs.".to_owned(), 9);
     let nothing = HashSet::new();
     let first = read_rules(python, &["Python"], &nothing).await;
-    assert_eq!(places(&first), [python_rule.clone()]);
+    assert_eq!(places(&first), std::slice::from_ref(&python_rule));
 
     // The model sees the whole file, so it can name the known rule once more or not.
     let known: HashSet<String> = first.blocks.into_iter().collect();
     let later = read_rules(&both, &["Go"], &known).await;
-    assert_eq!(places(&later), [go_rule.clone()]);
+    assert_eq!(places(&later), std::slice::from_ref(&go_rule));
     let later = read_rules(&both, &["Python", "Go"], &known).await;
-    assert_eq!(places(&later), [go_rule.clone()]);
+    assert_eq!(places(&later), std::slice::from_ref(&go_rule));
 
     let at_once = read_rules(&both, &["Python", "Go"], &nothing).await;
     assert_eq!(places(&at_once), [python_rule, go_rule]);
