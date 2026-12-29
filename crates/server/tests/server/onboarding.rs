@@ -18,7 +18,7 @@ use tokio_util::sync::DropGuard;
 use tower::ServiceExt;
 
 use crate::admin::{form, open_page, page_at, sign_in, text};
-use crate::fake::{Fake, Trouble, app, file, findings};
+use crate::fake::{Fake, OtherAccount, Trouble, app, file, findings};
 use crate::faults::{hours_ago, wait_until};
 use crate::providers::{Panel, encoded};
 use crate::support::{SECRET_KEY, WEBHOOK_SECRET, opened, outcome, serve_with, signed, webhook};
@@ -760,6 +760,46 @@ async fn an_account_costs_nothing_until_the_panel_allows_it(pool: PgPool) {
         .post("/settings/github/stop", "account=stranger")
         .await;
     assert_eq!(push("bbb").await, StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn the_setup_says_why_an_allowed_account_shows_no_repositories(pool: PgPool) {
+    let setup = Setup::start(pool).await;
+    setup
+        .connect("code-1", "Iv1.new", "knightsaber-acme", "")
+        .await;
+    setup.install();
+    {
+        let mut world = setup.fake.world();
+        world.is_suspended = true;
+        world.more_accounts = vec![OtherAccount {
+            installation: 6,
+            name: "stranger",
+            repos: Vec::new(),
+        }];
+    }
+    let html = setup.page("/setup/repositories").await;
+    assert!(html.contains("The App is suspended for acme"), "{html}");
+    // The account that is not allowed is the only one named so.
+    assert!(html.contains("<b>stranger installed it, but"), "{html}");
+
+    {
+        let mut world = setup.fake.world();
+        world.is_suspended = false;
+        world.more_accounts.clear();
+        let refused = Trouble::Refuse(404, vec![], "Not Found");
+        world.go_wrong(Method::GET, "/installation/repositories", 1_000, refused);
+    }
+    tokio::time::sleep(OUTDATED).await;
+    let html = setup.page("/setup/repositories").await;
+    let missing = "The repositories of acme could not be listed";
+    assert!(html.contains(missing), "{html}");
+    assert!(!html.contains("allowed yet"), "{html}");
+
+    setup.fake.world().recover();
+    tokio::time::sleep(OUTDATED).await;
+    let html = setup.page("/setup/repositories").await;
+    assert!(html.contains("Repositories connected"), "{html}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
