@@ -7,18 +7,21 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use clap::Parser;
+use futures_util::{StreamExt, stream};
 use knightsaber::budget::RunBudget;
 use knightsaber::models::ModelArgs;
 use knightsaber_core::diff::parse;
+use knightsaber_core::finding::Finding;
 use knightsaber_engine::knowledge::{PACKS, RuleBook, pack, pack_rule, pack_rules};
 use knightsaber_engine::{
-    ChangedFile, FinderMemory, Prompts, PullRequest, ReviewOptions, guide_requests, review,
+    ChangedFile, Crew, FinderMemory, Prompts, PullRequest, ReviewOptions, guide_requests, review,
 };
 
 /// The most that a try of all packs with real models may cost.
 const MAX_USD: f64 = 3.0;
 /// How far from the planted line a finding may begin. Mistakes often span a few lines.
 const NEAR: u32 = 4;
+const PARALLEL_SAMPLES: usize = 4;
 
 struct Sample {
     pack: &'static str,
@@ -304,6 +307,51 @@ struct Models {
     models: ModelArgs,
 }
 
+/// Reviews both files of a sample, prints what came out and counts what is wrong.
+async fn try_out(crew: &Crew, sample: &Sample) -> usize {
+    let (mut options, ids) = with_packs(&[sample.pack]);
+    // Everything that is kept counts, and not only what would be posted.
+    options.max_findings = 50;
+    options.max_minor = 50;
+    let (planted, mistakes) = sample.planted();
+    let mut wrong = 0;
+    for (code, mistakes) in [(planted.as_str(), &mistakes[..]), (sample.clean, &[])] {
+        let change = adds(sample.path, code);
+        let memory = FinderMemory::default();
+        let review = review(crew, &options, &change, &memory).await.unwrap();
+        assert!(review.not_reviewed.is_empty(), "{:?}", review.not_reviewed);
+        assert!(review.guide_gaps.is_empty(), "{:?}", review.guide_gaps);
+        let named = |finding: &Finding| {
+            let number = usize::try_from(finding.rule?.0).unwrap();
+            Some((finding.start_line, ids[number - 1]))
+        };
+        let hits = |(line, rule): &(u32, &str), (at, other): &(u32, &str)| {
+            rule == other && line.abs_diff(*at) <= NEAR
+        };
+        let placed = review.findings.iter().chain(&review.minor);
+        let kept: Vec<_> = placed.filter_map(|own| named(&own.finding)).collect();
+        for own in mistakes {
+            let is_found = kept.iter().any(|other| hits(own, other));
+            let mut dropped = review.dropped.iter();
+            let dropped = dropped.find(|other| {
+                !is_found && named(&other.finding).is_some_and(|other| hits(own, &other))
+            });
+            let why = dropped.map_or(String::new(), |other| {
+                format!(", dropped as {:?}: {}", other.cause, other.reason)
+            });
+            println!("{} line {}: found={is_found}{why}", own.1, own.0);
+            wrong += usize::from(!is_found);
+        }
+        for own in &kept {
+            if !mistakes.iter().any(|other| hits(own, other)) {
+                println!("{} line {}: reported without a mistake", own.1, own.0);
+                wrong += 1;
+            }
+        }
+    }
+    wrong
+}
+
 /// Run it with the models and the key in the environment, as docs/development.md says.
 #[tokio::test]
 #[ignore = "asks real models, which costs money"]
@@ -311,41 +359,11 @@ async fn packs_find_what_was_planted_and_are_silent_on_clean_code() {
     let budget = Arc::new(RunBudget::new(MAX_USD));
     let Models { models } = Models::parse_from(["packs"]);
     let crew = models.connect_within(&budget).unwrap();
+    let tries = SAMPLES.iter().map(|sample| try_out(&crew, sample));
+    let mut tries = stream::iter(tries).buffered(PARALLEL_SAMPLES);
     let mut wrong = 0;
-    for sample in SAMPLES {
-        let (mut options, ids) = with_packs(&[sample.pack]);
-        // Everything that is kept counts, and not only what would be posted.
-        options.max_findings = 50;
-        options.max_minor = 50;
-        let (planted, mistakes) = sample.planted();
-        for (code, mistakes) in [(planted.as_str(), &mistakes[..]), (sample.clean, &[])] {
-            let change = adds(sample.path, code);
-            let memory = FinderMemory::default();
-            let review = review(&crew, &options, &change, &memory).await.unwrap();
-            assert!(review.not_reviewed.is_empty(), "{:?}", review.not_reviewed);
-            assert!(review.guide_gaps.is_empty(), "{:?}", review.guide_gaps);
-            let placed = review.findings.iter().chain(&review.minor);
-            let named: Vec<(u32, &str)> = placed
-                .filter_map(|placed| {
-                    let number = usize::try_from(placed.finding.rule?.0).unwrap();
-                    Some((placed.finding.start_line, ids[number - 1]))
-                })
-                .collect();
-            let hits = |(line, rule): &(u32, &str), (at, other): &(u32, &str)| {
-                rule == other && line.abs_diff(*at) <= NEAR
-            };
-            for own in mistakes {
-                let is_found = named.iter().any(|other| hits(own, other));
-                println!("{} line {}: found={is_found}", own.1, own.0);
-                wrong += u32::from(!is_found);
-            }
-            for own in &named {
-                if !mistakes.iter().any(|other| hits(own, other)) {
-                    println!("{} line {}: reported without a mistake", own.1, own.0);
-                    wrong += 1;
-                }
-            }
-        }
+    while let Some(own) = tries.next().await {
+        wrong += own;
     }
     let spent = budget.spent();
     println!("wrong={wrong} calls={} usd={:.3}", spent.calls, spent.usd);

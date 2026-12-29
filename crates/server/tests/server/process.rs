@@ -512,7 +512,7 @@ async fn a_wrong_setting_is_named_when_the_program_starts(pool: PgPool) {
 
 /// Run with `cargo test --release -p knightsaber-server -- --ignored --nocapture minute`.
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-#[ignore = "takes three minutes and measures speed, so it needs a release build"]
+#[ignore = "takes about ten minutes and measures speed, so it needs a release build"]
 async fn a_minute_of_reviews_with_a_flaky_github_loses_and_repeats_nothing(pool: PgPool) {
     let stage = Stage::set(pool).await;
     stage.fake.world().is_flaky = true;

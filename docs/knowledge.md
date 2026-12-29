@@ -102,7 +102,7 @@ All rules are in our own words. Where a pack has several sources, each rule link
 
 A finding of a pack can stop a merge only for [the same reasons](reviews.md) as any other. The Action, the command line and coding tools follow the packs that are on from the start. You cannot choose others there.
 
-**The packs were not measured yet.** Tests show that their rules reach the right requests, but nobody has counted how many mistakes they find with a real model, or how often they are wrong. [Development](development.md#measure-the-rule-packs) says how to try them on small samples.
+**What the packs find.** One run in December 2026 on small samples with planted mistakes, with `openai/gpt-6.2-sol` as finder and `openai/gpt-6-luna` as verifier, named the rule for 83 of 99 usual mistakes and 141 of 235 points of style. 16 reports had no planted mistake behind them. The samples were written for these rules, and how often a pack is wrong on real code was not measured. [Development](development.md#measure-the-rule-packs) says how to repeat this.
 
 ### Pick rules for a prompt
 

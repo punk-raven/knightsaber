@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
-use knightsaber_core::finding::{Category, Severity};
+use knightsaber_core::finding::{Category, RuleId, Severity};
 use knightsaber_llm::{CallStep, Completion, LlmError, Prompt, Purpose};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -254,10 +254,24 @@ pub fn sort(
             *kept = (tier.max(kept.0), is_harmful || kept.1);
         }
     }
+    // The one that stays names the rule that another one at the same place breaks.
+    let mut named: HashMap<usize, RuleId> = HashMap::new();
+    for (number, checked) in (1..).zip(&findings) {
+        let own = &checked.finding;
+        let kept = repeats(number).filter(|other| {
+            let other = &findings[other - 1].finding;
+            other.path == own.path
+                && other.start_line <= own.end_line
+                && own.start_line <= other.end_line
+        });
+        if let (Some(kept), Some(rule)) = (kept, own.rule) {
+            named.entry(kept).or_insert(rule);
+        }
+    }
 
     let mut sorted = Sorted::default();
     let mut waiting = Vec::new();
-    for (number, checked) in (1..).zip(findings) {
+    for (number, mut checked) in (1..).zip(findings) {
         let reason = decisions
             .get(&number)
             .map_or("", |decision| &decision.reason);
@@ -267,6 +281,8 @@ pub fn sort(
         } else if repeats(number).is_some() {
             sorted.dropped.push(checked.drop(DropCause::Repeat, reason));
         } else {
+            let rule = checked.finding.rule;
+            checked.finding.rule = rule.or_else(|| named.get(&number).copied());
             let place = triage.ranking.iter().position(|ranked| *ranked == number);
             let (tier, is_harmful) = weights[&number];
             waiting.push(Waiting {
