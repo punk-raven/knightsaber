@@ -392,8 +392,6 @@ pub struct DroppedFinding {
     pub reason: String,
     pub ruling: Ruling,
     pub impact: Impact,
-    /// The custom prompt that found it.
-    pub prompt: Option<PromptId>,
     pub calls: FindingCalls,
 }
 
@@ -1395,7 +1393,6 @@ pub(crate) fn unchecked(finding: &Finding, cause: DropCause, reason: &str) -> Dr
         reason: reason.to_owned(),
         ruling: Ruling::Unclear,
         impact: Impact::Low,
-        prompt: None,
         calls: FindingCalls::default(),
     }
 }

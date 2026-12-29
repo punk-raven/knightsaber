@@ -209,7 +209,6 @@ impl Look<'_> {
         let over = MAX_PROMPT_FINDINGS.min(suspects.len());
         for (at, finding) in suspects.split_off(over) {
             review.dropped.push(DroppedFinding {
-                prompt: Some(self.prompt.id),
                 calls: FindingCalls {
                     found_by: calls[at],
                     ..FindingCalls::default()
