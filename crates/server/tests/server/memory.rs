@@ -285,6 +285,9 @@ async fn only_reviewed_merges_count_and_missed_ones_are_found(pool: PgPool) {
         .unwrap();
     let (router, _stop) = serve_saved(pool.clone(), &fake.url, |_| {}).await;
     wait_until(async || number(&pool, memories).await == 1).await;
+    // The server crosses the merge off only after it has kept the memory.
+    let waiting = "SELECT count(*) FROM merges";
+    wait_until(async || number(&pool, waiting).await == 0).await;
 
     // Switched off, nothing new is kept.
     change(&pool, |settings| settings.memory.is_on = false).await;
@@ -296,7 +299,7 @@ async fn only_reviewed_merges_count_and_missed_ones_are_found(pool: PgPool) {
     let request = webhook(&event, WEBHOOK_SECRET);
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::ACCEPTED);
-    assert_eq!(number(&pool, "SELECT count(*) FROM merges").await, 0);
+    assert_eq!(number(&pool, waiting).await, 0);
 }
 
 /// What a memory says may only lead to more findings. Whoever drops findings never sees it.

@@ -8,7 +8,8 @@ use super::before::{after, before};
 use super::{Drop, Found, TOO_MANY};
 use crate::crew::Crew;
 use crate::knowledge::{
-    BrokenRule, EarlierFile, Place, Repository, RuleFiles, blocking, is_document, is_rule_file,
+    BrokenRule, ChangedRules, EarlierFile, Place, Repository, RuleFiles, blocking, is_document,
+    is_rule_file,
 };
 use crate::redact::{Syntax, show_line, show_lines};
 use crate::related::Codebase;
@@ -73,21 +74,19 @@ pub(super) async fn check(crew: &Crew, files: &[&ChangedFile], codebase: &Codeba
     let Some(repository) = repository.filter(|_| !earlier.is_empty()) else {
         return found;
     };
-    let result = match repository.check_changes(crew, &earlier).await {
-        Ok(result) => result,
-        Err(error) => {
-            let asked = [
-                CallStep::ExtractRules,
-                CallStep::SearchRules,
-                CallStep::JudgeRules,
-                CallStep::DoubtBreaks,
-                CallStep::WeighRules,
-            ];
-            let paths = earlier.iter().map(|file| file.path);
-            found.fail(paths, &error, crew, &asked);
-            return found;
-        }
-    };
+    let mut result = ChangedRules::default();
+    let checked = repository.check_changes(crew, &earlier, &mut result);
+    if let Err(error) = checked.await {
+        let asked = [
+            CallStep::ExtractRules,
+            CallStep::SearchRules,
+            CallStep::JudgeRules,
+            CallStep::DoubtBreaks,
+            CallStep::WeighRules,
+        ];
+        let paths = earlier.iter().map(|file| file.path);
+        found.fail(paths, &error, crew, &asked);
+    }
     found.usage += result.usage;
     found.gateways.extend(result.gateways);
     for path in &result.too_long {
