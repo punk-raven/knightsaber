@@ -652,7 +652,8 @@ async fn eight_large_reviews_at_once_stay_within_bounds(pool: PgPool) {
     program.stop().await;
 }
 
-/// The next program takes over a reading that was cut off in its first call to a model.
+/// The next program takes over a reading that was cut off in a call to a model, and does not pay
+/// again for the part that was saved before.
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn a_reading_of_the_rules_survives_a_crash(pool: PgPool) {
     let stage = Stage::set(pool).await;
@@ -660,7 +661,13 @@ async fn a_reading_of_the_rules_survives_a_crash(pool: PgPool) {
         let mut world = stage.fake.world();
         world.installed_at = Some("2026-06-01T00:00:00Z".into());
         let place = ("main".to_owned(), "AGENTS.md".to_owned());
-        world.tree.insert(place, "- Use tabs.\n".to_owned());
+        // Too long for one part.
+        let rules = |word: &str| -> String {
+            let each = (0..300).map(|n| format!("- Use {word} {n}.\n\n"));
+            each.collect()
+        };
+        let text = format!("# Tabs\n\n{}# Names\n\n{}", rules("tabs"), rules("names"));
+        world.tree.insert(place, text);
     }
     sqlx::query(
         "INSERT INTO rule_readings (installation_id, repo_id, repo, limit_usd)
@@ -671,9 +678,14 @@ async fn a_reading_of_the_rules_survives_a_crash(pool: PgPool) {
     .unwrap();
     stage.slow(Method::POST, "/chat/completions", 1);
     let first = stage.launch().await;
-    let asked = async || stage.fake.world().rule_prompts.len() == 1;
-    wait_for("the model is asked", asked).await;
+    let saved = "SELECT count(*) FROM rule_blocks";
+    wait_for("a part is saved", async || {
+        number(&stage.pool, saved).await > 0
+    })
+    .await;
     first.kill().await;
+    let parts = stage.fake.world().rule_prompts.len();
+    assert!(parts > 1, "{parts}");
 
     sqlx::query("UPDATE rule_readings SET leased_until = now() - interval '1 second'")
         .execute(&stage.pool)
@@ -689,6 +701,8 @@ async fn a_reading_of_the_rules_survives_a_crash(pool: PgPool) {
         reading == ("done".into(), 2)
     };
     wait_for("the reading ends", ended).await;
+    let paid = stage.fake.world().rule_prompts.len();
+    assert_eq!(paid, parts + 1, "only the slow part is read again");
     let log = second.log.lock().unwrap().clone();
     assert!(!log.contains("Use tabs"), "{log}");
 }
