@@ -529,7 +529,7 @@ impl Reviewer {
                     .queue
                     .summary_comment(job.pull())
                     .await?
-                    .and_then(|known| known.report)
+                    .map(|known| known.report)
                 {
                     Some(Json(report)) if settings.mode == Mode::Live => {
                         report.at(&job.head_sha, changed_files)
@@ -644,7 +644,7 @@ impl Reviewer {
         let pull = job.pull();
         if let Some(SummaryComment {
             comment_id,
-            report: Some(Json(report)),
+            report: Json(report),
             ..
         }) = self.queue.summary_comment(pull).await?
         {
@@ -695,19 +695,12 @@ impl Reviewer {
         loop {
             let Some(SummaryComment {
                 comment_id,
-                report: Some(Json(report)),
-                open,
+                report: Json(report),
+                open: Json(open),
                 version,
             }) = self.queue.summary_comment(pull).await?
             else {
                 return Ok(false);
-            };
-            let open = match open {
-                Some(Json(open)) => open,
-                None => {
-                    let last = self.queue.history(pull, ReviewStatus::Posted).await?;
-                    last.listed
-                }
             };
             let decisions = Decisions::load(&self.pool, pull).await?;
             let text = report.render(&open, &decisions, links, &self.github.look());

@@ -726,50 +726,16 @@ async fn old_tables_are_updated_with_their_rows(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(kept, (1, true, true));
+    // The server no longer reads a comment from before v0.1.0, which has no report.
+    sqlx::query("DELETE FROM summary_comments")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let site = Site::with_finding(pool).await;
     assert_eq!(site.outcome("aaa").await, "posted");
     let world = site.fake.world();
     assert_eq!((world.reviews.len(), world.prompts.len()), (1, 1));
-}
-
-/// What a server from before the issue types left in the database.
-#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn an_upgrade_keeps_what_was_posted_and_repeats_nothing(pool: PgPool) {
-    let site = Site::with_finding(pool).await;
-    site.push("aaa").await;
-    assert_eq!(site.outcome("aaa").await, "posted");
-    for old in [
-        "UPDATE reviews SET
-             findings = jsonb_set(findings, '{0}', findings -> 0
-                 || '{\"category\": \"correctness\", \"code\": null}'),
-             summary = '{\"overview\": \"Old.\", \"walkthrough\": [\"Totals\"], \"focus\": []}'",
-        "UPDATE summary_comments SET report = NULL",
-    ] {
-        sqlx::query(old).execute(&site.pool).await.unwrap();
-    }
-    // Nothing new to review, and too little is known to write the old comment again.
-    let before = site.fake.world().summaries[0].1.clone();
-    site.fake
-        .world()
-        .open(7, "bbb", vec![file("a.py", "wrong()")]);
-    site.push("bbb").await;
-    assert_eq!(site.outcome("bbb").await, "skipped");
-    assert_eq!(site.fake.world().summaries[0].1, before);
-
-    let mut touched = file("a.py", "wrong()");
-    touched["sha"] = json!("a2");
-    site.fake.world().open(7, "ccc", vec![touched]);
-    site.push("ccc").await;
-    assert_eq!(site.outcome("ccc").await, "posted");
-    assert_eq!(site.review_count(), 1, "the finding was posted twice");
-    let world = site.fake.world();
-    assert_eq!(world.summaries.len(), 1);
-    let summary = &world.summaries[0].1;
-    assert!(
-        summary.contains("**Functional correctness** · [Wrong total]"),
-        "{summary}"
-    );
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

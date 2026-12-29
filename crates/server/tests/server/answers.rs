@@ -927,11 +927,6 @@ async fn several_findings_can_be_tried_at_once(pool: PgPool) {
 #[sqlx::test(migrator = "MIGRATIONS")]
 async fn an_admin_brings_a_finding_back(pool: PgPool) {
     let stage = Stage::set(pool, AnswersMode::Live).await;
-    // A summary from before there were answers did not note what it lists.
-    sqlx::query("UPDATE summary_comments SET open = NULL")
-        .execute(&stage.site.pool)
-        .await
-        .unwrap();
     stage.say("kim", "won't fix").await;
     assert!(stage.summary().contains("Set aside"));
     let page = stage.findings_page("aaa").await;
