@@ -208,6 +208,35 @@ fn comments_and_spaces_change_nothing() {
 }
 
 #[test]
+fn text_over_several_lines_is_the_same_with_windows_line_ends() {
+    let load =
+        "\ndef load(run):\n    text = \"\"\"\n    select 1\n    \"\"\"\n    return run(text)\n";
+    let content = format!("{NEW}{load}").replace('\n', "\r\n");
+    let side = |mark: char, text: &str| -> String {
+        text.lines()
+            .map(|line| format!("{mark}{line}\r\n"))
+            .collect()
+    };
+    let diff = format!(
+        "diff --git a/cart.py b/cart.py\n--- a/cart.py\n+++ b/cart.py\n@@ -1,2 +1,2 @@\n{}{}",
+        side('-', OLD),
+        side('+', NEW)
+    );
+    let others = [
+        ("cart.py", content.as_str()),
+        ("a.py", "from cart import total\ntotal(1)\n"),
+        ("b.py", "from cart import load\nload(run)\n"),
+    ];
+    let mut pull_request = change(&[], &others);
+    pull_request.files.push(ChangedFile {
+        diff: parse(&diff).unwrap().remove(0),
+        content: Some(content.clone()),
+        already_reviewed: false,
+    });
+    assert_eq!(shown(&pull_request), ["a.py (uses total)"]);
+}
+
+#[test]
 fn code_that_cannot_be_read_is_left_out_and_harms_nothing() {
     let deep = format!(
         "from cart import total\nx = {}1{}\ntotal(1)\n",

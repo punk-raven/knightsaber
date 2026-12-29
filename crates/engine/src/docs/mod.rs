@@ -19,6 +19,7 @@ use knightsaber_core::finding::{Finding, Severity};
 use knightsaber_llm::{CallStep, GatewayKind, LlmError, Usage, UsedUp};
 use serde::{Deserialize, Serialize};
 
+pub(crate) use self::before::before;
 pub(crate) use self::language::{Language, blank};
 use crate::batch::NotReviewed;
 use crate::crew::Crew;

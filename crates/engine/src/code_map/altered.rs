@@ -28,37 +28,6 @@ pub(super) struct Altered {
     pub words: HashSet<String>,
 }
 
-/// The file as it was before the change. `None` when the change does not fit the content.
-pub(super) fn before(diff: &FileDiff, content: &str) -> Option<String> {
-    let lines: Vec<&str> = content.lines().collect();
-    let mut old: Vec<&str> = Vec::with_capacity(lines.len());
-    let mut next = 0;
-    for hunk in &diff.hunks {
-        let first = hunk.lines.iter().find_map(|line| line.new_line);
-        // Without a line of its own, a hunk only removes, and nothing says where from.
-        let start = match first {
-            Some(first) => usize::try_from(first).ok()?.checked_sub(1)?,
-            None if lines.is_empty() => 0,
-            None => return None,
-        };
-        old.extend(lines.get(next..start)?);
-        next = start;
-        for line in &hunk.lines {
-            if line.kind != LineKind::Removed {
-                if lines.get(next) != Some(&line.text.trim_end_matches('\r')) {
-                    return None;
-                }
-                next += 1;
-            }
-            if line.kind != LineKind::Added {
-                old.push(&line.text);
-            }
-        }
-    }
-    old.extend(lines.get(next..)?);
-    Some(old.join("\n"))
-}
-
 /// The text of a file that the change deletes.
 pub(super) fn deleted_text(diff: &FileDiff) -> Option<String> {
     let lines = diff.hunks.iter().flat_map(|hunk| &hunk.lines);
