@@ -73,6 +73,8 @@ Put these into `.env`, then run `docker compose up -d`. [.env.example](../.env.e
 
 The server reports its health at `/health`.
 
+It sends pages, styles and scripts compressed with gzip, so a proxy in front does not have to.
+
 With an address, GitHub loads the pictures in comments from `/art/v1/`. That folder needs no sign-in and holds only those pictures, so a proxy that limits who can reach the server has to let it through, like `/webhooks/github`. Comments that are already posted need the pictures too, so keep the address working. Previews of proofs come from `/proof-preview/` and need the same, once you allow them. Changing the address changes the comments written from then on and posts no finding again.
 
 ## Who can open the panel

@@ -5,7 +5,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use axum::Router;
 use axum::extract::{RawQuery, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode, Version};
 use axum::middleware::map_response;
 use axum::response::Response;
 use axum::routing::get;
@@ -18,6 +19,9 @@ use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
+use tower_http::CompressionLevel;
+use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{Predicate, SizeAbove};
 
 use crate::accounts::AllowedAccounts;
 use crate::admin::{Stores, TrustedProxies};
@@ -45,6 +49,10 @@ use crate::{MIGRATIONS, admin, art};
 const DATABASE_WAIT: Duration = Duration::from_secs(5);
 /// Lets the last answers go out without waiting for a client that never finishes its request.
 const CONNECTION_GRACE: Duration = Duration::from_secs(1);
+/// Smaller answers fit into one packet anyway.
+const MIN_COMPRESSED_BYTES: u16 = 1024;
+/// Half the work of the usual 6 for files that are hardly larger.
+const GZIP_LEVEL: CompressionLevel = CompressionLevel::Precise(4);
 
 /// The parts of the server that share a database.
 pub struct App {
@@ -171,7 +179,12 @@ impl App {
                 &self.admin_password,
                 self.trusted_proxies,
             ))
-            .layer(map_response(keep_out_of_searches));
+            .layer(map_response(keep_out_of_searches))
+            .layer(
+                CompressionLayer::new()
+                    .quality(GZIP_LEVEL)
+                    .compress_when(SizeAbove::new(MIN_COMPRESSED_BYTES).and(is_text)),
+            );
         Ok((router, dispatcher))
     }
 }
@@ -182,6 +195,21 @@ async fn keep_out_of_searches(mut response: Response) -> Response {
     let value = HeaderValue::from_static("noindex, nofollow");
     response.headers_mut().insert(name, value);
     response
+}
+
+/// Pictures, fonts and recordings are compressed already, and a browser asks for parts of a
+/// recording.
+fn is_text(_: StatusCode, _: Version, headers: &HeaderMap, _: &Extensions) -> bool {
+    let kind = headers.get(CONTENT_TYPE);
+    let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
+    [
+        "text/html",
+        "text/css",
+        "text/javascript",
+        "application/json",
+    ]
+    .iter()
+    .any(|text| kind.starts_with(text))
 }
 
 /// Reports a server that takes webhooks but no longer reviews anything as unhealthy too.
