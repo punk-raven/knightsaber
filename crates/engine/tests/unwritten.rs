@@ -10,7 +10,7 @@ use knightsaber_llm::{LlmError, ModelClient};
 use serde_json::{Value, json};
 use support::{client, pays_for, reply, repository};
 use wiremock::matchers::method;
-use wiremock::{Mock, MockServer, Request};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 const RULE: &str = "Every route checks access through require_access.";
 const SECRET: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
@@ -375,6 +375,44 @@ async fn a_huge_repository_is_counted_whole_and_shown_in_part() {
     for text in model.sent().await {
         assert!(text.len() < 120_000, "{}", text.len());
     }
+}
+
+#[tokio::test]
+async fn what_was_found_stays_when_the_look_at_another_rule_fails() {
+    // Each rule comes with so much code that it gets a request of its own.
+    let filler = format!("    note(\"{}\")\n", "x".repeat(140)).repeat(35);
+    let files = (0..6).map(|number| {
+        let text = format!(
+            "@router.get(\"/a\")\ndef a(user=require_access()):\n{filler}    audit(user)\n"
+        );
+        (format!("api/orders{number}.py"), text)
+    });
+    let files: Vec<_> = files.collect();
+    let mut other = proposal();
+    other["rule"] = "Every route is logged.".into();
+    other["keeps"] = r"audit\(".into();
+    other["within"] = "function".into();
+    let model = Model::start(json!([proposal(), other]), |_| "follows", "none").await;
+    let is_about_other = |request: &Request| {
+        let body: Value = request.body_json().unwrap();
+        let user = body["messages"][1]["content"].as_str().unwrap();
+        user.contains("\nRule 1. Every route is logged.")
+    };
+    Mock::given(is_about_other)
+        .respond_with(ResponseTemplate::new(400))
+        .with_priority(1)
+        .expect(1)
+        .mount(&model.server)
+        .await;
+    let found = model.find(&files, &[]).await;
+    let rules: Vec<_> = found.rules.iter().map(|rule| rule.text.as_str()).collect();
+    assert_eq!(rules, [RULE], "{found:?}");
+    assert!(found.failed_by.is_some() && found.stopped_by.is_none());
+    // The search and the look that worked, each once.
+    assert_eq!(
+        (found.usage.input_tokens, found.usage.output_tokens),
+        (20, 10)
+    );
 }
 
 #[tokio::test]

@@ -92,8 +92,8 @@ pub async fn find_unwritten(repo: &Path, model: ModelClient, limit_usd: f64) -> 
         "Unwritten rules: {}, at commit {commit}\n",
         found.rules.len()
     );
-    if let Some(limit) = &found.stopped_by {
-        let _ = writeln!(text, "This is only a part: {limit}");
+    for error in found.stopped_by.iter().chain(&found.failed_by) {
+        let _ = writeln!(text, "This is only a part: {error}");
     }
     for rule in &found.rules {
         let _ = writeln!(text, "\n- {}\n  {}", rule.text, rule.describe());

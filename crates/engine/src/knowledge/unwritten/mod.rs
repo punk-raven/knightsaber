@@ -144,6 +144,8 @@ pub struct Unwritten {
     pub usage: Usage,
     /// The spending limit that kept it from being finished.
     pub stopped_by: Option<LlmError>,
+    /// Any other error of a second look. What the others found and cost is still here.
+    pub failed_by: Option<LlmError>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -231,7 +233,8 @@ impl Repository {
     /// Looks for rules that are in none of the rule files and not in `known`, the newest of which
     /// come first. Makes no call when there is no code.
     ///
-    /// Reaching a spending limit is not an error. What was not looked at a second time is left out.
+    /// Reaching a spending limit is not an error, and nor is a second look that fails. What was not
+    /// looked at a second time is left out.
     pub async fn find_unwritten(
         &self,
         crew: &Crew,
@@ -289,7 +292,10 @@ impl Repository {
                     found.stopped_by = Some(error);
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    found.failed_by.get_or_insert(error);
+                    continue;
+                }
             };
             for (number, candidate) in (1..).zip(group) {
                 let look = looks.iter().find(|look| look.rule == number);
