@@ -136,10 +136,23 @@ fn holds_functions(line: &str) -> bool {
         "interface",
         "object",
     ];
-    let mut words = line.split(|own: char| !own.is_alphanumeric() && own != '_');
+    let is_in_word = |own: char| own.is_alphanumeric() || own == '_';
+    let mut head = line.trim_start();
+    // `pub(crate)` or `@Route("/a")` can come before it.
+    if let Some((first, rest)) = head.split_once('(')
+        && !first.contains(char::is_whitespace)
+        && let Some((_, after)) = rest.split_once(')')
+    {
+        head = after;
+    }
+    // Neither the name of a function nor what it takes says what the block is.
+    if let Some((before, _)) = head.split_once('(') {
+        head = before.trim_end_matches(is_in_word);
+    }
     // Words like `export default abstract` or `pub` come before it.
-    let kind = words.by_ref().filter(|word| !word.is_empty()).take(4);
-    kind.into_iter().any(|word| KINDS.contains(&word))
+    let words = head.split(|own| !is_in_word(own));
+    let mut words = words.filter(|word| !word.is_empty()).take(4);
+    words.any(|word| KINDS.contains(&word))
 }
 
 /// Decorators, attributes and comments belong to what follows them.
@@ -198,6 +211,28 @@ mod tests {
         let (headers, part) = shown(&text, "needle");
         assert_eq!(headers, ["def long():"]);
         assert!(part.contains("needle()") && part.lines().count() <= MAX_LINES);
+    }
+
+    #[test]
+    fn only_what_is_made_of_functions_is_not_a_function() {
+        for (head, is_function) in [
+            ("def handle(object, db):", true),
+            ("def object(self):", true),
+            ("function render(module) {", true),
+            ("render(module) {", true),
+            ("func Print(v interface{}) {", true),
+            ("func Load() interface{} {", true),
+            ("class Orders(object):", false),
+            ("export default abstract class Orders {", false),
+            ("pub(crate) mod orders {", false),
+            ("@Route(\"/a\") public class Orders {", false),
+            ("data class Order(val id: Int) {", false),
+            ("impl<T> Orders<T> {", false),
+            ("companion object {", false),
+        ] {
+            let lines = [head, "    check(db)", "    db.save()", "}"];
+            assert_eq!(function_at(&lines, 2).start == 0, is_function, "{head}");
+        }
     }
 
     #[test]
