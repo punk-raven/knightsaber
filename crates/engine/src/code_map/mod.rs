@@ -18,6 +18,7 @@ mod signature;
 mod switched_off;
 mod typed;
 mod typed_imports;
+mod unused;
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -45,10 +46,11 @@ pub(crate) use self::imports::imports_among;
 pub(crate) use self::outline::Family;
 pub(crate) use self::packages::{is_manifest, is_own};
 pub(crate) use self::places::Places;
-pub(crate) use self::readability::Compared;
 pub use self::readability::{Clarity, Crossing, HarderFunction, Measure};
+pub(crate) use self::readability::{Compared, unused_aside};
 pub use self::switched_off::SwitchedOff;
 pub(crate) use self::typed::Typed;
+pub use self::unused::{Unused, find_unused};
 
 /// More names than this come only from changes that move or generate code.
 const MAX_ALTERED: usize = 40;

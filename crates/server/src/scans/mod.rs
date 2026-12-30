@@ -16,8 +16,9 @@ use knightsaber_core::diff::FileDiff;
 use knightsaber_github::{BranchFile, RepoClient};
 use knightsaber_scan::{
     Changes, FindingKind, History, NotChecked, NotSearched, OWN_RULES_PATH, Osv, PackageReport,
-    PrivateNames, ProgramReport, Programs, QuietSecret, ScanFinding, ScanOptions, SecretReport,
-    Unchecked, Unseen, find_shortcuts, scan, with_added_lines,
+    PrivateNames, ProgramReport, Programs, QuietSecret, Registries, ScanFinding, ScanOptions,
+    SecretReport, Unchecked, Unseen, WhyUnseen, check_names, find_shortcuts, scan,
+    with_added_lines,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -45,6 +46,7 @@ pub(crate) enum Scanner {
     Patterns,
     Setup,
     Shortcuts,
+    Names,
 }
 
 impl Scanner {
@@ -55,6 +57,7 @@ impl Scanner {
             Self::Patterns => "Code pattern check",
             Self::Setup => "Setup file check",
             Self::Shortcuts => "Shortcut check",
+            Self::Names => "Package name check",
         }
     }
 
@@ -66,6 +69,7 @@ impl Scanner {
             Self::Patterns => "Found by the code pattern check, not by a model.",
             Self::Setup => "Found by the setup file check, not by a model.",
             Self::Shortcuts => "Found by the shortcut check, not by a model.",
+            Self::Names => "Found by the package name check, not by a model.",
         }
     }
 }
@@ -78,6 +82,7 @@ impl From<FindingKind> for Scanner {
             FindingKind::CodePattern => Self::Patterns,
             FindingKind::InsecureSetup => Self::Setup,
             FindingKind::Shortcut => Self::Shortcuts,
+            FindingKind::MissingPackage => Self::Names,
         }
     }
 }
@@ -97,6 +102,8 @@ pub struct ScanSettings {
     pub setup: bool,
     /// Looks for checks that were made to pass, and for unfinished code.
     pub shortcuts: bool,
+    /// Asks npm, PyPI and crates.io whether new packages exist.
+    pub names: bool,
 }
 
 impl Default for ScanSettings {
@@ -112,6 +119,7 @@ impl Default for ScanSettings {
             patterns: false,
             setup: false,
             shortcuts: true,
+            names: false,
         }
     }
 }
@@ -176,14 +184,16 @@ pub(crate) struct Scanned {
 pub(crate) struct Scanners {
     searches: SecretSearches,
     osv: Osv,
+    registries: Registries,
     programs: Programs,
 }
 
 impl Scanners {
-    pub fn new(pool: PgPool, osv: Osv, programs: Programs) -> Self {
+    pub fn new(pool: PgPool, osv: Osv, registries: Registries, programs: Programs) -> Self {
         Self {
             searches: SecretSearches::new(pool),
             osv,
+            registries,
             programs,
         }
     }
@@ -209,7 +219,12 @@ impl Scanners {
             quiet: Vec::new(),
         };
         let uses_programs = settings.patterns || settings.setup;
-        if !settings.secrets && !settings.packages && !uses_programs && !settings.shortcuts {
+        if !settings.secrets
+            && !settings.packages
+            && !uses_programs
+            && !settings.shortcuts
+            && !settings.names
+        {
             return scanned;
         }
         let branch = Branch::read(subject).await;
@@ -239,12 +254,18 @@ impl Scanners {
                 (Scanner::Shortcuts, shortcuts(subject.files, &texts).await)
             })
         });
-        let (secrets, packages, patterns, setup, shortcuts) = tokio::join!(
+        let names = settings.names.then(|| {
+            Took::of(start, async {
+                (Scanner::Names, self.names(subject, &texts, private).await)
+            })
+        });
+        let (secrets, packages, patterns, setup, shortcuts, names) = tokio::join!(
             OptionFuture::from(secrets),
             OptionFuture::from(packages),
             OptionFuture::from(patterns),
             OptionFuture::from(setup),
             OptionFuture::from(shortcuts),
+            OptionFuture::from(names),
         );
         if let Some((found, took)) = secrets {
             let SecretsFound { report, kept } = found;
@@ -264,13 +285,19 @@ impl Scanners {
                 .findings
                 .extend(report.into_iter().flat_map(|report| report.findings));
         }
-        for ((scanner, report), took) in patterns.into_iter().chain(setup).chain(shortcuts) {
+        for ((scanner, report), took) in patterns
+            .into_iter()
+            .chain(setup)
+            .chain(shortcuts)
+            .chain(names)
+        {
             let unknown = unknown_to_program(scanner, &report, listed, subject);
             let cut_off = subject.is_cut_off;
             let scan = Scan::of_program(scanner, &report, unknown.len(), cut_off, took);
             match scanner {
                 Scanner::Setup => scanned.scans.setup = scan,
                 Scanner::Shortcuts => scanned.scans.shortcuts = scan,
+                Scanner::Names => scanned.scans.names = scan,
                 _ => scanned.scans.patterns = scan,
             }
             scanned.unknown.extend(unknown);
@@ -354,6 +381,24 @@ impl Scanners {
         }
         searched.add_gaps_to(&mut report);
         SecretsFound { report, kept }
+    }
+
+    async fn names(
+        &self,
+        subject: Subject<'_>,
+        texts: &RepoTexts<'_>,
+        private: &[String],
+    ) -> ProgramReport {
+        match PrivateNames::new(private.iter().map(String::as_str)) {
+            Ok(private) => check_names(subject.files, texts, &private, &self.registries).await,
+            Err(error) => {
+                tracing::error!(%error, "the saved names of private packages cannot be read");
+                ProgramReport {
+                    not_checked: vec![Unseen::Everything(WhyUnseen::Failed)],
+                    ..ProgramReport::default()
+                }
+            }
+        }
     }
 
     async fn packages(

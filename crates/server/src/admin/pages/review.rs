@@ -614,6 +614,7 @@ impl<L: DataLoader> WebRenderSync<L> for ClarityBox<'_> {
             half_read,
             copies,
             switched_off,
+            unused,
         } = self.clarity;
         if !harder.is_empty() {
             html_sync! {
@@ -681,6 +682,28 @@ impl<L: DataLoader> WebRenderSync<L> for ClarityBox<'_> {
                             }.render(cx)?;
                         }}
                         {and_more(switched_off).map(|text| html_sync! { <li>{text}</li> })}
+                    </ul>
+                </section>
+            }
+            .render(cx)?;
+        }
+        if !unused.is_empty() {
+            html_sync! {
+                <section class="rv-box">
+                    <h2>"No other code uses this"</h2>
+                    <p>"No other code in the repository names these functions and classes. It costs no points."</p>
+                    <ul>
+                        {for own in unused.iter().take(MOST_UNCLEAR) {
+                            let name = words::name(&own.name);
+                            html_sync! {
+                                <li>
+                                    <code class="pb-code">{&*name}</code> " at "
+                                    {CodePlace { clarity: &self, path: &own.path, line: own.line }}
+                                    {if own.was_used { " since this change" } else { "" }}
+                                </li>
+                            }.render(cx)?;
+                        }}
+                        {and_more(unused).map(|text| html_sync! { <li>{text}</li> })}
                     </ul>
                 </section>
             }

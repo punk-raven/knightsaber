@@ -60,6 +60,10 @@ pub struct Codebase {
     /// Only of Python and TypeScript. In Go, Rust and Java the imports and types say what a name
     /// means, so its definition is looked up from the code that uses it.
     definitions: Arc<HashMap<String, Vec<Place>>>,
+    /// Files are missing that a host had no room for.
+    is_part: bool,
+    /// Files were not read that can use scripts.
+    misses_scripts: bool,
     /// Gone when nobody waits any more for what this copy looks up.
     asker: Option<Weak<()>>,
 }
@@ -129,8 +133,49 @@ impl Codebase {
             files,
             others,
             definitions: Arc::new(definitions),
+            is_part: false,
+            misses_scripts: false,
             asker: None,
         }
+    }
+
+    /// Says that files are missing, so that nothing is concluded from what is not there.
+    #[must_use]
+    pub fn as_part(self) -> Self {
+        Self {
+            is_part: true,
+            ..self
+        }
+    }
+
+    pub(crate) fn is_part(&self) -> bool {
+        self.is_part
+    }
+
+    /// Whether a file can use what scripts define. When a host leaves one out, it has to say so with
+    /// [`Codebase::missing_scripts`].
+    #[must_use]
+    pub fn can_use_scripts(path: &str) -> bool {
+        const COMPONENTS: [&str; 5] = [".svelte", ".vue", ".astro", ".mdx", ".html"];
+        let name = path.rsplit('/').next().unwrap_or(path);
+        // The settings of tools are in nearly every repository, and use nothing of the product.
+        let is_setting = name.starts_with('.') || name.contains(".config.");
+        let is_script = Family::of(path) == Some(Family::Script);
+        (is_script || COMPONENTS.iter().any(|ending| name.ends_with(ending)))
+            && !is_setting
+            && is_own(path)
+    }
+
+    #[must_use]
+    pub fn missing_scripts(self) -> Self {
+        Self {
+            misses_scripts: true,
+            ..self
+        }
+    }
+
+    pub(crate) fn misses_scripts(&self) -> bool {
+        self.misses_scripts
     }
 
     /// The files with code.
@@ -218,7 +263,7 @@ impl Codebase {
         let files = self.all().filter(|file| has_use(&file.path, &file.content));
         let kept = Self::new(files.map(|file| SourceFile::clone(file)));
         if kept.size() <= max_bytes {
-            kept
+            kept.as_part()
         } else {
             Self::default()
         }

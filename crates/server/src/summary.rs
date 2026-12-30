@@ -9,6 +9,7 @@ use knightsaber_engine::{
     ChangeType, Clarity, Crossing, Fingerprint, HarderFunction, Measure, NotReviewed, Review,
     Summary, WalkthroughGroup,
 };
+use knightsaber_scan::Untested;
 use serde::{Deserialize, Serialize};
 
 use crate::admin::encode_path;
@@ -36,6 +37,8 @@ const MAX_SCAN_NOTES: usize = 6;
 const MAX_HARDER_FUNCTIONS: usize = 3;
 const MAX_COPIES: usize = 2;
 const MAX_SWITCHED_OFF: usize = 3;
+const MAX_UNUSED: usize = 5;
+const MAX_UNTESTED: usize = 5;
 /// More minor findings than these take one more click.
 const MAX_SHOWN_MINOR: usize = 10;
 
@@ -71,6 +74,9 @@ pub(crate) struct Report {
     /// What the change makes harder to read. It costs no points.
     #[serde(default)]
     pub(crate) clarity: Clarity,
+    /// The new lines that no test ran, when a report about them was given. They cost no points.
+    #[serde(default)]
+    untested: Option<Untested>,
     /// Where the files of this version are on GitHub, such as `https://github.com/a/b/blob/c1`.
     code_at: Option<String>,
     is_cut_short: bool,
@@ -112,6 +118,7 @@ impl Report {
             scans: None,
             tickets: Vec::new(),
             clarity: review.clarity.clone(),
+            untested: None,
             code_at: None,
             is_cut_short: review.is_cut_short,
             unsearched: None,
@@ -162,6 +169,10 @@ impl Report {
     }
 
     /// Replaces what is said about how easily the changed code can be read.
+    pub fn with_untested(self, untested: Option<Untested>) -> Self {
+        Self { untested, ..self }
+    }
+
     pub fn with_clarity(self, clarity: Clarity) -> Self {
         Self { clarity, ..self }
     }
@@ -330,6 +341,9 @@ impl Report {
             closing.push('.');
         }
         closing.push_str(&clarity_lines(&self.clarity, self.code_at.as_deref()));
+        if let Some(untested) = &self.untested {
+            closing.push_str(&untested_line(untested, self.code_at.as_deref()));
+        }
         for gap in self.unanswered.iter().chain(&self.prompt_gaps) {
             let _ = write!(closing, "\n\n{}", safe_line(gap, MAX_LINE_BYTES));
         }
@@ -539,6 +553,20 @@ fn clarity_lines(clarity: &Clarity, code_at: Option<&str>) -> String {
         let _ = write!(lines, "\n\n**{title}:** {}", named.join(", "));
         lines.push_str(&and_more(&clarity.switched_off, MAX_SWITCHED_OFF, "place"));
     }
+    if !clarity.unused.is_empty() {
+        let named = clarity.unused.iter().take(MAX_UNUSED).map(|own| {
+            let name = code(&shorten(&own.name, MAX_LINE_BYTES));
+            let why = if own.was_used {
+                " since this change"
+            } else {
+                ""
+            };
+            format!("{name} at {}{why}", place(&own.path, own.line, code_at))
+        });
+        let named: Vec<String> = named.collect();
+        let _ = write!(lines, "\n\n**No other code uses:** {}", named.join(", "));
+        lines.push_str(&and_more(&clarity.unused, MAX_UNUSED, "place"));
+    }
     if !clarity.half_read.is_empty() {
         let named = clarity.half_read.iter().take(MAX_NAMED_UNCHECKED);
         let named: Vec<String> = named
@@ -552,6 +580,31 @@ fn clarity_lines(clarity: &Clarity, code_at: Option<&str>) -> String {
         lines.push_str(&and_more(&clarity.half_read, MAX_NAMED_UNCHECKED, "file"));
     }
     lines
+}
+
+/// Says how many of the new lines no test ran, and where the first are.
+fn untested_line(untested: &Untested, code_at: Option<&str>) -> String {
+    let Untested {
+        measured,
+        missed,
+        places,
+    } = untested;
+    if *missed == 0 {
+        return String::new();
+    }
+    let named = places.iter().take(MAX_UNTESTED).map(|own| {
+        let place = place(&own.path, own.first as usize, code_at);
+        match own.last {
+            last if last > own.first => format!("{place} to {last}"),
+            _ => place,
+        }
+    });
+    let named: Vec<String> = named.collect();
+    let more = and_more(places, MAX_UNTESTED, "place");
+    format!(
+        "\n\n**Not run by any test:** {missed} of {measured} new lines: {}{more}",
+        named.join(", ")
+    )
 }
 
 /// Ends a list of which only `shown` are named.
@@ -616,8 +669,9 @@ fn change_name(change: ChangeType) -> &'static str {
 mod tests {
     use knightsaber_core::finding::Severity;
     use knightsaber_engine::knowledge::Tally;
-    use knightsaber_engine::{OneMoreCopy, Place, SkippedFile, SwitchedOff};
+    use knightsaber_engine::{OneMoreCopy, Place, SkippedFile, SwitchedOff, Unused};
     use knightsaber_proof::Judged;
+    use knightsaber_scan::UntestedLines;
     use proptest::prelude::*;
     use serde_json::json;
 
@@ -669,6 +723,42 @@ mod tests {
             path: path.into(),
             reason: "the change is too large".into(),
         }
+    }
+
+    #[test]
+    fn new_lines_that_no_test_ran_are_named_in_one_line() {
+        let lines = |first, last| UntestedLines {
+            path: "a.py".into(),
+            first,
+            last,
+        };
+        let mut own = report().with_untested(Some(Untested {
+            measured: 12,
+            missed: 5,
+            places: vec![lines(3, 6), lines(9, 9)],
+        }));
+        let text = written(&own, &[]);
+        let line = "**Not run by any test:** 5 of 12 new lines: `a.py:3` to 6, `a.py:9`.";
+        assert!(text.contains(line), "{text}");
+        own.untested = Some(Untested::default());
+        assert!(!written(&own, &[]).contains("Not run by any test"));
+    }
+
+    #[test]
+    fn code_that_nothing_uses_is_named_in_one_line() {
+        let unused = |line, was_used| Unused {
+            path: "a.py".into(),
+            name: "old_tax".into(),
+            line,
+            was_used,
+        };
+        let mut own = report();
+        own.clarity.unused = vec![unused(3, false), unused(9, true)];
+        let text = written(&own, &[]);
+        let line = "**No other code uses:** `old_tax` at `a.py:3`, `old_tax` at `a.py:9` since this change.";
+        assert!(text.contains(line), "{text}");
+        own.clarity.unused = vec![unused(3, false); 9];
+        assert!(written(&own, &[]).contains(" more places."));
     }
 
     #[test]

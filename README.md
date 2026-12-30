@@ -12,7 +12,7 @@ knightsaber reviews pull requests on GitHub. It comments on the lines that need 
 - **Proofs** open the old and the new version of your app in a browser and record whether the change does what it says.
 - **Answers** let you reply to a finding like to a colleague: ask why, disagree, or set it aside.
 - **Knowledge** makes reviews follow the rules of your team, from files like `AGENTS.md`, from a guide in another repository or written in the panel. Built-in guides add usual mistakes and good style. Those for usual mistakes in Go, Java, Python, Rust, shell, SQL, TypeScript, JavaScript, GitHub workflows and apps that use AI models, for the style of Go and for readable code are on from the start. It can also remember what merged pull requests changed.
-- **Security checks** look for leaked secrets, vulnerable packages, insecure code, insecure setup files and shortcuts such as skipped tests, without a model.
+- **Security checks** look for leaked secrets, vulnerable packages, insecure code, packages that do not exist, insecure setup files and shortcuts such as skipped tests, without a model.
 
 It never approves, merges or closes anything, and the server never runs code from a pull request.
 
@@ -211,7 +211,7 @@ The price depends on the models, the size of the change and the guides that are 
 ## Your code and your data
 
 - Your server talks to GitHub and to the AI providers you choose. The code of a change goes to those providers, and known forms of keys and passwords are taken out first.
-- The package check sends the names and versions of new packages to the public database [OSV](https://osv.dev). Names that you list as private are never sent.
+- The package check sends the names and versions of new packages to the public database [OSV](https://osv.dev). The check for package names, off at first too, asks npm, PyPI and crates.io whether a new package exists. Names that you list as private are never sent.
 - The key of the App and your API keys are saved encrypted. Reviews are deleted after 180 days without a new one.
 
 [What is stored, and for how long](docs/data.md).

@@ -1,7 +1,7 @@
 //! What a person sees of the checks for secrets and packages, on the pull request and in the panel.
 
 use axum::http::{Method, StatusCode};
-use knightsaber_scan::{Osv, Programs};
+use knightsaber_scan::{Osv, Programs, Registries};
 use knightsaber_server::{MIGRATIONS, Mode, ScanSettings, SettingsStore};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -280,6 +280,50 @@ async fn a_switched_off_test_gets_a_comment_until_the_check_is_off(pool: PgPool)
 }
 
 #[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_package_that_nobody_published_gets_a_comment_once_the_check_is_on(pool: PgPool) {
+    let npm = MockServer::start().await;
+    let at = Registries::at(&npm.uri(), &npm.uri(), &npm.uri()).unwrap();
+    let site = Site::start_with(pool, Mode::Live, |app| app.registries = at).await;
+    let stage = Stage {
+        site,
+        osv: osv().await,
+    };
+    let text = "{\"dependencies\": {\"react-easy-magic\": \"^1.0.0\"}}";
+    let manifest = |sha: &str| {
+        let mut own = file("package.json", text);
+        own["status"] = json!("added");
+        own["sha"] = json!(sha);
+        own["blob"] = json!(text);
+        own
+    };
+    stage.show(
+        vec![manifest("one")],
+        vec![commit("aaa", vec![manifest("one")])],
+    );
+    stage.site.review("aaa").await;
+    assert!(npm.received_requests().await.unwrap().is_empty());
+
+    let router = &stage.site.router;
+    let cookie = sign_in(router).await;
+    send_form(router, &cookie, "/settings/checks", "names=true").await;
+    stage.show(
+        vec![manifest("two")],
+        vec![commit("bbb", vec![manifest("two")])],
+    );
+    stage.site.review("bbb").await;
+    let inline = stage.inline();
+    let own = inline.iter().find(|text| text.contains("react-easy-magic"));
+    let own = own.unwrap_or_else(|| panic!("{inline:?}"));
+    assert!(own.contains("does not exist") && own.contains("Found by the package name check"));
+    assert!(
+        stage
+            .site
+            .summary()
+            .contains("Package name check: 1 found.")
+    );
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
 async fn a_secret_that_a_model_reports_too_gets_one_comment(pool: PgPool) {
     let stage = Stage::set(pool, Mode::Live, ScanSettings::default()).await;
     let files = vec![leaky("a.py")];
@@ -426,7 +470,7 @@ async fn a_check_that_is_off_sends_and_reads_nothing(pool: PgPool) {
         |path: &&String| path.contains("/compare/") || path.contains("/contents/Cargo");
     assert_eq!(asked.iter().find(of_scanners), None);
     let overview = stage.overview("aaa").await;
-    assert_eq!(overview.matches("<dd>Off</dd>").count(), 5, "{overview}");
+    assert_eq!(overview.matches("<dd>Off</dd>").count(), 6, "{overview}");
 
     // The default checks secrets and still asks nobody else.
     let scans = ScanSettings::default();

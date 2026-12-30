@@ -237,6 +237,7 @@ struct ChecksForm {
     patterns: Option<bool>,
     setup: Option<bool>,
     shortcuts: Option<bool>,
+    names: Option<bool>,
 }
 
 async fn switch_check(
@@ -259,6 +260,7 @@ async fn switch_check(
             scans.patterns = form.patterns.unwrap_or(scans.patterns);
             scans.setup = form.setup.unwrap_or(scans.setup);
             scans.shortcuts = form.shortcuts.unwrap_or(scans.shortcuts);
+            scans.names = form.names.unwrap_or(scans.names);
         })
         .await?;
     tracing::info!(?form, "checks switched");

@@ -271,7 +271,7 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewSettings {
                 {Check {
                     name: "shortcuts",
                     label: "Check for shortcuts",
-                    about: "Finds skipped or removed tests, silenced warnings, loosened builds and \
+                    about: "Finds skipped or removed tests, loosened builds and \
                             unfinished code, as AI agents leave them. Nothing leaves this server.",
                     is_on: self.scans.shortcuts,
                 }}
@@ -299,6 +299,13 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewSettings {
                     label: "Check packages",
                     about: "Finds known security holes. Sends package names and versions to osv.dev.",
                     is_on: self.scans.packages,
+                }}
+                {Check {
+                    name: "names",
+                    label: "Check package names",
+                    about: "Finds new packages that do not exist, as AI tools invent them. Sends \
+                            package names and versions to npm, PyPI and crates.io.",
+                    is_on: self.scans.names,
                 }}
                 {LineList {
                     id: "private-packages",

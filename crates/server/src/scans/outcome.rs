@@ -70,6 +70,8 @@ pub(crate) struct Scans {
     /// Missing in reviews from before there was this check.
     #[serde(default)]
     pub shortcuts: Scan,
+    #[serde(default)]
+    pub names: Scan,
 }
 
 impl Scans {
@@ -81,16 +83,18 @@ impl Scans {
             patterns: Scan::default(),
             setup: Scan::default(),
             shortcuts: Scan::default(),
+            names: Scan::default(),
         }
     }
 
-    pub fn each(&self) -> [(Scanner, &Scan); 5] {
+    pub fn each(&self) -> [(Scanner, &Scan); 6] {
         [
             (Scanner::Secrets, &self.secrets),
             (Scanner::Packages, &self.packages),
             (Scanner::Patterns, &self.patterns),
             (Scanner::Setup, &self.setup),
             (Scanner::Shortcuts, &self.shortcuts),
+            (Scanner::Names, &self.names),
         ]
     }
 
@@ -172,6 +176,7 @@ impl Scan {
         match scanner {
             Scanner::Setup => whole.setup = Some(report.clone()),
             Scanner::Shortcuts => whole.shortcuts = Some(report.clone()),
+            Scanner::Names => whole.names = Some(report.clone()),
             _ => whole.patterns = Some(report.clone()),
         }
         let mut scan = Self::of(&whole, failure.is_some(), found, took);

@@ -132,3 +132,43 @@ async fn a_file_with_syntax_errors_is_named_and_reviewed_all_the_same(pool: PgPo
     assert!(!shown.contains("Not reviewed"), "{shown}");
     assert_eq!(site.fake.world().inline.len(), 1);
 }
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn code_that_nothing_uses_is_named_as_long_as_everything_was_read(pool: PgPool) {
+    let site = Site::start(pool, Mode::Live).await;
+    let script = "export function lonely() { return 1; }";
+    let change = || vec![file("src/a.ts", script)];
+    let tree = |head: &str, others: &[(&str, &str)]| {
+        let mut world = site.fake.world();
+        for (path, text) in [&[("src/a.ts", script)], others].concat() {
+            world
+                .tree
+                .insert((head.to_owned(), path.to_owned()), text.to_owned());
+        }
+    };
+    let title = "**No other code uses:** ";
+    tree("aaa", &[]);
+    review(&site, "aaa", change()).await;
+    let summary = site.summary();
+    assert!(
+        summary.contains(title) && summary.contains("lonely"),
+        "{summary}"
+    );
+
+    // Plain scripts are not read, so one of them can use it. The settings of a tool cannot.
+    for (head, other, is_told) in [
+        ("bbb", "src/old.js", false),
+        ("ccc", "src/App.vue", false),
+        ("ddd", "jest.config.js", true),
+    ] {
+        tree(head, &[(other, "import { lonely } from './a';\n")]);
+        let own = vec![
+            file("src/a.ts", script),
+            file("b.py", &format!("b = '{head}'")),
+        ];
+        review(&site, head, own).await;
+        assert_eq!(site.summary().contains(title), is_told, "{other}");
+    }
+    let page = panel(&site, "ddd").await;
+    assert!(page.contains("No other code uses this"), "{page}");
+}

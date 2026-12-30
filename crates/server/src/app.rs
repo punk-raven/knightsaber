@@ -12,7 +12,7 @@ use axum::response::Response;
 use axum::routing::get;
 use knightsaber_github::GitHubApp;
 use knightsaber_llm::HttpClient;
-use knightsaber_scan::{Osv, Programs};
+use knightsaber_scan::{Osv, Programs, Registries};
 use secrecy::{ExposeSecret, SecretString};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -67,6 +67,8 @@ pub struct App {
     pub vault: Option<Vault>,
     /// Knows the security holes of packages.
     pub osv: Osv,
+    /// Know which packages exist.
+    pub registries: Registries,
     /// Checks code and setup files, as far as they are installed.
     pub programs: Programs,
     /// Where the list of prices is.
@@ -123,7 +125,7 @@ impl App {
             review_bots: self.review_bots,
             knowledge: knowledge.clone(),
             memories: memories.clone(),
-            scanners: Scanners::new(self.pool.clone(), self.osv, self.programs),
+            scanners: Scanners::new(self.pool.clone(), self.osv, self.registries, self.programs),
             memory: Reviewer::shared_memory(),
         });
         let dispatcher = Dispatcher::new(
@@ -274,6 +276,7 @@ pub async fn run(config: Config) -> Result<()> {
         env_keys,
         vault,
         osv: Osv::new()?,
+        registries: Registries::new()?,
         programs: Programs::new(config.opengrep_path, config.trivy_path),
         catalog_url,
         admin_password: config.admin_password,

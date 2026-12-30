@@ -592,7 +592,10 @@ impl Reviewer {
         let last = self.queue.last_clarity(job.pull(), ended).await?;
         let reviewed: HashSet<&str> = review.reviewed.iter().map(String::as_str).collect();
         let is_same = |path: &str| covered.contains_key(path) && !reviewed.contains(path);
-        Ok(review.clarity.clone().and(last.only(is_same)))
+        let mut last = last.only(is_same);
+        // Newer code can use it by now, and this review has looked at everything again.
+        last.unused.clear();
+        Ok(review.clarity.clone().and(last))
     }
 
     async fn publish(&self, job: &Job, repo: &RepoClient, draft: &Draft) -> Result<()> {

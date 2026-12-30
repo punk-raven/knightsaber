@@ -12,6 +12,7 @@ clap.workspace = true
 knightsaber = { path = "../cli" }
 knightsaber-github.workspace = true
 knightsaber-llm.workspace = true
+knightsaber-scan.workspace = true
 knightsaber-server = { path = "../server" }
 secrecy.workspace = true
 serde.workspace = true
