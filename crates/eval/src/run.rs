@@ -10,7 +10,8 @@ use futures_util::stream::FuturesUnordered;
 use knightsaber_core::placement::Placement;
 use knightsaber_engine::{
     Candidates, ChangedNames, Codebase, Crew, FinderMemory, MAX_LOOKUP_ROUNDS, PlacedFinding,
-    Prompts, PullRequest, Review, ReviewError, ReviewOptions, finder_requests, recheck, review,
+    Prompts, PullRequest, Review, ReviewError, ReviewOptions, UsedNames, finder_requests, recheck,
+    review,
 };
 
 use crate::manifest::{Case, Manifest, Outside};
@@ -33,18 +34,22 @@ impl Source<'_> {
         let mut pull_request = case.load(self.repo, options.looks_up).await?;
         if self.as_server {
             let changed = ChangedNames::of(&pull_request.files, &pull_request.skipped).filter();
+            let is_used = UsedNames::of(&pull_request.files).filter();
             let paths = pull_request.files.iter().map(|file| &file.diff.path);
             let paths: Vec<&str> = paths.map(String::as_str).collect();
-            let reads = Codebase::reader(&paths, false);
-            let has_use = |path: &str, text: &str| {
-                if options.shows_callers {
-                    changed(path, text)
-                } else {
-                    options.looks_up && reads(path)
+            let reads = Codebase::reader(&paths, options.shows_callers);
+            let mut codebase = std::mem::take(&mut pull_request.codebase);
+            if options.looks_up {
+                let code = codebase
+                    .clone()
+                    .within(SERVER_CODE_BYTES, |path, _| reads(path));
+                if code.size() > 0 {
+                    codebase = code;
                 }
-            };
-            let codebase = std::mem::take(&mut pull_request.codebase);
-            pull_request.codebase = codebase.within(SERVER_CODE_BYTES, has_use);
+            }
+            pull_request.codebase = codebase.within(SERVER_CODE_BYTES, |path, text| {
+                is_used(path, text) || (options.shows_callers && changed(path, text))
+            });
         }
         Ok(pull_request)
     }

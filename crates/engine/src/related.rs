@@ -548,7 +548,7 @@ impl<'a> Excerpts<'a> {
 }
 
 /// Whether definitions of this file are found by their name alone.
-fn is_indexed(path: &str) -> bool {
+pub(crate) fn is_indexed(path: &str) -> bool {
     [".py", ".ts", ".tsx"]
         .iter()
         .any(|ending| path.ends_with(ending))
@@ -590,13 +590,13 @@ fn topic(name: &str) -> Option<String> {
     (words.len() > 1).then(|| format!(" {} ", words.join(" ").to_lowercase()))
 }
 
-fn names(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn names(text: &str) -> impl Iterator<Item = &str> {
     NAME.captures_iter(text)
         .filter_map(|found| found.iter().skip(1).flatten().next())
         .map(|name| name.as_str())
 }
 
-fn defined_name(line: &str) -> Option<&str> {
+pub(crate) fn defined_name(line: &str) -> Option<&str> {
     let found = DEFINITION.captures(line)?;
     found.iter().skip(1).flatten().next().map(|m| m.as_str())
 }

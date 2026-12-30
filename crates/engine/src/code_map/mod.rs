@@ -19,6 +19,7 @@ mod switched_off;
 mod typed;
 mod typed_imports;
 mod unused;
+mod used;
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -51,6 +52,7 @@ pub(crate) use self::readability::{Compared, unused_aside};
 pub use self::switched_off::SwitchedOff;
 pub(crate) use self::typed::Typed;
 pub use self::unused::{Unused, find_unused};
+pub use self::used::UsedNames;
 
 /// More names than this come only from changes that move or generate code.
 const MAX_ALTERED: usize = 40;

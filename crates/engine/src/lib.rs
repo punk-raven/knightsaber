@@ -33,7 +33,7 @@ pub use again::{Earlier, EarlierFinding, Fate, changed_lines};
 pub use batch::{BatchPlan, NotReviewed, plan};
 pub use code_map::{
     ChangedNames, Clarity, Crossing, HarderFunction, Measure, OneMoreCopy, Place, SwitchedOff,
-    Unused, find_unused,
+    Unused, UsedNames, find_unused,
 };
 pub use crew::{Crew, Role, SHARE_FOR_LOOKS};
 pub use custom::{

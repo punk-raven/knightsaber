@@ -13,7 +13,7 @@ use knightsaber_engine::knowledge::{Repository, pack_rules};
 use knightsaber_engine::{
     ChangedFile, ChangedNames, Codebase, Crew, CustomPrompt, Earlier, FinderMemory, Fingerprint,
     GuideGap, NotReviewed, PromptGap, PullRequest, Review, ReviewError, ReviewOptions, SkippedFile,
-    SourceFile, changed_lines, review,
+    SourceFile, UsedNames, changed_lines, review,
 };
 use knightsaber_github::{
     ArchiveError, ArchivedFile, BranchFile, GitHubError, PatchFile, PullRequestInfo, RepoClient,
@@ -384,12 +384,13 @@ pub(super) async fn read(
     let (files, instructions, codebase) = future::try_join3(
         download(repo, listed, |file| is_reviewed(&file.diff.path)),
         repo.branch_file(&info.base_ref, INSTRUCTIONS_PATH, MAX_INSTRUCTIONS_BYTES),
-        async { Ok(fetch_codebase(repo, &info.head_sha, &changed, whole, callers).await) },
+        async { Ok(fetch_whole(repo, &info.head_sha, &changed, whole, callers).await) },
     )
     .await?;
     let codebase = match codebase {
-        Err(ArchiveError::TooLarge) if callers => {
-            fetch_users(repo, &info.head_sha, files.clone(), skipped.clone(), notes).await
+        Err(ArchiveError::TooLarge) => {
+            let (files, skipped) = (files.clone(), skipped.clone());
+            fetch_part(repo, &info.head_sha, files, skipped, callers, notes).await
         }
         other => other,
     };
@@ -572,11 +573,27 @@ fn prompt_gap(gap: &PromptGap, names: &PromptNames) -> String {
     )
 }
 
+/// Reads the code around the `changed` files. When those of their language do not fit, it goes without
+/// them.
+pub(crate) async fn fetch_codebase(
+    repo: &RepoClient,
+    commit: &str,
+    changed: &[String],
+) -> Result<Codebase, ArchiveError> {
+    let found = fetch_whole(repo, commit, changed, false, false).await;
+    let mut paths = changed.iter();
+    if matches!(found, Err(ArchiveError::TooLarge))
+        && paths.any(|path| Codebase::reads_only_for_change(path))
+    {
+        return fetch_whole(repo, commit, &[], false, false).await;
+    }
+    found
+}
+
 /// Reads the code around the change, so that the review can look up definitions and callers.
 /// Changed rules and lookups can be about the `whole` repository, but a review does not fail for
-/// them. The files that are only read for `callers`, or because the `changed` ones are in the same
-/// language, go without a word when they do not fit.
-pub(crate) async fn fetch_codebase(
+/// them.
+async fn fetch_whole(
     repo: &RepoClient,
     commit: &str,
     changed: &[String],
@@ -605,16 +622,6 @@ pub(crate) async fn fetch_codebase(
     if matches!(files, Err(ArchiveError::TooLarge)) {
         files = repo.source_files(commit, CODEBASE_LIMITS, reads).await;
     }
-    // The callers are looked for in another way then.
-    if matches!(files, Err(ArchiveError::TooLarge))
-        && !callers
-        && changed
-            .iter()
-            .any(|path| Codebase::reads_only_for_change(path))
-    {
-        let reads = Codebase::reader(&[], false);
-        files = repo.source_files(commit, CODEBASE_LIMITS, reads).await;
-    }
     let codebase = index(files?).await?;
     Ok(if misses_scripts.load(Ordering::Relaxed) {
         codebase.missing_scripts()
@@ -623,26 +630,37 @@ pub(crate) async fn fetch_codebase(
     })
 }
 
-/// Reads only the files of a large repository that can use what the change alters.
-async fn fetch_users(
+/// Reads only the files of a large repository that define what the change uses and, for `callers`,
+/// those that can use what it alters.
+async fn fetch_part(
     repo: &RepoClient,
     commit: &str,
     files: Vec<ChangedFile>,
     skipped: Vec<SkippedFile>,
+    callers: bool,
     notes: &mut Vec<String>,
 ) -> Result<Codebase, ArchiveError> {
     let paths = files.iter().map(|file| file.diff.path.as_str());
     let paths = paths.chain(skipped.iter().map(|file| file.path.as_str()));
-    let reads = Codebase::reader(&paths.collect::<Vec<_>>(), true);
-    let changed = tokio::task::spawn_blocking(move || ChangedNames::of(&files, &skipped).filter());
-    let has_use = changed.await.map_err(|error| unreadable(&error))?;
-    let found = repo.files_with(commit, CODEBASE_LIMITS, reads, has_use);
+    let reads = Codebase::reader(&paths.collect::<Vec<_>>(), callers);
+    let filters = tokio::task::spawn_blocking(move || {
+        let changed = callers.then(|| ChangedNames::of(&files, &skipped).filter());
+        (UsedNames::of(&files).filter(), changed)
+    });
+    let (is_used, has_use) = filters.await.map_err(|error| unreadable(&error))?;
+    let is_wanted = move |path: &str, text: &str| {
+        is_used(path, text) || has_use.as_ref().is_some_and(|has_use| has_use(path, text))
+    };
+    let found = repo.files_with(commit, CODEBASE_LIMITS, reads, is_wanted);
     let codebase = index(found.await?).await?.as_part();
-    notes.push(
-        "The repository is over the size limit, so only files that can use the changed code were \
-         read."
-            .to_owned(),
-    );
+    let read = if callers {
+        "files that the change uses or that can use the changed code were read."
+    } else {
+        "files that the change uses were read."
+    };
+    notes.push(format!(
+        "The repository is over the size limit, so only {read}"
+    ));
     Ok(codebase)
 }
 
