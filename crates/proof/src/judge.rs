@@ -237,7 +237,9 @@ fn not_checked(item: &Item) -> Judged {
 fn judge_item(item: &Item, evidence: &Evidence) -> Judged {
     let see = |side| -> Vec<Seen<'_>> {
         let attempts = evidence.attempts(&item.id, side).iter();
-        attempts.map(|attempt| look_at(item, attempt)).collect()
+        attempts
+            .map(|attempt| look_at(item, attempt, side))
+            .collect()
     };
     let (old, new) = (see(Side::Old), see(Side::New));
     let (verdict, reason) = match item.kind {
@@ -417,7 +419,7 @@ fn times(attempt: &Attempt) -> Option<Times> {
     })
 }
 
-fn look_at<'a>(item: &'a Item, attempt: &Attempt) -> Seen<'a> {
+fn look_at<'a>(item: &'a Item, attempt: &Attempt, side: Side) -> Seen<'a> {
     if let Some(stopped) = attempt.stopped {
         // An app whose first page does not open says nothing about a claim.
         return if stopped.step > 0 && stopped.why == Stop::NotFound {
@@ -431,7 +433,11 @@ fn look_at<'a>(item: &'a Item, attempt: &Attempt) -> Seen<'a> {
     }
     let mut failed = None;
     for (check, says_it_holds) in item.checks.iter().zip(&attempt.checks) {
-        let is_clear_miss = !says_it_holds && holds_something_else(check, &attempt.outline);
+        // Only for the old version: in the new one, the field could go by another name.
+        let may_lack_field = item.kind == Kind::Claim && side == Side::Old;
+        let is_clear_miss = !says_it_holds
+            && (holds_something_else(check, &attempt.outline)
+                || may_lack_field && lacks_field(check, attempt));
         if agrees(check, attempt) != *says_it_holds && !is_clear_miss {
             return Seen::Unclear;
         }
@@ -467,6 +473,14 @@ fn agrees(check: &Check, attempt: &Attempt) -> bool {
         Check::Field { value, .. } => value.is_empty() || shows(outline, value),
         Check::Address { path } => attempt.address == *path,
     }
+}
+
+/// Whether the page does not even mention the name of the field.
+fn lacks_field(check: &Check, attempt: &Attempt) -> bool {
+    let Check::Field { label, .. } = check else {
+        return false;
+    };
+    !mentions(&attempt.text, label) && !mentions(&attempt.outline, label)
 }
 
 /// Whether the outline shows something else in the field of a check. With several fields of that name,

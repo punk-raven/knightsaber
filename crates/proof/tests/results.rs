@@ -286,6 +286,13 @@ fn a_field_check_looks_at_its_own_field() {
         Verdict::Failed
     );
 
+    // A new field, which the old page does not mention at all.
+    let new_field = "- searchbox \"Search\"";
+    assert_eq!(claim("Search", "", USD, (true, new_field)), Verdict::Proven);
+    let mentioned = "- button \"Search\"";
+    let verdict = claim("Search", "", mentioned, (true, new_field));
+    assert_eq!(verdict, Verdict::NotChecked);
+
     for (label, value, unclear) in [
         // The runner denies what the page shows.
         ("Currency", "EUR", EUR),
