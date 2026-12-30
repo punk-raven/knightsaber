@@ -11,7 +11,7 @@ It writes one summary comment, which later runs update, and comments on lines. D
 | `github-token` | The token of the workflow | Reads the pull request and writes the comments |
 | `max-usd` | `3` | The most that the models may cost in one run, in US dollars |
 
-- **Models.** With the key of one provider and nothing else, knightsaber picks the models from what that provider offers. To choose them yourself, set `FINDER_MODEL`, `VERIFIER_MODEL` and `SUMMARIZER_MODEL` under `env`, each as `provider:model`. With the keys of several providers you have to choose. Your own server always needs all three.
+- **Models.** With the key of one provider and nothing else, knightsaber picks the models from what that provider offers. To choose them yourself, set `FINDER_MODEL`, `VERIFIER_MODEL` and `SUMMARIZER_MODEL` under `env`, each as `provider:model`. With the keys of several providers you have to choose. [Your own server](providers.md#your-own-servers) always needs all three, as `own_server:model`, with its address in `OWN_SERVER_URL`. The action knows only one.
 - **Permissions.** `contents: read` to read the code, and `pull-requests: write` to comment. Nothing else.
 - **Who gets a review.** Pull requests of people with write access. For everybody else and for bots, someone with write access writes `/review` on a line of its own in a comment. Drafts are left alone.
 - **Forks.** GitHub gives a `pull_request` run from a fork no secrets, so nothing happens there and the run stays green. `/review` works there too. If people with write access use forks, you can replace `pull_request` with `pull_request_target`, which has the secrets. Then never add a step to this workflow that checks out or runs the code of the pull request.

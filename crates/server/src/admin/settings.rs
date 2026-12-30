@@ -148,9 +148,7 @@ async fn show(admin: Admin, section: Section, query: SettingsQuery) -> Result<Re
 
 /// Reads which providers show their models.
 fn read_open(models: &str) -> Vec<GatewayKind> {
-    let ids: Vec<_> = models.split(',').collect();
-    let kinds = GatewayKind::ALL.into_iter();
-    kinds.filter(|kind| ids.contains(&kind.id())).collect()
+    models.split(',').filter_map(GatewayKind::from_id).collect()
 }
 
 /// The same, from the address of the list that a form came from.
@@ -711,9 +709,10 @@ impl Admin {
                 let embedding = settings.memory.embedding.as_ref();
                 let progress = self.reviewer.memories.progress(embedding).await?;
                 let usable = providers.iter().filter(|provider| provider.is_usable());
-                let usable = usable.map(|provider| provider.kind);
+                let usable = usable.filter(|provider| provider.kind.has_embeddings());
+                let usable = usable.map(|provider| (provider.kind, provider.name.clone()));
                 SectionContent::Memory(MemoryPage {
-                    providers: usable.filter(|kind| kind.has_embeddings()).collect(),
+                    providers: usable.collect(),
                     settings: settings.memory,
                     progress,
                 })

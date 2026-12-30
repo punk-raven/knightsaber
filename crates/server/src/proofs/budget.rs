@@ -113,7 +113,7 @@ impl Budget for ProofBudget {
 
 #[cfg(test)]
 mod tests {
-    use knightsaber_llm::{GatewayKind, LimitPeriod};
+    use knightsaber_llm::{GatewayKind, LimitPeriod, NamedGateway};
 
     use super::*;
 
@@ -160,7 +160,10 @@ mod tests {
             matches!(
                 refused,
                 LlmError::ProviderLimit {
-                    gateway: GatewayKind::Groq,
+                    gateway: NamedGateway {
+                        kind: GatewayKind::Groq,
+                        ..
+                    },
                     period: LimitPeriod::Day,
                     may_use_backup: true,
                     ..

@@ -15,7 +15,7 @@ use sqlx::{PgExecutor, PgPool};
 use time::OffsetDateTime;
 
 use crate::prompts::OwnPrompts;
-use crate::providers::{NoPromise, Provider, ZeroRetentionSettings};
+use crate::providers::{NoPromise, Provider, ZeroRetentionSettings, name_of};
 use crate::scans::ScanSettings;
 use crate::steps::{self, Switching};
 
@@ -255,6 +255,8 @@ impl From<StepModels> for (ModelChoice, Option<ModelChoice>) {
 pub struct MissingModel {
     users: Vec<String>,
     first: ModelChoice,
+    /// The name of the provider of `first`.
+    provider: String,
     reason: Unusable,
 }
 
@@ -275,7 +277,8 @@ impl fmt::Display for MissingModel {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {
             users,
-            first: ModelChoice { provider, model },
+            first: ModelChoice { model, .. },
+            provider,
             reason,
         } = self;
         write!(formatter, "{} cannot run: ", names(users))?;
@@ -680,7 +683,7 @@ impl Settings {
         let models = self.models(step);
         models
             .gateways(providers)
-            .map_err(|reason| MissingModel::of(steps::name(step), models, reason))
+            .map_err(|reason| MissingModel::of(steps::name(step), models, providers, reason))
     }
 
     /// Lists what cannot run, with one entry for everything that has the same cause.
@@ -697,7 +700,7 @@ impl Settings {
             };
             match known.find(is_same) {
                 Some(known) => known.users.push(name.into_owned()),
-                None => missing.push(MissingModel::of(&name, models, reason)),
+                None => missing.push(MissingModel::of(&name, models, providers, reason)),
             }
         }
         if let Some(choice) = self.memory.embedding.as_ref().filter(|_| self.memory.is_on)
@@ -707,6 +710,7 @@ impl Settings {
             missing.push(MissingModel {
                 users: vec![BY_MEANING.to_owned()],
                 first: choice.clone(),
+                provider: name_of(choice.provider(), providers),
                 reason,
             });
         }
@@ -734,10 +738,11 @@ pub(crate) struct ModelUser<'a> {
 }
 
 impl MissingModel {
-    fn of(user: &str, models: &StepModels, reason: Unusable) -> Self {
+    fn of(user: &str, models: &StepModels, providers: &[Provider], reason: Unusable) -> Self {
         Self {
             users: vec![user.to_owned()],
             first: models.first.clone(),
+            provider: name_of(models.first.provider(), providers),
             reason,
         }
     }
@@ -968,12 +973,9 @@ mod tests {
     fn provider(kind: GatewayKind, model: &str) -> Provider {
         Provider {
             kind,
+            name: kind.name().into_owned(),
             source: KeySource::Env,
-            connection: Some(Connection {
-                kind,
-                base_url: String::new(),
-                api_key: Some("key".into()),
-            }),
+            connection: Some(Connection::new(kind, String::new(), Some("key".into()))),
             key_end: String::new(),
             is_on: true,
             limits: ProviderLimits {

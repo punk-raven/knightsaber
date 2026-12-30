@@ -88,12 +88,12 @@ impl HttpClient {
                     .any(is_true) =>
             {
                 Err(LlmError::KeyRefused {
-                    gateway: connection.kind,
+                    gateway: connection.gateway(),
                 })
             }
             GatewayKind::DeepSeek if answer["is_available"].as_bool() == Some(false) => {
                 Err(LlmError::OutOfCredit {
-                    gateway: connection.kind,
+                    gateway: connection.gateway(),
                     message: "the balance is empty".to_owned(),
                     retry_after: None,
                 })
@@ -124,7 +124,7 @@ impl HttpClient {
                     .for_each(|entry| list.shape.describe(entry, &mut models)),
                 // The first list is enough to go on, only less is known about the models.
                 Err(error) => {
-                    tracing::warn!(gateway = %connection.kind, %error, "could not read more about the models");
+                    tracing::warn!(gateway = %connection.gateway(), %error, "could not read more about the models");
                 }
             }
         }
@@ -210,10 +210,9 @@ impl HttpClient {
     ) -> Result<(HeaderMap, Value), LlmError> {
         let url = endpoint.on(&connection.base_url)?;
         let request = self.get(url)?.query(query).timeout(TIMEOUT);
-        let provider = connection.kind.provider();
         let key = connection.api_key.as_ref();
-        let response = provider
-            .authorize(request, key)
+        let response = connection
+            .authorize(request)
             .send()
             .await
             .map_err(LlmError::Transport)?;
@@ -223,12 +222,12 @@ impl HttpClient {
         if status == StatusCode::FORBIDDEN {
             // Here it can only be about the key, because nothing else was sent.
             return Err(LlmError::KeyRefused {
-                gateway: connection.kind,
+                gateway: connection.gateway(),
             });
         }
         if !status.is_success() {
             let rejection = Rejection::new(status, None, &text);
-            return Err(match rejection.into_error(connection.kind, "", key) {
+            return Err(match rejection.into_error(connection.gateway(), "", key) {
                 LlmError::ModelUnavailable { message, .. } => LlmError::Rejected {
                     status,
                     message,

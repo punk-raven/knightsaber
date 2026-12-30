@@ -262,6 +262,7 @@ impl Admin {
             let is_in_env = self.providers.is_in_env(kind);
             let dialog = Dialog::Remove(Remove {
                 kind,
+                name: provider.name.clone(),
                 is_in_env,
                 back,
             });
@@ -287,6 +288,7 @@ impl Admin {
                 .map(|model| (model.id.clone(), model.name.clone()))
                 .collect(),
             leaving: leaving.clone(),
+            provider: provider.name.clone(),
             common: common.filter(is_offered),
             own,
             affected,

@@ -5,7 +5,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 
 use crate::error::LlmError;
-use crate::gateway::GatewayKind;
+use crate::gateway::NamedGateway;
 
 /// Providers can write long texts, and errors end up in logs and pages.
 const LONGEST_MESSAGE: usize = 300;
@@ -133,11 +133,11 @@ impl Rejection {
 
     pub fn into_error(
         self,
-        gateway: GatewayKind,
+        gateway: NamedGateway,
         model: &str,
         key: Option<&SecretString>,
     ) -> LlmError {
-        let provider = gateway.provider();
+        let provider = gateway.kind.provider();
         let rule = provider.rules.iter().find(|rule| self.fits(&rule.sign));
         if rule.is_none() && self.is_too_long() {
             return LlmError::TooLong {
@@ -205,10 +205,11 @@ fn quotable(message: &str, key: Option<&SecretString>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gateway::GatewayKind;
 
     fn message(body: &str) -> String {
         let rejection = Rejection::new(StatusCode::BAD_REQUEST, None, body);
-        let error = rejection.into_error(GatewayKind::Groq, "m", Some(&"secret-key".into()));
+        let error = rejection.into_error(GatewayKind::Groq.into(), "m", Some(&"secret-key".into()));
         match error {
             LlmError::Rejected { message, .. } => message,
             other => panic!("{other}"),

@@ -200,7 +200,7 @@ Add a key in the panel under Settings > Providers, or set it in the environment.
 | Fireworks | `FIREWORKS_API_KEY` |
 | DeepInfra | `DEEPINFRA_API_KEY` |
 | Cerebras | `CEREBRAS_API_KEY` |
-| Your own server, such as Ollama, vLLM or LiteLLM | `OWN_SERVER_URL`, `OWN_SERVER_API_KEY` |
+| [Your own servers](docs/providers.md#your-own-servers), such as Ollama, LM Studio, vLLM, llama.cpp or LiteLLM | `OWN_SERVER_URL`, `OWN_SERVER_API_KEY` |
 
 [What each provider does with your code](docs/providers.md), and how to use only those that promise not to keep it.
 

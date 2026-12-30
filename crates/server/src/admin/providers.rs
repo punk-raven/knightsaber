@@ -1,23 +1,30 @@
 //! The page of one provider, and the steps to add or remove one.
 
+use std::borrow::Cow;
+
 use axum::extract::{Form, FromRequestParts, Path, Query, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Redirect, Response};
-use knightsaber_llm::{CallProblem, Connection, GatewayKind, LlmError, Price, own_address};
+use knightsaber_llm::{
+    CallProblem, Connection, GatewayKind, KeyHeader, OwnServer, Price, own_address,
+};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
 use super::agent_setup::{Fields, refused};
 use super::leaving::Origin;
 use super::notice::{Done, Refusal};
-use super::pages::add_provider::{self as add, Dialog};
-use super::pages::provider::{HIGHEST_MONTH_USD, ModelFilter, ProviderPage};
+use super::pages::add_provider::{self as add, Dialog, ServerFields};
+use super::pages::provider::{Edit, HIGHEST_MONTH_USD, ModelFilter, ProviderPage};
 use super::pages::settings::providers_page;
 use super::pages::{Nav, Page};
 use super::settings::{Extra, Section, dollars, done, open_in};
 use super::{Admin, PageError};
-use crate::providers::{KeySource, Promise, Provider, ProviderLimits, Switched};
+use crate::providers::{
+    KeySource, KnownServer, Promise, Provider, ProviderLimits, Switched, TestFailure, read_models,
+    read_name,
+};
 use crate::replace::{How, Leaving};
 use crate::settings::{Limits, Settings};
 
@@ -34,11 +41,65 @@ impl<S: Send + Sync> FromRequestParts<S> for Kind {
     }
 }
 
+/// What can be connected, by the name that addresses and forms have for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    Provider(GatewayKind),
+    /// One more own server.
+    New(KnownServer),
+}
+
+impl Place {
+    pub fn from_id(id: &str) -> Option<Self> {
+        let new = || KnownServer::from_id(id).map(Self::New);
+        GatewayKind::from_id(id).map(Self::Provider).or_else(new)
+    }
+
+    pub fn id(self) -> Cow<'static, str> {
+        match self {
+            Self::Provider(kind) => kind.id(),
+            Self::New(server) => server.id().into(),
+        }
+    }
+
+    pub fn name(self) -> Cow<'static, str> {
+        match self {
+            Self::Provider(kind) => kind.name(),
+            Self::New(server) => server.name().into(),
+        }
+    }
+
+    pub fn is_own_server(self) -> bool {
+        match self {
+            Self::Provider(kind) => kind.is_own_server(),
+            Self::New(_) => true,
+        }
+    }
+
+    /// Whether nothing is known about the server that somebody runs there.
+    pub fn is_custom(self) -> bool {
+        self.is_own_server() && !matches!(self, Self::New(server) if server != KnownServer::Custom)
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Place {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let id = Path::<String>::from_request_parts(parts, state).await;
+        let place = id.ok().and_then(|Path(id)| Self::from_id(&id));
+        place.ok_or(StatusCode::NOT_FOUND)
+    }
+}
+
 #[derive(Default, Deserialize)]
 pub(super) struct ProviderQuery {
-    edit: Option<String>,
+    edit: Option<Edit>,
     price: Option<String>,
     done: Option<Done>,
+    /// What a refused form of an own server had.
+    #[serde(skip)]
+    typed: Option<ServerFields>,
 }
 
 pub(super) fn page_of(kind: GatewayKind) -> String {
@@ -66,8 +127,79 @@ pub(super) async fn show(
 pub(super) struct KeyForm {
     #[serde(default)]
     pub key: SecretString,
+    /// Ticked when an own server shall not get its old key any more.
+    no_key: Option<String>,
     #[serde(default)]
-    pub address: String,
+    address: String,
+    // What follows only counts for an own server. It stays as it is when a form does not ask for it.
+    name: Option<String>,
+    header: Option<String>,
+    models: Option<String>,
+}
+
+impl KeyForm {
+    /// What was entered, with what `shown` has where the form did not ask.
+    pub fn fields(&self, shown: ServerFields) -> ServerFields {
+        ServerFields {
+            name: self.name.clone().unwrap_or(shown.name),
+            address: self.address.trim().to_owned(),
+            header: self.header.clone().unwrap_or(shown.header),
+            models: self.models.clone().unwrap_or(shown.models),
+        }
+    }
+}
+
+/// An own server as a form describes it.
+struct Server {
+    /// Missing when it keeps its name.
+    name: Option<String>,
+    address: String,
+    key_header: Option<KeyHeader>,
+    /// Missing when nobody was asked for them.
+    models: Option<Vec<String>>,
+}
+
+impl Server {
+    /// `current` is the one that it replaces, and `providers` are all that are connected.
+    fn read(
+        form: &KeyForm,
+        current: Option<&Provider>,
+        providers: &[Provider],
+        needs_name: bool,
+    ) -> Result<Self, Refusal> {
+        let name = match &form.name {
+            None if !needs_name => None,
+            name => {
+                let kind = current.map(|provider| provider.kind);
+                let name = read_name(
+                    name.as_deref().unwrap_or_default(),
+                    &names_beside(kind, providers),
+                );
+                Some(name.map_err(Refusal::BadName)?)
+            }
+        };
+        let current = current.and_then(|provider| provider.connection.as_ref());
+        let key_header = match form.header.as_deref().map(str::trim) {
+            None => current.and_then(|connection| connection.key_header.clone()),
+            Some("") => None,
+            Some(header) => Some(KeyHeader::parse(header).map_err(Refusal::BadHeader)?),
+        };
+        let models = form.models.as_deref().map(read_models).transpose();
+        Ok(Self {
+            name,
+            address: own_address(&form.address).map_err(Refusal::BadAddress)?,
+            key_header,
+            models: models.map_err(Refusal::BadModels)?,
+        })
+    }
+}
+
+/// The names of all other connected providers.
+fn names_beside(kind: Option<GatewayKind>, providers: &[Provider]) -> Vec<String> {
+    let others = providers
+        .iter()
+        .filter(|provider| Some(provider.kind) != kind);
+    others.map(|provider| provider.name.clone()).collect()
 }
 
 pub(super) async fn save_key(
@@ -75,14 +207,17 @@ pub(super) async fn save_key(
     Kind(kind): Kind,
     Form(form): Form<KeyForm>,
 ) -> Result<Response, PageError> {
-    if admin.providers.find(kind).await?.is_none() {
+    let Some(provider) = admin.providers.find(kind).await? else {
         return Ok(Redirect::to(Section::Providers.page()).into_response());
-    }
-    match admin.connect(kind, &form).await? {
-        Ok(()) => Ok(done(&page_of(kind), Done::KeySaved)),
+    };
+    match admin.connect(Place::Provider(kind), &form).await? {
+        Ok(_) if kind.is_own_server() => Ok(done(&page_of(kind), Done::ServerSaved)),
+        Ok(_) => Ok(done(&page_of(kind), Done::KeySaved)),
         Err(refusal) => {
+            let shown = admin.server_fields(&provider).await?;
             let query = ProviderQuery {
-                edit: Some("key".to_owned()),
+                edit: Some(Edit::Key),
+                typed: Some(form.fields(shown)),
                 ..ProviderQuery::default()
             };
             admin
@@ -92,6 +227,94 @@ pub(super) async fn save_key(
     }
 }
 
+#[derive(Deserialize)]
+pub(super) struct NameForm {
+    #[serde(default)]
+    name: String,
+}
+
+pub(super) async fn rename(
+    State(admin): State<Admin>,
+    Kind(kind): Kind,
+    Form(form): Form<NameForm>,
+) -> Result<Response, PageError> {
+    let providers = admin.providers.list().await?;
+    let is_connected = providers.iter().any(|provider| provider.kind == kind);
+    if !is_connected || !kind.is_own_server() {
+        return Ok(Redirect::to(&page_of(kind)).into_response());
+    }
+    match read_name(&form.name, &names_beside(Some(kind), &providers)) {
+        Ok(name) => {
+            admin.providers.rename(kind, &name).await?;
+            tracing::info!(provider = %kind, name, "server renamed");
+            Ok(done(&page_of(kind), Done::Saved))
+        }
+        Err(reason) => {
+            let query = ProviderQuery {
+                edit: Some(Edit::Name),
+                ..ProviderQuery::default()
+            };
+            let refusal = Refusal::BadName(reason);
+            let filter = ModelFilter::default();
+            admin.refuse_provider(kind, query, filter, refusal).await
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct ModelsForm {
+    #[serde(default)]
+    models: String,
+}
+
+/// Tests the models that someone has entered, and saves them in place of those from before.
+pub(super) async fn save_by_hand(
+    State(admin): State<Admin>,
+    Kind(kind): Kind,
+    Form(form): Form<ModelsForm>,
+) -> Result<Response, PageError> {
+    let provider = admin.providers.find(kind).await?;
+    let provider = provider.filter(|provider| provider.kind.is_own_server());
+    let Some(provider) = provider else {
+        return Ok(Redirect::to(&page_of(kind)).into_response());
+    };
+    let Some(connection) = &provider.connection else {
+        return Ok(Redirect::to(&page_of(kind)).into_response());
+    };
+    let refusal = match read_models(&form.models) {
+        Err(reason) => Some(Refusal::BadModels(reason)),
+        // Without any, there is nothing to ask for.
+        Ok(names) if names.is_empty() => {
+            admin.providers.save_by_hand(kind, &names).await?;
+            None
+        }
+        Ok(names) => {
+            let answer = admin.providers.test(connection, &names).await;
+            let refusal = refusal_of(connection, answer);
+            if refusal.is_none() {
+                admin.providers.save_by_hand(kind, &names).await?;
+            }
+            refusal
+        }
+    };
+    let Some(refusal) = refusal else {
+        // One that was left out may still be on the list of the server.
+        admin.update_models(connection).await?;
+        tracing::info!(provider = %kind, "models entered by hand");
+        return Ok(done(&page_of(kind), Done::ModelsSaved));
+    };
+    let shown = admin.server_fields(&provider).await?;
+    let query = ProviderQuery {
+        typed: Some(ServerFields {
+            models: form.models,
+            ..shown
+        }),
+        ..ProviderQuery::default()
+    };
+    let filter = ModelFilter::default();
+    admin.refuse_provider(kind, query, filter, refusal).await
+}
+
 pub(super) async fn test_key(
     State(admin): State<Admin>,
     Kind(kind): Kind,
@@ -99,7 +322,10 @@ pub(super) async fn test_key(
     let Some(connection) = admin.connection(kind).await? else {
         return Ok(Redirect::to(&page_of(kind)).into_response());
     };
-    match refusal_of(kind, admin.providers.check(&connection).await?) {
+    let by_hand = admin.providers.by_hand(kind).await?;
+    let answer = admin.providers.test(&connection, &by_hand).await;
+    admin.note_test(&connection, &answer).await?;
+    match refusal_of(&connection, answer) {
         None => {
             admin.queue.resume_over_limit().await?;
             Ok(done(&page_of(kind), Done::KeyAccepted))
@@ -115,7 +341,8 @@ pub(super) async fn refresh(
     let Some(connection) = admin.connection(kind).await? else {
         return Ok(Redirect::to(&page_of(kind)).into_response());
     };
-    match refusal_of(kind, admin.providers.update(&connection).await?) {
+    let answer = admin.providers.update(&connection).await?;
+    match refusal_of(&connection, answer.map_err(TestFailure::Connection)) {
         None => Ok(done(&page_of(kind), Done::ListUpdated)),
         Some(refusal) => admin.refuse_plainly(kind, refusal).await,
     }
@@ -231,8 +458,10 @@ pub(super) async fn confirm_retention(
         tracing::info!(provider = %kind, has_it = form.has_it, "zero data retention confirmed");
     }
     let provider = admin.providers.find(kind).await?;
-    if provider.is_some_and(|provider| matches!(provider.promise, Promise::Denied)) {
-        let refusal = Refusal::KeepsData(kind);
+    if let Some(provider) = provider.filter(|one| matches!(one.promise, Promise::Denied)) {
+        let connection = provider.connection.as_ref();
+        let gateway = connection.map_or_else(|| kind.into(), Connection::gateway);
+        let refusal = Refusal::KeepsData(gateway);
         return match open {
             Some(open) => admin.refuse_in_list(open, refusal).await,
             None => admin.refuse_plainly(kind, refusal).await,
@@ -357,37 +586,50 @@ pub(super) async fn choose(
 ) -> Result<Response, PageError> {
     let connected = admin.providers.list().await?;
     let wanted = q.trim().to_lowercase();
+    let matches = |name: &str| name.to_lowercase().contains(&wanted);
     let offered = GatewayKind::ALL.into_iter().filter(|kind| {
-        !connected.iter().any(|provider| provider.kind == *kind)
-            && kind.name().to_lowercase().contains(&wanted)
+        !kind.is_own_server()
+            && !connected.iter().any(|provider| provider.kind == *kind)
+            && matches(&kind.name())
     });
-    let offered = offered.collect();
-    let dialog = Dialog::Choose(add::Choose { offered, q });
+    // Somebody may look for a word that stands above them.
+    let is_own = matches("your own server") || matches("local");
+    let servers = KnownServer::ALL.into_iter();
+    let dialog = Dialog::Choose(add::Choose {
+        offered: offered.collect(),
+        servers: servers
+            .filter(|server| is_own || matches(server.name()))
+            .collect(),
+        q,
+    });
     admin.dialog(dialog).await
 }
 
 pub(super) async fn show_connect(
     State(admin): State<Admin>,
-    Kind(kind): Kind,
+    place: Place,
 ) -> Result<Response, PageError> {
-    if admin.providers.find(kind).await?.is_some() {
+    if let Place::Provider(kind) = place
+        && admin.providers.find(kind).await?.is_some()
+    {
         return Ok(Redirect::to(&page_of(kind)).into_response());
     }
-    admin.key_dialog(kind, String::new(), None).await
+    admin.connect_dialog(place, None, None).await
 }
 
 pub(super) async fn connect(
     State(admin): State<Admin>,
-    Kind(kind): Kind,
+    place: Place,
     Form(form): Form<KeyForm>,
 ) -> Result<Response, PageError> {
-    match admin.connect(kind, &form).await? {
-        Ok(()) => {
+    match admin.connect(place, &form).await? {
+        Ok(kind) => {
             let next = format!("/settings/add/{}/models", kind.id());
             Ok(Redirect::to(&next).into_response())
         }
         Err(refusal) => {
-            let page = admin.key_dialog(kind, form.address, Some(refusal)).await?;
+            let page = admin.connect_dialog(place, Some(&form), Some(refusal));
+            let page = page.await?;
             Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
         }
     }
@@ -423,6 +665,11 @@ pub(super) async fn choose_models(
     let chosen: Vec<_> = fields.map(|(_, model)| model).collect();
     let settings = admin.settings.load_stored().await?;
     let used: Vec<_> = settings.used_models(kind).collect();
+    if kind.is_own_server() {
+        for model in &chosen {
+            admin.count_as_free(kind, model).await?;
+        }
+    }
     admin.providers.choose_models(kind, &chosen, &used).await?;
     admin.start_with(kind).await?;
     let next = format!("/settings/add/{}/limits", kind.id());
@@ -480,57 +727,205 @@ pub(super) async fn remove(
 
 /// What to tell someone about an answer. An account without credit still has a working key, and the
 /// page shows that by itself.
-fn refusal_of(kind: GatewayKind, answer: Result<(), LlmError>) -> Option<Refusal> {
-    let error = answer.err()?;
+fn refusal_of(connection: &Connection, answer: Result<(), TestFailure>) -> Option<Refusal> {
+    let gateway = connection.gateway();
+    let error = match answer.err()? {
+        TestFailure::Connection(error) => error,
+        TestFailure::Model { name, error } => {
+            let reason = error.map_or_else(
+                || "it took too long to answer.".to_owned(),
+                |error| error.to_string(),
+            );
+            return Some(Refusal::ModelFailed {
+                model: name,
+                reason,
+            });
+        }
+    };
     match error.problem() {
         CallProblem::OutOfCredit => None,
-        CallProblem::KeyRefused => Some(Refusal::KeyRefused(kind)),
+        CallProblem::KeyRefused => Some(Refusal::KeyRefused(gateway)),
+        _ if gateway.kind.is_own_server() && error.is_missing_list() => {
+            Some(Refusal::NoList(gateway))
+        }
         _ => {
-            tracing::warn!(provider = %kind, %error, "could not test a provider");
-            Some(Refusal::NoAnswer(kind))
+            tracing::warn!(provider = %gateway, %error, "could not test a provider");
+            Some(Refusal::NoAnswer(gateway))
         }
     }
 }
 
+/// What a test says about the key. A model that fails says nothing about it.
+fn problem_of(answer: &Result<(), TestFailure>) -> Option<CallProblem> {
+    match answer {
+        Ok(()) => None,
+        Err(TestFailure::Connection(error)) => Some(error.problem()),
+        Err(TestFailure::Model { .. }) => Some(CallProblem::ModelUnavailable),
+    }
+}
+
+/// What the test of a connection has shown.
+struct Tried {
+    connection: Connection,
+    answer: Result<(), TestFailure>,
+    server: Option<Server>,
+}
+
 impl Admin {
-    /// Tests a key and saves it only when the provider takes it. The outer error is about the
-    /// database.
+    /// Tests a key and saves it only when the provider takes it. Returns what is connected now. The
+    /// outer error is about the database.
     pub(super) async fn connect(
         &self,
-        kind: GatewayKind,
+        place: Place,
         form: &KeyForm,
-    ) -> Result<Result<(), Refusal>, PageError> {
-        let key = form.key.expose_secret().trim();
-        let key = (!key.is_empty()).then(|| SecretString::from(key));
-        let address = if kind == GatewayKind::OwnServer {
-            match own_address(&form.address) {
-                Ok(address) => Some(address),
-                Err(error) => return Ok(Err(Refusal::BadAddress(error))),
+    ) -> Result<Result<GatewayKind, Refusal>, PageError> {
+        let Tried {
+            mut connection,
+            answer,
+            server,
+        } = match self.try_out(place, form).await? {
+            Ok(tried) => tried,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let problem = problem_of(&answer);
+        if let Some(refusal) = refusal_of(&connection, answer) {
+            return Ok(Err(refusal));
+        }
+        let name = server.as_ref().and_then(|server| server.name.as_deref());
+        match (place, name) {
+            // Only one that works gets a number.
+            (Place::New(_), name) => {
+                let name = name.unwrap_or_default();
+                connection.kind = self.providers.number_server(name).await?;
+            }
+            (Place::Provider(kind), Some(name)) => self.providers.rename(kind, name).await?,
+            (Place::Provider(_), None) => {}
+        }
+        let kind = connection.kind;
+        self.providers.save(&connection).await?;
+        self.providers.note_key(&connection, problem).await?;
+        if let Some(models) = server.and_then(|server| server.models) {
+            self.providers.save_by_hand(kind, &models).await?;
+        }
+        self.update_models(&connection).await?;
+        self.queue.resume_over_limit().await?;
+        tracing::info!(provider = %kind, "key saved");
+        Ok(Ok(kind))
+    }
+
+    /// Asks a connection that is not saved yet whether it works.
+    async fn try_out(
+        &self,
+        place: Place,
+        form: &KeyForm,
+    ) -> Result<Result<Tried, Refusal>, PageError> {
+        let providers = self.providers.list().await?;
+        let (kind, current) = match place {
+            Place::Provider(kind) => {
+                let mut providers = providers.iter();
+                (kind, providers.find(|provider| provider.kind == kind))
+            }
+            // It stands for the new one until that has a number.
+            Place::New(_) => (GatewayKind::OwnServer(OwnServer::FIRST), None),
+        };
+        let server = if kind.is_own_server() {
+            let needs_name = matches!(place, Place::New(_));
+            match Server::read(form, current, &providers, needs_name) {
+                Ok(server) => Some(server),
+                Err(refusal) => return Ok(Err(refusal)),
             }
         } else {
             None
         };
-        if key.is_none() && address.is_none() {
+        let key = form.key.expose_secret().trim();
+        let mut key = (!key.is_empty()).then(|| SecretString::from(key));
+        if key.is_none() && server.is_none() {
             return Ok(Err(Refusal::NoKey));
+        }
+        if let Some(server) = &server
+            && key.is_none()
+            && form.no_key.is_none()
+        {
+            let old = current.and_then(|provider| provider.connection.as_ref());
+            // A key never goes to another address than the one that it was entered for.
+            let old = old.filter(|connection| connection.base_url == server.address);
+            key = old.and_then(|connection| connection.api_key.clone());
         }
         if key.is_some() && !self.providers.can_save_keys() {
             return Ok(Err(Refusal::NoSecret));
         }
-        let connection = self.providers.connection(kind, key, address);
-        let answer = self.providers.try_key(&connection).await;
-        let problem = answer.as_ref().err().map(LlmError::problem);
-        if let Some(refusal) = refusal_of(kind, answer) {
-            return Ok(Err(refusal));
+        let address = server.as_ref().map(|server| server.address.clone());
+        let mut connection = self.providers.connection(kind, key, address);
+        let mut by_hand = Vec::new();
+        if let Some(server) = &server {
+            let own_name = current.and_then(|provider| provider.connection.as_ref()?.name.clone());
+            connection.name = server.name.as_deref().map(Into::into).or(own_name);
+            connection.key_header.clone_from(&server.key_header);
+            by_hand = match (&server.models, place) {
+                (Some(models), _) => models.clone(),
+                (None, Place::Provider(kind)) => self.providers.by_hand(kind).await?,
+                (None, Place::New(_)) => Vec::new(),
+            };
         }
-        self.providers.save(&connection).await?;
-        self.providers.note_key(&connection, problem).await?;
-        if let Err(error) = self.providers.update_models(&connection).await? {
-            // The key works, and the list can be fetched again on the page of the provider.
-            tracing::warn!(provider = %kind, %error, "could not get the list of models");
+        let answer = self.providers.test(&connection, &by_hand).await;
+        Ok(Ok(Tried {
+            connection,
+            answer,
+            server,
+        }))
+    }
+
+    /// Notes what a test has shown about the key.
+    async fn note_test(
+        &self,
+        connection: &Connection,
+        answer: &Result<(), TestFailure>,
+    ) -> sqlx::Result<()> {
+        self.providers
+            .note_key(connection, problem_of(answer))
+            .await
+    }
+
+    /// Gets the list of models of a connection that works. It can be fetched again on the page of the
+    /// provider, and an own server may have none.
+    async fn update_models(&self, connection: &Connection) -> Result<(), PageError> {
+        if let Err(error) = self.providers.update_models(connection).await?
+            && !(connection.kind.is_own_server() && error.is_missing_list())
+        {
+            tracing::warn!(provider = %connection.kind, %error, "could not get the list of models");
         }
-        self.queue.resume_over_limit().await?;
-        tracing::info!(provider = %kind, "key saved");
-        Ok(Ok(()))
+        Ok(())
+    }
+
+    /// What the forms of an own server show about one that is connected.
+    pub(super) async fn server_fields(&self, provider: &Provider) -> sqlx::Result<ServerFields> {
+        if !provider.kind.is_own_server() {
+            return Ok(ServerFields::default());
+        }
+        let connection = provider.connection.as_ref();
+        let header = connection.and_then(|connection| connection.key_header.as_ref());
+        Ok(ServerFields {
+            name: provider.name.clone(),
+            address: connection.map_or_else(String::new, |one| one.base_url.clone()),
+            header: header.map_or_else(String::new, |header| header.as_str().to_owned()),
+            models: self.providers.by_hand(provider.kind).await?.join("\n"),
+        })
+    }
+
+    /// What the form for a place shows before anyone has typed something.
+    pub(super) async fn first_fields(&self, place: Place) -> Result<ServerFields, PageError> {
+        let providers = self.providers.list().await?;
+        Ok(match place {
+            Place::New(server) => ServerFields {
+                name: server.free_name(&names_beside(None, &providers)),
+                address: server.address().to_owned(),
+                ..ServerFields::default()
+            },
+            Place::Provider(kind) => ServerFields {
+                name: kind.name().into_owned(),
+                ..ServerFields::default()
+            },
+        })
     }
 
     /// Whether no other provider can answer.
@@ -583,19 +978,33 @@ impl Admin {
         self.settings_page(extra).await
     }
 
-    async fn key_dialog(
+    async fn connect_dialog(
         &self,
-        kind: GatewayKind,
-        address: String,
+        place: Place,
+        typed: Option<&KeyForm>,
         refusal: Option<Refusal>,
     ) -> Result<Response, PageError> {
         let can_save_keys = self.providers.can_save_keys();
-        let dialog = Dialog::Key(add::Key {
-            kind,
-            address,
-            can_save_keys,
-            refusal,
-        });
+        let dialog = match place {
+            Place::Provider(kind) if !kind.is_own_server() => Dialog::Key(add::Key {
+                kind,
+                can_save_keys,
+                refusal,
+            }),
+            place => {
+                let first = self.first_fields(place).await?;
+                let fields = match typed {
+                    Some(form) => form.fields(first),
+                    None => first,
+                };
+                Dialog::Server(Box::new(add::Server {
+                    place,
+                    fields,
+                    can_save_keys,
+                    refusal,
+                }))
+            }
+        };
         self.dialog(dialog).await
     }
 
@@ -604,11 +1013,12 @@ impl Admin {
         kind: GatewayKind,
         refusal: Option<Refusal>,
     ) -> Result<Response, PageError> {
-        let Some(Provider { limits, .. }) = self.providers.find(kind).await? else {
+        let Some(Provider { limits, name, .. }) = self.providers.find(kind).await? else {
             return Ok(Redirect::to("/settings/add").into_response());
         };
         let dialog = Dialog::Limits(add::LimitsForm {
             kind,
+            name,
             limits,
             refusal,
         });
@@ -648,6 +1058,10 @@ impl Admin {
         let Some(provider) = self.providers.find(kind).await? else {
             return Ok(Redirect::to(Section::Providers.page()).into_response());
         };
+        let fields = match query.typed {
+            Some(typed) => typed,
+            None => self.server_fields(&provider).await?,
+        };
         let settings = self.settings.load().await?;
         let spent = self.spending.by_provider().await?;
         Page {
@@ -660,7 +1074,8 @@ impl Admin {
                 models: self.providers.models(kind).await?,
                 provider,
                 filter,
-                edits_key: query.edit.is_some(),
+                edits: query.edit,
+                fields,
                 priced: query.price,
                 can_save_keys: self.providers.can_save_keys(),
                 done: query.done,

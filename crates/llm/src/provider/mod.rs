@@ -19,6 +19,7 @@ use crate::gateway::GatewayGroup;
 use crate::listing::{Endpoint, List};
 use crate::retention::{Retention, ZeroRetention};
 
+pub(crate) use registry::OWN_SERVER_ID;
 pub(crate) use rejection::Rejection;
 
 /// The facts about one provider.
@@ -57,16 +58,17 @@ pub(crate) enum Format {
 }
 
 impl Provider {
-    /// Adds the key and the headers that every request needs.
+    /// Adds the headers that every request needs, and the key in `key_header` or the usual one.
     pub fn authorize(
         &self,
         mut request: RequestBuilder,
         key: Option<&SecretString>,
+        key_header: Option<&str>,
     ) -> RequestBuilder {
         for (name, value) in self.headers {
             request = request.header(*name, *value);
         }
-        match (key, self.key_header) {
+        match (key, key_header) {
             (Some(key), Some(header)) => request.header(header, key.expose_secret()),
             (Some(key), None) => request.bearer_auth(key.expose_secret()),
             (None, _) => request,

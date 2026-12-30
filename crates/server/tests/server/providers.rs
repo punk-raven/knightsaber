@@ -3,7 +3,7 @@
 use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::LOCATION;
-use knightsaber_llm::{CallStep, GatewayKind};
+use knightsaber_llm::{CallStep, GatewayKind, OwnServer};
 use knightsaber_server::{App, EnvKeys, Limits, Mode, ModelChoice, SettingsStore, StepModels};
 use serde_json::json;
 use sqlx::PgPool;
@@ -518,7 +518,10 @@ async fn the_first_provider_answers_all_prompts_and_a_later_one_changes_nothing(
             .contains("All prompts will use the models you tick")
     );
     panel.send(&next, "").await;
-    let first = [(GatewayKind::OwnServer, "local-coder".to_owned())];
+    let first = [(
+        GatewayKind::OwnServer(OwnServer::FIRST),
+        "local-coder".to_owned(),
+    )];
     assert_eq!(used_models(&panel).await, first);
 
     let next = panel

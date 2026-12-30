@@ -133,7 +133,7 @@ impl<L: DataLoader> WebRenderSync<L> for DataPromise<'_> {
                         " "
                         <a class="pb-link" href={source} target="_blank" rel="noreferrer">
                             "Source"
-                            <span class="pb-sr">" for " {self.0.kind.name()}</span>
+                            <span class="pb-sr">" for " {self.0.name.as_str()}</span>
                         </a>
                     }.render(cx)?;
                 }}
@@ -168,7 +168,7 @@ impl<L: DataLoader> WebRenderSync<L> for ConfirmData<'_> {
                     size: Some(ButtonSize::Sm),
                     ..ActionButton::new("has_it", value, html_sync! {
                         {text}
-                        <span class="pb-sr">", " {kind.name()}</span>
+                        <span class="pb-sr">", " {self.provider.name.as_str()}</span>
                     })
                 }}
             </form>

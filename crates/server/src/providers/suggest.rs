@@ -28,7 +28,7 @@ pub(crate) struct Suggestion {
 /// Returns nothing when the provider has no model with a known price. An own server needs none,
 /// because its models are counted as free.
 pub(crate) fn suggest(kind: GatewayKind, models: &[Model]) -> Option<Suggestion> {
-    let is_own = kind == GatewayKind::OwnServer;
+    let is_own = kind.is_own_server();
     let mut usable: Vec<(&Model, f64)> = models
         .iter()
         .filter(|model| model.is_listed && !model.is_refused)
@@ -109,7 +109,7 @@ pub async fn pick_models(
 
 #[cfg(test)]
 mod tests {
-    use knightsaber_llm::Price;
+    use knightsaber_llm::{OwnServer, Price};
     use sqlx::types::Json;
 
     use super::*;
@@ -169,7 +169,7 @@ mod tests {
         );
         assert_eq!(picked(GatewayKind::Groq, &[("unknown", None)]), None);
         assert_eq!(
-            picked(GatewayKind::OwnServer, &[("coder", None)]),
+            picked(GatewayKind::OwnServer(OwnServer::FIRST), &[("coder", None)]),
             Some(("coder".into(), "coder".into()))
         );
     }

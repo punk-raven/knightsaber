@@ -62,6 +62,7 @@ Put these into `.env`, then run `docker compose up -d`. [.env.example](../.env.e
 | `ALLOWED_ACCOUNTS` | GitHub users and organizations to work for, with commas in between, besides those allowed in the panel. Change it when an account is renamed | None. Required with an App from the environment |
 | `OPENROUTER_API_KEY` and [others](providers.md#model-providers) | Keys of model providers, if you do not want to save them in the panel | None |
 | `OPENROUTER_URL` and others | Another address for a provider, such as that of a [proxy](providers.md#model-providers) | The address of the provider |
+| `OWN_SERVER_URL`, `OWN_SERVER_API_KEY`, `OWN_SERVER_KEY_HEADER` | [Your own server](providers.md#your-own-servers), its key, and the header for the key if that is not `Authorization: Bearer`. More servers can be added in the panel | None |
 | `GITHUB_API_URL`, `GITHUB_WEB_URL` | Where GitHub is, for programs and in a browser | `https://api.github.com`, `https://github.com` |
 | `PRICE_CATALOG_URL` | Prices for providers that do not tell theirs. Asked once a day, and again within minutes when it fails. Leave it empty to do without | `https://models.dev/api.json` |
 | `REVIEW_BOTS` | `true` also reviews pull requests of bots like Dependabot and Renovate without being asked | `false` |

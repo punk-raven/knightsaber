@@ -14,7 +14,7 @@ use crate::settings::{ModelChoice, StepModels};
 
 /// Every model that is on, under the name of its provider.
 pub(super) struct Offered<'a> {
-    provider: GatewayKind,
+    provider: &'a str,
     /// Value and name.
     models: Vec<(String, Cow<'a, str>)>,
 }
@@ -38,7 +38,7 @@ impl<'a> Offered<'a> {
                     (value(provider.kind, &model.id), name)
                 });
                 Self {
-                    provider: provider.kind,
+                    provider: &provider.name,
                     models: models.collect(),
                 }
             })
@@ -98,7 +98,7 @@ impl<L: DataLoader> WebRenderSync<L> for ModelFields<'_> {
             .collect();
         let groups = self.offered.iter().zip(&options);
         let groups = groups.map(|(offered, options)| ValueGroup {
-            label: Some(offered.provider.name()),
+            label: Some(offered.provider),
             options,
         });
         let first: Vec<_> = groups.collect();

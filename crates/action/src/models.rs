@@ -31,7 +31,7 @@ pub(crate) async fn find(http: &HttpClient) -> Result<ReviewModels> {
             })
         }
         [None, None, None] => {
-            let others: Vec<&str> = kinds.map(GatewayKind::name).collect();
+            let others: Vec<_> = kinds.map(GatewayKind::name).collect();
             if !others.is_empty() {
                 bail!(
                     "there are keys for {} and {}. Pass on the key of one provider, or name the \

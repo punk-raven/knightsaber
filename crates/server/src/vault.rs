@@ -86,7 +86,7 @@ impl Vault {
 
     /// Encrypts an API key, which then only opens for this provider.
     pub(crate) fn seal(&self, provider: GatewayKind, text: &SecretString) -> Vec<u8> {
-        self.provider_keys.seal(provider.id(), text)
+        self.provider_keys.seal(&provider.id(), text)
     }
 
     pub(crate) fn open(
@@ -94,7 +94,7 @@ impl Vault {
         provider: GatewayKind,
         sealed: &[u8],
     ) -> Result<SecretString, Unreadable> {
-        self.provider_keys.open(provider.id(), sealed)
+        self.provider_keys.open(&provider.id(), sealed)
     }
 
     /// Encrypts a secret of the App with this client ID.

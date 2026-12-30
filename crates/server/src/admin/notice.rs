@@ -2,13 +2,14 @@
 
 use std::fmt;
 
-use knightsaber_llm::GatewayKind;
+use knightsaber_llm::NamedGateway;
 use serde::{Deserialize, Serialize};
 
 use super::settings::{HIGHEST_PROOF_USD, LOWEST_PROOF_USD};
 use crate::draft::{Invalid, Refused, Thing};
 use crate::knowledge::GuideProblem;
 use crate::proofs::{AutomaticProofs, ProofSettings};
+use crate::providers::{BadModels, BadName};
 use crate::scans::InvalidNames;
 use crate::settings::{InvalidStep, Limits};
 use crate::unread::InvalidIgnored;
@@ -23,6 +24,8 @@ pub(super) enum Done {
     Added,
     Removed,
     KeySaved,
+    ServerSaved,
+    ModelsSaved,
     KeyAccepted,
     ListUpdated,
     Created,
@@ -50,14 +53,24 @@ pub(super) enum Done {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Refusal {
     /// The provider said no to the key.
-    KeyRefused(GatewayKind),
+    KeyRefused(NamedGateway),
     /// The provider could not be asked.
-    NoAnswer(GatewayKind),
+    NoAnswer(NamedGateway),
+    /// An own server answered, but says nothing about its models.
+    NoList(NamedGateway),
+    /// A model whose name someone has entered gave no answer.
+    ModelFailed {
+        model: String,
+        reason: String,
+    },
+    BadName(BadName),
+    BadHeader(knightsaber_llm::KeyHeaderError),
+    BadModels(BadModels),
     NoKey,
     BadAddress(knightsaber_llm::AddressError),
     NoSecret,
     /// The provider itself says that the account has no zero data retention.
-    KeepsData(GatewayKind),
+    KeepsData(NamedGateway),
     Amount,
     ProofAmount,
     ProofMinutes,
@@ -92,6 +105,8 @@ impl fmt::Display for Done {
             Self::Added => "Provider added",
             Self::Removed => "Provider removed",
             Self::KeySaved => "Key saved. Now switch on the models you want.",
+            Self::ServerSaved => "Server saved",
+            Self::ModelsSaved => "Models saved. Now switch on the ones you want.",
             Self::KeyAccepted => "Key accepted",
             Self::ListUpdated => "List updated",
             Self::Created => "Prompt added. It runs from the next review on.",
@@ -119,17 +134,32 @@ impl fmt::Display for Done {
 impl fmt::Display for Refusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::KeyRefused(kind) => write!(formatter, "{kind} did not accept this key."),
-            Self::NoAnswer(GatewayKind::OwnServer) => {
-                formatter.write_str("Your server did not answer. Check the address and try again.")
+            Self::KeyRefused(gateway) => write!(formatter, "{gateway} did not accept this key."),
+            Self::NoAnswer(gateway) if gateway.kind.is_own_server() => {
+                let name = gateway.own_name.as_deref().unwrap_or("Your server");
+                write!(
+                    formatter,
+                    "{name} did not answer. Check the address and try again."
+                )
             }
-            Self::NoAnswer(kind) => write!(formatter, "{kind} did not answer. Try again."),
+            Self::NoAnswer(gateway) => write!(formatter, "{gateway} did not answer. Try again."),
+            Self::NoList(gateway) => write!(
+                formatter,
+                "{gateway} answered, but gave no list of models. Check whether the address has to \
+                 end with /v1, or enter the names of the models by hand."
+            ),
+            Self::ModelFailed { model, reason } => {
+                write!(formatter, "The test of {model} failed: {reason}")
+            }
+            Self::BadName(reason) => write!(formatter, "{reason}"),
+            Self::BadHeader(reason) => write!(formatter, "{reason}"),
+            Self::BadModels(reason) => write!(formatter, "{reason}"),
             Self::NoKey => formatter.write_str("Paste a key first."),
             Self::BadAddress(error) => write!(formatter, "{error}"),
             Self::NoSecret => formatter.write_str(NO_SECRET),
-            Self::KeepsData(kind) => write!(
+            Self::KeepsData(gateway) => write!(
                 formatter,
-                "{kind} says that your account does not have zero data retention. Switch it on there first."
+                "{gateway} says that your account does not have zero data retention. Switch it on there first."
             ),
             Self::Amount => write!(
                 formatter,

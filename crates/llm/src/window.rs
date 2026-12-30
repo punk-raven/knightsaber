@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use crate::client::{HttpClient, ModelClient};
-use crate::gateway::{Connection, GatewayKind};
+use crate::gateway::Connection;
 use crate::listing::{Endpoint, Shape};
 
 /// A server that is there answers these at once.
@@ -31,7 +31,7 @@ impl ModelClient {
     pub async fn measure(&mut self, known: &mut Windows) {
         for gateway in &mut self.gateways {
             let connection = &gateway.connection;
-            if connection.kind != GatewayKind::OwnServer {
+            if !connection.kind.is_own_server() {
                 continue;
             }
             let key = (connection.base_url.clone(), gateway.model.clone());
@@ -102,9 +102,7 @@ impl HttpClient {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(json!({"model": model, "stream": false}).to_string())
             .timeout(MAX_LOAD);
-        let provider = connection.kind.provider();
-        let request = provider.authorize(request, connection.api_key.as_ref());
-        let answer = request.send().await.ok()?;
+        let answer = connection.authorize(request).send().await.ok()?;
         answer.status().is_success().then_some(())
     }
 

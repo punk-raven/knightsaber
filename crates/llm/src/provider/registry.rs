@@ -25,7 +25,7 @@ impl Provider {
             GatewayKind::Fireworks => &FIREWORKS,
             GatewayKind::DeepInfra => &DEEP_INFRA,
             GatewayKind::Cerebras => &CEREBRAS,
-            GatewayKind::OwnServer => &OWN_SERVER,
+            GatewayKind::OwnServer(_) => &OWN_SERVER,
         }
     }
 }
@@ -544,8 +544,11 @@ static CEREBRAS: Provider = Provider {
     ),
 };
 
+/// The id of the first own server. All others have their number behind it.
+pub(crate) const OWN_SERVER_ID: &str = "own_server";
+
 static OWN_SERVER: Provider = Provider {
-    id: "own_server",
+    id: OWN_SERVER_ID,
     name: "Your own server",
     initials: "OS",
     group: GatewayGroup::Platform,
@@ -585,11 +588,12 @@ mod tests {
             assert_eq!(GatewayKind::from_id(provider.id), Some(kind));
             assert!(!provider.lists.is_empty());
         }
-        for name in [
-            GatewayKind::name,
+        let names: [fn(GatewayKind) -> &'static str; 3] = [
+            |kind| Provider::of(kind).name,
             GatewayKind::initials,
             GatewayKind::key_variable,
-        ] {
+        ];
+        for name in names {
             let names: HashSet<_> = GatewayKind::ALL.into_iter().map(name).collect();
             assert_eq!(names.len(), GatewayKind::ALL.len());
         }

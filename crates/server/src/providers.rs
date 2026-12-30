@@ -1,12 +1,18 @@
 //! The providers that this server can ask, with their keys, limits and models.
 
+mod by_hand;
 mod env;
+mod known_servers;
+mod names;
 mod refresh;
 mod retention;
 mod store;
 mod suggest;
 
+pub(crate) use by_hand::{BadModels, TestFailure, read_models};
 pub use env::EnvKeys;
+pub(crate) use known_servers::KnownServer;
+pub(crate) use names::{BadName, Names, read_name};
 pub(crate) use refresh::Refresher;
 pub use retention::ZeroRetentionSettings;
 pub(crate) use retention::{NoPromise, Promise};
@@ -35,6 +41,8 @@ pub(crate) enum KeySource {
 #[derive(Debug, Clone)]
 pub(crate) struct Provider {
     pub kind: GatewayKind,
+    /// What people call it. The operator chooses it for an own server.
+    pub name: String,
     pub source: KeySource,
     /// Missing while the key cannot be read.
     pub connection: Option<Connection>,
@@ -71,6 +79,8 @@ pub(crate) struct Model {
     own_price: Option<Json<Price>>,
     pub is_on: bool,
     pub is_listed: bool,
+    /// Someone has entered the name, so it needs no list.
+    pub is_by_hand: bool,
     /// The provider said that this key may not use it.
     pub is_refused: bool,
 }
@@ -88,6 +98,7 @@ impl Model {
             own_price: None,
             is_on: true,
             is_listed: true,
+            is_by_hand: false,
             is_refused: false,
         }
     }
@@ -137,6 +148,7 @@ impl From<ListedModel> for Model {
             own_price: None,
             is_on: true,
             is_listed: true,
+            is_by_hand: false,
             is_refused: false,
         }
     }
@@ -154,10 +166,18 @@ impl Provider {
     }
 }
 
+/// The name for people, also of a provider that is not connected any more.
+pub(crate) fn name_of(kind: GatewayKind, providers: &[Provider]) -> String {
+    let mut providers = providers.iter();
+    let connected = providers.find(|provider| provider.kind == kind);
+    connected.map_or_else(|| kind.name().into_owned(), |one| one.name.clone())
+}
+
 #[derive(sqlx::FromRow)]
 struct ProviderRow {
     id: String,
     address: Option<String>,
+    key_header: Option<String>,
     api_key: Option<Vec<u8>>,
     key_end: Option<String>,
     is_saved: bool,

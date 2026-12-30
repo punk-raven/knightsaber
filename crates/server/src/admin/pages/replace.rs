@@ -27,6 +27,8 @@ pub(in crate::admin) fn own_field(prompt: PromptKey) -> String {
 
 pub(in crate::admin) struct Replace {
     pub leaving: Leaving,
+    /// The name of the provider that goes or loses a model.
+    pub provider: String,
     pub affected: Vec<Affected>,
     /// How many of them have no other model that works.
     pub stopped: usize,
@@ -86,7 +88,7 @@ impl Replace {
 
 impl<L: DataLoader> WebRenderSync<L> for &Replace {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let provider = within_text(self.leaving.provider);
+        let provider = within_text(&self.provider);
         let prompts = counted(self.affected.len(), "prompt uses", "prompts use");
         let (verb, thing, used) = match &self.leaving.how {
             How::SwitchedOff => ("Switch off", provider, format!("a model from {provider}")),
@@ -190,7 +192,7 @@ fn option<'a>((value, candidate): &'a (String, &'a Candidate)) -> ComboboxOption
     ComboboxOption {
         value,
         label: &candidate.name,
-        note: Some(candidate.choice.provider().name()),
+        note: Some(&candidate.provider),
     }
 }
 

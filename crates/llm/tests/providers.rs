@@ -15,13 +15,13 @@ use knightsaber_llm::{
     Price, ReservationId, Usage,
 };
 use serde_json::{Value, json};
-use support::{Answer, PROMPT, answers, client, connection, gateway, gateway_for};
+use support::{Answer, OWN_SERVER, PROMPT, answers, client, connection, gateway, gateway_for};
 use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use GatewayKind::{
     Anthropic, Cerebras, DeepInfra, DeepSeek, Fireworks, Gemini, Groq, MeshApi, Mistral, OpenAi,
-    OpenRouter, OwnServer, Together, Vercel, Xai,
+    OpenRouter, Together, Vercel, Xai,
 };
 
 /// What a provider says, in the words of its own documentation.
@@ -372,7 +372,7 @@ fn script(kind: GatewayKind) -> Script {
             ),
             ..usual
         },
-        OwnServer => Script {
+        GatewayKind::OwnServer(_) => Script {
             lists: vec![(
                 "/models",
                 data(json!([{"id": "coder", "max_model_len": 1000}])),
@@ -500,7 +500,7 @@ async fn a_wrong_key_is_known_as_one_and_a_public_list_proves_nothing() {
                 .await
                 .unwrap_err();
             assert!(
-                matches!(error, LlmError::KeyRefused { gateway } if gateway == kind),
+                matches!(&error, LlmError::KeyRefused { gateway } if *gateway == kind.into()),
                 "{kind}: {error}"
             );
         }
@@ -668,7 +668,7 @@ async fn a_model_that_the_key_may_not_use_is_named_and_left_to_the_backup() {
         let error = alone.complete::<Answer>(&PROMPT).await.unwrap_err();
         assert!(
             matches!(&error, LlmError::ModelUnavailable { gateway, model, .. }
-                if *gateway == kind && model == "vendor/model"),
+                if *gateway == kind.into() && model == "vendor/model"),
             "{kind}: {error}"
         );
         let both = client(vec![gateway(kind, &first), gateway(Groq, &second)]);
@@ -811,12 +811,12 @@ async fn an_own_server_works_without_a_key_and_metadata_addresses_do_not_work_at
     Mock::given(method("POST"))
         .respond_with(|request: &Request| {
             assert!(!request.headers.contains_key("authorization"));
-            ResponseTemplate::new(200).set_body_json(good(OwnServer))
+            ResponseTemplate::new(200).set_body_json(good(OWN_SERVER))
         })
         .expect(1)
         .mount(&server)
         .await;
-    let mut own = gateway(OwnServer, &server);
+    let mut own = gateway(OWN_SERVER, &server);
     own.connection.api_key = None;
     client(vec![own.clone()])
         .complete::<Answer>(&PROMPT)
@@ -843,7 +843,7 @@ async fn a_redirect_is_never_followed_because_it_could_take_the_key_along() {
         .await;
     assert!(
         http()
-            .list_models(&connection(OwnServer, &server))
+            .list_models(&connection(OWN_SERVER, &server))
             .await
             .is_err()
     );
@@ -855,14 +855,14 @@ async fn a_server_that_cuts_the_prompt_is_noticed() {
     let long = "let total = price * count;\n".repeat(2_000);
     for (counted, is_cut) in [(4_096_u64, true), (18_000, false), (0, false)] {
         let server = MockServer::start().await;
-        let mut answer = good(OwnServer);
+        let mut answer = good(OWN_SERVER);
         answer["usage"] = json!({"prompt_tokens": counted, "completion_tokens": 5});
         answers(&server, ResponseTemplate::new(200).set_body_json(answer)).await;
         let prompt = knightsaber_llm::Prompt {
             user: &long,
             ..PROMPT
         };
-        let answer = client(vec![gateway(OwnServer, &server)])
+        let answer = client(vec![gateway(OWN_SERVER, &server)])
             .complete::<Answer>(&prompt)
             .await;
         assert_eq!(answer.is_err(), is_cut, "{counted} tokens");
@@ -954,10 +954,10 @@ async fn a_cost_that_the_provider_reports_is_used() {
     }
     let server = MockServer::start().await;
     let reply = ResponseTemplate::new(200)
-        .set_body_json(good(OwnServer))
+        .set_body_json(good(OWN_SERVER))
         .insert_header("x-litellm-response-cost", "0.25");
     answers(&server, reply).await;
-    let answer = client(vec![gateway(OwnServer, &server)])
+    let answer = client(vec![gateway(OWN_SERVER, &server)])
         .complete::<Answer>(&PROMPT)
         .await
         .unwrap();
@@ -1038,7 +1038,7 @@ async fn a_list_that_is_none_is_an_error() {
         let server = MockServer::start().await;
         serve(&server, "GET", "/models", 200, &body).await;
         let error = http()
-            .list_models(&connection(OwnServer, &server))
+            .list_models(&connection(OWN_SERVER, &server))
             .await
             .unwrap_err();
         assert!(matches!(error, LlmError::NotAList), "{error}");
@@ -1127,7 +1127,7 @@ impl Budget for Closed {
                 return Ok(ReservationId(0));
             }
             Err(LlmError::ProviderLimit {
-                gateway: call.gateway,
+                gateway: call.gateway.into(),
                 limit_usd: 1.0,
                 period: knightsaber_llm::LimitPeriod::Day,
                 may_use_backup: self.may_use_backup,
@@ -1170,10 +1170,6 @@ async fn a_reached_limit_of_one_provider_leads_to_the_backup_or_to_waiting() {
 
 #[test]
 fn keys_do_not_show_up_when_a_connection_is_printed() {
-    let connection = Connection {
-        kind: OpenAi,
-        base_url: "https://a.test".into(),
-        api_key: Some("very-secret".into()),
-    };
+    let connection = Connection::new(OpenAi, "https://a.test".into(), Some("very-secret".into()));
     assert!(!format!("{connection:?}").contains("very-secret"));
 }

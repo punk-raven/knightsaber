@@ -7,21 +7,25 @@ use knightsaber_ui::components::{ButtonColor, ButtonVariant};
 use knightsaber_ui::icons::{CHECK, CLOCK, CROSS};
 use knightsaber_ui::layouts::{Brand, Document};
 use knightsaber_ui::parts::{
-    AmountStepper, AmountUnit, ButtonLink, Checkbox, TextField, TextKind, TileTone,
+    AmountStepper, AmountUnit, ButtonLink, Checkbox, TextArea, TextField, TextKind, TileTone,
 };
 use proa::shared::text::StaticRaw;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
+use super::add_provider::{
+    ADDRESS_HINT, HEADER_HINT, KEY_AGAIN, MODELS_HINT, OWN_SERVERS, ServerFields, header_field,
+    models_area,
+};
 use super::app_look::{AppPreview, LogoBox};
 use super::connection::manage;
-use super::provider_parts::tile;
 use super::{SCRIPT, counted, link_button, main_button, quiet_link, small_link};
 use crate::admin::PageError;
 use crate::admin::notice::Refusal;
+use crate::admin::providers::Place;
 use crate::admin::setup::{APP, OWN, Owner, PROVIDER, REPOS, START};
 use crate::github_app::{Account, AddressProblem, Arrival};
 use crate::look::PublicUrl;
-use crate::providers::KeySource;
+use crate::providers::{KeySource, KnownServer};
 use crate::settings::{Limits, names};
 
 pub(in crate::admin) static SETUP_CSS: Asset = Asset::new(
@@ -37,13 +41,12 @@ pub(in crate::admin) static SETUP_JS: Asset = Asset::new(
 
 /// More repositories of one account are only counted.
 const MAX_REPOS: usize = 30;
-const FEATURED: [GatewayKind; 6] = [
+const FEATURED: [GatewayKind; 5] = [
     GatewayKind::OpenAi,
     GatewayKind::Anthropic,
     GatewayKind::Gemini,
     GatewayKind::OpenRouter,
     GatewayKind::Groq,
-    GatewayKind::OwnServer,
 ];
 /// How a server without an address works.
 pub(super) const SEARCHES: &str =
@@ -101,7 +104,7 @@ pub(in crate::admin) struct Progress {
     pub app: Option<String>,
     pub repos: usize,
     /// The provider that finds bugs, once every main step has a model.
-    pub provider: Option<&'static str>,
+    pub provider: Option<String>,
 }
 
 impl Progress {
@@ -113,7 +116,7 @@ impl Progress {
         match step {
             Step::App => self.app.clone(),
             Step::Repos => (self.repos > 0).then(|| format!("{} connected", self.repos)),
-            Step::Provider => self.provider.map(str::to_owned),
+            Step::Provider => self.provider.clone(),
             Step::Start => None,
         }
     }
@@ -1214,13 +1217,16 @@ impl<L: DataLoader> WebRenderSync<L> for AccountRows<'_> {
 // Step 3 -------------------------------------------------------------------------------------------
 
 pub(in crate::admin) struct ProviderPage {
-    pub kind: GatewayKind,
+    pub place: Place,
+    /// Those that are connected, with their names.
+    pub own_servers: Vec<(GatewayKind, String)>,
     /// Whether every provider is offered, or only the best known ones.
     pub shows_all: bool,
     /// Where the key of the chosen provider comes from, once it has one that works.
     pub source: Option<KeySource>,
     pub key_end: Option<String>,
-    pub address: String,
+    /// Empty for all but an own server.
+    pub fields: ServerFields,
     /// What finds bugs, and what does the rest. Missing without a working key.
     pub models: Option<[Option<String>; 2]>,
     pub can_save_keys: bool,
@@ -1229,36 +1235,49 @@ pub(in crate::admin) struct ProviderPage {
 
 impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let kind = self.kind;
-        let is_own = kind == GatewayKind::OwnServer;
+        let place = self.place;
+        let is_own = place.is_own_server();
         let is_connected = self.source.is_some();
         let is_in_env = self.source == Some(KeySource::Env);
-        let shows_all = self.shows_all || !FEATURED.contains(&kind);
+        let is_featured = FEATURED.map(Place::Provider).contains(&place);
+        let shows_all = self.shows_all || !(is_featured || is_own);
         let kinds = if shows_all {
             &GatewayKind::ALL[..]
         } else {
             &FEATURED[..]
         };
+        let kinds = kinds.iter().filter(|kind| !kind.is_own_server());
+        let connected = self.own_servers.iter();
+        let connected = connected.map(|(kind, name)| (Place::Provider(*kind), name.as_str()));
+        let known = KnownServer::ALL.map(|server| (Place::New(server), server.name()));
         let problem = self.refusal.as_ref().map(|refusal| match refusal {
-            Refusal::KeyRefused(kind) => format!(
-                "{kind} does not accept this key. Copy it again and check that it is active."
+            Refusal::KeyRefused(gateway) => format!(
+                "{gateway} does not accept this key. Copy it again and check that it is active."
             ),
             other => other.to_string(),
         });
         let has_bad_address = matches!(self.refusal, Some(Refusal::BadAddress(_)))
             || (is_own && matches!(self.refusal, Some(Refusal::NoAnswer(_))));
-        let (address_problem, key_problem) = if has_bad_address {
-            (problem.as_deref(), None)
-        } else {
-            (None, problem.as_deref())
-        };
+        let has_bad_name = matches!(self.refusal, Some(Refusal::BadName(_)));
+        let has_bad_header = matches!(self.refusal, Some(Refusal::BadHeader(_)));
+        let has_bad_models = matches!(
+            self.refusal,
+            Some(Refusal::NoList(_) | Refusal::BadModels(_) | Refusal::ModelFailed { .. })
+        );
+        let problem_if = |is_here: bool| problem.as_deref().filter(|_| is_here);
+        let is_elsewhere = has_bad_address || has_bad_name || has_bad_header || has_bad_models;
+        let address_problem = problem_if(has_bad_address);
+        let key_problem = problem_if(!is_elsewhere);
+        let fields = &self.fields;
+        let asks_header = place.is_custom() && self.can_save_keys;
+        let asks_models = place.is_custom() || has_bad_models;
         let key_end = self.key_end.unwrap_or_default();
         let saved_key = if key_end.is_empty() {
             "Saved".to_owned()
         } else {
             format!("Saved, ends with {key_end}")
         };
-        let all = format!("{PROVIDER}?p={}&all=true", kind.id());
+        let all = format!("{PROVIDER}?p={}&all=true", place.id());
         let needs_secret = !self.can_save_keys && !is_connected && !is_own;
         html_sync! {
             {Head {
@@ -1266,37 +1285,51 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
                 lead: "It reads the code and writes the reviews. You can add more later.",
             }}
             <nav class="ob-tiles" aria-label="Provider">
-                {for one in kinds.iter().copied() {
-                    let href = format!(
-                        "{PROVIDER}?p={}{}",
-                        one.id(),
-                        if shows_all { "&all=true" } else { "" },
-                    );
-                    let is_on = one == kind;
-                    let tone = if is_on { TileTone::On } else { TileTone::Off };
-                    html_sync! {
-                        <a class="pb-cut" href={href} aria-current={is_on.then_some("true")}>
-                            {tile(one, tone)}
-                            <span>{one.name()}</span>
-                        </a>
+                {for kind in kinds.copied() {
+                    PlaceTile {
+                        place: Place::Provider(kind),
+                        name: &kind.name(),
+                        is_on: place == Place::Provider(kind),
+                        shows_all,
                     }.render(cx)?;
                 }}
             </nav>
             {(!shows_all).then(|| html_sync! {
                 <p class="ob-all">{Link { href: &all, text: "Show all providers" }}</p>
             })}
+            <h2 class="pb-small-title" id="own-servers">{OWN_SERVERS}</h2>
+            <nav class="ob-tiles" aria-labelledby="own-servers">
+                {for (one, name) in connected.chain(known) {
+                    PlaceTile { place: one, name, is_on: one == place, shows_all }.render(cx)?;
+                }}
+            </nav>
             <form class="ob-form" method="post" action={PROVIDER} data-busy>
-                <input type="hidden" name="provider" value={kind.id()} />
+                <input type="hidden" name="provider" value={place.id().as_ref()} />
+                {is_own.then(|| Labeled {
+                    id: "name",
+                    label: "Name",
+                    problem: problem_if(has_bad_name),
+                    hint: "Tells this server from others that you add later",
+                    control: TextField {
+                        id: Some("name"),
+                        name: Some("name"),
+                        value: Some(&fields.name),
+                        required: true,
+                        invalid: has_bad_name,
+                        described_by: Some("name-about"),
+                        ..TextField::default()
+                    },
+                })}
                 {is_own.then(|| Labeled {
                     id: "server",
                     label: "Address of your server",
                     problem: address_problem,
-                    hint: "Ollama, vLLM and others. A local address is allowed. knightsaber sends code there.",
+                    hint: ADDRESS_HINT,
                     control: TextField {
                         kind: TextKind::Code,
                         id: Some("server"),
                         name: Some("address"),
-                        value: Some(&self.address),
+                        value: Some(&fields.address),
                         placeholder: Some("http://my-server:8000/v1"),
                         required: true,
                         invalid: address_problem.is_some(),
@@ -1341,6 +1374,8 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
                             } else {
                                 let hint = if is_in_env {
                                     "It comes from .env. A key that you enter here is used instead."
+                                } else if is_own && self.refusal.is_some() {
+                                    KEY_AGAIN
                                 } else {
                                     "Stored encrypted and never shown again"
                                 };
@@ -1350,14 +1385,70 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
                         </div>
                     }.render(cx)?;
                 }}
+                {(is_own && asks_header).then(|| Labeled {
+                    id: "header",
+                    label: "Header for the key",
+                    problem: problem_if(has_bad_header),
+                    hint: HEADER_HINT,
+                    control: TextField {
+                        invalid: has_bad_header,
+                        described_by: Some("header-about"),
+                        ..header_field(&fields.header)
+                    },
+                })}
+                {(is_own && asks_models).then(|| Labeled {
+                    id: "models",
+                    label: "Models, if it does not list them",
+                    problem: problem_if(has_bad_models),
+                    hint: MODELS_HINT,
+                    control: TextArea {
+                        invalid: has_bad_models,
+                        described_by: Some("models-about"),
+                        ..models_area(&fields.models)
+                    },
+                })}
                 {self.models.map(|models| ModelRows { models, is_own })}
                 <div class="ob-act">
                     {(!needs_secret).then(|| {
-                        main_button(if is_connected { "Continue" } else { "Test key" })
+                        main_button(match (is_connected, is_own) {
+                            (true, _) => "Continue",
+                            (false, true) => "Test server",
+                            (false, false) => "Test key",
+                        })
                     })}
                     {(!is_connected).then(|| quiet_link(START, "Skip for now"))}
                 </div>
             </form>
+        }
+        .render(cx)
+    }
+}
+
+/// Something that can be connected, as a link to its form.
+struct PlaceTile<'a> {
+    place: Place,
+    name: &'a str,
+    is_on: bool,
+    shows_all: bool,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for PlaceTile<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let href = format!(
+            "{PROVIDER}?p={}{}",
+            self.place.id(),
+            if self.shows_all { "&all=true" } else { "" },
+        );
+        let tone = if self.is_on {
+            TileTone::On
+        } else {
+            TileTone::Off
+        };
+        html_sync! {
+            <a class="pb-cut" href={href} aria-current={self.is_on.then_some("true")}>
+                {self.place.tile(tone)}
+                <span>{self.name}</span>
+            </a>
         }
         .render(cx)
     }

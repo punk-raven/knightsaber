@@ -84,11 +84,7 @@ async fn model(cost: f64) -> (MockServer, ModelClient) {
         .mount(&server)
         .await;
     let gateway = GatewayConfig {
-        connection: Connection {
-            kind: GatewayKind::OpenRouter,
-            base_url: server.uri(),
-            api_key: Some("key".into()),
-        },
+        connection: Connection::new(GatewayKind::OpenRouter, server.uri(), Some("key".into())),
         model: "verifier".into(),
         price: None,
         max_output_tokens: None,

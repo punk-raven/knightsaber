@@ -314,7 +314,7 @@ pub fn triage(tiers: &[&str]) -> Value {
     json!({"decisions": decisions.collect::<Value>(), "ranking": numbers})
 }
 
-fn completion(content: &Value) -> ResponseTemplate {
+pub fn completion(content: &Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
         "choices": [{"message": {"content": content.to_string()}, "finish_reason": "stop"}],
         "usage": {"prompt_tokens": 10, "completion_tokens": 5},

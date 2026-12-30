@@ -4,7 +4,7 @@ use reqwest::StatusCode;
 use thiserror::Error;
 
 use crate::call::CallProblem;
-use crate::gateway::GatewayKind;
+use crate::gateway::NamedGateway;
 
 #[derive(Debug, Error)]
 pub enum LlmError {
@@ -24,24 +24,24 @@ pub enum LlmError {
         "{gateway} is out of credit. Add credit to its account or raise the limit of its key. Its answer: {message}"
     )]
     OutOfCredit {
-        gateway: GatewayKind,
+        gateway: NamedGateway,
         message: String,
         retry_after: Option<Duration>,
     },
     /// Nothing can be called with this key until someone enters another one.
     #[error("{gateway} did not accept the API key")]
-    KeyRefused { gateway: GatewayKind },
+    KeyRefused { gateway: NamedGateway },
     /// Lists can name models that a key may not use, and models are retired.
     #[error("{gateway} does not offer the model {model} for this API key. Its answer: {message}")]
     ModelUnavailable {
-        gateway: GatewayKind,
+        gateway: NamedGateway,
         model: String,
         message: String,
     },
     /// Only for calls that demand zero data retention.
     #[error("{gateway} cannot answer with {model} without keeping data: {message}")]
     NoZeroRetention {
-        gateway: GatewayKind,
+        gateway: NamedGateway,
         model: String,
         message: String,
     },
@@ -50,7 +50,7 @@ pub enum LlmError {
     /// Nothing was sent. The same call can go through once the limit starts anew.
     #[error("the spending limit of ${limit_usd:.2} a {period} for {gateway} is reached")]
     ProviderLimit {
-        gateway: GatewayKind,
+        gateway: NamedGateway,
         limit_usd: f64,
         period: LimitPeriod,
         /// Whether the backup may answer instead of waiting.
@@ -133,6 +133,21 @@ impl LlmError {
             | Self::Refused { .. }
             | Self::Incomplete { .. }
             | Self::TooLong { .. } => false,
+        }
+    }
+
+    /// Whether a server answered that it has no list of models, which it can do without.
+    #[must_use]
+    pub fn is_missing_list(&self) -> bool {
+        match self {
+            Self::NotAList => true,
+            Self::Rejected { status, .. } => matches!(
+                *status,
+                StatusCode::NOT_FOUND
+                    | StatusCode::METHOD_NOT_ALLOWED
+                    | StatusCode::NOT_IMPLEMENTED
+            ),
+            _ => false,
         }
     }
 

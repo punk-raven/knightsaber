@@ -3,7 +3,6 @@
 use knightsaber_llm::CallStep;
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
-use super::settings::provider_name;
 use super::upper_first;
 use super::words::{self, NOT_REPORTED};
 use crate::runs::{Call, CallShare};
@@ -157,7 +156,7 @@ pub(super) fn share_text(share: &CallShare) -> String {
 }
 
 pub(super) fn share_provider(share: &CallShare) -> String {
-    words::name(provider_name(&share.gateway)).into_owned()
+    words::name(&share.provider).into_owned()
 }
 
 pub(super) fn share_problem(share: &CallShare) -> Option<String> {

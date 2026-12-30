@@ -35,15 +35,15 @@ impl ZeroRetentionSettings {
     pub(crate) fn confirm(&mut self, connection: &Connection, key_end: &str) {
         let account = account(connection, key_end);
         self.confirmed
-            .insert(connection.kind.id().to_owned(), account);
+            .insert(connection.kind.id().into_owned(), account);
     }
 
     pub(crate) fn withdraw(&mut self, kind: GatewayKind) {
-        self.confirmed.remove(kind.id());
+        self.confirmed.remove(&*kind.id());
     }
 
     fn is_confirmed(&self, connection: &Connection, key_end: &str) -> bool {
-        let confirmed = self.confirmed.get(connection.kind.id());
+        let confirmed = self.confirmed.get(&*connection.kind.id());
         confirmed.is_some_and(|confirmed| *confirmed == account(connection, key_end))
     }
 }
@@ -464,11 +464,8 @@ mod tests {
 
     #[test]
     fn a_confirmation_belongs_to_one_key_and_address() {
-        let connection = |base_url: &str| Connection {
-            kind: GatewayKind::Groq,
-            base_url: base_url.to_owned(),
-            api_key: None,
-        };
+        let connection =
+            |base_url: &str| Connection::new(GatewayKind::Groq, base_url.to_owned(), None);
         let mut settings = ZeroRetentionSettings::default();
         settings.confirm(&connection("https://a"), "wxyz");
         assert!(settings.is_confirmed(&connection("https://a"), "wxyz"));

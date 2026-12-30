@@ -12,7 +12,7 @@ use crate::address::{GuardedDns, is_forbidden_url};
 use crate::budget::{Budget, Cost, PlannedCall};
 use crate::call::{CallId, CallLog, Purpose, Tally};
 use crate::error::LlmError;
-use crate::gateway::{Connection, GatewayConfig, GatewayKind};
+use crate::gateway::{GatewayConfig, GatewayKind};
 use crate::listing::retry_after;
 use crate::price::Price;
 use crate::provider::{Answer, Rejection, Reply, Unread};
@@ -243,7 +243,6 @@ impl ModelClient {
             if position > 0 {
                 tally.retry_after(&last_error);
             }
-            let kind = gateway.connection.kind;
             match self.complete_with(gateway, prompt, tally).await {
                 Ok(completion) => return Ok(completion),
                 Err(error) => {
@@ -251,7 +250,7 @@ impl ModelClient {
                     if error.is_own_limit() {
                         return Err(error);
                     }
-                    tracing::warn!(gateway = %kind, %error, "model gateway failed");
+                    tracing::warn!(gateway = %gateway.connection.gateway(), %error, "model gateway failed");
                     // A backup with a lasting problem must not hide that the primary will recover.
                     if matches!(last_error, LlmError::NoGateway)
                         || error.recovers_sooner_than(&last_error)
@@ -310,7 +309,7 @@ impl ModelClient {
                 return Err(error);
             }
             tally.retry_after(&error);
-            tracing::warn!(gateway = %kind, attempt, ?wait, %error, "retrying model call");
+            tracing::warn!(gateway = %gateway.connection.gateway(), attempt, ?wait, %error, "retrying model call");
             tokio::time::sleep(wait).await;
             attempt += 1;
         }
@@ -409,8 +408,8 @@ impl HttpClient {
             // nothing to lose and are compressed.
             .header(reqwest::header::ACCEPT_ENCODING, "identity")
             .body(body);
-        let response = provider
-            .authorize(request, connection.api_key.as_ref())
+        let response = connection
+            .authorize(request)
             .send()
             .await
             .map_err(LlmError::Transport)?;
@@ -464,8 +463,9 @@ impl GatewayConfig {
         match unread {
             Unread::Failed(error) => error,
             Unread::Rejected(rejection) => {
-                let Connection { kind, api_key, .. } = &self.connection;
-                match rejection.into_error(*kind, &self.model, api_key.as_ref()) {
+                let gateway = self.connection.gateway();
+                let key = self.connection.api_key.as_ref();
+                match rejection.into_error(gateway, &self.model, key) {
                     // The model can still be there for calls that demand less.
                     LlmError::ModelUnavailable { message, .. } if self.retention.is_asked() => {
                         self.cannot_promise(&message)
@@ -478,7 +478,7 @@ impl GatewayConfig {
 
     pub(crate) fn cannot_promise(&self, message: &str) -> LlmError {
         LlmError::NoZeroRetention {
-            gateway: self.connection.kind,
+            gateway: self.connection.gateway(),
             model: self.model.clone(),
             message: message.to_owned(),
         }

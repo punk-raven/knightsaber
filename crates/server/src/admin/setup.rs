@@ -22,7 +22,7 @@ use super::pages::setup::{
     AddressState, AppPage, AppReady, ArrivalPage, CreateForm, OwnPage, Progress, ProviderPage,
     ReplacePage, ReposPage, SendPage, SetupPage, StartPage, Step, Waiting,
 };
-use super::providers::KeyForm;
+use super::providers::{KeyForm, Place};
 use super::session::{cookie, cookie_value};
 use super::settings::{Section, dollars};
 use super::{Admin, FormTarget, PageError};
@@ -32,7 +32,7 @@ use crate::github_app::{
     public_address,
 };
 use crate::look::PublicUrl;
-use crate::providers::{Provider, Suggestion, suggest};
+use crate::providers::{Provider, Suggestion, name_of, suggest};
 use crate::settings::{Limits, Mode, ModelChoice, Settings, StepModels};
 
 pub(super) const APP: &str = "/setup/github";
@@ -611,7 +611,7 @@ pub(super) async fn show_repos(State(admin): State<Admin>) -> Result<Response, P
 
 #[derive(Default, Deserialize)]
 pub(super) struct ProviderQuery {
-    /// The provider that is chosen.
+    /// The provider or the kind of server that is chosen.
     p: Option<String>,
     #[serde(default)]
     all: bool,
@@ -621,10 +621,8 @@ pub(super) async fn show_provider(
     State(admin): State<Admin>,
     Query(query): Query<ProviderQuery>,
 ) -> Result<Response, PageError> {
-    let kind = query.p.as_deref().and_then(GatewayKind::from_id);
-    admin
-        .provider_step(kind, query.all, String::new(), None)
-        .await
+    let place = query.p.as_deref().and_then(Place::from_id);
+    admin.provider_step(place, query.all, None, None).await
 }
 
 #[derive(Deserialize)]
@@ -639,29 +637,27 @@ pub(super) async fn save_provider(
     State(admin): State<Admin>,
     Form(form): Form<ProviderForm>,
 ) -> Result<Response, PageError> {
-    let Some(kind) = GatewayKind::from_id(&form.provider) else {
+    let Some(place) = Place::from_id(&form.provider) else {
         return Ok(Redirect::to(PROVIDER).into_response());
     };
-    let provider = admin.providers.find(kind).await?;
-    let provider = provider.filter(Provider::is_usable);
-    let is_same = provider.is_some_and(|provider| {
-        let address = provider.connection.map(|connection| connection.base_url);
-        let has_new_address =
-            kind == GatewayKind::OwnServer && address.as_deref() != Some(form.key.address.trim());
-        form.key.key.expose_secret().trim().is_empty() && !has_new_address
-    });
-    if is_same {
-        admin.take_models(kind).await?;
-        return Ok(Redirect::to(START).into_response());
+    if let Place::Provider(kind) = place
+        && form.key.key.expose_secret().trim().is_empty()
+        && let Some(provider) = admin.providers.find(kind).await?
+        && provider.is_usable()
+    {
+        let shown = admin.server_fields(&provider).await?;
+        if !kind.is_own_server() || form.key.fields(shown.clone()) == shown {
+            admin.take_models(kind).await?;
+            return Ok(Redirect::to(START).into_response());
+        }
     }
-    match admin.connect(kind, &form.key).await? {
-        Ok(()) => {
+    match admin.connect(place, &form.key).await? {
+        Ok(kind) => {
             let page = format!("{PROVIDER}?p={}", kind.id());
             Ok(Redirect::to(&page).into_response())
         }
         Err(refusal) => {
-            let address = form.key.address;
-            let page = admin.provider_step(Some(kind), false, address, Some(refusal));
+            let page = admin.provider_step(Some(place), false, Some(&form.key), Some(refusal));
             Ok((StatusCode::UNPROCESSABLE_ENTITY, page.await?).into_response())
         }
     }
@@ -767,7 +763,7 @@ impl Admin {
         Ok(Progress {
             app: app.and_then(|app| Some(app.identity.as_ref()?.name.clone())),
             repos: overview.map_or(0, |overview| self.count_repos(overview)),
-            provider: is_done.then(|| used.name()),
+            provider: is_done.then(|| name_of(used, &providers)),
         })
     }
 
@@ -900,9 +896,9 @@ impl Admin {
 
     async fn provider_step(
         &self,
-        kind: Option<GatewayKind>,
+        place: Option<Place>,
         shows_all: bool,
-        address: String,
+        typed: Option<&KeyForm>,
         refusal: Option<Refusal>,
     ) -> Result<Response, PageError> {
         let settings = self.settings.load().await?;
@@ -913,35 +909,45 @@ impl Admin {
             usable.any(|provider| provider.kind == kind)
         };
         // Without a choice, one that is there already comes first, for example from the environment.
-        let kind = kind.unwrap_or_else(|| {
+        let place = place.unwrap_or_else(|| {
             let connected = providers.iter().find(|provider| provider.is_usable());
             let connected = connected.map(|provider| provider.kind);
-            if is_usable(used) {
+            Place::Provider(if is_usable(used) {
                 used
             } else {
                 connected.unwrap_or(GatewayKind::OpenAi)
-            }
+            })
         });
-        let connected = providers.iter().find(|provider| provider.kind == kind);
+        let mut all = providers.iter();
+        let connected = all.find(|provider| Place::Provider(provider.kind) == place);
         let connected = connected.filter(|provider| provider.is_usable() && refusal.is_none());
         let models = match connected {
-            Some(_) => {
-                let models = self.models_for(kind, &settings, &providers).await?;
+            Some(provider) => {
+                let models = self
+                    .models_for(provider.kind, &settings, &providers)
+                    .await?;
                 Some([CallStep::Find, CallStep::Verify].map(|step| models.shown(&settings, step)))
             }
             None => None,
         };
-        let saved_address = connected.and_then(|provider| provider.connection.as_ref());
-        let address = match saved_address {
-            Some(connection) if address.is_empty() => connection.base_url.clone(),
-            _ => address,
+        let shown = match connected {
+            Some(provider) => self.server_fields(provider).await?,
+            None => self.first_fields(place).await?,
         };
+        let own_servers = providers.iter();
+        let own_servers = own_servers.filter(|one| one.kind.is_own_server() && one.is_usable());
         let page = ProviderPage {
-            kind,
+            place,
+            own_servers: own_servers
+                .map(|provider| (provider.kind, provider.name.clone()))
+                .collect(),
             shows_all,
             source: connected.map(|provider| provider.source),
             key_end: connected.map(|provider| provider.key_end.clone()),
-            address,
+            fields: match typed {
+                Some(form) => form.fields(shown),
+                None => shown,
+            },
             models,
             can_save_keys: self.providers.can_save_keys(),
             refusal,
@@ -970,7 +976,7 @@ impl Admin {
             let Ok(shared) = choice.and_then(|choice| StepModels::try_from((choice, None))) else {
                 continue;
             };
-            if kind == GatewayKind::OwnServer {
+            if kind.is_own_server() {
                 self.count_as_free(kind, model).await?;
             }
             let database = self.providers.pool();
@@ -994,7 +1000,7 @@ impl Admin {
     }
 
     /// An own server costs nothing per call, and a model needs a price before it can be used.
-    async fn count_as_free(&self, kind: GatewayKind, model: &str) -> sqlx::Result<()> {
+    pub(super) async fn count_as_free(&self, kind: GatewayKind, model: &str) -> sqlx::Result<()> {
         let models = self.providers.models(kind).await?;
         let has_price = models
             .iter()

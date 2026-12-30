@@ -12,6 +12,7 @@ use sqlx::{PgPool, Postgres, QueryBuilder};
 use time::OffsetDateTime;
 
 use crate::calls::Work;
+use crate::providers::Names;
 use crate::queue::NewReview;
 use crate::record::{StoredDrop, StoredFinding};
 use crate::scans::Scans;
@@ -230,7 +231,10 @@ pub(crate) struct Call {
     pub prompt_name: Option<String>,
     /// Its step has a prompt of its own for this repository.
     pub is_repo_prompt: bool,
-    pub gateway: String,
+    gateway: String,
+    /// The name of the provider for people.
+    #[sqlx(skip)]
+    pub provider: String,
     pub model: String,
     pub input_tokens: i64,
     /// Includes the thinking.
@@ -263,7 +267,10 @@ pub(crate) struct PromptCost {
 #[derive(Debug, sqlx::FromRow)]
 pub(crate) struct CallShare {
     call_id: i64,
-    pub gateway: String,
+    gateway: String,
+    /// The name of the provider for people.
+    #[sqlx(skip)]
+    pub provider: String,
     pub model: String,
     pub input_tokens: i64,
     /// Includes the thinking.
@@ -340,7 +347,10 @@ pub(crate) struct ReviewDetails {
     /// The merged pull requests that it was told about.
     pub memories: Vec<i64>,
     /// The ids of the providers that answered.
-    pub gateways: Vec<String>,
+    gateways: Vec<String>,
+    /// Their names for people.
+    #[sqlx(skip)]
+    pub providers: Vec<String>,
     /// Missing when the scanners did not run.
     pub scans: Option<Json<Scans>>,
     /// Missing when the change was not compared with an issue.
@@ -575,9 +585,12 @@ impl Runs {
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
-        let (Some(review), Some(run)) = (review, self.find(work).await?) else {
+        let (Some(mut review), Some(run)) = (review, self.find(work).await?) else {
             return Ok(None);
         };
+        let names = Names::load(&self.pool).await?;
+        let gateways = review.gateways.iter();
+        review.providers = gateways.map(|id| names.of_id(id)).collect();
         let carried = review.findings.iter().filter(|finding| finding.carried);
         let earlier: Vec<_> = carried
             .flat_map(|finding| finding.calls.iter())
@@ -706,10 +719,13 @@ impl Runs {
         .fetch_all(&self.pool)
         .await?;
         let mut of_call: HashMap<i64, Vec<CallShare>> = HashMap::new();
-        for share in shares {
+        let names = Names::load(&self.pool).await?;
+        for mut share in shares {
+            share.provider = names.of_id(&share.gateway);
             of_call.entry(share.call_id).or_default().push(share);
         }
         for call in &mut calls {
+            call.provider = names.of_id(&call.gateway);
             call.shares = of_call.remove(&call.id).unwrap_or_default();
         }
         Ok(calls)

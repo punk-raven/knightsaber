@@ -16,11 +16,7 @@ use wiremock::{MockServer, ResponseTemplate};
 
 pub fn client(server: &MockServer, model: &str, context: Option<u32>) -> ModelClient {
     let gateway = GatewayConfig {
-        connection: Connection {
-            kind: GatewayKind::OpenRouter,
-            base_url: server.uri(),
-            api_key: Some("key".into()),
-        },
+        connection: Connection::new(GatewayKind::OpenRouter, server.uri(), Some("key".into())),
         model: model.into(),
         price: None,
         max_output_tokens: None,
