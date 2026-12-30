@@ -122,6 +122,7 @@ pub struct FindingCalls {
     pub found_by: Option<CallId>,
     pub verified_by: Option<CallId>,
     pub sorted_by: Option<CallId>,
+    pub weighed_by: Option<CallId>,
     /// Only for one that would have stopped the merge.
     pub doubted_by: Option<CallId>,
 }
@@ -133,6 +134,7 @@ impl FindingCalls {
             self.found_by,
             self.verified_by,
             self.sorted_by,
+            self.weighed_by,
             self.doubted_by,
         ];
         calls.into_iter().flatten()

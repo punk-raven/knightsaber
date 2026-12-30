@@ -146,6 +146,9 @@ pub struct World {
     /// What the last look names about the findings that would stop the merge, and what it was sent.
     pub facts: Value,
     pub fact_prompts: Vec<String>,
+    /// What the look at the change says. Without any, it agrees with the triage.
+    pub weights: Option<Value>,
+    pub weigh_prompts: Vec<String>,
     pub summary: Value,
     /// The rules that the model takes from rule files, and how it judges the places in the code.
     pub rules: Value,
@@ -476,6 +479,9 @@ impl World {
         } else if schema.contains("set_off_by") {
             self.fact_prompts.push(prompt.to_owned());
             json!({"facts": self.facts})
+        } else if schema.contains("\"chance\"") {
+            self.weigh_prompts.push(prompt.to_owned());
+            json!({"findings": self.weights.clone().unwrap_or_else(|| self.agreeing_weights())})
         } else if schema.contains("rule_breaks") && !schema.contains("missing_tests") {
             self.guide_prompts.push(prompt.to_owned());
             json!({"findings": self.guide_findings, "rule_breaks": self.guide_breaks})
@@ -508,6 +514,18 @@ impl World {
             "choices": [{"message": {"content": content.to_string()}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": self.reported_cost},
         })
+    }
+
+    fn agreeing_weights(&self) -> Value {
+        let decisions = self.triage["decisions"].as_array();
+        let weights = decisions.into_iter().flatten().map(|decision| {
+            let is_told = decision["tier"] == "comment" || decision["tier"] == "stop";
+            json!({
+                "finding": decision["finding"], "same_as": null, "reason": decision["reason"],
+                "chance": if is_told { 90 } else { 10 },
+            })
+        });
+        weights.collect()
     }
 
     /// Answers for a repository of [`Self::elsewhere`].
@@ -983,6 +1001,8 @@ impl Fake {
             triage: triage(&["comment"; 20]),
             compared: json!([]),
             facts: json!([]),
+            weights: None,
+            weigh_prompts: Vec::new(),
             summary: summary(),
             rules: json!([]),
             searches: json!([]),

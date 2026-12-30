@@ -787,6 +787,6 @@ async fn a_model_that_the_key_may_not_use_is_named_and_the_backup_answers(pool: 
     let shown = page("/settings/mesh_api").await;
     assert!(shown.contains("Not available for this key"));
     let home = page("/").await;
-    let problem = "Find, Sort and 2 more use finder, which MeshAPI does not offer for this key";
+    let problem = "Find, Sort and 3 more use finder, which MeshAPI does not offer for this key";
     assert!(home.contains(problem), "{home}");
 }

@@ -67,8 +67,8 @@ async fn a_reached_daily_limit_is_shown_and_waited_for_without_using_up_attempts
         .unwrap();
     assert_eq!(site.outcome("aaa").await, "posted");
     assert_eq!(site.last_check(), "Reviewed");
-    // Summary, finder, guides, verifier and triage.
-    assert_eq!(spent(&site.pool).await, (5.0, 0.0, 0.0));
+    // Summary, finder, guides, verifier, triage and the look at the change.
+    assert_eq!(spent(&site.pool).await, (6.0, 0.0, 0.0));
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

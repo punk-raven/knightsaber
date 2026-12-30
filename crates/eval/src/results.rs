@@ -33,6 +33,9 @@ pub struct Settings {
     /// Whether the verifier could ask for more code.
     #[serde(default)]
     pub looks_up: bool,
+    /// Whether the findings were also weighed against the change.
+    #[serde(default)]
+    pub weighs_findings: bool,
     /// Whether large repositories were read only as far as the server does.
     #[serde(default)]
     pub as_server: bool,

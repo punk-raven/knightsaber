@@ -1195,7 +1195,7 @@ mod tests {
         let reason = "cannot run: no AI provider is set up yet";
         assert_eq!(
             missing(&settings),
-            [format!("Find, Check the guides and 18 more {reason}")]
+            [format!("Find, Check the guides and 19 more {reason}")]
         );
         for step in [CallStep::Summarize, CallStep::CheckComments, CallStep::Find] {
             settings.switch(step, false);
@@ -1204,10 +1204,10 @@ mod tests {
         assert!(!settings.is_on(CallStep::DoubtComments));
         assert_eq!(
             missing(&settings),
-            [format!("Find, Check the guides and 15 more {reason}")]
+            [format!("Find, Check the guides and 16 more {reason}")]
         );
         let first = settings.finder.first();
         let users = settings.users_of(first.provider(), first.model());
-        assert_eq!(names(&users[..3]), "Find, Sort and Plan the proof");
+        assert_eq!(names(&users[..3]), "Find, Sort and Weigh the findings");
     }
 }

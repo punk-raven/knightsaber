@@ -57,6 +57,7 @@ impl StepGroup {
                 CallStep::CheckGuides,
                 CallStep::Verify,
                 CallStep::Sort,
+                CallStep::WeighFindings,
                 CallStep::DoubtMustFix,
                 CallStep::Summarize,
                 CallStep::CheckTicket,
@@ -103,6 +104,7 @@ pub(crate) fn name(step: CallStep) -> &'static str {
         CallStep::CheckGuides => "Check the guides",
         CallStep::Verify => "Verify",
         CallStep::Sort => "Sort",
+        CallStep::WeighFindings => "Weigh the findings",
         CallStep::DoubtMustFix => "Check Must fix again",
         CallStep::Summarize => "Summarize",
         CallStep::CheckTicket => "Check the ticket",
@@ -131,6 +133,7 @@ pub(crate) fn does(step: CallStep) -> &'static str {
         CallStep::CheckGuides => "Compares the change with the guides that are on",
         CallStep::Verify => "Tries to disprove each finding",
         CallStep::Sort => "Picks what deserves a comment",
+        CallStep::WeighFindings => "Keeps what a maintainer would fix",
         CallStep::DoubtMustFix => "Checks what would stop a merge once more",
         CallStep::Summarize => "Says what changed and what to look at first",
         CallStep::CheckTicket => "Compares the change with the linked GitHub issue",
@@ -165,6 +168,9 @@ pub(crate) fn switching(step: CallStep) -> Switching {
             Switching::Never("Always on. Without it wrong findings would be reported.")
         }
         CallStep::Sort => Switching::Never("Always on. It decides which findings are reported."),
+        CallStep::WeighFindings => {
+            Switching::Allowed("Off. More findings are reported that nobody fixes.")
+        }
         CallStep::DoubtMustFix => {
             Switching::Allowed("Off. More findings are called Must fix than have to be.")
         }
@@ -230,6 +236,10 @@ pub(crate) fn input(step: CallStep) -> &'static str {
         CallStep::Sort => {
             "the checked findings, the rules they break, the changed files, and what earlier reviews \
              found with how to compare it"
+        }
+        CallStep::WeighFindings => {
+            "all checked findings, the title and description, the changed code, and your knowledge with \
+             how to use it"
         }
         CallStep::DoubtMustFix => {
             "the findings that would stop the merge, the title and description, the changed code, \

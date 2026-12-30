@@ -107,6 +107,7 @@ fn settings(model: &str) -> Settings {
         instructions: String::new(),
         shows_callers: false,
         looks_up: false,
+        weighs_findings: false,
         as_server: false,
     }
 }
@@ -299,7 +300,7 @@ fn a_run_from_before_callers_could_be_shown_can_go_on() {
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let mut earlier = serde_json::to_value(settings("reviewer")).unwrap();
-    for later in ["shows_callers", "looks_up"] {
+    for later in ["shows_callers", "looks_up", "weighs_findings"] {
         earlier.as_object_mut().unwrap().remove(later);
     }
     std::fs::write(folder.join("run.json"), earlier.to_string()).unwrap();
@@ -316,9 +317,12 @@ fn a_run_from_before_callers_could_be_shown_can_go_on() {
 async fn preview_counts_every_call() {
     let shop = Shop::new("preview");
     // With lookups, the verifier can be asked twice more.
-    for (looks_up, calls) in [(false, 4), (true, 6)] {
+    for (looks_up, weighs_findings, calls) in
+        [(false, false, 4), (true, false, 6), (false, true, 5)]
+    {
         let options = ReviewOptions {
             looks_up,
+            weighs_findings,
             ..options()
         };
         let previews = preview(whole(&shop.repo()), &shop.manifest(2), &options, usize::MAX)
