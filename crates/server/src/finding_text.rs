@@ -8,7 +8,7 @@ use crate::markdown::{Fold, code, code_block, fill, one_line, safe, safe_line, s
 use crate::record::{FindingKind, StoredFinding};
 
 pub(crate) const UNCERTAIN_NOTE: &str =
-    "_The code that was reviewed does not prove this. Check it before you change anything._";
+    "📡 **Please check:** the code that was reviewed does not prove this.";
 pub(crate) const MAX_LINE_BYTES: usize = 300;
 const MAX_TEXT_BYTES: usize = 8_000;
 const MAX_EXAMPLE_BYTES: usize = 1_000;
@@ -34,11 +34,21 @@ impl StoredFinding {
         (self.kind != FindingKind::Minor).then_some(self.severity)
     }
 
+    /// For one entry of a list.
     fn doubt(&self) -> &'static str {
         if self.uncertain {
-            " · _Not certain_"
+            " · 📡 _Please check_"
         } else {
             ""
+        }
+    }
+
+    /// For a line of its own, after `gap`.
+    fn doubt_line(&self, gap: &str) -> String {
+        if self.uncertain {
+            format!("{gap}{UNCERTAIN_NOTE}")
+        } else {
+            String::new()
         }
     }
 
@@ -47,14 +57,14 @@ impl StoredFinding {
             "{} · {}{}",
             look.severity(self.severity),
             look.category(self.category),
-            self.doubt()
+            self.doubt_line("<br>")
         )
     }
 
     /// Like [`Self::heading`], for a comment of its own.
     pub fn opening(&self, look: &Look) -> String {
         let line = look.finding_line(self.severity, self.category);
-        format!("{line}{}", self.doubt())
+        format!("{line}{}", self.doubt_line("\n\n"))
     }
 
     pub fn title_line(&self) -> String {
@@ -80,11 +90,7 @@ impl StoredFinding {
         for line in self.about() {
             text = format!("{text}\n\n{line}");
         }
-        if self.uncertain {
-            format!("{text}\n\n{UNCERTAIN_NOTE}")
-        } else {
-            text
-        }
+        text
     }
 
     /// Lines that say where the finding comes from.

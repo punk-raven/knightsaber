@@ -28,5 +28,5 @@ The summary comment and the panel say for each check whether it is off, found no
 - The checks end within about three minutes, 60 seconds of them for reading commits. After that they say what is missing. Those with programs can take longer when several reviews wait for their turn, and give up after two minutes of waiting.
 - In Go, Java and Rust, a query is reported only when a value is put into it. The name of a table or column that comes from a variable is not, because a placeholder cannot hold one.
 - Of each pull request, 100 files are checked for code patterns and 70 as setup files, each up to 512 KB. Helm charts, Terraform written as JSON and most settings of Compose are not checked.
-- A secret is recognized by its form. One without a known form is only found beside a word like `password`, and marked as not certain.
+- A secret is recognized by its form. One without a known form is only found beside a word like `password`, and marked with "📡 Please check".
 - A model can report the same secret or insecure line a second time in its own words.

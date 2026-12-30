@@ -560,9 +560,8 @@ async fn an_unproven_finding_is_posted_as_not_certain(pool: PgPool) {
     let world = site.fake.world();
     let comment = |index: usize| world.inline[index]["body"].as_str().unwrap();
     // Without proof it cannot be a must fix.
-    let unproven = "alt=\"Should fix. Functional correctness\"></picture> · _Not certain_\n\n**Wrong total**\n\nDrops tax.\n\nExample: A cart of $10 costs $10.";
+    let unproven = "alt=\"Should fix. Functional correctness\"></picture>\n\n📡 **Please check:** the code that was reviewed does not prove this.\n\n**Wrong total**\n\nDrops tax.\n\nExample: A cart of $10 costs $10.";
     assert!(comment(0).contains(unproven), "{}", comment(0));
-    assert!(comment(0).contains("does not prove this"));
     let proven = "alt=\"Must fix. Functional correctness\"></picture>\n\n**Wrong total**\n\nDrops tax.\n\nExample: A cart of $10 costs $10.";
     assert!(comment(1).contains(proven), "{}", comment(1));
 }
@@ -704,7 +703,7 @@ async fn the_summary_follows_a_finding_until_its_code_changes(pool: PgPool) {
     let files = vec![touched, tangled, file("c.py", "fine()")];
     let summary = push("ccc", files).await;
     assert!(
-        summary.contains(&format!("{} · _Not certain_", &link[..])),
+        summary.contains(&format!("{} · 📡 _Please check_", &link[..])),
         "{summary}"
     );
     assert!(summary.contains("Review score 2 of 5"), "{summary}");

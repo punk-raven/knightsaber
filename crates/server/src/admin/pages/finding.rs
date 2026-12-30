@@ -106,7 +106,7 @@ impl<L: DataLoader> WebRenderSync<L> for FindingCard<'_> {
                     {WeightTag::of(shown.weight)}
                     {tag(&category)}
                     {view.conversations.state(finding)}
-                    {finding.uncertain.then(|| tag("Not certain"))}
+                    {finding.uncertain.then(|| tag("📡 Please check"))}
                     {earlier.as_deref().map(tag)}
                     <span title={place.as_str()}>{name}</span>
                 </div>

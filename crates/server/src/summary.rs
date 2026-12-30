@@ -878,7 +878,7 @@ mod tests {
             "**Should fix** · <picture>",
             "**Architecture**<br>**The till can open twice** `src/till.py:4`\n\nTwo sales",
             &format!("**Data integrity** · [The till can open twice]({URL})\n"),
-            "**Security** · The till can open twice `src/till.py:4` · _Not certain_\n",
+            "**Security** · The till can open twice `src/till.py:4` · 📡 _Please check_\n",
             "**Concurrency** · The till can open twice `src/till.py:4`\n",
             "| **Till**<br>`till.py`, `lock.py` | Adds a lock. |",
             "<sub>Change: bug fix · Reviewed commit `8f475d9` · 3 files, 1 not read",
