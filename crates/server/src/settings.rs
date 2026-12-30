@@ -15,7 +15,7 @@ use sqlx::{PgExecutor, PgPool};
 use time::OffsetDateTime;
 
 use crate::prompts::OwnPrompts;
-use crate::providers::{NoPromise, Provider, ZeroRetentionSettings, name_of};
+use crate::providers::{Names, NoPromise, Provider, ZeroRetentionSettings};
 use crate::scans::ScanSettings;
 use crate::steps::{self, Switching};
 
@@ -477,6 +477,9 @@ pub struct Settings {
     /// Stored next to the settings, but always read together with them.
     #[serde(skip)]
     pub(crate) prompts: OwnPrompts,
+    /// What the own servers are called, also those that are gone while something still names them.
+    #[serde(skip)]
+    pub(crate) names: Names,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -551,6 +554,7 @@ impl Default for Settings {
             scans: ScanSettings::default(),
             ignored_paths: Vec::new(),
             prompts: OwnPrompts::default(),
+            names: Names::default(),
         }
     }
 }
@@ -683,7 +687,7 @@ impl Settings {
         let models = self.models(step);
         models
             .gateways(providers)
-            .map_err(|reason| MissingModel::of(steps::name(step), models, providers, reason))
+            .map_err(|reason| MissingModel::of(steps::name(step), models, &self.names, reason))
     }
 
     /// Lists what cannot run, with one entry for everything that has the same cause.
@@ -700,7 +704,7 @@ impl Settings {
             };
             match known.find(is_same) {
                 Some(known) => known.users.push(name.into_owned()),
-                None => missing.push(MissingModel::of(&name, models, providers, reason)),
+                None => missing.push(MissingModel::of(&name, models, &self.names, reason)),
             }
         }
         if let Some(choice) = self.memory.embedding.as_ref().filter(|_| self.memory.is_on)
@@ -710,7 +714,7 @@ impl Settings {
             missing.push(MissingModel {
                 users: vec![BY_MEANING.to_owned()],
                 first: choice.clone(),
-                provider: name_of(choice.provider(), providers),
+                provider: self.names.of(choice.provider()).into_owned(),
                 reason,
             });
         }
@@ -738,11 +742,11 @@ pub(crate) struct ModelUser<'a> {
 }
 
 impl MissingModel {
-    fn of(user: &str, models: &StepModels, providers: &[Provider], reason: Unusable) -> Self {
+    fn of(user: &str, models: &StepModels, names: &Names, reason: Unusable) -> Self {
         Self {
             users: vec![user.to_owned()],
             first: models.first.clone(),
-            provider: name_of(models.first.provider(), providers),
+            provider: names.of(models.first.provider()).into_owned(),
             reason,
         }
     }
@@ -923,7 +927,8 @@ async fn load(database: impl PgExecutor<'_>, repo_id: Option<i64>) -> sqlx::Resu
 /// what is only for others is left out.
 async fn read(database: impl PgExecutor<'_>, repo_id: Option<i64>) -> sqlx::Result<Read> {
     type Rows = Json<Vec<Value>>;
-    let (stored, steps, custom, versions): (Option<Json<Value>>, Rows, Rows, Rows) =
+    type Named = Json<Vec<(i32, String)>>;
+    let (stored, steps, custom, versions, names): (Option<Json<Value>>, Rows, Rows, Rows, Named) =
         sqlx::query_as(
             "SELECT (SELECT data FROM settings),
                     COALESCE((SELECT jsonb_agg(to_jsonb(p)) FROM step_prompts AS p), '[]'),
@@ -933,7 +938,9 @@ async fn read(database: impl PgExecutor<'_>, repo_id: Option<i64>) -> sqlx::Resu
                     COALESCE((SELECT jsonb_agg(to_jsonb(p) || jsonb_build_object('repo', s.repo)
                                                ORDER BY s.repo, p.repo_id)
                               FROM repo_prompts AS p LEFT JOIN sweeps AS s USING (repo_id)
-                              WHERE $1::int8 IS NULL OR p.repo_id = $1), '[]')",
+                              WHERE $1::int8 IS NULL OR p.repo_id = $1), '[]'),
+                    COALESCE((SELECT jsonb_agg(jsonb_build_array(number, name))
+                              FROM own_servers), '[]')",
         )
         .bind(repo_id)
         .fetch_one(database)
@@ -945,6 +952,7 @@ async fn read(database: impl PgExecutor<'_>, repo_id: Option<i64>) -> sqlx::Resu
         Some(Err(error)) => (Settings::default(), Some(error)),
     };
     settings.prompts = OwnPrompts::read(steps.0, custom.0, versions.0);
+    settings.names = Names::from_rows(names.0);
     Ok((settings, problem))
 }
 

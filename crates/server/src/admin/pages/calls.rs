@@ -131,14 +131,15 @@ pub(super) fn backed_up(call: &Call) -> &[CallShare] {
     }
 }
 
-/// Names the models that were asked, in turn.
+/// Names the models that were asked, in turn, and where. Two providers can have the same model.
 pub(super) fn call_models(call: &Call) -> String {
+    let at = |model, provider| format!("{} at {}", words::name(model), words::name(provider));
     match backed_up(call) {
-        [] => words::name(&call.model).into_owned(),
+        [] => at(&call.model, &call.provider),
         shares => {
             let models: Vec<_> = shares
                 .iter()
-                .map(|share| words::name(&share.model))
+                .map(|share| at(&share.model, &share.provider))
                 .collect();
             models.join(", then ")
         }

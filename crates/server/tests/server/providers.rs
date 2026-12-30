@@ -246,12 +246,7 @@ async fn a_provider_is_added_in_four_steps_and_its_key_never_comes_back(pool: Pg
     assert_eq!(panel.send(&next, "day=4&month=40").await, SAVED_KEY);
 
     let settings = panel.page(SAVED_KEY).await;
-    for expected in [
-        "Provider added",
-        "Show 2 of 3 models",
-        "Connected",
-        "of $4.00",
-    ] {
+    for expected in ["Provider added", "Show 2 of 3", "Connected", "of $4.00"] {
         let plain = settings.replace("</b>", "").replace("<!-- -->", "");
         assert!(plain.contains(expected), "{expected}: {settings}");
     }

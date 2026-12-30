@@ -714,6 +714,7 @@ impl Admin {
                 SectionContent::Memory(MemoryPage {
                     providers: usable.collect(),
                     settings: settings.memory,
+                    names: settings.names,
                     progress,
                 })
             }

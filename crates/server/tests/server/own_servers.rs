@@ -1,7 +1,7 @@
 //! Several servers of the operator side by side, and what only they have in the panel.
 
 use knightsaber_llm::{CallStep, GatewayKind, OwnServer};
-use knightsaber_server::{App, EnvKeys, Mode};
+use knightsaber_server::{App, EnvKeys, Mode, ModelChoice, StepModels};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use wiremock::matchers::{body_partial_json, header, method, path};
@@ -123,6 +123,12 @@ async fn two_servers_with_the_same_model_answer_different_steps_and_are_told_apa
         assert!(page.contains("Team GPU"), "{url}");
     }
 
+    // The log names the server in the row of each call, not only in the details of one.
+    let log = page(&format!("/logs/review/{review}")).await;
+    for row in ["coder at Laptop", "coder at Team GPU"] {
+        assert!(log.contains(row), "{row}");
+    }
+
     // The history still has the name after the server is gone, and its number stays taken.
     change(&server.pool, |settings| {
         settings.share_models(CallStep::Find, models(own(3), "coder"));
@@ -131,6 +137,19 @@ async fn two_servers_with_the_same_model_answer_different_steps_and_are_told_apa
     send("/settings/own_server_2/remove", "").await;
     assert!(page("/settings/spending").await.contains("Laptop"));
     assert!(!page("/settings/providers").await.contains("Laptop"));
+    // So has everything that still wants to use it.
+    change(&server.pool, |settings| {
+        let choice = |number| ModelChoice::new(own(number), "coder").unwrap();
+        let lost = StepModels::try_from((choice(2), None)).unwrap();
+        settings.share_models(CallStep::Find, lost);
+        let backup = StepModels::try_from((choice(3), Some(choice(2)))).unwrap();
+        settings.share_models(CallStep::Summarize, backup);
+    })
+    .await;
+    let home = page("/").await;
+    assert!(home.contains("Laptop has no API key"), "{home}");
+    let step = page("/agent-setup/prompts/steps/summarize").await;
+    assert!(step.contains("coder at Laptop (not available)"), "{step}");
     let form = format!("name=Laptop&address={}", encoded(&laptop.uri()));
     let next = send("/settings/add/ollama", &form).await;
     assert_eq!(next, "/settings/add/own_server_4/models");

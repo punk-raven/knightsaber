@@ -6,7 +6,7 @@ use knightsaber_llm::{GatewayKind, OwnServer};
 use sqlx::PgExecutor;
 
 /// What the operator calls the own servers, also those that are removed.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Names(BTreeMap<OwnServer, Arc<str>>);
 
 impl Names {
@@ -14,10 +14,14 @@ impl Names {
         let rows: Vec<(i32, String)> = sqlx::query_as("SELECT number, name FROM own_servers")
             .fetch_all(database)
             .await?;
+        Ok(Self::from_rows(rows))
+    }
+
+    pub fn from_rows(rows: impl IntoIterator<Item = (i32, String)>) -> Self {
         let names = rows.into_iter().filter_map(|(number, name)| {
             Some((OwnServer::new(u32::try_from(number).ok()?)?, name.into()))
         });
-        Ok(Self(names.collect()))
+        Self(names.collect())
     }
 
     /// How the database numbers an own server. Every other provider has none.

@@ -22,7 +22,7 @@ use crate::admin::notice::Refusal;
 use crate::draft::{Invalid, Refused};
 use crate::picks;
 use crate::prompts::{self, CustomPrompt, MAX_TEXT_CHARS};
-use crate::providers::Provider;
+use crate::providers::{Names, Provider};
 use crate::repos::{ChosenRepos, KnownRepo};
 use crate::runs::PromptCost;
 use crate::settings::Settings;
@@ -409,7 +409,7 @@ impl<L: DataLoader> WebRenderSync<L> for StepDetail {
             <form class="tc-form" method="post" action={target} data-guard={guard(form.refusal.is_some() || form.picked > Some(0))}>
                 <input type="hidden" name="seen" value={form.seen.as_str()} />
                 {is_version.then(|| html_sync! { <input type="hidden" name="version" value="repo" /> })}
-                {ModelFields { offered: &offered, chosen: &form.chosen }}
+                {ModelFields { offered: &offered, chosen: &form.chosen, names: &settings.names }}
                 {(!is_version).then(|| ShareModels {
                     others: &others,
                     settings: &settings,
@@ -657,6 +657,7 @@ pub(in crate::admin) struct CustomDetail {
     pub providers: Vec<Provider>,
     pub repos: Repos,
     pub place: Spot,
+    pub names: Names,
     pub form: CustomForm,
     /// Of the last 30 days.
     pub cost: Option<PromptCost>,
@@ -671,6 +672,7 @@ impl<L: DataLoader> WebRenderSync<L> for CustomDetail {
             providers,
             repos,
             place,
+            names,
             form,
             cost,
         } = self;
@@ -728,7 +730,7 @@ impl<L: DataLoader> WebRenderSync<L> for CustomDetail {
                     picked: &form.patterns,
                     invalid: matches!(refusal, Some(Refusal::Invalid(Invalid::BadPattern(_) | Invalid::TooManyPatterns))),
                 }}
-                {ModelFields { offered: &offered, chosen: &form.chosen }}
+                {ModelFields { offered: &offered, chosen: &form.chosen, names: &names }}
                 {PromptEditor {
                     id: "text",
                     name: "text",
