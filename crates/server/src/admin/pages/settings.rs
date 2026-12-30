@@ -28,7 +28,7 @@ use crate::admin::notice::NO_SECRET;
 use crate::admin::settings::{HIGHEST_PROOF_USD, LOWEST_PROOF_USD, Section};
 use crate::memory::ByMeaning;
 use crate::proofs::{AutomaticProofs, ProofSettings, RunnerChoice};
-use crate::providers::{KeySource, Model, Provider};
+use crate::providers::{KeySource, Model, Names, Provider};
 use crate::repos::KnownRepo;
 use crate::scans::ScanSettings;
 use crate::settings::{AnswersMode, BY_MEANING, Limits, MemorySettings, Mode, Settings};
@@ -751,6 +751,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProofAndRuleSettings {
 /// What later reviews get to know about merged pull requests.
 pub(in crate::admin) struct MemoryPage {
     pub settings: MemorySettings,
+    pub names: Names,
     pub progress: ByMeaning,
     /// Those that are on and can make vectors.
     pub providers: Vec<(GatewayKind, String)>,
@@ -797,11 +798,7 @@ impl<L: DataLoader> WebRenderSync<L> for MemoryPage {
         };
         if let Some(choice) = chosen.filter(|_| !offered.iter().any(is_offered)) {
             let other = (current.clone(), choice.model());
-            let mut names = self.providers.iter();
-            let name = names.find(|(kind, _)| *kind == choice.provider());
-            let name =
-                name.map_or_else(|| choice.provider().name().into(), |(_, name)| name.clone());
-            offered.push((name, vec![other]));
+            offered.push((self.names.of(choice.provider()).into_owned(), vec![other]));
         }
         let option = |value, label| ValueOption { value, label };
         let none = [option(NO_MODEL, "Off")];
@@ -1165,8 +1162,8 @@ impl<L: DataLoader> WebRenderSync<L> for ShowModels<'_> {
                 {ButtonLink {
                     id: Some(&id),
                     children: html_sync! {
-                        {verb} " " {models.len()} " of " {*model_count} " models"
-                        <span class="pb-sr">" of " {name.as_str()}</span>
+                        {verb} " " {models.len()} " of " {*model_count}
+                        <span class="pb-sr">" models of " {name.as_str()}</span>
                     },
                     href: &href,
                     size: Some(ButtonSize::Sm),

@@ -9,7 +9,7 @@ use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use super::provider_parts::NO_ROUTE;
 use super::settings::Labeled;
 use super::words;
-use crate::providers::{Model, Provider};
+use crate::providers::{Model, Names, Provider};
 use crate::settings::{ModelChoice, StepModels};
 
 /// Every model that is on, under the name of its provider.
@@ -57,11 +57,11 @@ fn value(provider: GatewayKind, model: &str) -> String {
 }
 
 /// How a model reads that nobody can choose now.
-fn lost_name(value: &str) -> Option<String> {
+fn lost_name(value: &str, names: &Names) -> Option<String> {
     let (provider, model) = value.split_once(' ')?;
     let provider = GatewayKind::from_id(provider)?;
     let model = words::name(model);
-    Some(format!("{model} at {} (not available)", provider.name()))
+    Some(format!("{model} at {} (not available)", names.of(provider)))
 }
 
 /// What is chosen in the two fields, as the form writes it.
@@ -83,6 +83,7 @@ impl From<&StepModels> for Chosen {
 pub(super) struct ModelFields<'a> {
     pub offered: &'a [Offered<'a>],
     pub chosen: &'a Chosen,
+    pub names: &'a Names,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for ModelFields<'_> {
@@ -127,7 +128,7 @@ impl<L: DataLoader> WebRenderSync<L> for ModelFields<'_> {
         let lost = if backup == "none" || is_offered(&backup) {
             None
         } else {
-            lost_name(backup)
+            lost_name(backup, self.names)
         };
         let lost = lost.as_deref().map(|label| {
             [ValueOption {

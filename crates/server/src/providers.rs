@@ -166,13 +166,6 @@ impl Provider {
     }
 }
 
-/// The name for people, also of a provider that is not connected any more.
-pub(crate) fn name_of(kind: GatewayKind, providers: &[Provider]) -> String {
-    let mut providers = providers.iter();
-    let connected = providers.find(|provider| provider.kind == kind);
-    connected.map_or_else(|| kind.name().into_owned(), |one| one.name.clone())
-}
-
 #[derive(sqlx::FromRow)]
 struct ProviderRow {
     id: String,

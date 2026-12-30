@@ -32,7 +32,7 @@ use crate::github_app::{
     public_address,
 };
 use crate::look::PublicUrl;
-use crate::providers::{Provider, Suggestion, name_of, suggest};
+use crate::providers::{Provider, Suggestion, suggest};
 use crate::settings::{Limits, Mode, ModelChoice, Settings, StepModels};
 
 pub(super) const APP: &str = "/setup/github";
@@ -763,7 +763,7 @@ impl Admin {
         Ok(Progress {
             app: app.and_then(|app| Some(app.identity.as_ref()?.name.clone())),
             repos: overview.map_or(0, |overview| self.count_repos(overview)),
-            provider: is_done.then(|| name_of(used, &providers)),
+            provider: is_done.then(|| settings.names.of(used).into_owned()),
         })
     }
 

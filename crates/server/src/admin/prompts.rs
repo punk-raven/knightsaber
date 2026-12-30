@@ -711,6 +711,7 @@ impl Admin {
             is_on: stored.is_some_and(|prompt| prompt.is_on),
             reach: stored.map_or_else(ChosenRepos::default, |prompt| prompt.repos.clone()),
             providers: self.providers.list().await?,
+            names: settings.names.clone(),
             repos: repos.clone(),
             place: spot,
             form: view.form,

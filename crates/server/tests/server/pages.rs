@@ -596,7 +596,7 @@ async fn a_call_that_a_backup_answered_names_both_providers(pool: PgPool) {
     for url in [trace, format!("/reviews/{id}/log")] {
         let html = panel.html(&url).await;
         for expected in [
-            "gemini-x, then vendor/model",
+            "gemini-x at Gemini, then vendor/model at OpenRouter",
             "Gemini",
             "OpenRouter",
             "1,200",
