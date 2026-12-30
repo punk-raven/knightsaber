@@ -223,6 +223,7 @@ pub(crate) fn without(step: CallStep, prompts: &Prompts) -> String {
     let missing = match step {
         CallStep::Verify => "Findings were not checked",
         CallStep::Sort => "The findings were not sorted",
+        CallStep::WeighFindings => "The findings were not weighed against the change",
         CallStep::DoubtMustFix => "Not every \"Must fix\" label was checked again",
         _ => "There is no summary",
     };

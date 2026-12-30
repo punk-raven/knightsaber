@@ -370,13 +370,13 @@ impl Preview {
             .map_or(0, |batch| batch.text.len());
         // Every batch goes to the finder, and to the verifier when the finder reports anything. The
         // verifier is asked again after looking something up. The other two calls sort all findings
-        // and write the summary.
+        // and write the summary, and one more can weigh the findings.
         let lookups = if options.looks_up {
             MAX_LOOKUP_ROUNDS
         } else {
             0
         };
-        let calls = plan.batches.len() * (2 + lookups) + 2;
+        let calls = plan.batches.len() * (2 + lookups) + 2 + usize::from(options.weighs_findings);
         Self {
             case: case.id.clone(),
             files: pull_request.files.len(),

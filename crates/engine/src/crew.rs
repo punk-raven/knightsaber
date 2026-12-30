@@ -36,6 +36,7 @@ impl Role {
         match step {
             CallStep::Find
             | CallStep::Sort
+            | CallStep::WeighFindings
             | CallStep::PlanProof
             | CallStep::RepairProof
             | CallStep::Custom => Self::Finder,

@@ -90,6 +90,9 @@ struct RunArgs {
     /// Also let the verifier ask for more code when a finding is unclear.
     #[arg(long)]
     lookups: bool,
+    /// Also weigh all findings against the change, so that only likely fixes are reported.
+    #[arg(long)]
+    weigh: bool,
     /// Read no more of a large repository than the server does.
     #[arg(long)]
     as_server: bool,
@@ -140,6 +143,7 @@ fn options(args: &RunArgs) -> Result<ReviewOptions> {
             rules: false,
             comments: false,
         },
+        weighs_findings: args.weigh,
         doubt_must_fix: false,
         ..ReviewOptions::default()
     })
@@ -191,6 +195,7 @@ async fn run_reviews(manifest: &Manifest, args: RunArgs) -> Result<Progress> {
         instructions: options.instructions.clone(),
         shows_callers: options.shows_callers,
         looks_up: options.looks_up,
+        weighs_findings: options.weighs_findings,
         as_server: args.as_server,
     };
     let finder = only_model(&args.models.finder)?;

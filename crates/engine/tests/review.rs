@@ -158,6 +158,8 @@ fn step(body: &Value) -> &str {
         "triage"
     } else if schema.contains("set_off_by") {
         "must_fix"
+    } else if schema.contains("chance") {
+        "weigh"
     } else if schema.contains("rule_breaks") && !schema.contains("missing_tests") {
         "guides"
     } else {
@@ -1323,6 +1325,167 @@ async fn confirmed_harm_is_never_too_small_whatever_the_finder_said() {
     assert_eq!(numbers(&result.minor), [1]);
     let too_small = DropCause::TooSmall;
     assert_eq!(causes(&result), [(3, too_small), (2, too_small)]);
+}
+
+/// What a look at the change says about each finding in turn: the chance and the same one.
+fn weights(chances: &[(u8, Option<usize>)]) -> Value {
+    let findings = (1..).zip(chances).map(|(number, (chance, same))| {
+        json!({"finding": number, "same_as": same, "reason": "Seen.", "chance": chance})
+    });
+    json!({"findings": findings.collect::<Vec<_>>()})
+}
+
+/// Reviews findings of little harm that are "should fix" to the finder, and weighs them.
+async fn weighed(decisions: &[(&str, Option<usize>)], answer: Value) -> (Review, Vec<String>) {
+    weighed_with(decisions, answer, Vec::new()).await
+}
+
+async fn weighed_with(
+    decisions: &[(&str, Option<usize>)],
+    answer: Value,
+    settled: Vec<Settled>,
+) -> (Review, Vec<String>) {
+    let count = u32::try_from(decisions.len()).unwrap();
+    let triage = triaged(decisions, &[]);
+    let models = Models::start_with_triage(
+        move |step, _| match step {
+            "summarizer" => summary(),
+            "weigh" => answer.clone(),
+            "verifier" => {
+                let verdicts = (1..=count as usize).map(|own| verdict(own, "confirmed", "low"));
+                json!({"verdicts": verdicts.collect::<Vec<_>>()})
+            }
+            _ => {
+                let findings = (1..=count).map(|line| {
+                    let mut finding = finding("a.py", line, "x = 1");
+                    finding["severity"] = "should_fix".into();
+                    finding
+                });
+                found(&findings.collect::<Vec<_>>())
+            }
+        },
+        move |_| triage.clone(),
+    )
+    .await;
+    let options = ReviewOptions {
+        weighs_findings: true,
+        settled,
+        ..ReviewOptions::default()
+    };
+    let change = pull_request(vec![
+        added("a.py", &"x = 1\n".repeat(count as usize)),
+        added("b.py", "guard(order)\n"),
+    ]);
+    let review = models.review(&options, &change).await;
+    (review, models.sent_to("weigh").await)
+}
+
+#[tokio::test]
+async fn a_look_at_the_change_decides_what_is_worth_reading() {
+    let decisions = [("drop", None), ("comment", None), ("list", None)];
+    let answer = weights(&[(40, None), (39, None), (90, None)]);
+    let (review, sent) = weighed(&decisions, answer).await;
+    // The most likely fix comes first.
+    assert_eq!(lines(&review), [3, 1]);
+    assert!(review.minor.is_empty());
+    assert_eq!(causes(&review), [(2, DropCause::TooSmall)]);
+    assert_eq!(review.dropped[0].reason, "Seen.");
+    assert!(review.unanswered.is_empty() && !review.is_cut_short);
+    let [sent] = &sent[..] else {
+        panic!("one question is enough for all of them: {sent:?}");
+    };
+    for part in [
+        "=== a.py ===",
+        "guard(order)",
+        "3. a.py:3-3",
+        "b.py (1 changed lines)",
+    ] {
+        assert!(sent.contains(part), "{part} {sent}");
+    }
+}
+
+#[tokio::test]
+async fn one_problem_is_reported_once_even_when_the_looks_point_in_a_circle() {
+    let decisions = [("comment", Some(2)), ("drop", None), ("drop", None)];
+    let answer = weights(&[(80, None), (10, Some(3)), (20, Some(1))]);
+    let (review, _) = weighed(&decisions, answer).await;
+    assert_eq!(lines(&review), [1]);
+    let repeat = DropCause::Repeat;
+    assert_eq!(causes(&review), [(2, repeat), (3, repeat)]);
+
+    // The one that stays gets the chance of the one that is left out.
+    let answer = weights(&[(80, Some(2)), (10, Some(3)), (20, None)]);
+    let (review, _) = weighed(&[("drop", None); 3], answer).await;
+    assert_eq!(lines(&review), [3]);
+}
+
+#[tokio::test]
+async fn without_a_usable_look_at_the_change_the_triage_decides() {
+    let decisions = [("comment", None), ("drop", None)];
+    for useless in [json!({"text": "Fine."}), CUT_OFF, weights(&[])] {
+        let (review, _) = weighed(&decisions, useless.clone()).await;
+        assert_eq!(lines(&review), [1]);
+        assert_eq!(
+            Vec::from_iter(&review.unanswered),
+            [&CallStep::WeighFindings]
+        );
+        assert_eq!(review.cut_off, u32::from(useless == CUT_OFF));
+        assert!(!review.is_cut_short);
+    }
+    // One that it says nothing about stays where the triage put it.
+    let (review, _) = weighed(
+        &decisions,
+        json!({"findings": [
+            {"finding": 2, "same_as": null, "reason": "Seen.", "chance": 70},
+            {"finding": 9, "same_as": 9, "reason": "No such one.", "chance": 70},
+        ]}),
+    )
+    .await;
+    assert_eq!(lines(&review), [2, 1]);
+}
+
+#[tokio::test]
+async fn a_repeat_of_a_finding_that_does_not_exist_is_no_settled_one() {
+    // With one finding, number 2 is what people settled about another place.
+    let settled = Settled {
+        path: "a.py".into(),
+        category: Category::Performance,
+        lines: Some(90..=99),
+        title: "Slow".into(),
+        explanation: "Takes long.".into(),
+        decision: "Set aside in #12 by kim.".into(),
+    };
+    let answer = weights(&[(80, Some(2))]);
+    let (review, _) = weighed_with(&[("comment", None)], answer, vec![settled]).await;
+    assert_eq!(lines(&review), [1]);
+    assert!(review.dropped.is_empty());
+}
+
+#[tokio::test]
+async fn what_stops_a_merge_or_does_real_harm_stays_whatever_its_chance() {
+    let models = Models::start_with_triage(
+        |step, _| match step {
+            "summarizer" => summary(),
+            "weigh" => weights(&[(0, None), (0, None)]),
+            "verifier" => json!({"verdicts": [
+                verdict(1, "confirmed", "high"),
+                verdict(2, "confirmed", "high"),
+            ]}),
+            _ => found(&[1, 2].map(|line| finding("a.py", line, "x = 1"))),
+        },
+        |_| triaged(&[("stop", None), ("comment", None)], &[1, 2]),
+    )
+    .await;
+    let options = ReviewOptions {
+        weighs_findings: true,
+        doubt_must_fix: false,
+        ..ReviewOptions::default()
+    };
+    let change = pull_request(vec![added("a.py", "x = 1\nx = 1\n")]);
+    let review = models.review(&options, &change).await;
+    assert_eq!(lines(&review), [1]);
+    assert_eq!(review.findings[0].finding.severity, Severity::MustFix);
+    assert_eq!(numbers(&review.minor), [2]);
 }
 
 #[tokio::test]

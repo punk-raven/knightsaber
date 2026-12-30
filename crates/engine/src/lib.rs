@@ -27,6 +27,7 @@ pub mod ticket;
 mod triage;
 mod verify;
 mod vet;
+mod weigh;
 
 pub use again::{Earlier, EarlierFinding, Fate, changed_lines};
 pub use batch::{BatchPlan, NotReviewed, plan};

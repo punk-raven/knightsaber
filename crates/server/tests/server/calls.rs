@@ -51,15 +51,15 @@ async fn a_review_keeps_its_calls_and_every_finding_names_its_own(pool: PgPool) 
     };
     let expected = json!({
         "found_by": id_of("find"), "verified_by": id_of("verify"), "sorted_by": id_of("sort"),
-        "doubted_by": null,
+        "weighed_by": id_of("weigh_findings"), "doubted_by": null,
     });
     let findings = stored_findings(&site.pool, "aaa").await;
     assert_eq!(findings[0]["calls"], expected);
     assert_eq!(findings[0]["example"], "A cart of $10 costs $10.");
     id_of("summarize");
     id_of("check_guides");
-    assert_eq!(calls.len(), 5);
-    assert_eq!(calls.iter().map(|call| call.cost_usd).sum::<f64>(), 2.5);
+    assert_eq!(calls.len(), 6);
+    assert_eq!(calls.iter().map(|call| call.cost_usd).sum::<f64>(), 3.0);
 
     let known: (String, String, String, String, bool) =
         sqlx::query_as("SELECT title, author, head_ref, base_ref, is_partial FROM reviews")

@@ -41,6 +41,7 @@ use crate::settled::Settled;
 use crate::triage::{Sorted, Triage, sort, triage};
 use crate::verify::{Impact, Ruling, Shown, Verdict, Verdicts, verify};
 use crate::vet::{Checked, FindingCalls, Fingerprint, is_grounded, quotes_added, rank};
+use crate::weigh::{Weights, weigh};
 
 const PARALLEL_BATCHES: usize = 12;
 /// Every call repeats the list of files.
@@ -130,6 +131,9 @@ pub struct ReviewOptions {
     pub settled_elsewhere: Vec<Settled>,
     /// The texts that are compared with the code, on top of what the finder reports.
     pub docs: DocChecks,
+    /// Whether the findings are compared with the change once more, all together, so that only those
+    /// that are likely to be fixed are reported.
+    pub weighs_findings: bool,
     /// Whether what would stop the merge is looked at once more.
     pub doubt_must_fix: bool,
     /// Whether the change is described too.
@@ -210,6 +214,7 @@ impl Default for ReviewOptions {
             settled: Vec::new(),
             settled_elsewhere: Vec::new(),
             docs: DocChecks::default(),
+            weighs_findings: false,
             doubt_must_fix: true,
             summarize: true,
         }
@@ -679,8 +684,18 @@ async fn find_and_sort(
         return Ok((merged, Sorted::default()));
     }
     rank(&mut findings);
+    let weigh = async {
+        if !options.weighs_findings {
+            return None;
+        }
+        let findings: Vec<Finding> = findings.iter().map(|own| own.finding.clone()).collect();
+        Some(weigh(crew, &findings, options, pull_request).await)
+    };
+    // Neither needs what the other says, so nobody waits twice.
+    let (decided, weights) =
+        futures_util::join!(triage(crew, &findings, options, pull_request), weigh);
     let mut sorted_by = None;
-    let decided = match triage(crew, &findings, options, pull_request).await {
+    let mut decided = match decided {
         Ok(decided) => {
             merged.usage.finder += decided.usage;
             merged.gateways.insert(decided.gateway);
@@ -707,8 +722,11 @@ async fn find_and_sort(
         }
         Err(error) => return Err(error.into()),
     };
+    let (weights, weighed_by) = merged.take_weights(weights, findings.len());
+    decided.weigh(&weights, &findings);
     for checked in &mut findings {
         checked.calls.sorted_by = sorted_by;
+        checked.calls.weighed_by = weighed_by;
     }
     let mut sorted = sort(&decided, findings, options, pull_request);
     if options.doubt_must_fix {
@@ -912,11 +930,43 @@ impl BatchReview {
         self.gateways.insert(checked.gateway);
     }
 
+    /// Without an answer, the triage decides alone.
+    fn take_weights(
+        &mut self,
+        answer: Option<Result<Completion<Weights>, LlmError>>,
+        findings: usize,
+    ) -> (Weights, Option<CallId>) {
+        match answer {
+            None => (Weights::default(), None),
+            Some(Ok(answer)) => {
+                self.usage.finder += answer.usage;
+                self.gateways.insert(answer.gateway);
+                if !answer.output.is_about(findings) {
+                    self.go_without(CallStep::WeighFindings);
+                }
+                (answer.output, answer.call)
+            }
+            Some(Err(error)) => {
+                tracing::warn!(%error, "going on without weighing the findings");
+                if is_limit(&error) {
+                    self.is_cut_short = true;
+                } else {
+                    self.cut_off += u32::from(error.is_cut_off());
+                    self.go_without(CallStep::WeighFindings);
+                }
+                (Weights::default(), None)
+            }
+        }
+    }
+
     /// Goes on although a step gave no answer that can be used.
     fn go_without(&mut self, step: CallStep) {
         self.unanswered.insert(step);
         // Without these, all of the change was still searched and every finding checked.
-        self.is_cut_short |= !matches!(step, CallStep::Summarize | CallStep::DoubtMustFix);
+        self.is_cut_short |= !matches!(
+            step,
+            CallStep::Summarize | CallStep::DoubtMustFix | CallStep::WeighFindings
+        );
     }
 
     /// The files count as not reviewed, because no finding would look like no bug.

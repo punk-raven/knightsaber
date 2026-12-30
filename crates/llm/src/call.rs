@@ -69,6 +69,8 @@ pub enum CallStep {
     Verify,
     /// Compares all findings and decides which of them become comments.
     Sort,
+    /// Compares all findings with the change and says how likely each one leads to a fix.
+    WeighFindings,
     /// Names facts about the findings that would stop a merge.
     DoubtMustFix,
     Summarize,
@@ -114,6 +116,7 @@ named!(CallStep {
     Find = "find",
     Verify = "verify",
     Sort = "sort",
+    WeighFindings = "weigh_findings",
     DoubtMustFix = "doubt_must_fix",
     Summarize = "summarize",
     CheckTicket = "check_ticket",

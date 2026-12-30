@@ -18,6 +18,7 @@ use crate::review::{DropCause, DroppedFinding, PullRequest, ReviewOptions, file_
 use crate::settled::add_settled;
 use crate::verify::Impact;
 use crate::vet::Checked;
+use crate::weigh::{Weight, Weights};
 
 const MAX_OUTPUT_TOKENS: u32 = 32_000;
 /// Every change may get this many comments, and one more for each `LINES_PER_COMMENT` lines.
@@ -90,6 +91,93 @@ impl Triage {
     pub fn decides(&self, findings: usize) -> bool {
         let mut decisions = self.decisions.iter();
         decisions.any(|decision| (1..=findings).contains(&decision.finding))
+    }
+}
+
+impl Triage {
+    /// Lets the look that saw the change decide what is worth reading and what is the same. What the
+    /// triage knows better stays: what stops a merge, what people settled, and what breaks a rule of
+    /// the team or was asked for.
+    pub fn weigh(&mut self, weights: &Weights, findings: &[Checked]) {
+        let count = findings.len();
+        let weights = weights.of(count);
+        for ((number, checked), weight) in (1..).zip(findings).zip(&weights) {
+            let Some(weight) = weight else {
+                continue;
+            };
+            let own = self.decisions.iter_mut().find(|own| own.finding == number);
+            let known = own.as_ref().map(|own| own.tier);
+            let is_wanted = checked.prompt.is_some() || checked.finding.rule.is_some();
+            let tier = match (known, weight.is_worth_reading()) {
+                (Some(Tier::Stop), _) => Tier::Stop,
+                (Some(tier), _) if is_wanted => tier,
+                (None, _) if is_wanted => Tier::Comment,
+                // Without a triage, the verifier decides alone what must stop a merge.
+                (None, true) if checked.is_proven_harm() => Tier::Stop,
+                (_, true) => Tier::Comment,
+                (_, false) => Tier::Drop,
+            };
+            let reason = weight.reason.clone();
+            // A number that no finding has would stand for something that people settled.
+            let same_as = weight.same_as.filter(|other| (1..=count).contains(other));
+            if let Some(own) = own {
+                if own.tier != tier {
+                    own.reason = reason;
+                }
+                own.tier = tier;
+                // Numbers after those of the findings stand for what people settled.
+                if own.same_cause_as.is_none_or(|other| other <= count) {
+                    own.same_cause_as = same_as.or(own.same_cause_as);
+                }
+            } else {
+                self.decisions.push(Decision {
+                    finding: number,
+                    reason,
+                    same_cause_as: same_as,
+                    tier,
+                });
+            }
+        }
+        if weights.iter().any(Option::is_some) {
+            self.point_to_the_last(count);
+            let chance = |number: &usize| weights[number - 1].map(Weight::chance);
+            let mut ranking: Vec<usize> = (1..=count).collect();
+            ranking.sort_by_key(|number| {
+                let place = self.ranking.iter().position(|ranked| ranked == number);
+                (
+                    std::cmp::Reverse(chance(number)),
+                    place.unwrap_or(usize::MAX),
+                )
+            });
+            self.ranking = ranking;
+        }
+    }
+
+    /// Two looks can say that one repeats another that repeats a third. All then point to the last,
+    /// and where they point in a circle, the first of them stays.
+    fn point_to_the_last(&mut self, count: usize) {
+        let next: HashMap<usize, usize> = self
+            .decisions
+            .iter()
+            .filter_map(|own| Some((own.finding, own.same_cause_as?)))
+            .filter(|(own, other)| own != other && (1..=count).contains(other))
+            .collect();
+        for own in &mut self.decisions {
+            if !next.contains_key(&own.finding) {
+                continue;
+            }
+            let mut path = vec![own.finding];
+            let mut last = own.finding;
+            while let Some(&other) = next.get(&last) {
+                if let Some(start) = path.iter().position(|passed| *passed == other) {
+                    last = path[start..].iter().copied().min().unwrap_or(last);
+                    break;
+                }
+                path.push(other);
+                last = other;
+            }
+            own.same_cause_as = Some(last).filter(|last| *last != own.finding);
+        }
     }
 }
 
