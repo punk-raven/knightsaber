@@ -308,12 +308,15 @@ async fn the_finder_sees_definitions_in_go_when_go_changes(pool: PgPool) {
     let seen = seen_for(&site, "aaa", &[go, python], &[]).await;
     assert!(seen.contains("func AddRate() {}"), "{seen}");
     assert!(seen.contains("def add_tax()"), "{seen}");
-    // More Go than fits takes nothing from Python.
+    // With more Go than fits, only the files that the change uses are read.
     let text = "// x\n".repeat(200_000);
     let more = (0..36).map(|number| (format!("big/{number}.go"), text.clone()));
     let more: Vec<_> = more.collect();
     let seen = seen_for(&site, "bbb", &[go, python], &more).await;
-    assert!(!seen.contains("func AddRate() {}") && seen.contains("def add_tax()"));
+    assert!(seen.contains("func AddRate() {}") && seen.contains("def add_tax()"));
+    let note =
+        "The repository is over the size limit, so only files that the change uses were read.";
+    assert_eq!(site.notes("bbb").await, [note]);
 }
 
 /// The verifier would leave the finding out, unless it sees a file in another language.

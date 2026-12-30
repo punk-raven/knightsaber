@@ -655,7 +655,7 @@ impl Answerer {
             },
             known,
         ) = tokio::join!(
-            fetch_codebase(repo, &case.pull.head_sha, &changed, false, false),
+            fetch_codebase(repo, &case.pull.head_sha, &changed),
             knowledge_for_review(
                 &self.reviewer.knowledge,
                 repo,
