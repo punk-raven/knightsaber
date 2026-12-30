@@ -21,6 +21,8 @@ use crate::schema::strict_schema;
 use crate::share::Share;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+/// A model on somebody's own machine can take many minutes for a long answer.
+const OWN_SERVER_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const MAX_ATTEMPTS: u32 = 3;
 /// A gateway that asks for a longer pause is given up on, so the backup can answer sooner.
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(60);
@@ -407,6 +409,7 @@ impl HttpClient {
             // Damage to a compressed answer would lose all of it, and it is paid for. Lists have
             // nothing to lose and are compressed.
             .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .timeout(time_limit(connection.kind))
             .body(body);
         let response = connection
             .authorize(request)
@@ -432,6 +435,15 @@ impl HttpClient {
             text,
             broken,
         })
+    }
+}
+
+/// How long one answer may take.
+fn time_limit(kind: GatewayKind) -> Duration {
+    if kind.is_own_server() {
+        OWN_SERVER_TIMEOUT
+    } else {
+        REQUEST_TIMEOUT
     }
 }
 
