@@ -46,7 +46,7 @@ macro_rules! rules_for_steps {
 /// Which field of its answer each check uses, which is the same for every plan too.
 macro_rules! fields_of_checks {
     () => {
-        r#"- "text" and "no_text" need the exact text in "target". "element" and "no_element" need a role, and the exact visible name in "target". "field" needs the label in "target" and what it holds in "value". "address" needs the path in "target". A path with a # in it cannot be checked. Leave "value" empty for all but "field".
+        r#"- "text" and "no_text" need the exact text in "target". "element" and "no_element" need a role, and the exact visible name in "target". "field" needs the label in "target" and what it holds in "value". "address" needs the path in "target". A path with a # in it cannot be checked. "file" looks into a file that the steps before have downloaded with a click. It needs the exact text of one line of the file, or a part of it, in "target", and a part of the file name in "value". Only text files such as CSV, JSON or TXT can be read, not Excel or PDF. Leave "value" empty for all but "field" and "file".
 "#
     };
 }
@@ -67,7 +67,7 @@ Give:
 Rules for checks:
 - A check of a claim has to hold in the new version and must not hold in the old one. Check exactly what the claim says, with the exact text or number that must appear. Work out expected numbers from the test data and the description, never from what the code does.
 - A check of a flow has to hold in both versions.
-- Every item needs at least one check of the kind "text", "element" or "field".
+- Every item needs at least one check of the kind "text", "element", "field" or "file".
 "#,
         fields_of_checks!(),
         r#"- If a step uses something new, check first in another claim that it is there.
@@ -89,7 +89,7 @@ Give one entry in proofs for each test: number is its number, steps do what stan
 
 Rules for checks:
 - Check exactly what must happen, with the exact text or number that must appear.
-- Every test needs at least one check of the kind "text", "element" or "field".
+- Every test needs at least one check of the kind "text", "element", "field" or "file".
 "#,
     fields_of_checks!(),
     r#"
@@ -244,6 +244,7 @@ enum CheckKind {
     NoElement,
     Field,
     Address,
+    File,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -298,7 +299,7 @@ impl CheckAnswer {
         } = self;
         // Models like to put what they look for in the other place. With both, it is not clear.
         let target = match (kind, target.is_empty(), value.is_empty()) {
-            (CheckKind::Field, ..) | (_, _, true) => target,
+            (CheckKind::Field | CheckKind::File, ..) | (_, _, true) => target,
             (_, true, false) => value.clone(),
             _ if target == value => target,
             _ => return None,
@@ -320,6 +321,10 @@ impl CheckAnswer {
             },
             CheckKind::Address => Check::Address {
                 path: as_reported(&target)?,
+            },
+            CheckKind::File => Check::File {
+                name: value,
+                text: target,
             },
         };
         check.is_allowed().then_some(check)

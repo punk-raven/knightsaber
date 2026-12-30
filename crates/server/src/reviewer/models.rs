@@ -341,6 +341,13 @@ impl Reviewer {
             gaps,
             without,
         } = complete(&mut review, unlisted, settings, &mut notes);
+        let unsearched = unsearched.map(|text| {
+            if review.not_reviewed.iter().any(NotReviewed::can_be_next) {
+                format!("{text} {GO_ON}")
+            } else {
+                text
+            }
+        });
         let covered = of(&versions, |path| {
             is_reviewed(path) || review.reviewed.contains(path)
         });
@@ -425,6 +432,7 @@ pub(super) async fn read(
     })
 }
 
+const GO_ON: &str = "To go on where the limit was reached, comment /review.";
 const UNLISTED: &str = "GitHub does not list them";
 
 /// What a review went without, for its summary.

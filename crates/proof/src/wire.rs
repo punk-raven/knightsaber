@@ -126,6 +126,18 @@ pub struct Attempt {
     pub page_errors: Vec<String>,
     pub server_errors: Vec<String>,
     pub target: Option<(i32, i32)>,
+    /// What was downloaded. Older runner programs do not say.
+    #[serde(default)]
+    pub files: Option<Vec<Downloaded>>,
+}
+
+/// A file that the app gave to the browser.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Downloaded {
+    pub name: String,
+    /// The part that a check is about, or the beginning. Nothing for a file that is no text, that is
+    /// too large or that did not arrive.
+    pub text: Option<String>,
 }
 
 /// The step that could not be done.

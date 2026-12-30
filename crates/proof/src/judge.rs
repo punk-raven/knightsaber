@@ -6,12 +6,14 @@ use crate::clean::{clean_line, mentions, shows, with_other_numbers};
 use crate::evidence::Evidence;
 use crate::plan::Gap;
 use crate::script::{Check, Item, Kind, Role};
-use crate::wire::{Attempt, Moment, Problem, Side, SideReport, Stop};
+use crate::wire::{Attempt, Downloaded, Moment, Problem, Side, SideReport, Stop};
 
 /// How often something has to go wrong in the new version before it is reported.
 const FAILURES: usize = 3;
 /// How often a claim has to be missing in the old version.
 const MISSES: usize = 2;
+const OLD_RUNNER: &str = "The files for proofs in this repository are out of date and cannot look into \
+     downloads yet. Proofs > Set up in the panel updates them.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -247,6 +249,7 @@ fn judge_item(item: &Item, evidence: &Evidence) -> Judged {
         _ if old.is_empty() || new.is_empty() => {
             open("It was not tried, because the time ran out.")
         }
+        _ if needs_newer_runner(item, evidence) => open(OLD_RUNNER),
         Kind::Claim => judge_claim(item, &old, &new),
         Kind::Flow => judge_flow(item, &old, &new),
         Kind::Own => judge_own(item, &old, &new),
@@ -419,6 +422,13 @@ fn times(attempt: &Attempt) -> Option<Times> {
     })
 }
 
+fn needs_newer_runner(item: &Item, evidence: &Evidence) -> bool {
+    let sides = [Side::Old, Side::New].into_iter();
+    let mut attempts = sides.flat_map(|side| evidence.attempts(&item.id, side));
+    let has_file = |check: &Check| matches!(check, Check::File { .. });
+    item.checks.iter().any(has_file) && attempts.any(|attempt| attempt.files.is_none())
+}
+
 fn look_at<'a>(item: &'a Item, attempt: &Attempt, side: Side) -> Seen<'a> {
     if let Some(stopped) = attempt.stopped {
         // An app whose first page does not open says nothing about a claim.
@@ -433,6 +443,9 @@ fn look_at<'a>(item: &'a Item, attempt: &Attempt, side: Side) -> Seen<'a> {
     }
     let mut failed = None;
     for (check, says_it_holds) in item.checks.iter().zip(&attempt.checks) {
+        if misses_a_file(check, attempt) {
+            return Seen::Unclear;
+        }
         // Only for the old version: in the new one, the field could go by another name.
         let may_lack_field = item.kind == Kind::Claim && side == Side::Old;
         let is_clear_miss = !says_it_holds
@@ -472,7 +485,22 @@ fn agrees(check: &Check, attempt: &Attempt) -> bool {
         Check::NoElement { role, name } => !has_element(*role, name),
         Check::Field { value, .. } => value.is_empty() || shows(outline, value),
         Check::Address { path } => attempt.address == *path,
+        Check::File { name, text: wanted } => files_named(attempt, name)
+            .any(|file| file.text.as_ref().is_some_and(|text| shows(text, wanted))),
     }
+}
+
+fn files_named<'a>(attempt: &'a Attempt, name: &'a str) -> impl Iterator<Item = &'a Downloaded> {
+    let files = attempt.files.iter().flatten();
+    files.filter(move |file| mentions(&file.name, name))
+}
+
+/// Whether a file came that nobody could read, so that nothing can be said about what it holds.
+fn misses_a_file(check: &Check, attempt: &Attempt) -> bool {
+    let Check::File { name, .. } = check else {
+        return false;
+    };
+    !agrees(check, attempt) && files_named(attempt, name).any(|file| file.text.is_none())
 }
 
 /// Whether the page does not even mention the name of the field.

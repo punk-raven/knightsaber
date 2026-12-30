@@ -21,8 +21,11 @@ use crate::schema::strict_schema;
 use crate::share::Share;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+/// A model that thinks for long sends nothing before its answer is ready.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// A model on somebody's own machine can take many minutes for a long answer.
 const OWN_SERVER_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+const KEEPALIVE: Duration = Duration::from_secs(60);
 const MAX_ATTEMPTS: u32 = 3;
 /// A gateway that asks for a longer pause is given up on, so the backup can answer sooner.
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(60);
@@ -41,6 +44,8 @@ impl HttpClient {
     pub fn new() -> Result<Self, LlmError> {
         reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
+            // Routers forget a connection on which nothing happens for some minutes.
+            .tcp_keepalive(KEEPALIVE)
             // A redirect could take a key or a prompt to another host.
             .redirect(reqwest::redirect::Policy::none())
             .dns_resolver(Arc::new(GuardedDns))
@@ -300,6 +305,8 @@ impl ModelClient {
                     tally.retry_after(error);
                     continue;
                 }
+                // After a wait as long as that, a backup is the better choice.
+                Err(error) if error.ran_out_of_time() => return Err(error),
                 Err(error) if error.is_transient() && attempt < MAX_ATTEMPTS => error,
                 result => return result,
             };
@@ -311,7 +318,7 @@ impl ModelClient {
                 return Err(error);
             }
             tally.retry_after(&error);
-            tracing::warn!(gateway = %gateway.connection.gateway(), attempt, ?wait, %error, "retrying model call");
+            tracing::warn!(gateway = %gateway.connection.gateway(), attempt, ?wait, %error, cause = error.cause(), "retrying model call");
             tokio::time::sleep(wait).await;
             attempt += 1;
         }
@@ -331,6 +338,8 @@ impl ModelClient {
         // Two bytes for a token is less than code and prose have, so this errs on the high side.
         let input_tokens = u64::try_from(body.len() / 2).unwrap_or(u64::MAX);
         let most_usd = price.most_for(input_tokens, max_output_tokens.into());
+        // Text and code have about four bytes for a token, and few answers use all their room.
+        let likely_usd = price.most_for(input_tokens / 2, u64::from(max_output_tokens) / 4);
         let reserved = match &self.budget {
             None => None,
             Some(budget) => {
@@ -338,12 +347,13 @@ impl ModelClient {
                     gateway: kind,
                     model: &gateway.model,
                     most_usd,
+                    likely_usd,
                 };
                 Some((budget, budget.reserve(call).await?))
             }
         };
         let answer = self.send(gateway, body).await;
-        let cost = cost(price, &answer, most_usd);
+        let cost = cost(price, &answer, most_usd, likely_usd);
         tally.sent(answer.as_ref().ok().map(|answer| answer.usage), cost);
         if let Some((budget, reservation)) = reserved {
             budget.settle(reservation, cost).await;
@@ -443,7 +453,7 @@ fn time_limit(kind: GatewayKind) -> Duration {
     if kind.is_own_server() {
         OWN_SERVER_TIMEOUT
     } else {
-        REQUEST_TIMEOUT
+        ANSWER_TIMEOUT
     }
 }
 
@@ -498,7 +508,12 @@ impl GatewayConfig {
 }
 
 /// What a request cost, whether or not its answer can be used.
-pub(crate) fn cost(price: &Price, answer: &Result<Answer, LlmError>, most_usd: f64) -> Cost {
+pub(crate) fn cost(
+    price: &Price,
+    answer: &Result<Answer, LlmError>,
+    most_usd: f64,
+    likely_usd: f64,
+) -> Cost {
     let reported = |usd| Cost {
         usd,
         is_estimate: false,
@@ -519,8 +534,10 @@ pub(crate) fn cost(price: &Price, answer: &Result<Answer, LlmError>, most_usd: f
         }) => reported(0.0),
         // The answer never arrived whole, but the model may have written it.
         Ok(_) | Err(LlmError::InvalidOutput(_) | LlmError::Incomplete { .. }) => estimate(most_usd),
+        Err(error) if error.ran_out_of_time() => estimate(most_usd),
+        // The connection broke while the model was at work.
         Err(LlmError::Transport(error)) if !error.is_connect() && !error.is_builder() => {
-            estimate(most_usd)
+            estimate(likely_usd)
         }
         // The gateway refused the request or never got it.
         Err(_) => reported(0.0),

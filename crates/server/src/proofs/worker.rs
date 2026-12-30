@@ -281,6 +281,8 @@ impl Prover {
         proof.description = change.description.chars().take(20_000).collect();
         let files = repo.changed_files(proof.number).await?;
         let files: Vec<_> = files.into_iter().map(|file| file.diff).collect();
+        // Before a model is paid for a plan that nobody may carry out.
+        self.workflows(proof).await?;
         let (model, prompts) = self.model(proof, CallStep::PlanProof).await?;
         let own = self.own_proofs(proof, &files).await?;
         // Named at once, so that a proof that ends early says that it did not get to them.

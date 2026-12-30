@@ -1377,6 +1377,17 @@ async fn old_proofs_are_deleted(pool: PgPool) {
     .await;
 }
 
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn no_model_plans_a_proof_that_the_app_may_not_start(pool: PgPool) {
+    let site = Site::start(pool, Mode::Live, Hub::new(runner(good))).await;
+    site.hub().may_start = false;
+    site.ask(1).await;
+    let result = site.result().await;
+    let problem = result["problem"].as_str().unwrap();
+    assert!(problem.contains("Actions: Read and write"), "{problem}");
+    assert!(site.hub().prompts.is_empty(), "a plan was paid for");
+}
+
 /// Goes on with what the first release left behind while a review and a reading were running.
 #[sqlx::test(migrations = false)]
 async fn a_database_from_the_first_release_keeps_its_calls_and_held_money(pool: PgPool) {

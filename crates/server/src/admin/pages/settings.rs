@@ -963,7 +963,7 @@ impl<L: DataLoader> WebRenderSync<L> for SpendingSettings {
                 }}
                 {Setting {
                     name: "For one review",
-                    about: "The rest of a big change is not reviewed",
+                    about: "The rest of a big change waits for /review",
                     control: stepper("review_usd", "For one review", &review),
                 }}
                 {Setting {

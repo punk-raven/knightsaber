@@ -157,6 +157,19 @@ impl LlmError {
         matches!(self, Self::Incomplete { .. } | Self::TooLong { .. })
     }
 
+    /// What went wrong at the bottom of it. The errors above name addresses, which logs do not need.
+    pub(crate) fn cause(&self) -> Option<String> {
+        let first = std::error::Error::source(self)?;
+        let last = std::iter::successors(first.source(), |error| error.source()).last()?;
+        Some(last.to_string())
+    }
+
+    /// Whether no answer came in all the time that a model gets.
+    #[must_use]
+    pub fn ran_out_of_time(&self) -> bool {
+        matches!(self, Self::Transport(error) if error.is_timeout() && !error.is_connect())
+    }
+
     /// Whether the same request can succeed later, which includes waiting for credit or a new day.
     #[must_use]
     pub fn can_recover(&self) -> bool {

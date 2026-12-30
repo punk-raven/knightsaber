@@ -17,6 +17,7 @@ use crate::script::Kind;
 use crate::wire::Side;
 
 const MAX_PAGE_BYTES: usize = 5_000;
+const MAX_FILE_BYTES: usize = 2_000;
 const MAX_REASON_CHARS: usize = 300;
 
 pub(crate) static DOUBT: DefaultPrompt = DefaultPrompt {
@@ -129,6 +130,15 @@ fn describe(judged: &Judged, evidence: &Evidence, intent: &str, result: &str) ->
             shorten(&attempt.text, MAX_PAGE_BYTES),
             shorten(&attempt.outline, MAX_PAGE_BYTES),
         );
+        for file in attempt.files.iter().flatten() {
+            let text = file.text.as_deref().unwrap_or("(cannot be read)");
+            let text = shorten(text, MAX_FILE_BYTES);
+            let _ = write!(
+                prompt,
+                "It downloaded the file {}:\n<file>\n{text}\n</file>\n",
+                file.name
+            );
+        }
         for error in attempt.page_errors.iter().chain(&attempt.server_errors) {
             let _ = writeln!(prompt, "The page reported: {error}");
         }

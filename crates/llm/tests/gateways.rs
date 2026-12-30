@@ -170,3 +170,30 @@ async fn a_spent_openrouter_limit_is_missing_credit_and_other_refusals_last() {
         assert_eq!(error.can_recover(), is_spent);
     }
 }
+
+/// The clock runs ahead as soon as nothing happens, so nobody waits for these minutes.
+#[tokio::test(start_paused = true)]
+async fn a_model_gets_fifteen_minutes_and_is_then_not_asked_again() {
+    // Takes every request and never answers.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut own = gateway(GatewayKind::OpenRouter, &MockServer::start().await);
+    own.connection.base_url = format!("http://{}", silent.local_addr().unwrap());
+    let asked = tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((connection, _)) = silent.accept().await {
+            open.push(connection);
+            if open.len() > 1 {
+                return;
+            }
+        }
+    });
+    let began = tokio::time::Instant::now();
+    let error = client(vec![own])
+        .complete::<Answer>(&PROMPT)
+        .await
+        .unwrap_err();
+    assert!(error.ran_out_of_time(), "{error:?}");
+    let minutes = began.elapsed().as_secs() / 60;
+    assert_eq!(minutes, 15);
+    assert!(!asked.is_finished(), "it was asked twice");
+}

@@ -180,41 +180,81 @@ impl Spending {
         Ok(rows.into_iter().filter_map(known).collect())
     }
 
-    /// Counts calls whose worker died at their full price. No call runs as long as this.
-    pub async fn expire_reservations(&self) -> sqlx::Result<u64> {
-        let expired: i64 = sqlx::query_scalar(
-            "WITH expired AS (
-                 DELETE FROM reservations WHERE made_at < now() - interval '10 minutes'
-                 RETURNING review_id, reading_id, answer_id, gateway, model, usd
+    /// Counts calls that nobody waits for any more at what they probably cost. No call runs as long
+    /// as the limit here.
+    pub async fn count_lost_calls(&self) -> sqlx::Result<u64> {
+        self.count_lost(LeftBy::default()).await
+    }
+
+    /// Counts the calls that an earlier attempt at the same work has left behind. Only the worker
+    /// that has just taken it over may ask for this.
+    pub async fn take_over(&self, left_by: LeftBy) {
+        match self.count_lost(left_by).await {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(count, "counted the calls of an interrupted attempt"),
+            Err(error) => tracing::warn!(%error, "could not count the calls of an earlier attempt"),
+        }
+    }
+
+    async fn count_lost(&self, left_by: LeftBy) -> sqlx::Result<u64> {
+        let lost: i64 = sqlx::query_scalar(
+            "WITH lost AS (
+                 DELETE FROM reservations AS r
+                 WHERE made_at < now() - interval '30 minutes'
+                    OR review_id = $1 OR reading_id = $2 OR answer_id = $3 OR proof_id = $4
+                    -- A newer commit has replaced the review, or it was given back to the queue.
+                    OR EXISTS (SELECT FROM reviews WHERE id = r.review_id
+                                 AND status NOT IN ('running', 'publishing'))
+                 RETURNING review_id, reading_id, answer_id, proof_id, gateway, model, usd AS held,
+                           COALESCE(likely_usd, usd) AS usd
              ), totals AS (
                  INSERT INTO spending AS s (day, gateway, model, usd, estimated_usd)
                  SELECT utc_today(), gateway, model, sum(usd), sum(usd)
-                 FROM expired GROUP BY gateway, model
+                 FROM lost GROUP BY gateway, model
                  ON CONFLICT (day, gateway, model) DO UPDATE
                  SET usd = s.usd + excluded.usd,
                      estimated_usd = s.estimated_usd + excluded.estimated_usd
              ), reviewed AS (
                  UPDATE reviews SET spent_usd = spent_usd + own.usd
-                 FROM (SELECT review_id, sum(usd) AS usd FROM expired GROUP BY review_id) AS own
+                 FROM (SELECT review_id, sum(usd) AS usd FROM lost GROUP BY review_id) AS own
                  WHERE reviews.id = own.review_id
              ), read AS (
                  UPDATE rule_readings SET spent_usd = spent_usd + own.usd
-                 FROM (SELECT reading_id, sum(usd) AS usd FROM expired GROUP BY reading_id) AS own
+                 FROM (SELECT reading_id, sum(usd) AS usd FROM lost GROUP BY reading_id) AS own
                  WHERE rule_readings.id = own.reading_id
              ), answered AS (
                  UPDATE answers SET spent_usd = spent_usd + own.usd
-                 FROM (SELECT answer_id, sum(usd) AS usd FROM expired GROUP BY answer_id) AS own
+                 FROM (SELECT answer_id, sum(usd) AS usd FROM lost GROUP BY answer_id) AS own
                  WHERE answers.id = own.answer_id
+             ), proven AS (
+                 UPDATE proofs SET spent_usd = spent_usd + own.usd,
+                                   held_usd = greatest(held_usd - own.held, 0)
+                 FROM (SELECT proof_id, sum(usd) AS usd, sum(held) AS held FROM lost
+                       GROUP BY proof_id) AS own
+                 WHERE proofs.id = own.proof_id
              )
-             SELECT count(*) FROM expired",
+             SELECT count(*) FROM lost",
         )
+        .bind(left_by.review)
+        .bind(left_by.reading)
+        .bind(left_by.answer)
+        .bind(left_by.proof)
         .fetch_one(&self.pool)
         .await?;
-        if expired > 0 {
+        if lost > 0 {
             self.settled.notify_waiters();
         }
-        Ok(expired.unsigned_abs())
+        Ok(lost.unsigned_abs())
     }
+}
+
+/// The work whose earlier attempt has ended.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LeftBy {
+    pub review: Option<i64>,
+    pub reading: Option<i64>,
+    pub answer: Option<i64>,
+    pub proof: Option<i64>,
 }
 
 impl ProviderSpent {
@@ -316,8 +356,9 @@ impl Allowance {
             return Ok(Room::Later);
         }
         let id = sqlx::query_scalar(
-            "INSERT INTO reservations (review_id, reading_id, gateway, model, usd, answer_id)
-             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+            "INSERT INTO reservations (review_id, reading_id, gateway, model, usd, answer_id,
+                                       likely_usd)
+             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
         )
         .bind(review_id)
         .bind(reading_id)
@@ -325,6 +366,7 @@ impl Allowance {
         .bind(call.model)
         .bind(call.most_usd)
         .bind(answer_id)
+        .bind(call.likely_usd)
         .fetch_one(&mut *transaction)
         .await
         .map_err(accounting)?;
@@ -382,7 +424,7 @@ impl Budget for Allowance {
         })
     }
 
-    /// Without a record, the call counts at its full price once its reservation expires.
+    /// Without a record, the call counts at its likely price once nobody waits for it any more.
     fn settle(&self, reservation: ReservationId, cost: Cost) -> Pending<'_, ()> {
         Box::pin(async move {
             if let Err(error) = self.record(reservation, cost).await {
@@ -407,6 +449,7 @@ mod tests {
         gateway: GatewayKind::Groq,
         model: "coder",
         most_usd: 1.0,
+        likely_usd: 0.25,
     };
 
     async fn provider(pool: &PgPool, day_usd: f64, month_usd: f64, waits: bool) {

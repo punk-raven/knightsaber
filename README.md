@@ -119,7 +119,7 @@ Anyone with write access can use these in a comment, each on a line of its own:
 
 | Write | What happens |
 |---|---|
-| `/review` | Reviews the newest commit, if it has no review yet or the last one failed. Pull requests of people without write access wait for this |
+| `/review` | Reviews the newest commit, if it has no review yet or the last one failed. Goes on with a review that stopped at a limit. Pull requests of people without write access wait for this |
 | `/prove` | Starts a [proof](#proofs). Only with your own server |
 
 Below a finding, with your own server and answers set to Live:

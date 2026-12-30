@@ -16,6 +16,7 @@ use crate::proofs::{ProofStore, Prover};
 use crate::providers::Refresher;
 use crate::requests::Requests;
 use crate::reviewer::{LEASE, Reviewer};
+use crate::spending::LeftBy;
 
 /// Finds reviews queued by other processes, due retries and dead workers.
 const SWEEP_EVERY: Duration = Duration::from_secs(5);
@@ -193,7 +194,15 @@ impl Dispatcher {
                 match self.prover.store.claim(LEASE).await {
                     Ok(Some(proof)) => {
                         let (prover, stop) = (Arc::clone(&self.prover), stop.clone());
-                        running.spawn(async move { prover.work(proof, &stop).await });
+                        let spending = self.reviewer.spending.clone();
+                        running.spawn(async move {
+                            let left_by = LeftBy {
+                                proof: Some(proof.id),
+                                ..LeftBy::default()
+                            };
+                            spending.take_over(left_by).await;
+                            prover.work(proof, &stop).await;
+                        });
                     }
                     Ok(None) => break,
                     Err(error) => {
@@ -234,7 +243,15 @@ impl Dispatcher {
                 match self.answerer.store.claim(LEASE).await {
                     Ok(Some(job)) => {
                         let (answerer, stop) = (Arc::clone(&self.answerer), stop.clone());
-                        running.spawn(async move { answerer.work(job, &stop).await });
+                        let spending = self.reviewer.spending.clone();
+                        running.spawn(async move {
+                            let left_by = LeftBy {
+                                answer: Some(job.id),
+                                ..LeftBy::default()
+                            };
+                            spending.take_over(left_by).await;
+                            answerer.work(job, &stop).await;
+                        });
                     }
                     Ok(None) => break,
                     Err(error) => {
@@ -270,7 +287,14 @@ impl Dispatcher {
             match self.reviewer.queue.claim(LEASE).await {
                 Ok(Some(job)) => {
                     let reviewer = Arc::clone(&self.reviewer);
-                    running.spawn(async move { reviewer.work(&job).await });
+                    running.spawn(async move {
+                        let left_by = LeftBy {
+                            review: Some(job.id),
+                            ..LeftBy::default()
+                        };
+                        reviewer.spending.take_over(left_by).await;
+                        reviewer.work(&job).await;
+                    });
                 }
                 Ok(None) => return,
                 Err(error) => {
@@ -287,9 +311,9 @@ impl Dispatcher {
             Ok(count) => tracing::warn!(count, "recovered abandoned reviews"),
             Err(error) => tracing::error!(%error, "could not recover abandoned reviews"),
         }
-        match self.reviewer.spending.expire_reservations().await {
+        match self.reviewer.spending.count_lost_calls().await {
             Ok(0) => {}
-            Ok(count) => tracing::warn!(count, "counted unfinished model calls at full price"),
+            Ok(count) => tracing::warn!(count, "counted unfinished model calls"),
             Err(error) => tracing::error!(%error, "could not count unfinished model calls"),
         }
     }

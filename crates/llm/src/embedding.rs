@@ -107,12 +107,13 @@ impl HttpClient {
             gateway: kind,
             model: &gateway.model,
             most_usd,
+            likely_usd: most_usd,
         };
         let reservation = budget.reserve(call).await?;
         let sent = self.post(gateway, "/embeddings", body).await;
         let answer = sent.map(answer_of);
         budget
-            .settle(reservation, cost(&price, &answer, most_usd))
+            .settle(reservation, cost(&price, &answer, most_usd, most_usd))
             .await;
         let text = answer?.text.map_err(|unread| gateway.explain(unread))?;
         read(&text, texts.len())

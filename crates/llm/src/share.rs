@@ -102,6 +102,7 @@ mod tests {
         gateway: GatewayKind::OpenRouter,
         model: "m",
         most_usd: 1.0,
+        likely_usd: 0.25,
     };
 
     #[tokio::test]

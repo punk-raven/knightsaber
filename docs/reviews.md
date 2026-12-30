@@ -55,7 +55,7 @@ Pull requests of people with write access, and of everyone GitHub shows as an ow
 
 GitHub decides who is who: the server asks its API, and never trusts what a pull request says. Bots count as strangers unless `REVIEW_BOTS` is on.
 
-`/review` also repeats a review that failed, and starts one for a pull request that was open before the server was. In the panel, "Review a pull request" under Reviews starts one too: choose the repository and enter the number.
+When the newest commit is already reviewed as a whole, `/review` gets a short answer that says so. It also repeats a review that failed, and starts one for a pull request that was open before the server was. In the panel, "Review a pull request" under Reviews starts one too: choose the repository and enter the number.
 
 ## When reviews start
 
@@ -75,7 +75,7 @@ After a push, only files that changed are read again. A finding stays on the lis
 
 A later review looks at the lines that changed since the last one, and at what they affect. A new finding that has nothing to do with them is only reported when it must stop the merge: the second check confirmed serious harm, and the sorting step would not let it merge. It is still told when the last look makes it "should fix". The panel lists the others under what was left out, and the summary counts them as less important.
 
-A review that reaches its spending limit does not read every file. The panel says how many it left out, and the next push gets them read too. For a large pull request, a higher limit under Settings > Spending makes that rarer.
+A review that reaches its spending limit does not read every file. The summary and the panel say how many it left out. `/review` or "Review again" goes on with them, with a new limit for that review, and the next push gets them read too. For a large pull request, a higher limit under Settings > Spending makes that rarer. A single review reads at most 200 parts of about 24,000 characters.
 
 A file counts as all new when the last review did not read it, when its old version is no longer on GitHub, or when the pull request now goes to another branch. After a rebase, what came into a file from the base branch counts as changed too. A review that someone asks for with `/review` or "Review again" follows the same rules. Secrets and packages have their own checks, which these rules do not touch.
 

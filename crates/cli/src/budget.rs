@@ -8,7 +8,7 @@ use knightsaber_llm::{Budget, Cost, LlmError, Pending, PlannedCall, ReservationI
 use tokio::sync::Notify;
 
 /// A call that broke off is never settled, so nothing waits for it forever.
-const MAX_WAIT: Duration = Duration::from_secs(300);
+const MAX_WAIT: Duration = Duration::from_secs(20 * 60);
 
 /// Whether something can be limited to this amount.
 pub(crate) fn is_limit(usd: f64) -> bool {
@@ -146,6 +146,7 @@ mod tests {
             gateway: GatewayKind::OpenRouter,
             model: "m",
             most_usd,
+            likely_usd: most_usd,
         };
         let cost = |usd| Cost {
             usd,
