@@ -4,8 +4,10 @@ use serde_json::{Value, json};
 use super::{Answer, Unread};
 use crate::client::{Prompt, Usage};
 use crate::error::LlmError;
+use crate::schema::split_optional_names;
 
-pub(super) fn body(model: &str, prompt: &Prompt<'_>, schema: Value) -> Value {
+pub(super) fn body(model: &str, prompt: &Prompt<'_>, mut schema: Value) -> Value {
+    split_optional_names(&mut schema);
     json!({
         "model": model,
         "max_tokens": prompt.max_output_tokens,

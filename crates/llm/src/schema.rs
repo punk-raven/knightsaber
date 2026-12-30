@@ -1,6 +1,6 @@
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Strict structured output requires every property to be listed as required and no open objects. It
 /// refuses the defaults of properties that only stored answers can lack.
@@ -39,12 +39,33 @@ fn tighten(value: &mut Value) {
     }
 }
 
+/// Claude refuses a list of names that shares its place with "null", so the two become alternatives.
+pub(crate) fn split_optional_names(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.values_mut().for_each(split_optional_names);
+            let is_optional = matches!(map.get("type"), Some(Value::Array(types))
+                if types.iter().any(|name| name == "null"));
+            if !is_optional {
+                return;
+            }
+            let Some(Value::Array(mut names)) = map.remove("enum") else {
+                return;
+            };
+            names.retain(|name| !name.is_null());
+            map.remove("type");
+            let names = json!({"type": "string", "enum": names});
+            map.insert("anyOf".into(), json!([names, {"type": "null"}]));
+        }
+        Value::Array(items) => items.iter_mut().for_each(split_optional_names),
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use serde::Deserialize;
-    use serde_json::json;
-
     use super::*;
+    use serde::Deserialize;
 
     #[derive(Deserialize, JsonSchema)]
     #[expect(dead_code, reason = "only the schema is used")]
@@ -74,5 +95,39 @@ mod tests {
         assert_eq!(item["additionalProperties"], false);
         assert_eq!(item["properties"]["note"]["type"][1], "null");
         assert!(item["properties"]["line"].get("format").is_none());
+    }
+
+    #[derive(JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    #[expect(dead_code, reason = "only the schema is used")]
+    enum Kind {
+        BugFix,
+        Other,
+    }
+
+    #[derive(JsonSchema)]
+    #[expect(dead_code, reason = "only the schema is used")]
+    struct Named {
+        /// What it is.
+        kind: Option<Kind>,
+        fixed: Kind,
+        note: Option<String>,
+    }
+
+    #[test]
+    fn optional_names_become_alternatives() {
+        let mut schema = strict_schema::<Named>();
+        let before = schema["properties"].clone();
+        split_optional_names(&mut schema);
+        let after = &schema["properties"];
+        assert_eq!(
+            after["kind"],
+            json!({
+                "description": "What it is.",
+                "anyOf": [{"type": "string", "enum": ["bug_fix", "other"]}, {"type": "null"}],
+            })
+        );
+        assert_eq!(after["fixed"], before["fixed"]);
+        assert_eq!(after["note"], before["note"]);
     }
 }
