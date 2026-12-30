@@ -16,7 +16,7 @@ use super::finding::{DroppedCard, FindingCard, MarkForm, MarkTarget, Shown, weig
 use super::list::{FilterSelect, ResultBadge, RunAssets};
 use super::on_github::OnGitHub;
 use super::scans::{ScanBox, ScanSteps};
-use super::settings::{PageAlert, provider_name};
+use super::settings::PageAlert;
 use super::tickets::TicketBox;
 use super::words::{self, Record, number};
 use super::{age, counted, dollars, main_button, upper_first};
@@ -743,8 +743,8 @@ fn facts(view: &ReviewView) -> Vec<(String, String)> {
         ("Time".to_owned(), record.of_calls(time)),
         ("Cost".to_owned(), dollars(spent.cost_usd)),
     ]);
-    let providers = view.page.review.gateways.iter();
-    let providers: Vec<_> = providers.map(|id| words::name(provider_name(id))).collect();
+    let providers = view.page.review.providers.iter();
+    let providers: Vec<_> = providers.map(|name| words::name(name)).collect();
     match providers.as_slice() {
         [] => {}
         [one] => facts.push(("Provider".to_owned(), one.clone().into_owned())),

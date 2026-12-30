@@ -1021,7 +1021,7 @@ mod tests {
         let lasting = ReviewError::Model(LlmError::NoGateway);
         assert_eq!(total_wait(&lasting.into()), Duration::ZERO);
         let unpaid = ReviewError::Model(LlmError::OutOfCredit {
-            gateway: GatewayKind::OpenRouter,
+            gateway: GatewayKind::OpenRouter.into(),
             message: String::new(),
             retry_after: None,
         });
@@ -1055,7 +1055,7 @@ mod tests {
             until_limit_resets(&ReviewError::Model(error).into(), now).map(|wait| wait.as_secs())
         };
         let provider = |period| LlmError::ProviderLimit {
-            gateway: GatewayKind::OpenRouter,
+            gateway: GatewayKind::OpenRouter.into(),
             limit_usd: 1.0,
             period,
             may_use_backup: false,

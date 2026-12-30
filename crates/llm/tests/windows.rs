@@ -5,7 +5,7 @@ mod support;
 
 use knightsaber_llm::{CallProblem, GatewayKind, LlmError, Prompt, Windows};
 use serde_json::{Value, json};
-use support::{Answer, PROMPT, answers, client, gateway, good};
+use support::{Answer, OWN_SERVER, PROMPT, answers, client, gateway, good};
 use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -52,7 +52,7 @@ async fn an_answer_gets_the_room_that_a_small_server_has_left() {
         ..PROMPT
     };
     // Nobody has said how much it reads, so its refusal does.
-    let unknown = client(vec![gateway(GatewayKind::OwnServer, &server)]);
+    let unknown = client(vec![gateway(OWN_SERVER, &server)]);
     let answer = unknown.complete::<Answer>(&prompt).await.unwrap();
     assert_eq!(answer.output.word, "hi");
     let sent = asked(&server).await;
@@ -61,7 +61,7 @@ async fn an_answer_gets_the_room_that_a_small_server_has_left() {
     assert!((4_000..6_000).contains(&sent[1]), "{sent:?}");
 
     // Where it is known, the first request fits.
-    let mut own = gateway(GatewayKind::OwnServer, &server);
+    let mut own = gateway(OWN_SERVER, &server);
     own.context = Some(8192);
     client(vec![own]).complete::<Answer>(&prompt).await.unwrap();
     assert_eq!(asked(&server).await[2..], [sent[1]]);
@@ -99,7 +99,7 @@ async fn a_prompt_that_does_not_fit_is_told_apart_from_every_other_refusal() {
             user: &user,
             ..PROMPT
         };
-        let own = client(vec![gateway(GatewayKind::OwnServer, &server)]);
+        let own = client(vec![gateway(OWN_SERVER, &server)]);
         let error = own.complete::<Answer>(&prompt).await.unwrap_err();
         assert!(matches!(error, LlmError::TooLong { .. }), "{error} {body}");
         assert!(error.is_cut_off() && !error.is_transient());
@@ -111,7 +111,7 @@ async fn a_prompt_that_does_not_fit_is_told_apart_from_every_other_refusal() {
     let server = MockServer::start().await;
     let other = json!({"error": {"message": "the schema is not supported"}});
     answers(&server, ResponseTemplate::new(400).set_body_json(other)).await;
-    let own = client(vec![gateway(GatewayKind::OwnServer, &server)]);
+    let own = client(vec![gateway(OWN_SERVER, &server)]);
     let error = own.complete::<Answer>(&PROMPT).await.unwrap_err();
     assert!(matches!(error, LlmError::Rejected { .. }) && !error.is_cut_off());
 }
@@ -119,7 +119,7 @@ async fn a_prompt_that_does_not_fit_is_told_apart_from_every_other_refusal() {
 #[tokio::test]
 async fn nothing_is_sent_when_it_cannot_fit() {
     let server = MockServer::start().await;
-    let mut own = gateway(GatewayKind::OwnServer, &server);
+    let mut own = gateway(OWN_SERVER, &server);
     own.context = Some(4096);
     let user = "x".repeat(12_000);
     let prompt = Prompt {
@@ -134,7 +134,7 @@ async fn nothing_is_sent_when_it_cannot_fit() {
 
 /// What the client believes after it has asked the server.
 async fn measured(server: &MockServer) -> Option<u32> {
-    let mut own = client(vec![gateway(GatewayKind::OwnServer, server)]);
+    let mut own = client(vec![gateway(OWN_SERVER, server)]);
     own.measure(&mut Windows::default()).await;
     own.window()
 }
@@ -197,7 +197,7 @@ async fn only_own_servers_are_measured_and_each_model_once() {
     assert!(server.received_requests().await.unwrap().is_empty());
 
     for _ in 0..2 {
-        let mut own = client(vec![gateway(GatewayKind::OwnServer, &server)]);
+        let mut own = client(vec![gateway(OWN_SERVER, &server)]);
         own.measure(&mut windows).await;
     }
     let requests = server.received_requests().await.unwrap();

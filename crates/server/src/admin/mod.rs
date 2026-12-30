@@ -191,6 +191,11 @@ pub(crate) fn router(
         )
         .route("/settings/{provider}", get(providers::show))
         .route("/settings/{provider}/key", post(providers::save_key))
+        .route("/settings/{provider}/name", post(providers::rename))
+        .route(
+            "/settings/{provider}/by-hand",
+            post(providers::save_by_hand),
+        )
         .route("/settings/{provider}/test", post(providers::test_key))
         .route("/settings/{provider}/refresh", post(providers::refresh))
         .route("/settings/{provider}/limits", post(providers::save_limits))

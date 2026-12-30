@@ -112,6 +112,8 @@ impl Refresher {
                 round.report(&error, &problem);
                 false
             }
+            // Its models were entered by hand, or somebody has to do that.
+            Ok(Err(error)) if kind.is_own_server() && error.is_missing_list() => true,
             Ok(Err(error)) => {
                 tracing::warn!(provider = %kind, %error, "could not update the list of models");
                 true
@@ -147,17 +149,12 @@ fn longer(wait: Duration) -> Duration {
 }
 
 impl Providers {
-    /// Tests a connection and notes the answer about the key, if there is one.
-    pub async fn check(&self, connection: &Connection) -> sqlx::Result<Result<(), LlmError>> {
+    /// Asks about the key and notes the answer, if there is one.
+    async fn check(&self, connection: &Connection) -> sqlx::Result<Result<(), LlmError>> {
         let answer = self.http.check_key(connection).await;
         let problem = answer.as_ref().err().map(LlmError::problem);
         self.note_key(connection, problem).await?;
         Ok(answer)
-    }
-
-    /// Asks a connection that is not saved yet whether it takes the key.
-    pub async fn try_key(&self, connection: &Connection) -> Result<(), LlmError> {
-        self.http.check_key(connection).await
     }
 
     /// Tests the key and gets the list of models. The outer error is about the database.
@@ -207,7 +204,7 @@ impl Providers {
 
 #[cfg(test)]
 mod tests {
-    use knightsaber_llm::{CallProblem, HttpClient};
+    use knightsaber_llm::{CallProblem, HttpClient, OwnServer};
     use serde_json::json;
     use sqlx::PgPool;
     use wiremock::matchers::path;
@@ -347,9 +344,10 @@ mod tests {
                 .await;
         }
         let url = outside.uri();
+        let own_server = GatewayKind::OwnServer(OwnServer::FIRST);
         let env = EnvKeys::default()
             .with(GatewayKind::Mistral, "key", Some(&url))
-            .with(GatewayKind::OwnServer, "key", Some(&own.uri()));
+            .with(own_server, "key", Some(&own.uri()));
         let providers = Providers::new(pool, HttpClient::new().unwrap(), env, None);
         providers.take_over(&Settings::default()).await.unwrap();
         let refresher = Refresher {
@@ -404,7 +402,7 @@ mod tests {
     /// An admin can replace a key or an address while the provider still thinks about the old one.
     #[sqlx::test(migrator = "crate::MIGRATIONS")]
     async fn late_answers_to_a_replaced_connection_change_nothing(pool: PgPool) {
-        let own = GatewayKind::OwnServer;
+        let own = GatewayKind::OwnServer(OwnServer::FIRST);
         let vault = Vault::new(&"0123456789abcdef0123456789abcdef".into()).unwrap();
         let http = HttpClient::new().unwrap();
         let providers = Providers::new(pool.clone(), http, EnvKeys::default(), Some(vault));

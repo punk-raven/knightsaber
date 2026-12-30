@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use knightsaber_llm::{
-    CallStep, Connection, GatewayConfig, GatewayKind, HttpClient, ModelClient, Price, Prompt,
-    Purpose, Retention,
+    CallStep, Connection, GatewayConfig, GatewayKind, HttpClient, ModelClient, OwnServer, Price,
+    Prompt, Purpose, Retention,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -24,12 +24,10 @@ pub const PROMPT: Prompt<'static> = Prompt {
     max_output_tokens: 100,
 };
 
+pub const OWN_SERVER: GatewayKind = GatewayKind::OwnServer(OwnServer::FIRST);
+
 pub fn connection(kind: GatewayKind, server: &MockServer) -> Connection {
-    Connection {
-        kind,
-        base_url: server.uri(),
-        api_key: Some("test-key".into()),
-    }
+    Connection::new(kind, server.uri(), Some("test-key".into()))
 }
 
 pub fn gateway(kind: GatewayKind, server: &MockServer) -> GatewayConfig {

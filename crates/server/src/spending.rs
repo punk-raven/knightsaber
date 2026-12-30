@@ -6,13 +6,15 @@ use std::time::Duration;
 
 use knightsaber_engine::SHARE_FOR_LOOKS;
 use knightsaber_llm::{
-    Budget, CallStep, Cost, GatewayKind, LimitPeriod, LlmError, Pending, PlannedCall, ReservationId,
+    Budget, CallStep, Cost, GatewayKind, LimitPeriod, LlmError, NamedGateway, Pending, PlannedCall,
+    ReservationId,
 };
 use sqlx::{PgConnection, PgPool};
 use tokio::sync::Notify;
 
 use crate::calls::{Payer, Work};
 use crate::locks::begin_locked;
+use crate::providers::Names;
 use crate::settings::Limits;
 
 /// Taken by every reservation, so that two never both take the last dollar.
@@ -32,7 +34,10 @@ pub(crate) struct Spending {
 /// What one model has cost since midnight UTC.
 #[derive(Debug, sqlx::FromRow)]
 pub(crate) struct ModelSpending {
-    pub gateway: String,
+    gateway: String,
+    /// The name of the provider for people.
+    #[sqlx(skip)]
+    pub provider: String,
     pub model: String,
     pub usd: f64,
     pub estimated_usd: f64,
@@ -59,6 +64,8 @@ struct ProviderSpent {
     day_usd: f64,
     month_usd: f64,
     waits_at_limit: bool,
+    /// What the operator calls it, if it is an own server.
+    own_name: Option<String>,
     #[sqlx(flatten)]
     spent: ProviderSpending,
     held: f64,
@@ -141,12 +148,17 @@ impl Spending {
 
     /// Lists what was spent today, highest first.
     pub async fn today(&self) -> sqlx::Result<Vec<ModelSpending>> {
-        sqlx::query_as(
+        let mut models: Vec<ModelSpending> = sqlx::query_as(
             "SELECT gateway, model, usd, estimated_usd FROM spending
              WHERE day = utc_today() ORDER BY usd DESC, gateway, model",
         )
         .fetch_all(&self.pool)
-        .await
+        .await?;
+        let names = Names::load(&self.pool).await?;
+        for spent in &mut models {
+            spent.provider = names.of_id(&spent.gateway);
+        }
+        Ok(models)
     }
 
     /// Adds up what each provider has cost.
@@ -216,7 +228,10 @@ impl ProviderSpent {
         for (period, limit_usd, spent) in limits {
             if spent + call.most_usd > limit_usd {
                 return Err(LlmError::ProviderLimit {
-                    gateway: call.gateway,
+                    gateway: NamedGateway {
+                        kind: call.gateway,
+                        own_name: self.own_name.as_deref().map(Into::into),
+                    },
                     limit_usd,
                     period,
                     may_use_backup: !self.waits_at_limit,
@@ -237,6 +252,7 @@ pub(crate) async fn provider_has_room(
     // Read at every call, so that a change counts at once.
     let provider: Option<ProviderSpent> = sqlx::query_as(
         "SELECT day_usd, month_usd, waits_at_limit,
+             (SELECT name FROM own_servers WHERE number = $2) AS own_name,
              COALESCE((SELECT sum(usd) FROM spending
                        WHERE gateway = $1 AND day = utc_today()), 0) AS today,
              COALESCE((SELECT sum(usd) FROM spending
@@ -246,6 +262,7 @@ pub(crate) async fn provider_has_room(
          FROM providers WHERE id = $1",
     )
     .bind(call.gateway.id())
+    .bind(Names::number(call.gateway))
     .fetch_optional(connection)
     .await
     .map_err(accounting)?;
@@ -429,7 +446,10 @@ mod tests {
                 matches!(
                     refused,
                     LlmError::ProviderLimit {
-                        gateway: GatewayKind::Groq,
+                        gateway: NamedGateway {
+                            kind: GatewayKind::Groq,
+                            ..
+                        },
                         period: LimitPeriod::Day,
                         may_use_backup: true,
                         ..

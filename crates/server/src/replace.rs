@@ -65,6 +65,8 @@ impl Affected {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Candidate {
     pub choice: ModelChoice,
+    /// The name of the provider.
+    pub provider: String,
     pub name: String,
     /// For a million output tokens, which says best how strong an unknown model is.
     usd: f64,
@@ -118,6 +120,7 @@ pub(crate) fn candidates(providers: &[Provider], leaving: &Leaving) -> Vec<Candi
         models.filter_map(|model| {
             Some(Candidate {
                 choice: ModelChoice::new(provider.kind, &model.id).ok()?,
+                provider: provider.name.clone(),
                 name: model.name.clone(),
                 usd: output_usd(model)?,
             })

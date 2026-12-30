@@ -9,12 +9,14 @@ mod embedding;
 mod env;
 mod error;
 mod gateway;
+mod key_header;
 mod listing;
 mod price;
 mod provider;
 mod retention;
 mod schema;
 mod share;
+mod trial;
 mod window;
 
 pub use address::{AddressError, own_address};
@@ -27,7 +29,10 @@ pub use client::{BYTES_FOR_A_TOKEN, Completion, HttpClient, ModelClient, Prompt,
 pub use embedding::{SUGGESTED_EMBEDDINGS, SuggestedEmbedding};
 pub use env::{BadSetting, EnvKeys};
 pub use error::{LimitPeriod, LlmError};
-pub use gateway::{Connection, GatewayConfig, GatewayGroup, GatewayKind};
+pub use gateway::{
+    Connection, GatewayConfig, GatewayGroup, GatewayKind, NamedGateway, OwnServer, UnknownGateway,
+};
+pub use key_header::{KeyHeader, KeyHeaderError};
 pub use listing::ListedModel;
 pub use price::{Price, Rates, Tier};
 pub use retention::{Assurance, Retention, RetentionControl, ZeroRetention, ZeroRoute, ZeroRoutes};

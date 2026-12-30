@@ -129,16 +129,16 @@ fn needs(settings: &Settings, providers: &[Provider]) -> Vec<Need> {
     }
     let mut needs = Vec::new();
     for provider in providers.iter().filter(|provider| provider.is_on) {
-        let kind = provider.kind;
+        let name = &provider.name;
         let text = match provider.problem {
             _ if provider.source == KeySource::Unreadable => {
-                format!("The saved key for {kind} cannot be read. Enter it again.")
+                format!("The saved key for {name} cannot be read. Enter it again.")
             }
-            Some(CallProblem::KeyRefused) => format!("{kind} refused the API key"),
-            Some(CallProblem::OutOfCredit) => format!("{kind} is out of credit"),
+            Some(CallProblem::KeyRefused) => format!("{name} refused the API key"),
+            Some(CallProblem::OutOfCredit) => format!("{name} is out of credit"),
             _ => continue,
         };
-        needs.push(bad(text, format!("/settings/{}", kind.id())));
+        needs.push(bad(text, format!("/settings/{}", provider.kind.id())));
     }
     for missing in settings.missing(providers) {
         let page = if missing.is_about_provider() {

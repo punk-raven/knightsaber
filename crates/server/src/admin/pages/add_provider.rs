@@ -2,7 +2,9 @@
 
 use knightsaber_llm::{GatewayGroup, GatewayKind};
 use knightsaber_ui::components::{Button, ButtonColor, ButtonVariant};
-use knightsaber_ui::parts::{AmountStepper, AmountUnit, Overlay, TextField, TextKind, TileTone};
+use knightsaber_ui::parts::{
+    AmountStepper, AmountUnit, LetterTile, Overlay, TextArea, TextField, TextKind, TileTone,
+};
 use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 
 use super::provider::HIGHEST_MONTH_USD;
@@ -11,8 +13,9 @@ use super::replace::Replace;
 use super::settings::{Labeled, PageAlert};
 use super::{amount, counted, main_button, quiet_link};
 use crate::admin::notice::{NO_SECRET, Refusal};
+use crate::admin::providers::Place;
 use crate::admin::settings::Section;
-use crate::providers::{Model, Promise, ProviderLimits};
+use crate::providers::{KnownServer, Model, Promise, ProviderLimits};
 use crate::settings::Limits;
 
 const STEPS: [&str; 4] = ["Provider", "Key", "Models", "Limits"];
@@ -21,6 +24,7 @@ pub(super) const TITLE: &str = "dialog-title";
 pub(in crate::admin) enum Dialog {
     Choose(Choose),
     Key(Key),
+    Server(Box<Server>),
     Models(Models),
     Limits(LimitsForm),
     Remove(Remove),
@@ -51,6 +55,7 @@ impl<L: DataLoader> WebRenderSync<L> for Content {
         match self.0 {
             Dialog::Choose(choose) => choose.render(cx),
             Dialog::Key(key) => key.render(cx),
+            Dialog::Server(server) => server.render(cx),
             Dialog::Models(models) => models.render(cx),
             Dialog::Limits(limits) => limits.render(cx),
             Dialog::Remove(remove) => remove.render(cx),
@@ -127,20 +132,24 @@ impl<L: DataLoader> WebRenderSync<L> for Cancel<'_> {
 pub(in crate::admin) struct Choose {
     /// Those that are not connected yet and match what was typed.
     pub offered: Vec<GatewayKind>,
+    /// Those that match what was typed. There can be any number of each.
+    pub servers: Vec<KnownServer>,
     pub q: String,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for Choose {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let group = |group, title| Group {
-            title,
-            kinds: self
-                .offered
-                .iter()
-                .copied()
-                .filter(|kind| kind.group() == group)
-                .collect(),
+        let group = |group, title| {
+            let kinds = self.offered.iter().copied();
+            Group {
+                title,
+                places: kinds
+                    .filter(|kind| kind.group() == group)
+                    .map(Place::Provider)
+                    .collect(),
+            }
         };
+        let servers = self.servers.iter().copied().map(Place::New).collect();
         html_sync! {
             {Header { title: "Add a provider", step: 0 }}
             <div class="pb-dialog-body">
@@ -158,8 +167,9 @@ impl<L: DataLoader> WebRenderSync<L> for Choose {
                 </form>
                 <div class="pb-section" id="provider-list">
                     {group(GatewayGroup::Maker, "Direct from the maker")}
+                    {Group { title: OWN_SERVERS, places: servers }}
                     {group(GatewayGroup::Platform, "Many models in one place")}
-                    {self.offered.is_empty().then(|| html_sync! {
+                    {(self.offered.is_empty() && self.servers.is_empty()).then(|| html_sync! {
                         <p class="pb-lead">"No provider matches."</p>
                     })}
                 </div>
@@ -173,28 +183,31 @@ impl<L: DataLoader> WebRenderSync<L> for Choose {
     }
 }
 
+/// The title above the known servers.
+pub(super) const OWN_SERVERS: &str = "On your own computer or server";
+
 struct Group {
     title: &'static str,
-    kinds: Vec<GatewayKind>,
+    places: Vec<Place>,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for Group {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        if self.kinds.is_empty() {
+        if self.places.is_empty() {
             return Ok(());
         }
         html_sync! {
             <h3 class="pb-small-title">{self.title}</h3>
             <div class="pb-choices">
-                {for kind in self.kinds {
-                    let href = format!("/settings/add/{}", kind.id());
+                {for place in self.places {
+                    let href = format!("/settings/add/{}", place.id());
                     html_sync! {
                         <a href={href}>
-                            {tile(kind, TileTone::Off)}
+                            {place.tile(TileTone::Off)}
                             <span>
-                                {kind.name()}
-                                {(kind == GatewayKind::OwnServer).then(|| html_sync! {
-                                    <small>"Ollama, vLLM and others"</small>
+                                {place.name().as_ref()}
+                                {(place == Place::New(KnownServer::Custom)).then(|| html_sync! {
+                                    <small>"Any other server or cloud"</small>
                                 })}
                             </span>
                         </a>
@@ -206,9 +219,65 @@ impl<L: DataLoader> WebRenderSync<L> for Group {
     }
 }
 
+impl Place {
+    pub(super) fn tile(self, tone: TileTone) -> LetterTile<'static> {
+        match self {
+            Self::Provider(kind) => tile(kind, tone),
+            Self::New(server) => LetterTile {
+                letters: server.initials(),
+                tone,
+            },
+        }
+    }
+}
+
+/// What someone has entered about an own server, except its key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(in crate::admin) struct ServerFields {
+    pub name: String,
+    pub address: String,
+    /// Carries the key. Empty for the usual one.
+    pub header: String,
+    /// One name in each line.
+    pub models: String,
+}
+
+pub(super) const ADDRESS_HINT: &str = "A local address is allowed. knightsaber sends code there. If \
+    knightsaber runs in Docker, localhost is its container. Use host.docker.internal for this \
+    computer.";
+pub(super) const HEADER_HINT: &str = "Leave it empty for the usual Authorization: Bearer. In a named \
+    header, such as api-key for Azure, the key stands alone.";
+pub(super) const MODELS_HINT: &str = "Only for a server without a list of models. One name in each \
+    line. To test it, each model is asked one short question.";
+
+/// How a header is entered.
+pub(super) fn header_field(value: &str) -> TextField<'_> {
+    TextField {
+        kind: TextKind::Code,
+        id: Some("header"),
+        name: Some("header"),
+        value: Some(value),
+        placeholder: Some("Authorization"),
+        ..TextField::default()
+    }
+}
+
+/// How the names of models are entered.
+pub(super) fn models_area(value: &str) -> TextArea<'_> {
+    TextArea {
+        id: Some("models"),
+        name: Some("models"),
+        value,
+        placeholder: Some("my-model"),
+        required: false,
+        invalid: false,
+        described_by: None,
+    }
+}
+
+/// Connects a provider with its key.
 pub(in crate::admin) struct Key {
     pub kind: GatewayKind,
-    pub address: String,
     pub can_save_keys: bool,
     pub refusal: Option<Refusal>,
 }
@@ -216,14 +285,8 @@ pub(in crate::admin) struct Key {
 impl<L: DataLoader> WebRenderSync<L> for Key {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let kind = self.kind;
-        let is_own_server = kind == GatewayKind::OwnServer;
-        let title = if is_own_server {
-            "Connect your server".to_owned()
-        } else {
-            format!("Connect {kind}")
-        };
+        let title = format!("Connect {kind}");
         let action = format!("/settings/add/{}", kind.id());
-        let can_continue = self.can_save_keys || is_own_server;
         html_sync! {
             {Header {
                 title: html_sync! {
@@ -236,47 +299,146 @@ impl<L: DataLoader> WebRenderSync<L> for Key {
                 <div class="pb-dialog-body">
                     {ErrorText(self.refusal.as_ref())}
                     {(!self.can_save_keys).then_some(PageAlert { text: NO_SECRET, is_error: false })}
-                    {is_own_server.then(|| html_sync! {
-                        {Labeled {
-                            id: "address",
-                            label: "Address",
-                            control: TextField {
-                                kind: TextKind::Code,
-                                id: Some("address"),
-                                name: Some("address"),
-                                value: Some(&self.address),
-                                placeholder: Some("http://my-server:8000/v1"),
-                                required: true,
-                                autofocus: true,
-                                ..TextField::default()
-                            },
-                        }}
-                        <p class="pb-lead">"A local address is allowed. knightsaber sends code there."</p>
-                    })}
                     {if self.can_save_keys {
                         Labeled {
                             id: "key",
-                            label: if is_own_server { "API key, if it needs one" } else { "API key" },
+                            label: "API key",
                             control: TextField {
                                 kind: TextKind::Secret,
                                 id: Some("key"),
                                 name: Some("key"),
                                 placeholder: Some("Paste the key"),
-                                required: !is_own_server,
-                                autofocus: !is_own_server,
+                                required: true,
+                                autofocus: true,
                                 ..TextField::default()
                             },
                         }.render(cx)?;
                     }}
                     {kind.warning().map(|text| PageAlert { text, is_error: false })}
-                    {self.can_save_keys.then(|| html_sync! {
-                        <p class="pb-lead">"Stored encrypted and never shown again."</p>
+                    {self.can_save_keys.then_some(StoredEncrypted)}
+                </div>
+                <footer class="pb-dialog-foot">
+                    <span data-close>{quiet_link("/settings/add", "Back")}</span>
+                    <span class="pb-space"></span>
+                    {self.can_save_keys.then(|| main_button("Test key"))}
+                </footer>
+            </form>
+        }
+        .render(cx)
+    }
+}
+
+struct StoredEncrypted;
+
+impl<L: DataLoader> WebRenderSync<L> for StoredEncrypted {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        html_sync! { <p class="pb-lead">"Stored encrypted and never shown again."</p> }.render(cx)
+    }
+}
+
+/// After a refusal, because a key is never sent back to the page.
+pub(super) const KEY_AGAIN: &str =
+    "If it needs a key, enter it again. It is never sent back to this page.";
+
+/// Connects a server of the operator.
+pub(in crate::admin) struct Server {
+    pub place: Place,
+    pub fields: ServerFields,
+    pub can_save_keys: bool,
+    pub refusal: Option<Refusal>,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for Server {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let fields = &self.fields;
+        let title = match self.place {
+            Place::New(KnownServer::Custom) | Place::Provider(_) => {
+                "Connect your server".to_owned()
+            }
+            Place::New(server) => format!("Connect {}", server.name()),
+        };
+        let action = format!("/settings/add/{}", self.place.id());
+        let is_custom = self.place.is_custom();
+        let asks_models = is_custom || matches!(self.refusal, Some(Refusal::NoList(_)));
+        html_sync! {
+            {Header {
+                title: html_sync! {
+                    {self.place.tile(TileTone::Off)}
+                    {title}
+                },
+                step: 1,
+            }}
+            <form class="pb-dialog-form" method="post" action={action} data-inplace>
+                <div class="pb-dialog-body">
+                    {ErrorText(self.refusal.as_ref())}
+                    {(!self.can_save_keys).then_some(PageAlert { text: NO_SECRET, is_error: false })}
+                    {Labeled {
+                        id: "name",
+                        label: "Name",
+                        control: TextField {
+                            id: Some("name"),
+                            name: Some("name"),
+                            value: Some(&fields.name),
+                            required: true,
+                            ..TextField::default()
+                        },
+                    }}
+                    {Labeled {
+                        id: "address",
+                        label: "Address",
+                        control: TextField {
+                            kind: TextKind::Code,
+                            id: Some("address"),
+                            name: Some("address"),
+                            value: Some(&fields.address),
+                            placeholder: Some("http://my-server:8000/v1"),
+                            required: true,
+                            autofocus: true,
+                            ..TextField::default()
+                        },
+                    }}
+                    <p class="pb-lead">{ADDRESS_HINT}</p>
+                    {if self.can_save_keys {
+                        Labeled {
+                            id: "key",
+                            label: "API key, if it needs one",
+                            control: TextField {
+                                kind: TextKind::Secret,
+                                id: Some("key"),
+                                name: Some("key"),
+                                placeholder: Some("Paste the key"),
+                                ..TextField::default()
+                            },
+                        }.render(cx)?;
+                    }}
+                    {match (self.can_save_keys, &self.refusal) {
+                        (false, _) => {}
+                        (true, None) => StoredEncrypted.render(cx)?,
+                        (true, Some(_)) => {
+                            html_sync! { <p class="pb-lead">{KEY_AGAIN}</p> }.render(cx)?;
+                        }
+                    }}
+                    {(is_custom && self.can_save_keys).then(|| html_sync! {
+                        {Labeled {
+                            id: "header",
+                            label: "Header for the key",
+                            control: header_field(&fields.header),
+                        }}
+                        <p class="pb-lead">{HEADER_HINT}</p>
+                    })}
+                    {asks_models.then(|| html_sync! {
+                        {Labeled {
+                            id: "models",
+                            label: "Models, if it does not list them",
+                            control: models_area(&fields.models),
+                        }}
+                        <p class="pb-lead">{MODELS_HINT}</p>
                     })}
                 </div>
                 <footer class="pb-dialog-foot">
                     <span data-close>{quiet_link("/settings/add", "Back")}</span>
                     <span class="pb-space"></span>
-                    {can_continue.then(|| main_button(if is_own_server { "Test server" } else { "Test key" }))}
+                    {main_button("Test server")}
                 </footer>
             </form>
         }
@@ -299,7 +461,7 @@ impl<L: DataLoader> WebRenderSync<L> for Models {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let action = format!("/settings/add/{}/models", self.kind.id());
         let count = self.models.len();
-        let accepted = if self.kind == GatewayKind::OwnServer {
+        let accepted = if self.kind.is_own_server() {
             "Server answered."
         } else {
             "Key accepted."
@@ -326,6 +488,7 @@ impl<L: DataLoader> WebRenderSync<L> for Models {
                                 model,
                                 is_chosen: is_chosen(model),
                                 is_used: self.used.contains(&model.id),
+                                can_be_free: self.kind.is_own_server(),
                                 keeps_data: self.promise.leaves_out(&model.id),
                             }.render(cx)?;
                         }}
@@ -354,6 +517,8 @@ struct Pick<'a> {
     model: &'a Model,
     is_chosen: bool,
     is_used: bool,
+    /// Whether it can be used without a price.
+    can_be_free: bool,
     keeps_data: bool,
 }
 
@@ -362,14 +527,16 @@ impl<L: DataLoader> WebRenderSync<L> for Pick<'_> {
         let model = self.model;
         let rates = model.price().map(|price| price.rates);
         // One that a step uses stays on whatever is ticked here.
-        let is_fixed = self.is_used || rates.is_none();
+        let is_off = rates.is_none() && !self.can_be_free;
+        let is_fixed = self.is_used || is_off;
         let note = match (self.is_used, rates) {
             (true, _) => "Used by your settings",
+            (false, None) if self.can_be_free => "Counts as free until you set a price",
             (false, None) => "Set a price later to use it",
             (false, Some(_)) => &model.id,
         };
         html_sync! {
-            <label data-off={rates.is_none().then_some("true")}>
+            <label data-off={is_off.then_some("true")}>
                 <input
                     type="checkbox"
                     name="model"
@@ -392,6 +559,7 @@ impl<L: DataLoader> WebRenderSync<L> for Pick<'_> {
 
 pub(in crate::admin) struct LimitsForm {
     pub kind: GatewayKind,
+    pub name: String,
     pub limits: ProviderLimits,
     pub refusal: Option<Refusal>,
 }
@@ -401,10 +569,11 @@ impl<L: DataLoader> WebRenderSync<L> for LimitsForm {
         let id = self.kind.id();
         let action = format!("/settings/add/{id}/limits");
         let back = format!("/settings/add/{id}/models");
-        let name = within_text(self.kind);
-        let add = match self.kind {
-            GatewayKind::OwnServer => "Add server".to_owned(),
-            kind => format!("Add {kind}"),
+        let name = within_text(&self.name);
+        let add = if self.kind.is_own_server() {
+            "Add server".to_owned()
+        } else {
+            format!("Add {}", self.name)
         };
         let row = |name, label, usd, max| LimitRow {
             name,
@@ -461,15 +630,17 @@ impl<L: DataLoader> WebRenderSync<L> for LimitRow {
 }
 
 /// The name as it stands inside a sentence.
-pub(super) fn within_text(kind: GatewayKind) -> &'static str {
-    match kind {
-        GatewayKind::OwnServer => "your own server",
-        kind => kind.name(),
+pub(super) fn within_text(name: &str) -> &str {
+    match name {
+        // What a server is called before anyone gives it a name.
+        "Your own server" => "your own server",
+        name => name,
     }
 }
 
 pub(in crate::admin) struct Remove {
     pub kind: GatewayKind,
+    pub name: String,
     /// Whether the key in the environment takes over.
     pub is_in_env: bool,
     /// The page to come back to.
@@ -478,7 +649,7 @@ pub(in crate::admin) struct Remove {
 
 impl<L: DataLoader> WebRenderSync<L> for Remove {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let name = within_text(self.kind);
+        let name = within_text(&self.name);
         let action = format!("/settings/{}/remove", self.kind.id());
         let text = if self.is_in_env {
             format!(

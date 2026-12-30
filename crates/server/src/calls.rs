@@ -117,7 +117,7 @@ impl AttemptLog {
         .bind(self.claim)
         .bind(purpose.step.name())
         .bind(part)
-        .bind(last.map_or("", |last| last.gateway.id()))
+        .bind(last.map(|last| last.gateway.id()).unwrap_or_default())
         .bind(last.map_or("", |last| &last.model))
         .bind(stored(usage.input_tokens))
         .bind(stored(usage.output_tokens))

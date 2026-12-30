@@ -753,7 +753,7 @@ pub(in crate::admin) struct MemoryPage {
     pub settings: MemorySettings,
     pub progress: ByMeaning,
     /// Those that are on and can make vectors.
-    pub providers: Vec<GatewayKind>,
+    pub providers: Vec<(GatewayKind, String)>,
 }
 
 /// How the form writes that no model is wanted.
@@ -784,20 +784,24 @@ impl<L: DataLoader> WebRenderSync<L> for MemoryPage {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let chosen = self.settings.embedding.as_ref();
         let current = chosen.map_or_else(|| NO_MODEL.to_owned(), value_of);
-        let suggested = self.providers.iter().map(|kind| {
+        let suggested = self.providers.iter().map(|(kind, name)| {
             let models = SUGGESTED_EMBEDDINGS.iter();
             let models = models.filter(|model| model.provider == *kind);
             let models =
                 models.map(|model| (format!("{} {}", kind.id(), model.model), model.model));
-            (kind.name(), models.collect::<Vec<_>>())
+            (name.clone(), models.collect::<Vec<_>>())
         });
         let mut offered: Vec<_> = suggested.filter(|(_, models)| !models.is_empty()).collect();
-        let is_offered = |(_, models): &(_, Vec<(String, &str)>)| {
+        let is_offered = |(_, models): &(String, Vec<(String, &str)>)| {
             models.iter().any(|(value, _)| *value == current)
         };
         if let Some(choice) = chosen.filter(|_| !offered.iter().any(is_offered)) {
             let other = (current.clone(), choice.model());
-            offered.push((choice.provider().name(), vec![other]));
+            let mut names = self.providers.iter();
+            let name = names.find(|(kind, _)| *kind == choice.provider());
+            let name =
+                name.map_or_else(|| choice.provider().name().into(), |(_, name)| name.clone());
+            offered.push((name, vec![other]));
         }
         let option = |value, label| ValueOption { value, label };
         let none = [option(NO_MODEL, "Off")];
@@ -820,7 +824,9 @@ impl<L: DataLoader> WebRenderSync<L> for MemoryPage {
                 }),
         );
         let kinds = self.providers.iter();
-        let kinds: Vec<_> = kinds.map(|kind| option(kind.id(), kind.name())).collect();
+        let kinds: Vec<_> = kinds.map(|(kind, name)| (kind.id(), name)).collect();
+        let kinds = kinds.iter().map(|(id, name)| option(id, name));
+        let kinds: Vec<_> = kinds.collect();
         let kinds = [ValueGroup {
             label: None,
             options: &kinds,
@@ -1061,7 +1067,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderRows<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let ProviderRow { provider, spent } = self.row;
         let kind = provider.kind;
-        let name = kind.name();
+        let name = provider.name.as_str();
         let state = provider.state();
         let meter = Meter {
             spent_usd: spent.today,
@@ -1141,6 +1147,7 @@ impl<L: DataLoader> WebRenderSync<L> for ShowModels<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let Provider {
             kind,
+            name,
             models,
             model_count,
             ..
@@ -1159,7 +1166,7 @@ impl<L: DataLoader> WebRenderSync<L> for ShowModels<'_> {
                     id: Some(&id),
                     children: html_sync! {
                         {verb} " " {models.len()} " of " {*model_count} " models"
-                        <span class="pb-sr">" of " {kind.name()}</span>
+                        <span class="pb-sr">" of " {name.as_str()}</span>
                     },
                     href: &href,
                     size: Some(ButtonSize::Sm),
@@ -1235,11 +1242,11 @@ impl<L: DataLoader> WebRenderSync<L> for SwitchAndRemove<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let Provider {
             kind,
+            name,
             source,
             is_on,
             ..
         } = self.provider;
-        let name = kind.name();
         let page = format!("/settings/{}", kind.id());
         let (value, text) = if *is_on {
             ("off", "Switch off")
@@ -1256,7 +1263,7 @@ impl<L: DataLoader> WebRenderSync<L> for SwitchAndRemove<'_> {
                     size: Some(ButtonSize::Sm),
                     ..ActionButton::new("switch", value, html_sync! {
                         {text}
-                        <span class="pb-sr">" " {name}</span>
+                        <span class="pb-sr">" " {name.as_str()}</span>
                     })
                 }}
             </form>
@@ -1337,7 +1344,6 @@ impl<L: DataLoader> WebRenderSync<L> for SpendingRows<'_> {
             .render(cx);
         }
         for spent in self.models {
-            let provider = provider_name(&spent.gateway);
             TableRow {
                 class: None,
                 children: Some(html_sync! {
@@ -1345,7 +1351,7 @@ impl<L: DataLoader> WebRenderSync<L> for SpendingRows<'_> {
                         children: Some(html_sync! { <b>{spent.model.as_str()}</b> }),
                         ..TableCell::default()
                     }}
-                    {TableCell { class: Some("is-wide"), children: Some(provider) }}
+                    {TableCell { class: Some("is-wide"), children: Some(spent.provider.as_str()) }}
                     {MoneyCell { label: "Spent", usd: spent.usd }}
                     {MoneyCell { label: "Of it estimated", usd: spent.estimated_usd }}
                 }),
@@ -1354,11 +1360,6 @@ impl<L: DataLoader> WebRenderSync<L> for SpendingRows<'_> {
         }
         Ok(())
     }
-}
-
-/// The name for people of what is stored.
-pub(super) fn provider_name(id: &str) -> &str {
-    GatewayKind::from_id(id).map_or(id, |kind| kind.name())
 }
 
 struct MoneyCell {

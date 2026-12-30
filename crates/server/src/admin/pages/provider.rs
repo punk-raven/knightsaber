@@ -1,4 +1,3 @@
-use knightsaber_llm::GatewayKind;
 use knightsaber_ui::components::{Button, ButtonSize, Card, TableCell, TableRow};
 use knightsaber_ui::parts::{
     ActionButton, AmountStepper, AmountUnit, Checkbox, Column, EmptyState, FramedTable, PhoneLabel,
@@ -8,7 +7,9 @@ use proa::{DataLoader, WebContext, WebRenderSync, WriteError, html_sync};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use super::add_provider::Dialog;
+use super::add_provider::{
+    Dialog, HEADER_HINT, MODELS_HINT, ServerFields, header_field, models_area,
+};
 use super::columns::Told;
 use super::provider_parts::{
     ConfirmData, DataPromise, KeepsDataTag, Meter, PriceText, SaveWithoutScript, State, UsedBy,
@@ -57,8 +58,10 @@ pub(in crate::admin) struct ProviderPage {
     /// All of them, by name.
     pub models: Vec<Model>,
     pub filter: ModelFilter,
-    /// Whether the form for another key is open.
-    pub edits_key: bool,
+    /// The form that is open above the key.
+    pub edits: Option<Edit>,
+    /// What the forms of an own server show.
+    pub fields: ServerFields,
     /// The model whose price is being entered.
     pub priced: Option<String>,
     pub can_save_keys: bool,
@@ -83,7 +86,7 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
                 <a class="pb-back" href={Section::Providers.page()}>"Back to providers"</a>
                 <h1 class="pb-title pb-provider-title">
                     {tile(kind, self.provider.tone())}
-                    {kind.name()}
+                    {self.provider.name.as_str()}
                     {self.provider.state()}
                 </h1>
             </div>
@@ -92,7 +95,8 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
                     {KeyCard {
                         provider: &self.provider,
                         base: &base,
-                        edits_key: self.edits_key,
+                        edits: self.edits,
+                        fields: &self.fields,
                         can_save_keys: self.can_save_keys,
                     }}
                     {LimitsCard { provider: &self.provider, base: &base, spent: self.spent }}
@@ -110,7 +114,8 @@ impl<L: DataLoader> WebRenderSync<L> for ProviderPage {
 struct KeyCard<'a> {
     provider: &'a Provider,
     base: &'a str,
-    edits_key: bool,
+    edits: Option<Edit>,
+    fields: &'a ServerFields,
     can_save_keys: bool,
 }
 
@@ -118,7 +123,7 @@ impl<L: DataLoader> WebRenderSync<L> for KeyCard<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let provider = self.provider;
         let state = provider.state();
-        let is_own_server = provider.kind == GatewayKind::OwnServer;
+        let is_own_server = provider.kind.is_own_server();
         let shows_form = self.can_save_keys || is_own_server;
         let test = format!("{}/test", self.base);
         let edit = format!("{}?edit=key", self.base);
@@ -127,7 +132,7 @@ impl<L: DataLoader> WebRenderSync<L> for KeyCard<'_> {
             _ if provider.key_end.is_empty() => "Hidden",
             _ => &provider.key_end,
         };
-        let is_editing = (self.edits_key || state.needs_key()) && shows_form;
+        let is_editing = (self.edits == Some(Edit::Key) || state.needs_key()) && shows_form;
         let address = provider.connection.as_ref();
         let address = address.filter(|_| is_own_server && !is_editing);
         Card {
@@ -142,12 +147,21 @@ impl<L: DataLoader> WebRenderSync<L> for KeyCard<'_> {
                 </div>
                 {if let Some(connection) = address {
                     html_sync! { <p class="pb-mono">{connection.base_url.as_str()}</p> }.render(cx)?;
+                    if let Some(header) = &connection.key_header {
+                        html_sync! {
+                            <p class="pb-lead">"Key in the header " <code>{header.as_str()}</code></p>
+                        }.render(cx)?;
+                    }
+                }}
+                {if is_own_server && self.edits == Some(Edit::Name) {
+                    NameForm { base: self.base, name: &self.fields.name }.render(cx)?;
                 }}
                 {if is_editing {
                     KeyForm {
                         provider,
+                        fields: self.fields,
                         action: &format!("{}/key", self.base),
-                        autofocus: self.edits_key,
+                        autofocus: self.edits == Some(Edit::Key),
                     }.render(cx)?;
                 } else {
                     html_sync! {
@@ -161,6 +175,9 @@ impl<L: DataLoader> WebRenderSync<L> for KeyCard<'_> {
                             {if shows_form {
                                 let text = if is_own_server { "Change" } else { "Replace key" };
                                 quiet_link(&edit, text).render(cx)?;
+                            }}
+                            {if is_own_server && self.edits != Some(Edit::Name) {
+                                quiet_link(&format!("{}?edit=name", self.base), "Rename").render(cx)?;
                             }}
                             <form method="post" action={test} data-inplace>
                                 {quiet_button(if is_own_server { "Test server" } else { "Test key" })}
@@ -181,16 +198,59 @@ impl<L: DataLoader> WebRenderSync<L> for KeyCard<'_> {
     }
 }
 
+/// Which form of a provider is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::admin) enum Edit {
+    Key,
+    Name,
+}
+
+struct NameForm<'a> {
+    base: &'a str,
+    name: &'a str,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for NameForm<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let action = format!("{}/name", self.base);
+        html_sync! {
+            <form class="pb-fields" method="post" action={action} data-inplace>
+                {Labeled {
+                    id: "name",
+                    label: "Name",
+                    control: TextField {
+                        id: Some("name"),
+                        name: Some("name"),
+                        value: Some(self.name),
+                        required: true,
+                        autofocus: true,
+                        ..TextField::default()
+                    },
+                }}
+                {main_button("Save name")}
+            </form>
+        }
+        .render(cx)
+    }
+}
+
 struct KeyForm<'a> {
     provider: &'a Provider,
+    fields: &'a ServerFields,
     action: &'a str,
     autofocus: bool,
 }
 
 impl<L: DataLoader> WebRenderSync<L> for KeyForm<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
-        let is_own_server = self.provider.kind == GatewayKind::OwnServer;
-        let connection = self.provider.connection.as_ref();
+        let is_own_server = self.provider.kind.is_own_server();
+        let has_key = self.provider.source != KeySource::NotNeeded;
+        let key_hint = match (is_own_server, has_key) {
+            (false, _) => "Paste the new key",
+            (true, true) => "Paste a new key",
+            (true, false) => "Paste a key, if it needs one",
+        };
         html_sync! {
             <form class="pb-fields" method="post" action={self.action} data-inplace>
                 {is_own_server.then(|| Labeled {
@@ -200,7 +260,7 @@ impl<L: DataLoader> WebRenderSync<L> for KeyForm<'_> {
                         kind: TextKind::Code,
                         id: Some("address"),
                         name: Some("address"),
-                        value: connection.map(|connection| connection.base_url.as_str()),
+                        value: Some(&self.fields.address),
                         required: true,
                         ..TextField::default()
                     },
@@ -209,16 +269,26 @@ impl<L: DataLoader> WebRenderSync<L> for KeyForm<'_> {
                     kind: TextKind::Secret,
                     id: Some("key"),
                     name: Some("key"),
-                    placeholder: Some(if is_own_server {
-                        "Paste a key, if it needs one"
-                    } else {
-                        "Paste the new key"
-                    }),
+                    placeholder: Some(key_hint),
                     required: !is_own_server,
                     autofocus: self.autofocus,
                     aria_label: Some("New API key"),
                     ..TextField::default()
                 }}
+                {(is_own_server && has_key).then(|| html_sync! {
+                    <p class="pb-lead">
+                        "Without a new key, the old one stays as long as the address stays."
+                    </p>
+                    {Checkbox { name: "no_key", checked: false, children: "Send no key" }}
+                })}
+                {is_own_server.then(|| html_sync! {
+                    {Labeled {
+                        id: "header",
+                        label: "Header for the key",
+                        control: header_field(&self.fields.header),
+                    }}
+                    <p class="pb-lead">{HEADER_HINT}</p>
+                })}
                 {main_button(if is_own_server { "Save server" } else { "Save key" })}
             </form>
         }
@@ -234,8 +304,8 @@ struct KeyState<'a> {
 impl<L: DataLoader> WebRenderSync<L> for KeyState<'_> {
     fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
         let provider = self.provider;
-        let name = provider.kind.name();
-        let is_own_server = provider.kind == GatewayKind::OwnServer;
+        let name = &provider.name;
+        let is_own_server = provider.kind.is_own_server();
         let (tone, text) = match (provider.key_state(), provider.accepted_at) {
             (State::KeyRefused, _) => ("bad", format!("{name} did not accept this key.")),
             (State::Unreadable, _) => (
@@ -421,7 +491,38 @@ impl<L: DataLoader> WebRenderSync<L> for ModelsSection<'_> {
                     ModelsList { page, base }.render(cx)?;
                 }}
                 <p class="pb-hint">"Prices are for 1 million tokens in US dollars."</p>
+                {(page.provider.kind.is_own_server() && !needs_key).then(|| ByHand {
+                    base,
+                    models: &page.fields.models,
+                })}
             </section>
+        }
+        .render(cx)
+    }
+}
+
+/// The names of models that the server does not list.
+struct ByHand<'a> {
+    base: &'a str,
+    models: &'a str,
+}
+
+impl<L: DataLoader> WebRenderSync<L> for ByHand<'_> {
+    fn render(self, cx: &mut WebContext<L>) -> Result<(), WriteError> {
+        let action = format!("{}/by-hand", self.base);
+        Card {
+            children: Some(html_sync! {
+                <form class="pb-fields" method="post" action={action} data-inplace>
+                    {Labeled {
+                        id: "models",
+                        label: "Models entered by hand",
+                        control: models_area(self.models),
+                    }}
+                    <p class="pb-lead">{MODELS_HINT}</p>
+                    <div>{quiet_button("Test and save")}</div>
+                </form>
+            }),
+            ..Card::default()
         }
         .render(cx)
     }
@@ -571,6 +672,9 @@ impl<L: DataLoader> WebRenderSync<L> for ModelRow<'_> {
                         })}
                         {model.is_refused.then_some(RefusedTag)}
                         {page.provider.promise.leaves_out(&model.id).then_some(KeepsDataTag)}
+                        {model.is_by_hand.then(|| html_sync! {
+                            " " <span class="pb-tag" data-tone="minor">"By hand"</span>
+                        })}
                         {(!model.is_listed).then(|| html_sync! {
                             " " <span class="pb-tag" data-tone="should">"Not listed any more"</span>
                         })}

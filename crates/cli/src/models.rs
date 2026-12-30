@@ -33,6 +33,8 @@ impl FromStr for ModelChoice {
             .split_once(':')
             .context("expected provider:model")?;
         ensure!(!model.is_empty(), "the model is missing");
+        // The panel and the database write the names with underscores.
+        let name = name.replace('_', "");
         let Some(provider) = GatewayKind::ALL
             .into_iter()
             .find(|kind| prefix(*kind) == name)
@@ -134,7 +136,7 @@ pub fn gateways(choices: &[ModelChoice], keys: &EnvKeys) -> Result<Vec<GatewayCo
     let gateways = choices.iter().map(|ModelChoice { provider, model }| {
         let connection = keys.connection(*provider).with_context(|| {
             let missing = match provider {
-                GatewayKind::OwnServer => "OWN_SERVER_URL",
+                GatewayKind::OwnServer(_) => "OWN_SERVER_URL",
                 _ => provider.key_variable(),
             };
             format!("set {missing}")
@@ -192,6 +194,7 @@ mod tests {
     #[test]
     fn an_own_server_needs_an_address_and_no_key() {
         let choices = ["ownserver:qwen".parse().unwrap()];
+        assert_eq!(choices[0], "own_server:qwen".parse().unwrap());
         let url =
             |name: &str| (name == "OWN_SERVER_URL").then(|| "http://localhost:8000/v1".into());
         let keys = EnvKeys::read(url).unwrap();

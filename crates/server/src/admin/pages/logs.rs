@@ -18,7 +18,6 @@ use super::list::{DAYS, FilterSelect, KINDS, ListQuery, Pager, RESULTS, ResultBa
 use super::review::{ApplyButton, Tab, unrecorded_cost};
 use super::reviews::still_open;
 use super::scans::{ScanSteps, steps as scan_steps};
-use super::settings::provider_name;
 use super::words::{self, NOT_REPORTED, Record, name, number};
 use super::{age, counted, dollars, link_button, upper_first};
 use crate::calls::Work;
@@ -716,7 +715,7 @@ impl<L: DataLoader> WebRenderSync<L> for CallFacts<'_> {
         let shares = backed_up(call);
         if shares.is_empty() {
             facts.push(("Model", name(&call.model).into_owned()));
-            facts.push(("Provider", name(provider_name(&call.gateway)).into_owned()));
+            facts.push(("Provider", name(&call.provider).into_owned()));
         }
         if call.step.0 != CallStep::Custom {
             let version = if call.is_repo_prompt {

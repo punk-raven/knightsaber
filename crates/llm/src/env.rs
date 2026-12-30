@@ -7,13 +7,25 @@ use thiserror::Error;
 
 use crate::address::{AddressError, own_address};
 use crate::gateway::{Connection, GatewayKind};
+use crate::key_header::{KeyHeader, KeyHeaderError};
 
-/// The address of a provider that cannot be used, by the name of its setting.
+/// Names the header for the key of the own server.
+const KEY_HEADER_VARIABLE: &str = "OWN_SERVER_KEY_HEADER";
+
+/// A setting that cannot be used, by its name.
 #[derive(Debug, Error)]
 #[error("{name}")]
 pub struct BadSetting {
     name: String,
-    source: AddressError,
+    source: Problem,
+}
+
+#[derive(Debug, Error)]
+enum Problem {
+    #[error(transparent)]
+    Address(#[from] AddressError),
+    #[error(transparent)]
+    KeyHeader(#[from] KeyHeaderError),
 }
 
 /// The providers whose keys are in the environment.
@@ -22,6 +34,8 @@ pub struct EnvKeys {
     keys: BTreeMap<GatewayKind, SecretString>,
     /// Addresses other than the usual ones. An own server has no usual one.
     addresses: BTreeMap<GatewayKind, String>,
+    /// Only for the own server.
+    key_header: Option<KeyHeader>,
 }
 
 impl EnvKeys {
@@ -30,7 +44,7 @@ impl EnvKeys {
     ///
     /// # Errors
     ///
-    /// Fails for an address that cannot be used.
+    /// Fails for an address or a header that cannot be used.
     pub fn read(read: impl Fn(&str) -> Option<String>) -> Result<Self, BadSetting> {
         let read = |name: &str| read(name).filter(|value| !value.trim().is_empty());
         let mut found = Self::default();
@@ -41,10 +55,19 @@ impl EnvKeys {
             }
             let name = name.replace("_API_KEY", "_URL");
             if let Some(address) = read(&name) {
-                let address =
-                    own_address(&address).map_err(|source| BadSetting { name, source })?;
+                let address = own_address(&address).map_err(|error| BadSetting {
+                    name,
+                    source: error.into(),
+                })?;
                 found.addresses.insert(kind, address);
             }
+        }
+        if let Some(header) = read(KEY_HEADER_VARIABLE) {
+            let header = KeyHeader::parse(&header).map_err(|error| BadSetting {
+                name: KEY_HEADER_VARIABLE.to_owned(),
+                source: error.into(),
+            })?;
+            found.key_header = Some(header);
         }
         Ok(found)
     }
@@ -72,13 +95,12 @@ impl EnvKeys {
         let api_key = self.keys.get(&kind).cloned();
         let address = self.addresses.get(&kind);
         let is_known = match kind {
-            GatewayKind::OwnServer => address.is_some(),
+            GatewayKind::OwnServer(_) => address.is_some(),
             _ => api_key.is_some(),
         };
         is_known.then(|| Connection {
-            kind,
-            base_url: self.base_url(kind),
-            api_key,
+            key_header: self.key_header.clone().filter(|_| kind.is_own_server()),
+            ..Connection::new(kind, self.base_url(kind), api_key)
         })
     }
 
@@ -97,6 +119,7 @@ mod tests {
     use secrecy::ExposeSecret;
 
     use super::*;
+    use crate::gateway::OwnServer;
 
     fn read(values: &[(&str, &str)]) -> Result<EnvKeys, BadSetting> {
         EnvKeys::read(|name| {
@@ -121,9 +144,26 @@ mod tests {
         assert_eq!(groq.base_url, GatewayKind::Groq.default_base_url());
         assert_eq!(found.base_url(GatewayKind::MeshApi), "http://localhost:1");
 
+        let own_server = GatewayKind::OwnServer(OwnServer::FIRST);
         let own = read(&[("OWN_SERVER_URL", "http://localhost:8000/v1")]).unwrap();
-        let own = own.connection(GatewayKind::OwnServer).unwrap();
-        assert!(own.api_key.is_none());
+        let own = own.connection(own_server).unwrap();
+        assert!(own.api_key.is_none() && own.key_header.is_none());
         assert!(read(&[("OWN_SERVER_URL", "http://169.254.169.254")]).is_err());
+
+        let header = |name| {
+            read(&[
+                ("OWN_SERVER_URL", "http://localhost:8000/v1"),
+                ("OWN_SERVER_KEY_HEADER", name),
+                ("GROQ_API_KEY", "key"),
+            ])
+        };
+        let found = header("api-key").unwrap();
+        let header_of = |kind| found.connection(kind).unwrap().key_header;
+        assert_eq!(header_of(own_server).unwrap().as_str(), "api-key");
+        assert_eq!(header_of(GatewayKind::Groq), None);
+        assert_eq!(
+            header("Host").unwrap_err().to_string(),
+            "OWN_SERVER_KEY_HEADER"
+        );
     }
 }

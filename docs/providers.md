@@ -28,11 +28,33 @@ Claude and Gemini models are only allowed with their own provider, never through
 | Fireworks | `FIREWORKS_API_KEY` | [Not stored by default](https://docs.fireworks.ai/guides/security_compliance/data_handling.md) for open models, except where the law or abuse requires it |
 | DeepInfra | `DEEPINFRA_API_KEY` | [Not stored](https://docs.deepinfra.com/account/data-privacy.md) |
 | Cerebras | `CEREBRAS_API_KEY` | Prompts and answers are [not retained](https://www.cerebras.ai/privacy-policy) |
-| Your own server | `OWN_SERVER_URL`, `OWN_SERVER_API_KEY` | Stays with you. It has to speak the chat completions format, as Ollama, vLLM and LiteLLM do |
+| Your own server | `OWN_SERVER_URL`, `OWN_SERVER_API_KEY` | Stays with you, or goes to wherever you deployed the model. More about [your own servers](#your-own-servers) |
 
 To send the calls of another provider through a proxy, set its address under the name of its key with `URL` in place of `API_KEY`, such as `OPENROUTER_URL`. The server, the action and the command line tools all read it from the environment, and none of them starts its work with an address that cannot be used.
 
-The address of your own server may be local. Addresses of cloud metadata services are refused, and redirects are not followed. In Docker, `localhost` is the container itself, so use `host.docker.internal` or the name of the other container.
+### Your own servers
+
+You can connect as many of your own servers as you like, such as Ollama on a laptop and a model that you deployed in a cloud. Each has a name, a key, models, limits and a switch of its own. A step can use a model from any of them, and calls, spending and history show which one it was. A server has to speak the chat completions format.
+
+Under Settings > Providers > Add provider, and in the first setup, these are ready to choose. The address can be changed:
+
+| Server | Usual address |
+|---|---|
+| [Ollama](https://docs.ollama.com/openai) | `http://localhost:11434/v1` |
+| [LM Studio](https://lmstudio.ai/docs/developer/openai-compat) | `http://localhost:1234/v1` |
+| [vLLM](https://docs.vllm.ai/en/latest/getting_started/quickstart.html) | `http://localhost:8000/v1` |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) | `http://localhost:9931/v1`. Older versions and its Docker examples use port 8080 |
+| [LiteLLM](https://docs.litellm.ai/) | `http://localhost:4000` |
+| Custom | Any other one |
+
+- **Address.** It may be local. Addresses of cloud metadata services are refused, and redirects are not followed. In Docker, `localhost` is the container itself, so use `host.docker.internal` or the name of the other container. A program on your computer may have to listen on more than `localhost` for that, such as Ollama with `OLLAMA_HOST=0.0.0.0`.
+- **Key.** Only if the server asks for one. It goes in `Authorization: Bearer`, or alone in a header that you name, such as `api-key` for Azure. When you change the address, enter the key again, because it is never sent to another address.
+- **Models.** knightsaber asks the server for its list. When it has none, enter the names of the models by hand. Each of them is then tested with one short question, and again whenever you press "Test server".
+- **Prices.** A model that you tick while you add a server counts as free. If yours costs money, set its price on the page of the server, so that the limits work.
+
+A model behind Azure, for example, is a custom server with an address like `https://my-resource.openai.azure.com/openai/v1`, the header `api-key`, and the names of your deployments.
+
+`OWN_SERVER_URL`, `OWN_SERVER_API_KEY` and `OWN_SERVER_KEY_HEADER` describe one server in the environment, which is also the only one for the action and the command line, as `own_server:model`. Add all others in the panel.
 
 ### How much your own server reads at once
 
