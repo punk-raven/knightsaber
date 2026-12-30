@@ -40,7 +40,7 @@ pub struct Tier {
 /// dashes for dots. Only for command line tools, which have no price catalog. The higher prices for
 /// prompts over 100,000 tokens are left out, because no prompt gets that long. Gemini 3.8 Flash has
 /// its price from January 2027.
-const LIST_PRICES: [(&str, f64, f64); 26] = [
+const LIST_PRICES: [(&str, f64, f64); 27] = [
     ("claude-fable-5-2", 8.0, 40.0),
     ("claude-haiku-5-5", 0.1, 0.5),
     ("claude-opus-5-5", 4.0, 20.0),
@@ -51,6 +51,7 @@ const LIST_PRICES: [(&str, f64, f64); 26] = [
     ("gemini-3-8-flash", 1.5, 7.5),
     ("gemini-4-argon", 4.0, 20.0),
     ("gemini-4-carbon", 4.0, 20.0),
+    ("gemini-4-hydrogen", 1.5, 7.5),
     ("gemini-4-neon", 3.0, 15.0),
     ("gemini-helium", 1.5, 7.5),
     ("glm-5-4", 1.4, 4.4),
