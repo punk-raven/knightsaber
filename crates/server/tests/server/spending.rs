@@ -149,7 +149,8 @@ async fn one_huge_change_cannot_use_up_the_day(pool: PgPool) {
         .world()
         .people
         .insert("dev".into(), "write".into());
-    for request in 1..=10 {
+    // How many files one review gets read depends on the speed of the machine, but it is never none.
+    for request in 1..=20 {
         let rounds = "SELECT count(*) FROM reviews WHERE status = 'posted'";
         let before = number(&site.pool, rounds).await;
         comment_on(&site, &comment(request, 7, "dev", ASK)).await;

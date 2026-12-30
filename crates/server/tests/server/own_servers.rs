@@ -385,15 +385,17 @@ async fn an_address_that_is_not_allowed_is_refused_for_every_server(pool: PgPool
 
     // It does not follow a server that sends it somewhere else either.
     let sly = MockServer::start().await;
-    let away = format!("{}/models", good.uri());
+    // One of its own, because the server asks the good one now and then.
+    let elsewhere = model_server("coder", &json!({})).await;
+    let away = format!("{}/models", elsewhere.uri());
     Mock::given(path("/models"))
         .respond_with(ResponseTemplate::new(302).insert_header("location", away.as_str()))
         .mount(&sly)
         .await;
-    let before = good.received_requests().await.unwrap().len();
     let form = format!("name=Sly&address={}", encoded(&sly.uri()));
     panel.refused("/settings/add/custom", &form).await;
-    assert_eq!(good.received_requests().await.unwrap().len(), before);
+    assert!(!sly.received_requests().await.unwrap().is_empty());
+    assert!(elsewhere.received_requests().await.unwrap().is_empty());
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM own_servers")
         .fetch_one(&panel.pool)
         .await
