@@ -96,15 +96,6 @@ const RULES: &[Rule] = &[
         explanation: "This comment stands for code that a tool left out of its answer. When it was saved as it is, the real code is gone. Compare with the version before.",
     },
     Rule {
-        id: "warning-silenced",
-        place: Place::Product,
-        pattern: r"#\s*(?:noqa\b|type:\s*ignore\b|pyright:\s*ignore\b|pylint:\s*disable\b|nosec\b)|(?://|/\*)\s*(?:eslint-disable|@ts-(?:ignore|nocheck)\b|biome-ignore\b|nolint\b|#nosec\b|NOSONAR\b)|^\s*#!?\[allow\(|@SuppressWarnings\(",
-        severity: Severity::Suggestion,
-        uncertain: true,
-        title: "A warning is silenced instead of solved",
-        explanation: "The change tells a tool not to report this place. Solve what it warns about, or write beside it why the warning is wrong here.",
-    },
-    Rule {
         id: "ci-may-fail",
         place: Place::Ci,
         pattern: r"^\s*(?:-\s*)?(?:continue-on-error:\s*true|allow_failure:\s*true|if:\s*(?:false|\$\{\{\s*false\s*\}\}))\s*(?:#.*)?$|\|\|\s*(?:true|exit 0|:)\s*(?:$|[;)#])|--exit-zero\b|--pass(?:-w|W)ith(?:-n|N)o(?:-t|T)ests\b",
@@ -549,12 +540,6 @@ mod tests {
                 "app/pay.py",
                 "# ... rest of the file unchanged",
             ),
-            (
-                "warning-silenced",
-                "app/pay.py",
-                "x = load()  # type: ignore",
-            ),
-            ("warning-silenced", "src/pay.ts", "// @ts-ignore"),
             (
                 "ci-may-fail",
                 ".github/workflows/ci.yml",

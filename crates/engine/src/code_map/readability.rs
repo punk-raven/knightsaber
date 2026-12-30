@@ -15,6 +15,7 @@ use super::outline::{Family, parse};
 use super::packages::{is_generated, is_own};
 use super::signature::new_risks;
 use super::switched_off::SwitchedOff;
+use super::unused::{Unused, find_unused};
 use super::{MAX_LOOK, MAX_TIME, promises, switched_off};
 use crate::batch::Batch;
 use crate::docs::before;
@@ -154,6 +155,9 @@ pub struct Clarity {
     pub copies: Vec<OneMoreCopy>,
     /// Checks of other tools that the change switches off.
     pub switched_off: Vec<SwitchedOff>,
+    /// Functions and classes that no other code names.
+    #[serde(default)]
+    pub unused: Vec<Unused>,
 }
 
 impl Clarity {
@@ -166,6 +170,7 @@ impl Clarity {
         self.half_read.extend(other.half_read);
         self.copies.extend(other.copies);
         self.switched_off.extend(other.switched_off);
+        self.unused.extend(other.unused);
         self.sort();
         self
     }
@@ -177,6 +182,7 @@ impl Clarity {
         self.half_read.retain(|path| is_wanted(path));
         self.copies.retain(|own| is_wanted(&own.path));
         self.switched_off.retain(|own| is_wanted(&own.path));
+        self.unused.retain(|own| is_wanted(&own.path));
         self
     }
 
@@ -195,6 +201,9 @@ impl Clarity {
         self.switched_off
             .sort_by(|one, other| (&one.path, one.line).cmp(&(&other.path, other.line)));
         self.switched_off.truncate(MAX_FUNCTIONS);
+        self.unused
+            .sort_by(|one, other| (&one.path, one.line).cmp(&(&other.path, other.line)));
+        self.unused.truncate(MAX_FUNCTIONS);
     }
 }
 
@@ -436,6 +445,21 @@ impl Compared {
             }
         }
         all
+    }
+}
+
+/// Looks for code that nothing uses. No model waits for it or is told about it.
+pub(crate) fn unused_aside(pull_request: &PullRequest) -> impl Future<Output = Clarity> + use<> {
+    let own = PullRequest {
+        files: pull_request.files.clone(),
+        codebase: pull_request.codebase.clone(),
+        ..PullRequest::default()
+    };
+    async move {
+        Clarity {
+            unused: blocking(move || find_unused(&own)).await,
+            ..Clarity::default()
+        }
     }
 }
 

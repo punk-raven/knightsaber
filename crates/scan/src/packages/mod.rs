@@ -3,6 +3,7 @@
 mod advisory;
 mod cache;
 mod lockfile;
+mod names;
 mod osv;
 mod registry;
 mod report;
@@ -23,6 +24,7 @@ use lockfile::{Contents, LockfileKind, Origin, Package, Usage, lists_every_modul
 use registry::NpmRegistries;
 use version::Version;
 
+pub use names::{Registries, check_names};
 pub use osv::{Osv, OsvError};
 pub use report::{NotChecked, PackageReport, Unchecked, WhyNotChecked};
 
@@ -362,6 +364,12 @@ impl PipFiles {
             waiting = included.into_iter().collect();
         }
         Some(Self { files })
+    }
+
+    /// Whether any file names another source than PyPI, or could and cannot be read.
+    fn name_any_source(&self) -> bool {
+        let mut files = self.files.values();
+        files.any(|file| file.as_ref().is_none_or(|own| own.has_other_source))
     }
 
     /// Whether the packages of a file can come from a source other than PyPI. The file itself, one

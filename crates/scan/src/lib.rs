@@ -9,6 +9,7 @@
 //! Everything in a pull request is hostile input here. The scanners read text and never open a path
 //! or follow a link from it, and no text of a finding can hold a secret or form Markdown.
 
+mod coverage;
 mod finding;
 mod packages;
 mod programs;
@@ -18,10 +19,11 @@ mod shortcuts;
 mod texts;
 mod words;
 
+pub use coverage::{Coverage, Untested, UntestedLines};
 pub use finding::{AdvisoryLink, FindingKind, ScanFinding};
 pub use packages::{
-    BadPattern, NotChecked, Osv, OsvError, PackageReport, PrivateNames, Unchecked, WhyNotChecked,
-    check_packages,
+    BadPattern, NotChecked, Osv, OsvError, PackageReport, PrivateNames, Registries, Unchecked,
+    WhyNotChecked, check_names, check_packages,
 };
 pub use programs::{OWN_RULES_PATH, ProgramReport, Programs, Unseen, WhyUnseen};
 pub use scan::{Changes, History, ScanOptions, ScanReport, scan};

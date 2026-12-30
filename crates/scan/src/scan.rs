@@ -65,6 +65,7 @@ pub struct ScanReport {
     pub patterns: Option<ProgramReport>,
     pub setup: Option<ProgramReport>,
     pub shortcuts: Option<ProgramReport>,
+    pub names: Option<ProgramReport>,
     /// Some changed files were not listed, so no scanner saw them.
     pub is_cut_off: bool,
 }
@@ -83,7 +84,8 @@ impl ScanReport {
         let patterns = self.patterns.iter().map(|report| ("code patterns", report));
         let setup = self.setup.iter().map(|report| ("setup problems", report));
         let shortcuts = self.shortcuts.iter().map(|report| ("shortcuts", report));
-        patterns.chain(setup).chain(shortcuts)
+        let names = self.names.iter().map(|report| ("missing packages", report));
+        patterns.chain(setup).chain(shortcuts).chain(names)
     }
 
     /// Whether the scanners that are on saw everything. Only then does no finding mean that there

@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use anyhow::Result;
@@ -584,7 +584,18 @@ pub(crate) async fn fetch_codebase(
     callers: bool,
 ) -> Result<Codebase, ArchiveError> {
     let paths: Vec<&str> = changed.iter().map(String::as_str).collect();
+    let misses_scripts = Arc::new(AtomicBool::new(false));
     let reads = Codebase::reader(&paths, callers);
+    let reads = {
+        let misses_scripts = Arc::clone(&misses_scripts);
+        move |path: &str| {
+            let is_read = reads(path);
+            if !is_read && Codebase::can_use_scripts(path) {
+                misses_scripts.store(true, Ordering::Relaxed);
+            }
+            is_read
+        }
+    };
     let mut files = Err(ArchiveError::TooLarge);
     if whole && let Ok(filter) = ReviewFilter::new(&[]) {
         let reads = reads.clone();
@@ -604,7 +615,12 @@ pub(crate) async fn fetch_codebase(
         let reads = Codebase::reader(&[], false);
         files = repo.source_files(commit, CODEBASE_LIMITS, reads).await;
     }
-    index(files?).await
+    let codebase = index(files?).await?;
+    Ok(if misses_scripts.load(Ordering::Relaxed) {
+        codebase.missing_scripts()
+    } else {
+        codebase
+    })
 }
 
 /// Reads only the files of a large repository that can use what the change alters.
@@ -621,7 +637,7 @@ async fn fetch_users(
     let changed = tokio::task::spawn_blocking(move || ChangedNames::of(&files, &skipped).filter());
     let has_use = changed.await.map_err(|error| unreadable(&error))?;
     let found = repo.files_with(commit, CODEBASE_LIMITS, reads, has_use);
-    let codebase = index(found.await?).await?;
+    let codebase = index(found.await?).await?.as_part();
     notes.push(
         "The repository is over the size limit, so only files that can use the changed code were \
          read."

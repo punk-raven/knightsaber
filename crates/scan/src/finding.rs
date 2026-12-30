@@ -27,6 +27,8 @@ pub enum FindingKind {
     VulnerablePackage,
     /// The package itself is malware.
     MaliciousPackage,
+    /// Nobody has published the package, or not in this version.
+    MissingPackage,
     /// Code that is known to be insecure.
     CodePattern,
     /// An insecure setting in a file that says how something is built or deployed.

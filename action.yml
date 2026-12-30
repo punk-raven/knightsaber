@@ -13,6 +13,9 @@ inputs:
   max-usd:
     description: The most that the models may cost in one run, in US dollars
     default: "3"
+  coverage-report:
+    description: A file that says which lines the tests ran, as LCOV, Cobertura, JaCoCo or a Go profile
+    default: ""
 
 runs:
   using: composite
@@ -29,3 +32,4 @@ runs:
         PROGRAM: ${{ steps.download.outputs.program }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
         MAX_USD: ${{ inputs.max-usd }}
+        COVERAGE_REPORT: ${{ inputs.coverage-report }}

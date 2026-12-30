@@ -714,3 +714,23 @@ async fn a_cancelled_run_leaves_no_check_open() {
         assert!(site.world().summaries.is_empty());
     }
 }
+
+#[tokio::test]
+async fn a_coverage_report_adds_a_line_and_a_missing_one_only_warns() {
+    let event = pull_request("opened", "abc1234def");
+    for (report, is_told) in [("SF:a.py\nDA:1,0\n", true), ("", false)] {
+        let site = Site::new().await;
+        let path = site.folder.path().join("lcov.info");
+        if is_told {
+            std::fs::write(&path, report).unwrap();
+        }
+        let path = path.to_str().unwrap();
+        let settings = [("GROQ_API_KEY", KEY), ("COVERAGE_REPORT", path)];
+        let ended = site.run_with("pull_request", &event, &settings).await;
+        assert!(ended.is_success, "{}", ended.log);
+        assert_eq!(ended.log.contains("::warning"), !is_told, "{}", ended.log);
+        let summary = site.world().summaries[0]["body"].to_string();
+        let line = "**Not run by any test:** 1 of 1 new lines: ";
+        assert_eq!(summary.contains(line), is_told, "{summary}");
+    }
+}

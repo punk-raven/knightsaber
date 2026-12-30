@@ -7,9 +7,12 @@ use std::time::Duration;
 
 use anyhow::Result;
 use knightsaber_engine::knowledge::RuleBook;
-use knightsaber_engine::{Crew, FinderMemory, Fingerprint, ReviewError, ReviewOptions, review};
+use knightsaber_engine::{
+    Crew, FinderMemory, Fingerprint, ReviewError, ReviewOptions, is_test, review,
+};
 use knightsaber_github::{GitHubError, LineComment, PullRequestInfo, RepoClient};
 use knightsaber_llm::{Budget, CallStep, GatewayConfig, HttpClient, ModelClient};
+use knightsaber_scan::Coverage;
 
 use super::models::{Change, Missing, Read, complete, read};
 use super::post_findings;
@@ -66,7 +69,7 @@ pub enum ReviewedOnce {
 }
 
 /// Reviews a pull request as it is in `info`, and writes the result on it. `run_id` tells this review
-/// apart from others of the same commit.
+/// apart from others of the same commit. With `coverage`, the summary says which new lines no test ran.
 ///
 /// The caller decides who may spend money.
 ///
@@ -80,6 +83,7 @@ pub async fn review_once(
     number: i64,
     info: PullRequestInfo,
     run_id: i64,
+    coverage: Option<&Coverage>,
 ) -> Result<ReviewedOnce> {
     let settings = Settings::default();
     let (head_sha, base_ref) = (info.head_sha.clone(), info.base_ref.clone());
@@ -150,13 +154,19 @@ pub async fn review_once(
         return Ok(ReviewedOnce::Replaced);
     }
 
+    let own = pull_request
+        .files
+        .iter()
+        .filter(|file| !is_test(&file.diff.path));
+    let diffs: Vec<_> = own.map(|file| file.diff.clone()).collect();
     let comments = repo.marked_line_comments(number, COMMENT_MARKER).await?;
     let told = told(repo, number, &comments).await?;
     let report = Report::new(&review, &head_sha, changed_files)
         .with_unread(unread)
         .with_unsearched(unsearched)
         .with_prompt_gaps(gaps)
-        .with_unanswered(without);
+        .with_unanswered(without)
+        .with_untested(coverage.map(|own| own.untested(&diffs)));
     let files = &pull_request.files;
     let rules = &options.rules;
     let mut open = record::findings(&review, files, rules, &PromptNames::new(), Vec::new());

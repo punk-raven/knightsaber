@@ -10,7 +10,7 @@ One summary comment per pull request, updated on every push:
 - a table of what changed in which files, and what to look at first
 - the findings by type, with links to their inline comments. Architecture findings are explained here, because they rarely belong to one line
 - the files that were not reviewed, and why
-- one line when the change makes code [harder to follow](#harder-to-follow), adds one more copy of a function, or switches off a check of another tool
+- one line when the change makes code [harder to follow](#harder-to-follow), adds one more copy of a function, switches off a check of another tool, or leaves code that nothing uses
 - one prompt that hands all findings to a coding agent
 
 Large changes are read in parts. A file stays together with its test and with the changed files that it imports, where they fit into one part. Imports are known in Python, TypeScript, JavaScript, Go, Rust and Java.
@@ -152,7 +152,15 @@ When a change adds a function and at least two others are built the same, the su
 
 When a change adds a mark that keeps another tool quiet, such as `# noqa`, `eslint-disable`, `@ts-ignore`, `//nolint` or `@SuppressWarnings`, the summary lists it, so that somebody decides about it. A mark that only moved does not count. 20 of the 851 changes got this line.
 
-Like "Harder to follow", both only inform and cost nothing.
+### Code that nothing uses
+
+When a change adds a function or class in Python, TypeScript or JavaScript that no other code in the repository names, the summary says so. It does the same for older code when the change takes away the last place that named it. Any mention counts as a use, also in a text or a comment. Left out is what a framework can find without its name: methods, classes with a base class, anything with a decorator or `export default`, tests, and files in folders such as `pages`, `routes` or `migrations`. Of a library that others install, it can name something that only they use. When the repository is too large to be read as a whole, nothing is said, and nothing about TypeScript and JavaScript when files can use it that the review does not read: Svelte, Vue, Astro and HTML files, and plain JavaScript unless "Look at callers" is on. In 198 changes of open source projects, 2 got this line, about 4 functions that really had no use.
+
+### New lines that no test ran
+
+Only the [GitHub Action](action.md#which-lines-the-tests-ran) can say this so far, because it needs the report of your tests.
+
+Like "Harder to follow", all of these only inform and cost nothing.
 
 ### Hints for the bug search
 

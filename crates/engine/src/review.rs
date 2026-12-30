@@ -18,7 +18,7 @@ use tokio::sync::Semaphore;
 
 use crate::again::Earlier;
 use crate::batch::{Batch, BatchPlan, NotReviewed, TOO_LARGE, plan};
-use crate::code_map::{Callers, Clarity, Compared, old_file};
+use crate::code_map::{Callers, Clarity, Compared, old_file, unused_aside};
 use crate::crew::Crew;
 use crate::custom::{self, CustomPrompt, PromptGap};
 use crate::docs::{self, DocChecks};
@@ -593,7 +593,8 @@ async fn review_batches(
         Callers::default()
     };
     let mut compared = Compared::look_up(pull_request, options.finds_copies).await;
-    let copies = compared.copies_aside(pull_request);
+    let copies = Box::pin(compared.copies_aside(pull_request));
+    let unused = Box::pin(unused_aside(pull_request));
     let first_parts = plan.batches.len().min(PARALLEL_BATCHES);
     let has_context = Semaphore::new(0);
     let task = Task {
@@ -617,7 +618,7 @@ async fn review_batches(
         // Looking up the code for a finder has a time limit, and the search would slow it down. An
         // error only says that all parts are done, with or without a finder.
         let _ = has_context.acquire_many(first_parts as u32).await;
-        Ok(copies.await)
+        Ok(copies.await.and(unused.await))
     };
     let (reviews, copies) = futures_util::try_join!(reviews, copies)?;
     let mut merged = BatchReview {

@@ -10,6 +10,7 @@ It writes one summary comment, which later runs update, and comments on lines. D
 |---|---|---|
 | `github-token` | The token of the workflow | Reads the pull request and writes the comments |
 | `max-usd` | `3` | The most that the models may cost in one run, in US dollars |
+| `coverage-report` | None | A file that says [which lines the tests ran](#which-lines-the-tests-ran) |
 
 - **Models.** With the key of one provider and nothing else, knightsaber picks the models from what that provider offers. To choose them yourself, set `FINDER_MODEL`, `VERIFIER_MODEL` and `SUMMARIZER_MODEL` under `env`, each as `provider:model`. With the keys of several providers you have to choose. [Your own server](providers.md#your-own-servers) always needs all three, as `own_server:model`, with its address in `OWN_SERVER_URL`. The action knows only one.
 - **Permissions.** `contents: read` to read the code, and `pull-requests: write` to comment. Nothing else.
@@ -17,6 +18,25 @@ It writes one summary comment, which later runs update, and comments on lines. D
 - **Forks.** GitHub gives a `pull_request` run from a fork no secrets, so nothing happens there and the run stays green. `/review` works there too. If people with write access use forks, you can replace `pull_request` with `pull_request_target`, which has the secrets. Then never add a step to this workflow that checks out or runs the code of the pull request.
 - **Runners.** Linux on x64 or arm64. The program comes from the release of the version you use, and its checksum is checked before it runs.
 - **When something fails.** When the key is missing, a model fails or the limit is reached too early, the run turns red and says why.
+
+## Which lines the tests ran
+
+Give the action the report of your coverage tool, and the summary names the new lines that no test ran. It reads LCOV, Cobertura, JaCoCo and the profile of `go test -coverprofile`. Run the tests in a job of their own without secrets, because they run the code of the pull request, and hand the file over as an artifact:
+
+```yaml
+    needs: tests
+    if: ${{ !cancelled() }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: coverage
+      - uses: punk-raven/knightsaber@v0.1.1
+        with:
+          coverage-report: lcov.info
+```
+
+The report has to be about the commit that is reviewed. It only informs: nothing else in the review changes. When the file is missing or cannot be read, the run says so and reviews without it. The code of the pull request writes the report, so it can be wrong on purpose. A file is left out when its path in the report fits more than one place.
 
 ## Comment under the name of your own App
 

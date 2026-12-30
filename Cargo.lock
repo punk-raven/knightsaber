@@ -1462,6 +1462,7 @@ dependencies = [
  "knightsaber",
  "knightsaber-github",
  "knightsaber-llm",
+ "knightsaber-scan",
  "knightsaber-server",
  "secrecy",
  "serde",

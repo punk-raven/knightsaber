@@ -1,14 +1,15 @@
 //! Reviews a pull request inside a GitHub workflow. `action.yml` starts it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use knightsaber::budget::{RunBudget, dollars};
 use knightsaber_github::{PullRequestInfo, RepoClient, RepoName};
 use knightsaber_llm::{Budget, HttpClient};
+use knightsaber_scan::Coverage;
 use knightsaber_server::{Limits, ReviewedOnce, hide_panic_messages, review_once};
 use secrecy::{ExposeSecret, SecretString};
 use tracing_subscriber::filter::LevelFilter;
@@ -19,7 +20,9 @@ mod check;
 mod event;
 mod models;
 
-/// GitHub sets all of these in a workflow, except for the token and the limit.
+const MAX_COVERAGE_BYTES: u64 = 50 * 1024 * 1024;
+
+/// GitHub sets those with its name in a workflow, and `action.yml` the others.
 #[derive(Debug, Parser)]
 #[command(version, about = "Reviews a pull request inside a GitHub workflow")]
 struct Args {
@@ -39,6 +42,9 @@ struct Args {
     /// The most that all calls to models together may cost, in US dollars.
     #[arg(long, env, default_value_t = Limits::default().review_usd(), value_parser = dollars)]
     max_usd: f64,
+    /// A report of a coverage tool about this version of the code.
+    #[arg(long, env)]
+    coverage_report: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -87,10 +93,23 @@ async fn run(args: Args) -> Result<String> {
     }
 
     let run_id = args.github_run_id;
+    // An input that is not set is empty.
+    let report = args
+        .coverage_report
+        .filter(|path| !path.as_os_str().is_empty());
+    let coverage = report.and_then(|path| match read_coverage(&path) {
+        Ok(coverage) => Some(coverage),
+        Err(error) => {
+            // Tests that failed often leave none, and the review is worth it all the same.
+            let text = escaped(&format!("{error:#}"));
+            println!("::warning title=knightsaber::{text}");
+            None
+        }
+    });
     let mut cancelled = check::Cancelled::listen()?;
     let check = check::start(&repo, &info.head_sha, run_id).await;
     let result = tokio::select! {
-        result = review(&repo, number, info, run_id, args.max_usd) => Some(result),
+        result = review(&repo, number, info, run_id, args.max_usd, coverage.as_ref()) => Some(result),
         () = cancelled.wait() => None,
     };
     if let Some(check) = check {
@@ -117,16 +136,31 @@ async fn review(
     info: PullRequestInfo,
     run_id: i64,
     max_usd: f64,
+    coverage: Option<&Coverage>,
 ) -> Result<ReviewedOnce> {
     let http = HttpClient::new()?;
     let models = models::find(&http).await?;
     let spending = Arc::new(RunBudget::new(max_usd));
     let budget = Arc::clone(&spending) as Arc<dyn Budget>;
     let crew = models.crew(&http, &budget, max_usd);
-    let result = Box::pin(review_once(repo, &crew, number, info, run_id)).await;
+    let result = Box::pin(review_once(repo, &crew, number, info, run_id, coverage)).await;
     // Also after a failure, because it was spent all the same.
     println!("The models cost ${:.2} at most.", spending.most_usd());
     result
+}
+
+fn read_coverage(path: &Path) -> Result<Coverage> {
+    let size = std::fs::metadata(path)
+        .with_context(|| format!("there is no coverage report at {path:?}"))?
+        .len();
+    ensure!(
+        size <= MAX_COVERAGE_BYTES,
+        "the coverage report {path:?} is over 50 MB"
+    );
+    let text = std::fs::read(path).with_context(|| format!("could not read {path:?}"))?;
+    Coverage::read(&String::from_utf8_lossy(&text)).with_context(|| {
+        format!("{path:?} is no coverage report in the format LCOV, Cobertura, JaCoCo or Go")
+    })
 }
 
 fn nothing(why: &str) -> String {
