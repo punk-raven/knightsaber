@@ -56,6 +56,10 @@ A model behind Azure, for example, is a custom server with an address like `http
 
 `OWN_SERVER_URL`, `OWN_SERVER_API_KEY` and `OWN_SERVER_KEY_HEADER` describe one server in the environment, which is also the only one for the action and the command line, as `own_server:model`. Add all others in the panel.
 
+### How long your own server may take
+
+One answer may take 20 minutes, and 5 minutes from every other provider. After that it is asked again, up to three times in all. A slow machine reads and writes a review in many minutes, so begin with a small model and a small change, and look at the times under Logs.
+
 ### How much your own server reads at once
 
 A model on your own server often reads far less at once than it could. Ollama for example starts with [4,096 tokens](https://docs.ollama.com/context-length) on a graphics card with less than 24 GiB, and can cut longer prompts without saying so.
