@@ -32,6 +32,19 @@ Claude and Gemini models are only allowed with their own provider, never through
 
 To send the calls of another provider through a proxy, set its address under the name of its key with `URL` in place of `API_KEY`, such as `OPENROUTER_URL`. The server, the action and the command line tools all read it from the environment, and none of them starts its work with an address that cannot be used.
 
+### The same model at several providers
+
+When a model is switched on at more than one provider, such as `gpt-6.2-sol` at OpenAI and `openai/gpt-6.2-sol` at MeshAPI, these providers share the work:
+
+1. Each review goes to the provider with the largest part of its own limits left. A whole review stays with one provider, so that its prompts stay cached.
+2. Only providers that cost about the same as the chosen one, at most 10% more, share like this. A dearer one, or one without a known price, only steps in when the others cannot answer, the cheapest first.
+3. When one cannot answer, for example because it is out of credit, the next one with the same model does. The backup model only comes after that.
+4. A provider that is out of credit or refuses the key is asked last, until its key works again. knightsaber checks every key once a day. "Test key" on the page of the provider does it at once.
+
+knightsaber does not know the balance of your accounts. It goes by the limits that you set for each provider, so set them to what you want to spend there. A provider that waits when its limit is reached takes no work from others, and hands work over only when it cannot answer for another reason.
+
+Under Logs you see who answered. To keep a model away from a provider, switch it off there. Zero data retention counts here too. Code for your own server is never sent to another provider, and no own server steps in for one.
+
 ### Your own servers
 
 You can connect as many of your own servers as you like, such as Ollama on a laptop and a model that you deployed in a cloud. Each has a name, a key, models, limits and a switch of its own. A step can use a model from any of them, and calls, spending and history show which one it was. A server has to speak the chat completions format.
@@ -119,6 +132,6 @@ The panel holds these limits in US dollars. Settings > Spending has those for a 
 - For all answers in one pull request, $0.50 a day at first. They count for the day too. When the limit for the day or of a provider is reached, knightsaber says so once in the pull request and answers later.
 - For reading the rules of one repository, $1 at first. What was read until then is kept, and the next reading goes on from there. It counts for the day too. A search for unwritten rules has the same limit.
 
-Every provider also has a limit for a day and for a month, $5 and $50 for a new one. When it is reached, the backup model answers, or the review waits until the limit resets. Choose that on the page of the provider. Days and months are in UTC.
+Every provider also has a limit for a day and for a month, $5 and $50 for a new one. When it is reached, another provider with [the same model](#the-same-model-at-several-providers) or the backup model answers, or the review waits until the limit resets. Choose that on the page of the provider. Days and months are in UTC.
 
 The highest possible price of a call is set aside before it is sent, so parallel reviews cannot overshoot. A review may therefore stop a little before the limit. What the provider reports for a call counts first, then the price that you entered, the provider's own list, and [models.dev](https://models.dev). A model without a price cannot be switched on. One that was in use before prices were known counts as $10 and $50 for a million input and output tokens until its price arrives. A call that a restart or a crash cut off counts at its highest price.

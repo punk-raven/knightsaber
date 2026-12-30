@@ -50,6 +50,8 @@ pub(crate) struct Provider {
     pub key_end: String,
     pub is_on: bool,
     pub limits: ProviderLimits,
+    /// The part of its limits that is left, from 0 to 1. The tighter limit counts.
+    pub room: f64,
     pub accepted_at: Option<OffsetDateTime>,
     pub problem: Option<CallProblem>,
     pub listed_at: Option<OffsetDateTime>,
@@ -100,6 +102,15 @@ impl Model {
             is_listed: true,
             is_by_hand: false,
             is_refused: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn priced(id: &str, input: f64, output: f64) -> Self {
+        let price = serde_json::json!({ "input": input, "output": output });
+        Self {
+            listed_price: Some(Json(serde_json::from_value(price).unwrap())),
+            ..Self::named(id)
         }
     }
 
@@ -161,6 +172,14 @@ impl Provider {
         self.is_on && self.connection.is_some()
     }
 
+    /// Whether the last call failed for a reason that only a person can remove.
+    pub fn would_refuse(&self) -> bool {
+        matches!(
+            self.problem,
+            Some(CallProblem::KeyRefused | CallProblem::OutOfCredit)
+        )
+    }
+
     pub fn model(&self, id: &str) -> Option<&Model> {
         self.models.iter().find(|model| model.id == id)
     }
@@ -178,6 +197,9 @@ struct ProviderRow {
     day_usd: f64,
     month_usd: f64,
     waits_at_limit: bool,
+    /// Today and this month, with the running calls.
+    spent_today: f64,
+    spent_month: f64,
     accepted_at: Option<OffsetDateTime>,
     problem: Option<Text<CallProblem>>,
     listed_at: Option<OffsetDateTime>,

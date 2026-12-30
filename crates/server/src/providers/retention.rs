@@ -323,6 +323,14 @@ mod tests {
             Ok(self.posts().await.split_off(before))
         }
 
+        async fn switch_off(&self, kind: GatewayKind) {
+            sqlx::query("UPDATE providers SET is_on = false WHERE id = $1")
+                .bind(kind.id())
+                .execute(&self.providers.pool)
+                .await
+                .unwrap();
+        }
+
         async fn posts(&self) -> Vec<Value> {
             let requests = self.server.received_requests().await.unwrap();
             let posts = requests
@@ -394,6 +402,8 @@ mod tests {
             let sent = outside.ask(&settings, CallStep::Find).await.unwrap();
             assert_eq!(sent.len(), 1);
             assert!(!demands(kind, &sent[0]));
+            // Otherwise it would step in for the next one, which has the same model.
+            outside.switch_off(kind).await;
         }
     }
 
@@ -402,9 +412,7 @@ mod tests {
         let outside = Outside::start(pool).await;
         let on = |settings: &mut Settings| settings.zero_retention.is_on = true;
         outside.store.change(on).await.unwrap();
-        for kind in [GatewayKind::MeshApi, GatewayKind::DeepInfra] {
-            outside.choose(kind, MODEL).await;
-        }
+        outside.choose(GatewayKind::MeshApi, MODEL).await;
         let mut settings = outside
             .choose(GatewayKind::OpenRouter, "vendor/lenient")
             .await;
@@ -422,10 +430,18 @@ mod tests {
             "Find cannot run: zero data retention is on, and OpenRouter cannot give it for \
              vendor/lenient"
         );
-        let settings = with_backup(GatewayKind::DeepInfra);
-        let sent = outside.ask(&settings, CallStep::Find).await.unwrap();
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0]["model"], MODEL);
+        // The same model at a provider that promises it stands in for a backup that does not.
+        let backups = [GatewayKind::MeshApi, GatewayKind::DeepInfra].map(&mut with_backup);
+        outside.choose(GatewayKind::DeepInfra, MODEL).await;
+        let list = outside.providers.list().await.unwrap();
+        for settings in backups {
+            let gateways = settings.gateways(CallStep::Find, &list).unwrap();
+            let kinds: Vec<_> = gateways.iter().map(|to| to.connection.kind).collect();
+            assert_eq!(kinds, [GatewayKind::DeepInfra]);
+            let sent = outside.ask(&settings, CallStep::Find).await.unwrap();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0]["model"], MODEL);
+        }
     }
 
     #[sqlx::test(migrator = "crate::MIGRATIONS")]
