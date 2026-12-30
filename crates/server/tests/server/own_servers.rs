@@ -156,6 +156,87 @@ async fn two_servers_with_the_same_model_answer_different_steps_and_are_told_apa
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_review_moves_to_another_provider_with_the_same_model(pool: PgPool) {
+    let groq = MockServer::start().await;
+    let no_credit = Mock::given(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(402))
+        .mount_as_scoped(&groq)
+        .await;
+    let server = TestServer::start(pool, Mode::Silent).await;
+    server.model_answers("vendor/coder", found(json!([]))).await;
+    server.model_answers("summarizer", summary()).await;
+    sqlx::query(
+        "INSERT INTO providers (id, address, is_saved, day_usd, month_usd)
+         VALUES ('groq', $1, true, 5, 50)",
+    )
+    .bind(groq.uri())
+    .execute(&server.pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        r#"INSERT INTO provider_models (provider, id, name, is_on, own_price) VALUES
+           ('groq', 'coder', 'Coder', true, '{"input": 1, "output": 2}'),
+           ('mesh_api', 'vendor/coder', 'Coder', true, '{"input": 1, "output": 2}')"#,
+    )
+    .execute(&server.pool)
+    .await
+    .unwrap();
+    change(&server.pool, |settings| {
+        settings.share_models(CallStep::Find, models(GatewayKind::Groq, "coder"));
+    })
+    .await;
+    let review = async |commit: &str| {
+        let line = format!("total = '{commit}'");
+        server
+            .pull_request(commit, &[("a.py", commit, &line)])
+            .await;
+        server.push(commit).await;
+        assert_eq!(server.outcome(commit).await, "saved");
+        let asked = server.sent("POST", "/chat/completions").await;
+        let through_mesh = asked.iter().filter(|one| one["model"] == "vendor/coder");
+        (questions(&groq).await, through_mesh.count())
+    };
+
+    let (refused, first) = review("aaa").await;
+    assert!(refused > 0 && first > 0);
+    // Now it is known that one has no credit, so nobody asks it.
+    let (still, second) = review("bbb").await;
+    assert_eq!(still, refused);
+    assert!(second > first);
+
+    // Its credit is back, and the other one has less of its limit left.
+    drop(no_credit);
+    Mock::given(path("/chat/completions"))
+        .respond_with(completion(&found(json!([]))))
+        .mount(&groq)
+        .await;
+    sqlx::raw_sql(
+        "UPDATE providers SET problem = NULL WHERE id = 'groq';
+         INSERT INTO spending (day, gateway, model, usd, estimated_usd)
+             VALUES (utc_today(), 'mesh_api', 'other', 1, 0)",
+    )
+    .execute(&server.pool)
+    .await
+    .unwrap();
+    let (_, third) = review("ccc").await;
+    assert_eq!(third, second);
+    let answered = questions(&groq).await;
+    assert!(answered > refused);
+
+    // Now the chosen one has less left, so the other one gets the next review.
+    sqlx::query(
+        "INSERT INTO spending (day, gateway, model, usd, estimated_usd)
+         VALUES (utc_today(), 'groq', 'other', 3, 0)",
+    )
+    .execute(&server.pool)
+    .await
+    .unwrap();
+    let (unchanged, fourth) = review("ddd").await;
+    assert_eq!(unchanged, answered);
+    assert!(fourth > third);
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn the_server_of_the_environment_keeps_its_place_and_can_get_a_name(pool: PgPool) {
     let outside = model_server("coder", &json!({})).await;
     let address = outside.uri();

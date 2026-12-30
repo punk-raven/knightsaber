@@ -23,6 +23,15 @@ const MODEL_COLUMNS: &str = "id, name, context, max_output, can_think, listed_pr
 /// A month never has more days, so this limit changes nothing for a server that had none.
 const DAYS_IN_MONTH: f64 = 31.0;
 
+/// The part of a limit that is left.
+fn left(spent_usd: f64, limit_usd: f64) -> f64 {
+    if limit_usd > 0.0 {
+        (1.0 - spent_usd / limit_usd).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// Stores the providers and adds those of the environment.
 #[derive(Debug, Clone)]
 pub(crate) struct Providers {
@@ -92,9 +101,19 @@ impl Providers {
     /// Lists the connected providers in their usual order, each with the models that are on.
     pub async fn list(&self) -> Result<Vec<Provider>> {
         let rows: Vec<ProviderRow> = sqlx::query_as(
-            "SELECT *, (SELECT count(*) FROM provider_models WHERE provider = providers.id)
-                 AS model_count
-             FROM providers",
+            "SELECT providers.*,
+                 (SELECT count(*) FROM provider_models WHERE provider = providers.id)
+                     AS model_count,
+                 held.usd + COALESCE(spent.today, 0) AS spent_today,
+                 held.usd + COALESCE(spent.month, 0) AS spent_month
+             FROM providers,
+                 LATERAL (SELECT COALESCE(sum(usd), 0) AS usd FROM reservations
+                          WHERE gateway = providers.id) AS held,
+                 LATERAL (SELECT sum(usd) FILTER (WHERE day = utc_today()) AS today,
+                                 sum(usd) AS month
+                          FROM spending
+                          WHERE gateway = providers.id
+                            AND day >= date_trunc('month', utc_today())::date) AS spent",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -219,6 +238,7 @@ impl Providers {
                 month_usd: row.month_usd,
                 waits: row.waits_at_limit,
             },
+            room: left(row.spent_today, row.day_usd).min(left(row.spent_month, row.month_usd)),
             accepted_at: row.accepted_at,
             problem: row.problem.map(|problem| problem.0),
             listed_at: row.listed_at,
@@ -368,7 +388,8 @@ impl Providers {
         asked: &Connection,
     ) -> sqlx::Result<bool> {
         let row: Option<ProviderRow> = sqlx::query_as(
-            "SELECT *, 0::int8 AS model_count FROM providers WHERE id = $1 FOR UPDATE",
+            "SELECT *, 0::int8 AS model_count, 0::float8 AS spent_today, 0::float8 AS spent_month
+             FROM providers WHERE id = $1 FOR UPDATE",
         )
         .bind(asked.kind.id())
         .fetch_optional(database)
@@ -666,5 +687,37 @@ mod tests {
         // A new one never gets the number of the old one.
         let next = providers.number_server("Laptop").await.unwrap();
         assert_eq!(next.id(), "own_server_2");
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATIONS")]
+    async fn the_tighter_limit_says_how_much_room_a_provider_has(pool: PgPool) {
+        sqlx::raw_sql(
+            "INSERT INTO providers (id, address, is_saved, day_usd, month_usd) VALUES
+                 ('groq', '', true, 10, 100), ('mistral', '', true, 10, 100),
+                 ('deep_infra', '', true, 10, 100);
+             INSERT INTO spending (day, gateway, model, usd, estimated_usd) VALUES
+                 (utc_today(), 'groq', 'coder', 1, 0), (utc_today(), 'groq', 'other', 1, 0),
+                 (utc_today() - 40, 'groq', 'coder', 90, 0),
+                 (utc_today(), 'mistral', 'coder', 500, 0);
+             INSERT INTO reservations (gateway, model, usd) VALUES ('groq', 'coder', 3)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let http = HttpClient::new().unwrap();
+        let providers = Providers::new(pool.clone(), http, EnvKeys::default(), None);
+        let list = providers.list().await.unwrap();
+        let room = |kind| list.iter().find(|it| it.kind == kind).unwrap().room;
+        assert!((room(GatewayKind::Groq) - 0.5).abs() < 1e-9);
+        assert!(room(GatewayKind::Mistral).abs() < 1e-9);
+        assert!((room(GatewayKind::DeepInfra) - 1.0).abs() < 1e-9);
+
+        sqlx::query("UPDATE providers SET month_usd = 6.25 WHERE id = 'groq'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let list = providers.list().await.unwrap();
+        let groq = list.iter().find(|it| it.kind == GatewayKind::Groq).unwrap();
+        assert!((groq.room - 0.2).abs() < 1e-9);
     }
 }

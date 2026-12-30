@@ -211,16 +211,30 @@ impl StepModels {
         self.gateways(providers).is_ok()
     }
 
-    /// Lists those that can be used, or says why the first choice cannot.
+    /// Lists those that can be used, or says why the first choice cannot. Other providers with the
+    /// same model share the work of each. Providers that would refuse now come last.
     fn gateways(&self, providers: &[Provider]) -> Result<Vec<GatewayConfig>, Unusable> {
         let mut reason = None;
-        let mut usable = Vec::new();
+        let mut usable: Vec<GatewayConfig> = Vec::new();
         for choice in self.choices() {
-            match choice.gateway(providers) {
-                Ok(gateway) => usable.push(gateway),
-                Err(unusable) => reason = reason.or(Some(unusable)),
+            let own = choice.gateway(providers);
+            if let Err(unusable) = &own {
+                reason = reason.or(Some(*unusable));
+            }
+            for gateway in choice.shared(own.ok(), providers) {
+                let is_same = |known: &GatewayConfig| {
+                    known.connection.kind == gateway.connection.kind && known.model == gateway.model
+                };
+                if !usable.iter().any(is_same) {
+                    usable.push(gateway);
+                }
             }
         }
+        usable.sort_by_key(|gateway| {
+            let kind = gateway.connection.kind;
+            let mut refusing = providers.iter().filter(|provider| provider.would_refuse());
+            refusing.any(|provider| provider.kind == kind)
+        });
         match reason {
             Some(reason) if usable.is_empty() => Err(reason),
             _ => Ok(usable),
@@ -752,11 +766,78 @@ impl MissingModel {
     }
 }
 
+/// How much more the same model may cost elsewhere and still get an equal share of the work.
+const SIMILAR_PRICE: f64 = 1.1;
+
+/// Whether both prices are known and `other` is not noticeably dearer.
+fn costs_no_more(other: &GatewayConfig, own: &GatewayConfig) -> bool {
+    let (Some(other), Some(own)) = (&other.price, &own.price) else {
+        return false;
+    };
+    other.rates.input <= own.rates.input * SIMILAR_PRICE
+        && other.rates.output <= own.rates.output * SIMILAR_PRICE
+}
+
+/// What sorts models by price. Those without one come last.
+fn output_usd(gateway: &GatewayConfig) -> f64 {
+    let price = gateway.price.as_ref();
+    price.map_or(f64::INFINITY, |price| price.rates.output)
+}
+
+/// The name of a model without its maker, which only some providers put before it.
+fn bare_name(model: &str) -> String {
+    let name = model.rsplit('/').next().unwrap_or(model);
+    name.to_lowercase()
+}
+
 impl ModelChoice {
     fn gateway(&self, providers: &[Provider]) -> Result<GatewayConfig, Unusable> {
         let (provider, connection) = self.connected(providers)?;
         let model = provider.model(&self.model).ok_or(Unusable::ModelOff)?;
         Ok(model.gateway(connection, self.retention(provider)?))
+    }
+
+    /// Puts whoever has the largest part of its limits left first, among those that cost about the
+    /// same. The others only step in, the cheapest first. One list serves a whole review, so its
+    /// prompts stay cached.
+    fn shared(&self, own: Option<GatewayConfig>, providers: &[Provider]) -> Vec<GatewayConfig> {
+        let of = |kind| providers.iter().find(|provider| provider.kind == kind);
+        let room = |gateway: &GatewayConfig| of(gateway.connection.kind).map_or(0.0, |it| it.room);
+        let waits = of(self.provider).is_some_and(|provider| provider.limits.waits);
+        let keeps_all = waits && own.is_some();
+        let mut others = self.elsewhere(providers);
+        others.sort_by(|one, other| output_usd(one).total_cmp(&output_usd(other)));
+        let mut others = others.into_iter();
+        let Some(first) = own.or_else(|| others.next()) else {
+            return Vec::new();
+        };
+        let (equal, dearer): (Vec<_>, Vec<_>) =
+            others.partition(|other| !keeps_all && costs_no_more(other, &first));
+        let mut all = vec![first];
+        all.extend(equal);
+        all.sort_by(|one, other| room(other).total_cmp(&room(one)));
+        all.extend(dearer);
+        all
+    }
+
+    /// The same model at the other providers where it is switched on. Code for an own server stays
+    /// there. One that waits at its limit would hold up what others can do.
+    fn elsewhere(&self, providers: &[Provider]) -> Vec<GatewayConfig> {
+        if self.provider.is_own_server() {
+            return Vec::new();
+        }
+        let others = providers
+            .iter()
+            .filter(|other| other.kind != self.provider && !other.kind.is_own_server())
+            .filter(|other| !other.limits.waits);
+        let same = others.flat_map(|other| {
+            let models = other.models.iter().filter(|model| {
+                !model.is_refused && bare_name(&model.id) == bare_name(&self.model)
+            });
+            models.filter_map(|model| Self::new(other.kind, &model.id).ok())
+        });
+        same.filter_map(|choice| choice.gateway(providers).ok())
+            .collect()
     }
 
     /// Like [`Self::gateway`], for a model that makes vectors. The lists of the providers leave these
@@ -971,6 +1052,8 @@ pub(crate) async fn store(database: impl PgExecutor<'_>, settings: &Settings) ->
 mod tests {
     use serde_json::json;
 
+    use knightsaber_llm::{CallProblem, OwnServer};
+
     use super::*;
     use crate::providers::{KeySource, Model, Promise, ProviderLimits};
 
@@ -991,6 +1074,7 @@ mod tests {
                 month_usd: 1.0,
                 waits: false,
             },
+            room: 1.0,
             accepted_at: None,
             problem: None,
             listed_at: None,
@@ -1039,6 +1123,109 @@ mod tests {
         alone[0].connection = None;
         let unreadable = "Find cannot run: the saved key for Claude cannot be read";
         assert_eq!(why(alone), unreadable);
+    }
+
+    /// The provider and the model of each in the order they are asked.
+    fn asked(models: &StepModels, providers: &[Provider]) -> Vec<(GatewayKind, String)> {
+        let gateways = models.usable(providers).into_iter();
+        gateways
+            .map(|gateway| (gateway.connection.kind, gateway.model))
+            .collect()
+    }
+
+    #[test]
+    fn another_provider_with_the_same_model_steps_in_before_the_backup() {
+        use GatewayKind::{MeshApi, Mistral, OpenAi, OpenRouter};
+
+        let first = choice(OpenAi, "gpt-x");
+        let backup = choice(Mistral, "coder");
+        let models = StepModels::try_from((first, Some(backup))).unwrap();
+        let mut providers = vec![
+            provider(MeshApi, "openai/gpt-x"),
+            provider(Mistral, "coder"),
+            provider(OpenAi, "gpt-x"),
+            provider(OpenRouter, "openai/gpt-x:free"),
+        ];
+        let named = |kind, model: &str| (kind, model.to_owned());
+        let direct = named(OpenAi, "gpt-x");
+        let through_mesh = named(MeshApi, "openai/gpt-x");
+        let other = named(Mistral, "coder");
+        let all = [direct.clone(), through_mesh.clone(), other.clone()];
+        assert_eq!(asked(&models, &providers), all);
+
+        // Whoever has no credit is only asked when nobody else answers.
+        for problem in [CallProblem::OutOfCredit, CallProblem::KeyRefused] {
+            providers[2].problem = Some(problem);
+            let last = [through_mesh.clone(), other.clone(), direct.clone()];
+            assert_eq!(asked(&models, &providers), last);
+        }
+        providers[2].is_on = false;
+        assert_eq!(asked(&models, &providers), [through_mesh, other.clone()]);
+        providers[0].models[0].is_refused = true;
+        assert_eq!(asked(&models, &providers), [other]);
+    }
+
+    #[test]
+    fn providers_with_the_same_model_and_price_share_the_work() {
+        use GatewayKind::{MeshApi, OpenAi, OpenRouter};
+
+        let priced = |kind, model: &str, output, room| {
+            let mut provider = provider(kind, model);
+            provider.models[0] = Model::priced(model, 2.0, output);
+            provider.room = room;
+            provider
+        };
+        let mut providers = [
+            priced(MeshApi, "openai/gpt-x", 10.5, 0.8),
+            priced(OpenAi, "gpt-x", 10.0, 0.8),
+            priced(OpenRouter, "openai/gpt-x", 20.0, 1.0),
+        ];
+        let models = StepModels::try_from((choice(OpenAi, "gpt-x"), None)).unwrap();
+        let order = |providers: &[Provider]| -> Vec<GatewayKind> {
+            let asked = asked(&models, providers).into_iter();
+            asked.map(|(kind, _)| kind).collect()
+        };
+        // The chosen one goes first when both have as much left. A dearer one only steps in.
+        assert_eq!(order(&providers), [OpenAi, MeshApi, OpenRouter]);
+        providers[1].room = 0.7;
+        assert_eq!(order(&providers), [MeshApi, OpenAi, OpenRouter]);
+        providers[0].problem = Some(CallProblem::OutOfCredit);
+        assert_eq!(order(&providers), [OpenAi, OpenRouter, MeshApi]);
+        providers[0].problem = None;
+
+        // Without a price nobody knows what the change would cost.
+        let known = providers[0].models[0].clone();
+        providers[0].models[0] = Model::named("openai/gpt-x");
+        assert_eq!(order(&providers), [OpenAi, OpenRouter, MeshApi]);
+        providers[0].models[0] = known;
+
+        // Whoever shall wait at its limit neither hands work over nor takes any.
+        providers[1].limits.waits = true;
+        assert_eq!(order(&providers), [OpenAi, MeshApi, OpenRouter]);
+        providers[1].limits.waits = false;
+        providers[0].limits.waits = true;
+        assert_eq!(order(&providers), [OpenAi, OpenRouter]);
+        providers[0].limits.waits = false;
+
+        // The rest shares in the same way once the chosen one is switched off.
+        providers[1].is_on = false;
+        assert_eq!(order(&providers), [MeshApi, OpenRouter]);
+    }
+
+    #[test]
+    fn code_for_an_own_server_goes_nowhere_else() {
+        let own = GatewayKind::OwnServer(OwnServer::FIRST);
+        let both = [
+            provider(own, "vendor/coder"),
+            provider(GatewayKind::OpenRouter, "vendor/coder"),
+        ];
+        for (chosen, other) in [(0, 1), (1, 0)] {
+            let kind = both[chosen].kind;
+            let models = StepModels::try_from((choice(kind, "vendor/coder"), None)).unwrap();
+            let expected = [(kind, "vendor/coder".to_owned())];
+            assert_eq!(asked(&models, &both), expected);
+            assert!(!models.can_run(&both[other..=other]));
+        }
     }
 
     #[test]
