@@ -1,6 +1,7 @@
 //! Ready-made rules that come with the program: usual mistakes that make software behave wrongly, and
 //! guides on how code should be written. Some packs are on until an admin switches them off.
 
+mod ai_apps;
 mod github_workflows;
 mod go;
 mod go_google;
@@ -35,6 +36,7 @@ pub static PACKS: &[&Pack] = &[
     &readable::PACK,
     &sql::PACK,
     &github_workflows::PACK,
+    &ai_apps::PACK,
     &typescript::PACK,
     &python::PACK,
     &rust::PACK,
@@ -339,6 +341,16 @@ mod tests {
                 "github-workflows/release-after-failure",
                 "github-workflows/always-true-condition",
                 "github-workflows/outside-text-in-env-file",
+                "ai-apps/answer-run-as-code",
+                "ai-apps/outside-text-as-instruction",
+                "ai-apps/tool-without-limit",
+                "ai-apps/secret-in-prompt",
+                "ai-apps/loop-without-end",
+                "ai-apps/search-without-rights",
+                "ai-apps/rule-only-in-prompt",
+                "ai-apps/cut-off-answer",
+                "ai-apps/unsafe-model-file",
+                "ai-apps/open-tool-server",
                 "typescript/unawaited-promise",
                 "typescript/promise-in-foreach",
                 "typescript/stale-value",
@@ -628,12 +640,21 @@ mod tests {
             let packs = rules.iter().filter(applies).filter_map(|rule| rule.pack);
             packs.map(|from| from.pack.key).collect::<BTreeSet<_>>()
         };
-        assert_eq!(book("a/b.go"), ["go", "go-style", "readable"].into());
+        assert_eq!(
+            book("a/b.go"),
+            ["ai-apps", "go", "go-style", "readable"].into()
+        );
         assert_eq!(book("a/b_test.go"), ["go-style"].into());
-        assert_eq!(book("web/order.tsx"), ["readable", "typescript"].into());
-        assert_eq!(book("shop/a.py"), ["python", "readable"].into());
-        assert_eq!(book("src/a.rs"), ["readable", "rust"].into());
-        assert_eq!(book("src/main/java/A.java"), ["java", "readable"].into());
+        assert_eq!(
+            book("web/order.tsx"),
+            ["ai-apps", "readable", "typescript"].into()
+        );
+        assert_eq!(book("shop/a.py"), ["ai-apps", "python", "readable"].into());
+        assert_eq!(book("src/a.rs"), ["ai-apps", "readable", "rust"].into());
+        assert_eq!(
+            book("src/main/java/A.java"),
+            ["ai-apps", "java", "readable"].into()
+        );
         assert_eq!(book("bin/a.sh"), ["shell"].into());
         assert_eq!(book("db/migrations/1.sql"), ["sql"].into());
         assert_eq!(book(".github/workflows/a.yml"), ["github-workflows"].into());

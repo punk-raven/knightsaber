@@ -35,7 +35,7 @@ async fn the_page_shows_every_rule_and_what_is_on(pool: PgPool) {
         let field = format!("name=\"{}\"", rule.id);
         assert_eq!(html.matches(&field).count(), 1, "{}", rule.id);
     }
-    assert_eq!(html.matches("Every review follows them.").count(), 10);
+    assert_eq!(html.matches("Every review follows them.").count(), 11);
     assert_eq!(html.matches("Off, so no review follows them.").count(), 8);
     for source in [
         "https://github.com/uber-go/guide/blob/master/style.md",
@@ -51,7 +51,7 @@ async fn the_page_shows_every_rule_and_what_is_on(pool: PgPool) {
     let to = panel.post("packs/rust-style/switch", &back).await;
     assert!(to.starts_with(GUIDES), "{to}");
     let (_, html) = panel.get(GUIDES).await;
-    assert_eq!(html.matches("Every review follows them.").count(), 11);
+    assert_eq!(html.matches("Every review follows them.").count(), 12);
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]

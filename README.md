@@ -11,8 +11,8 @@ knightsaber reviews pull requests on GitHub. It comments on the lines that need 
 - **Reviews** find bugs, security holes, access problems and missing tests. A second model checks each finding before anyone sees it.
 - **Proofs** open the old and the new version of your app in a browser and record whether the change does what it says.
 - **Answers** let you reply to a finding like to a colleague: ask why, disagree, or set it aside.
-- **Knowledge** makes reviews follow the rules of your team, from files like `AGENTS.md`, from a guide in another repository or written in the panel. Built-in guides add usual mistakes and good style. Those for usual mistakes in Go, Java, Python, Rust, shell, SQL, TypeScript, JavaScript and GitHub workflows, for the style of Go and for readable code are on from the start. It can also remember what merged pull requests changed.
-- **Security checks** look for leaked secrets, vulnerable packages, insecure code and insecure setup files, without a model.
+- **Knowledge** makes reviews follow the rules of your team, from files like `AGENTS.md`, from a guide in another repository or written in the panel. Built-in guides add usual mistakes and good style. Those for usual mistakes in Go, Java, Python, Rust, shell, SQL, TypeScript, JavaScript, GitHub workflows and apps that use AI models, for the style of Go and for readable code are on from the start. It can also remember what merged pull requests changed.
+- **Security checks** look for leaked secrets, vulnerable packages, insecure code, insecure setup files and shortcuts such as skipped tests, without a model.
 
 It never approves, merges or closes anything, and the server never runs code from a pull request.
 

@@ -17,7 +17,7 @@ use knightsaber_github::{BranchFile, RepoClient};
 use knightsaber_scan::{
     Changes, FindingKind, History, NotChecked, NotSearched, OWN_RULES_PATH, Osv, PackageReport,
     PrivateNames, ProgramReport, Programs, QuietSecret, ScanFinding, ScanOptions, SecretReport,
-    Unchecked, Unseen, scan,
+    Unchecked, Unseen, find_shortcuts, scan, with_added_lines,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -44,6 +44,7 @@ pub(crate) enum Scanner {
     Packages,
     Patterns,
     Setup,
+    Shortcuts,
 }
 
 impl Scanner {
@@ -53,6 +54,7 @@ impl Scanner {
             Self::Packages => "Package check",
             Self::Patterns => "Code pattern check",
             Self::Setup => "Setup file check",
+            Self::Shortcuts => "Shortcut check",
         }
     }
 
@@ -63,6 +65,7 @@ impl Scanner {
             Self::Packages => "Found by the package check, not by a model.",
             Self::Patterns => "Found by the code pattern check, not by a model.",
             Self::Setup => "Found by the setup file check, not by a model.",
+            Self::Shortcuts => "Found by the shortcut check, not by a model.",
         }
     }
 }
@@ -74,6 +77,7 @@ impl From<FindingKind> for Scanner {
             FindingKind::VulnerablePackage | FindingKind::MaliciousPackage => Self::Packages,
             FindingKind::CodePattern => Self::Patterns,
             FindingKind::InsecureSetup => Self::Setup,
+            FindingKind::Shortcut => Self::Shortcuts,
         }
     }
 }
@@ -91,6 +95,8 @@ pub struct ScanSettings {
     pub patterns: bool,
     /// Runs Trivy, if it is installed.
     pub setup: bool,
+    /// Looks for checks that were made to pass, and for unfinished code.
+    pub shortcuts: bool,
 }
 
 impl Default for ScanSettings {
@@ -105,6 +111,7 @@ impl Default for ScanSettings {
             private_packages: Vec::new(),
             patterns: false,
             setup: false,
+            shortcuts: true,
         }
     }
 }
@@ -202,7 +209,7 @@ impl Scanners {
             quiet: Vec::new(),
         };
         let uses_programs = settings.patterns || settings.setup;
-        if !settings.secrets && !settings.packages && !uses_programs {
+        if !settings.secrets && !settings.packages && !uses_programs && !settings.shortcuts {
             return scanned;
         }
         let branch = Branch::read(subject).await;
@@ -227,11 +234,17 @@ impl Scanners {
                 (Scanner::Setup, report)
             })
         });
-        let (secrets, packages, patterns, setup) = tokio::join!(
+        let shortcuts = settings.shortcuts.then(|| {
+            Took::of(start, async {
+                (Scanner::Shortcuts, shortcuts(subject.files, &texts).await)
+            })
+        });
+        let (secrets, packages, patterns, setup, shortcuts) = tokio::join!(
             OptionFuture::from(secrets),
             OptionFuture::from(packages),
             OptionFuture::from(patterns),
             OptionFuture::from(setup),
+            OptionFuture::from(shortcuts),
         );
         if let Some((found, took)) = secrets {
             let SecretsFound { report, kept } = found;
@@ -251,12 +264,13 @@ impl Scanners {
                 .findings
                 .extend(report.into_iter().flat_map(|report| report.findings));
         }
-        for ((scanner, report), took) in patterns.into_iter().chain(setup) {
+        for ((scanner, report), took) in patterns.into_iter().chain(setup).chain(shortcuts) {
             let unknown = unknown_to_program(scanner, &report, listed, subject);
             let cut_off = subject.is_cut_off;
             let scan = Scan::of_program(scanner, &report, unknown.len(), cut_off, took);
             match scanner {
                 Scanner::Setup => scanned.scans.setup = scan,
+                Scanner::Shortcuts => scanned.scans.shortcuts = scan,
                 _ => scanned.scans.patterns = scan,
             }
             scanned.unknown.extend(unknown);
@@ -404,6 +418,15 @@ fn unknown_packages(
 }
 
 /// The same for the findings of a program.
+/// Reads the lines that GitHub left out first, because a long file can hide the most.
+async fn shortcuts(files: &[FileDiff], texts: &RepoTexts<'_>) -> ProgramReport {
+    let mut whole = Vec::with_capacity(files.len());
+    for file in files {
+        whole.push(with_added_lines(file, texts).await);
+    }
+    find_shortcuts(&whole)
+}
+
 fn unknown_to_program(
     scanner: Scanner,
     report: &ProgramReport,

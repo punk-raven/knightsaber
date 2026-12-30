@@ -232,7 +232,8 @@ async fn a_secret_gets_a_comment_and_is_never_shown(pool: PgPool) {
     assert!(inline[0].contains("Found by the secret check, not by a model."));
     assert!(!inline[1].contains("secret check"));
     let summary = stage.site.summary();
-    let line = "**Security checks:** Secret check: 1 found. Package check: off.";
+    let line = "**Security checks:** Secret check: 1 found. Package check: off. \
+                Shortcut check: nothing found.";
     assert!(summary.contains(line), "{summary}");
     stage.nothing_leaked().await;
     assert!(
@@ -253,6 +254,29 @@ async fn a_secret_gets_a_comment_and_is_never_shown(pool: PgPool) {
     }
     let marks = stage.panel("/reviews/marks").await;
     assert!(marks.contains("<b>Secret check</b>"), "{marks}");
+}
+
+#[sqlx::test(migrator = "MIGRATIONS")]
+async fn a_switched_off_test_gets_a_comment_until_the_check_is_off(pool: PgPool) {
+    let stage = Stage::set(pool, Mode::Live, ScanSettings::default()).await;
+    let files = vec![file("tests/test_a.py", "@pytest.mark.skip")];
+    stage.show(files.clone(), vec![commit("aaa", files)]);
+    assert_eq!(stage.site.review("aaa").await, "posted");
+    let inline = stage.inline();
+    assert_eq!(inline.len(), 1, "{inline:?}");
+    assert!(inline[0].contains("A test is switched off"), "{inline:?}");
+    assert!(inline[0].contains("Found by the shortcut check, not by a model."));
+    assert!(stage.site.summary().contains("Shortcut check: 1 found."));
+    let marks = stage.panel("/reviews/marks").await;
+    assert!(marks.contains("<b>Shortcut check</b>"), "{marks}");
+
+    let router = &stage.site.router;
+    let cookie = sign_in(router).await;
+    send_form(router, &cookie, "/settings/checks", "shortcuts=false").await;
+    let files = vec![file("tests/test_b.py", "@pytest.mark.skip")];
+    stage.show(files.clone(), vec![commit("bbb", files)]);
+    stage.site.review("bbb").await;
+    assert_eq!(stage.inline().len(), 1);
 }
 
 #[sqlx::test(migrator = "MIGRATIONS")]
@@ -389,6 +413,7 @@ async fn a_package_with_a_hole_is_reported_with_its_advisory(pool: PgPool) {
 async fn a_check_that_is_off_sends_and_reads_nothing(pool: PgPool) {
     let off = ScanSettings {
         secrets: false,
+        shortcuts: false,
         ..ScanSettings::default()
     };
     let stage = Stage::set(pool, Mode::Silent, off).await;
@@ -401,7 +426,7 @@ async fn a_check_that_is_off_sends_and_reads_nothing(pool: PgPool) {
         |path: &&String| path.contains("/compare/") || path.contains("/contents/Cargo");
     assert_eq!(asked.iter().find(of_scanners), None);
     let overview = stage.overview("aaa").await;
-    assert_eq!(overview.matches("<dd>Off</dd>").count(), 4, "{overview}");
+    assert_eq!(overview.matches("<dd>Off</dd>").count(), 5, "{overview}");
 
     // The default checks secrets and still asks nobody else.
     let scans = ScanSettings::default();
@@ -447,7 +472,10 @@ async fn what_github_did_not_hand_out_is_named(pool: PgPool) {
         summary.contains("Secret check: not everything looked at."),
         "{summary}"
     );
-    assert!(!summary.contains("nothing found"), "{summary}");
+    assert!(
+        !summary.contains("Secret check: nothing found"),
+        "{summary}"
+    );
     let overview = stage.overview("bbb").await;
     assert!(overview.contains("Not everything looked at"));
 

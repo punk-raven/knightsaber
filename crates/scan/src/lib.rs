@@ -14,6 +14,7 @@ mod packages;
 mod programs;
 mod scan;
 mod secrets;
+mod shortcuts;
 mod texts;
 mod words;
 
@@ -25,4 +26,5 @@ pub use packages::{
 pub use programs::{OWN_RULES_PATH, ProgramReport, Programs, Unseen, WhyUnseen};
 pub use scan::{Changes, History, ScanOptions, ScanReport, scan};
 pub use secrets::{NotSearched, QuietReason, QuietSecret, SecretReport, find_secrets};
+pub use shortcuts::find_shortcuts;
 pub use texts::{FileTexts, NoText, Side, with_added_lines};

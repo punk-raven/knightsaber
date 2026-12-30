@@ -67,6 +67,9 @@ pub(crate) struct Scans {
     pub packages: Scan,
     pub patterns: Scan,
     pub setup: Scan,
+    /// Missing in reviews from before there was this check.
+    #[serde(default)]
+    pub shortcuts: Scan,
 }
 
 impl Scans {
@@ -77,15 +80,17 @@ impl Scans {
             packages: Scan::default(),
             patterns: Scan::default(),
             setup: Scan::default(),
+            shortcuts: Scan::default(),
         }
     }
 
-    pub fn each(&self) -> [(Scanner, &Scan); 4] {
+    pub fn each(&self) -> [(Scanner, &Scan); 5] {
         [
             (Scanner::Secrets, &self.secrets),
             (Scanner::Packages, &self.packages),
             (Scanner::Patterns, &self.patterns),
             (Scanner::Setup, &self.setup),
+            (Scanner::Shortcuts, &self.shortcuts),
         ]
     }
 
@@ -101,8 +106,8 @@ impl Scans {
     }
 }
 
-/// One line, like `Secret check: nothing found. Package check: off.` The checks that need a program
-/// from elsewhere are only in it when they are on.
+/// One line, like `Secret check: nothing found. Package check: off.` The other checks are only in it
+/// when they are on.
 impl fmt::Display for Scans {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let is_told = |(scanner, scan): &(Scanner, &Scan)| {
@@ -166,6 +171,7 @@ impl Scan {
         };
         match scanner {
             Scanner::Setup => whole.setup = Some(report.clone()),
+            Scanner::Shortcuts => whole.shortcuts = Some(report.clone()),
             _ => whole.patterns = Some(report.clone()),
         }
         let mut scan = Self::of(&whole, failure.is_some(), found, took);
