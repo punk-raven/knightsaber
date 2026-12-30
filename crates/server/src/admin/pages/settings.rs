@@ -268,6 +268,13 @@ impl<L: DataLoader> WebRenderSync<L> for ReviewSettings {
                     about: "Finds keys and passwords in new code. Nothing leaves this server.",
                     is_on: self.scans.secrets,
                 }}
+                {Check {
+                    name: "shortcuts",
+                    label: "Check for shortcuts",
+                    about: "Finds skipped or removed tests, silenced warnings, loosened builds and \
+                            unfinished code, as AI agents leave them. Nothing leaves this server.",
+                    is_on: self.scans.shortcuts,
+                }}
                 {ProgramCheck {
                     check: Check {
                         name: "patterns",

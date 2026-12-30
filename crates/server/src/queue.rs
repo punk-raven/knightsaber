@@ -831,6 +831,7 @@ impl Queue {
              )
              SELECT CASE scanner WHEN 'secrets' THEN $1 WHEN 'packages' THEN $2
                     WHEN 'patterns' THEN $3 WHEN 'setup' THEN $4
+                    WHEN 'shortcuts' THEN $5
                     ELSE array_to_string(finder_models, ' + ') END AS finder, place,
                     count(*) FILTER (WHERE mark = 'useful') AS useful,
                     count(*) FILTER (WHERE mark = 'trivial') AS trivial,
@@ -842,6 +843,7 @@ impl Queue {
         .bind(Scanner::Packages.name())
         .bind(Scanner::Patterns.name())
         .bind(Scanner::Setup.name())
+        .bind(Scanner::Shortcuts.name())
         .fetch_all(&self.pool)
         .await
     }

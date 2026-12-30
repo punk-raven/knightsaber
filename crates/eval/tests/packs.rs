@@ -69,6 +69,13 @@ const SAMPLES: &[Sample] = &[
         clean: include_str!("packs/github-workflows/clean.yml"),
     },
     Sample {
+        pack: "ai-apps",
+        also: &["readable", "python", "python-style"],
+        path: "desk/assistant.py",
+        planted: include_str!("packs/ai-apps/planted.py"),
+        clean: include_str!("packs/ai-apps/clean.py"),
+    },
+    Sample {
         pack: "typescript",
         also: &["readable", "typescript-style"],
         path: "src/order.tsx",

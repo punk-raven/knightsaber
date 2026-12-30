@@ -31,6 +31,8 @@ pub enum FindingKind {
     CodePattern,
     /// An insecure setting in a file that says how something is built or deployed.
     InsecureSetup,
+    /// A check that was made to pass without solving the problem, or unfinished code.
+    Shortcut,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +53,10 @@ impl From<ScanFinding> for Finding {
             start_line: line,
             end_line: line,
             severity: found.severity,
-            category: Category::Security,
+            category: match found.kind {
+                FindingKind::Shortcut => shortcut_category(&found.identity),
+                _ => Category::Security,
+            },
             title: found.title,
             explanation: found.explanation,
             example: String::new(),
@@ -59,5 +64,13 @@ impl From<ScanFinding> for Finding {
             replacement: None,
             rule: None,
         }
+    }
+}
+
+fn shortcut_category(identity: &str) -> Category {
+    match identity {
+        "ci-all-rights" | "ci-foreign-code" | "hidden-characters" => Category::Security,
+        "unfinished" | "code-left-out" | "test-run-detected" => Category::FunctionalCorrectness,
+        _ => Category::Tests,
     }
 }
