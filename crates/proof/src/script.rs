@@ -124,12 +124,32 @@ impl fmt::Display for Step {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum Check {
-    Text { text: String },
-    NoText { text: String },
-    Element { role: Role, name: String },
-    NoElement { role: Role, name: String },
-    Field { label: String, value: String },
-    Address { path: String },
+    Text {
+        text: String,
+    },
+    NoText {
+        text: String,
+    },
+    Element {
+        role: Role,
+        name: String,
+    },
+    NoElement {
+        role: Role,
+        name: String,
+    },
+    Field {
+        label: String,
+        value: String,
+    },
+    Address {
+        path: String,
+    },
+    /// A file that the steps have downloaded. The name is a part of its name, or empty for any.
+    File {
+        name: String,
+        text: String,
+    },
 }
 
 impl Check {
@@ -139,14 +159,15 @@ impl Check {
             Self::Element { name, .. } | Self::NoElement { name, .. } => is_name(name),
             Self::Field { label, value } => is_name(label) && is_short(value),
             Self::Address { path } => is_path(path),
+            Self::File { name, text } => is_short(name) && is_name(text),
         }
     }
 
-    /// An empty page fulfils every other check.
+    /// Every other check holds when nothing happens at all.
     pub(crate) fn needs_a_page(&self) -> bool {
         matches!(
             self,
-            Self::Text { .. } | Self::Element { .. } | Self::Field { .. }
+            Self::Text { .. } | Self::Element { .. } | Self::Field { .. } | Self::File { .. }
         )
     }
 
@@ -162,6 +183,12 @@ impl Check {
             }
             Self::Field { label, value } => format!("\"{label}\" does not hold \"{value}\""),
             Self::Address { path } => format!("The page is not {path}"),
+            Self::File { name, text } if name.is_empty() => {
+                format!("No downloaded file holds \"{text}\"")
+            }
+            Self::File { name, text } => {
+                format!("No downloaded file \"{name}\" holds \"{text}\"")
+            }
         }
     }
 }
@@ -179,6 +206,12 @@ impl fmt::Display for Check {
             }
             Self::Field { label, value } => write!(formatter, "\"{label}\" holds \"{value}\""),
             Self::Address { path } => write!(formatter, "The page is {path}"),
+            Self::File { name, text } if name.is_empty() => {
+                write!(formatter, "A downloaded file holds \"{text}\"")
+            }
+            Self::File { name, text } => {
+                write!(formatter, "The downloaded file \"{name}\" holds \"{text}\"")
+            }
         }
     }
 }

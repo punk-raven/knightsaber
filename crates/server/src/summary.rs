@@ -32,6 +32,7 @@ const MAX_OVERVIEW_BYTES: usize = 2_000;
 const MAX_SENTENCE_BYTES: usize = 1_000;
 const MAX_LISTED_FILES: usize = 20;
 const MAX_FILES_PER_GROUP: usize = 6;
+const MAX_CELL_CHARS: usize = 36;
 const MAX_NAMED_UNCHECKED: usize = 5;
 const MAX_SCAN_NOTES: usize = 6;
 const MAX_HARDER_FUNCTIONS: usize = 3;
@@ -468,7 +469,7 @@ fn table(groups: &[WalkthroughGroup], room: usize) -> String {
             } else {
                 path
             };
-            code(&shorten(shown, MAX_LINE_BYTES))
+            code(&narrow(shown))
         });
         let mut files = files.collect::<Vec<_>>().join(", ");
         let hidden = group.files.len().saturating_sub(MAX_FILES_PER_GROUP);
@@ -488,6 +489,19 @@ fn table(groups: &[WalkthroughGroup], room: usize) -> String {
         Some(room) if room >= NOTE_BYTES => format!("{header}{}", fill(&rows, room)),
         _ => fill(&rows, 0),
     }
+}
+
+/// Leaves out the middle of a long path. GitHub never breaks one, so it would take the room of the
+/// other column.
+fn narrow(path: &str) -> String {
+    let count = path.chars().count();
+    if count <= MAX_CELL_CHARS {
+        return path.to_owned();
+    }
+    let kept = MAX_CELL_CHARS - 3;
+    let begin: String = path.chars().take(kept / 2).collect();
+    let end: String = path.chars().skip(count - (kept - kept / 2)).collect();
+    format!("{begin}...{end}")
 }
 
 fn sentence(text: &str) -> String {
@@ -1263,6 +1277,17 @@ mod tests {
                 "the worst one is missing"
             );
         }
+    }
+
+    #[test]
+    fn a_long_path_leaves_room_for_the_other_column() {
+        let long = "a-very-long-name-of-a-component-that-goes-on.integration.test.tsx";
+        let text = table(&[group("One", &[long, "src/short.rs"], "Adds it.")], 9_000);
+        assert!(
+            text.contains("`a-very-long-name...egration.test.tsx`, `short.rs`"),
+            "{text}"
+        );
+        assert_eq!(narrow(&"é".repeat(99)).chars().count(), MAX_CELL_CHARS);
     }
 
     #[test]

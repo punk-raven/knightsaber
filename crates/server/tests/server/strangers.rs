@@ -125,6 +125,27 @@ async fn a_strangers_pull_request_costs_nothing_until_a_writer_asks(pool: PgPool
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn asking_for_a_review_that_is_already_there_gets_an_answer(pool: PgPool) {
+    let site = Site::start(pool, Mode::Live).await;
+    open_by(&site.fake, 7, "aaa", "dev");
+    assert_eq!(site.review("aaa").await, "posted");
+    let paid = site.fake.world().prompts.len();
+    let before = site.fake.world().summaries.len();
+    comment_on(&site, &comment(1, 7, "stranger", ASK)).await;
+    comment_on(&site, &comment(2, 7, "dev", ASK)).await;
+    all_requests_are_answered(&site.pool, 2).await;
+    let world = site.fake.world();
+    assert_eq!(world.prompts.len(), paid);
+    assert_eq!(
+        world.summaries.len(),
+        before + 1,
+        "one answer, to the writer"
+    );
+    let answer = &world.summaries.last().unwrap().1;
+    assert!(answer.contains("already reviewed"), "{answer}");
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
 async fn writers_are_trusted_even_when_github_calls_them_contributors(pool: PgPool) {
     let site = Site::start(pool, Mode::Silent).await;
     open_by(&site.fake, 7, "aaa", "dev");

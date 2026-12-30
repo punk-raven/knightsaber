@@ -28,6 +28,7 @@ A proof runs the code of a pull request. Whoever wrote that code may want to ste
 | A hostile archive: odd paths, links, thousands of files, a zip bomb, huge files | Only names that the plan expects are accepted, every size is counted while it is unpacked, and nothing is written to a disk | `crates/proof` |
 | A fake picture, or a script in an SVG or HTML file | A picture has to be a PNG of the exact size. The server decodes it and only ever serves what it encoded itself. No SVG or HTML is accepted | `crates/proof` |
 | A hostile video | It has to begin like WebM, is served only after signing in, with a fixed type and a policy that runs nothing. The server never decodes it | `crates/proof`, server tests |
+| A downloaded file does harm | The runner never opens it as anything but text, up to 5 MB. The server gets up to 8,000 characters of it, treats them like the text of a page and stores no file | `proof-runner/test/files.sh`, `crates/proof` |
 | Text from a page or a log breaks out of the comment or the dashboard | Control characters are removed, lengths are limited, and all text is escaped where it is shown | same |
 | Text tells a model to say "proven" | A model can only take a "proven" away. The program needs matching evidence from both versions first | `crates/proof` |
 | A model writes a dangerous test | A test is a list of fixed steps, not code. It can only open paths of the app | `crates/proof` |

@@ -17,7 +17,7 @@ use thiserror::Error;
 use tokio::sync::Semaphore;
 
 use crate::again::Earlier;
-use crate::batch::{Batch, BatchPlan, NotReviewed, TOO_LARGE, plan};
+use crate::batch::{Batch, BatchPlan, NotReviewed, OVER_SPENDING, TOO_LARGE, plan};
 use crate::code_map::{Callers, Clarity, Compared, old_file, unused_aside};
 use crate::crew::Crew;
 use crate::custom::{self, CustomPrompt, PromptGap};
@@ -200,7 +200,7 @@ impl Default for ReviewOptions {
             rules: RuleBook::default(),
             background: Background::default(),
             batch_chars: 24_000,
-            max_batches: 50,
+            max_batches: 200,
             summary_chars: 160_000,
             related_chars: 8_000,
             shows_callers: false,
@@ -1166,7 +1166,7 @@ async fn review_batch(
                         review.is_cut_short = true;
                         let files = batch.files.iter().map(|file| NotReviewed {
                             path: file.diff.path.clone(),
-                            reason: "the spending limit for one review was reached",
+                            reason: OVER_SPENDING,
                         });
                         review.not_reviewed.extend(files);
                         continue;

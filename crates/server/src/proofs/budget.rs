@@ -47,13 +47,14 @@ impl ProofBudget {
         }
         let id = sqlx::query_scalar(
             "WITH own AS (UPDATE proofs SET held_usd = held_usd + $4 WHERE id = $1)
-             INSERT INTO reservations (proof_id, gateway, model, usd)
-             VALUES ($1, $2, $3, $4) RETURNING id",
+             INSERT INTO reservations (proof_id, gateway, model, usd, likely_usd)
+             VALUES ($1, $2, $3, $4, $5) RETURNING id",
         )
         .bind(self.proof_id)
         .bind(call.gateway.id())
         .bind(call.model)
         .bind(call.most_usd)
+        .bind(call.likely_usd)
         .fetch_one(&mut *transaction)
         .await
         .map_err(accounting)?;
@@ -61,7 +62,6 @@ impl ProofBudget {
         Ok(Some(id))
     }
 
-    /// A call that is never recorded goes on counting for its proof at its full price.
     async fn record(&self, reservation: ReservationId, cost: Cost) -> sqlx::Result<()> {
         sqlx::query(
             "WITH settled AS (
@@ -121,6 +121,7 @@ mod tests {
         gateway: GatewayKind::Groq,
         model: "coder",
         most_usd: 1.0,
+        likely_usd: 0.25,
     };
 
     #[sqlx::test(migrator = "crate::MIGRATIONS")]

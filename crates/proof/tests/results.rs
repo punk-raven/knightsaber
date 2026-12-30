@@ -679,3 +679,46 @@ fn a_caption_of_wide_letters_is_no_reason_to_fail() {
         assert!(preview(&clip).is_some(), "{letter}");
     }
 }
+
+#[test]
+fn a_downloaded_file_can_prove_a_claim() {
+    let claim = |old: Value, new: (bool, Value)| {
+        let seen = |held: bool, files: &Value| {
+            let mut seen = seen(held, "Invoices", 1);
+            if !files.is_null() {
+                seen["files"] = files.clone();
+            }
+            seen
+        };
+        let mut items = items();
+        items[0].checks = vec![Check::File {
+            name: "invoices".into(),
+            text: "id,Tax".into(),
+        }];
+        let tries = if new.0 { 1 } else { 3 };
+        let c1 = (vec![seen(false, &old); 2], vec![seen(new.0, &new.1); tries]);
+        let mut files = files(&report(c1, works()));
+        files.retain(|(name, _)| !name.contains("start") && !name.starts_with("f1"));
+        let evidence = Evidence::read(pack(&files), expected(&items)).unwrap();
+        let judged = judge(&items, &evidence).swap_remove(0);
+        (judged.verdict, judged.reason)
+    };
+    let file = |name: &str, text: Value| json!([{"name": name, "text": text}]);
+    let before = || file("invoices-2026.csv", json!("id,total\n1,450"));
+    let after = || file("Invoices-2026.csv", json!("id,tax,total\n1,50,450"));
+    assert_eq!(claim(before(), (true, after())).0, Verdict::Proven);
+    assert_eq!(claim(json!([]), (true, after())).0, Verdict::Proven);
+    assert_eq!(claim(before(), (false, before())).0, Verdict::Failed);
+    assert_eq!(claim(before(), (false, json!([]))).0, Verdict::Failed);
+
+    // The runner denies what it sends along, or says that another file will do.
+    assert_eq!(claim(before(), (false, after())).0, Verdict::NotChecked);
+    let other = file("customers.csv", json!("id,tax"));
+    assert_eq!(claim(before(), (true, other)).0, Verdict::NotChecked);
+    // Nobody could read it, so nobody can say that it lacks something.
+    let unread = file("invoices.xlsx", Value::Null);
+    assert_eq!(claim(before(), (false, unread)).0, Verdict::NotChecked);
+    let (verdict, reason) = claim(Value::Null, (false, Value::Null));
+    assert_eq!(verdict, Verdict::NotChecked);
+    assert!(reason.contains("out of date"), "{reason}");
+}

@@ -10,11 +10,21 @@ use crate::review::ChangedFile;
 
 /// Why a file is left out that does not fit into one request.
 pub(crate) const TOO_LARGE: &str = "the change is too large";
+const OVER_SIZE: &str = "the pull request is over the size limit";
+pub(crate) const OVER_SPENDING: &str = "the spending limit for one review was reached";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotReviewed {
     pub path: String,
     pub reason: &'static str,
+}
+
+impl NotReviewed {
+    /// Whether another review can read the file, because only a limit was in the way.
+    #[must_use]
+    pub fn can_be_next(&self) -> bool {
+        [OVER_SIZE, OVER_SPENDING].contains(&self.reason)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -115,7 +125,7 @@ pub fn plan<'a>(
         plan.batches.push(batch);
     }
     for index in packing.left_out {
-        plan.leave_out(rendered[index].0, "the pull request is over the size limit");
+        plan.leave_out(rendered[index].0, OVER_SIZE);
     }
     plan
 }

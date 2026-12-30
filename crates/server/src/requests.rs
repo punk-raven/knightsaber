@@ -12,12 +12,14 @@ use tokio::sync::Notify;
 
 use crate::answers::{Lessons, Place};
 use crate::knowledge::MAX_TEXT_CHARS;
-use crate::queue::{NewReview, PullId, Queue};
+use crate::queue::{Added, NewReview, PullId, Queue};
 
 /// Has to stand alone on a line.
 const COMMAND: &str = "/review";
 /// Begins a line that says what to remember.
 const REMEMBER: &str = "/remember";
+const NOTHING_LEFT: &str = "The newest commit is already reviewed, and its results are in the summary \
+     above. The next push gets a new review. To discuss a finding, reply to its comment.";
 /// The rest of a comment that asks for more is ignored.
 const MOST_REMEMBERED: usize = 5;
 
@@ -206,7 +208,7 @@ impl Requests {
         }
         let pull = repo.pull_request(*number).await?;
         if pull.is_open {
-            queue
+            let added = queue
                 .push_approved(&NewReview {
                     installation_id: request.installation_id,
                     repo_id: request.repo_id,
@@ -216,6 +218,10 @@ impl Requests {
                     base_ref: pull.base_ref,
                 })
                 .await?;
+            // In silent mode nothing is written on GitHub, so this is not either.
+            if added == Added::Posted {
+                repo.post_comment(*number, NOTHING_LEFT).await?;
+            }
         }
         Ok(())
     }

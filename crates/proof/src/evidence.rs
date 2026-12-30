@@ -23,6 +23,9 @@ const MAX_VIDEO_BYTES: u64 = 16 << 20;
 pub const SHOT_SIZE: (u32, u32) = (1280, 720);
 const MAX_ATTEMPTS: usize = 3;
 const MAX_PAGE_CHARS: usize = 20_000;
+const MAX_FILES: usize = 3;
+const MAX_FILE_CHARS: usize = 8_000;
+const MAX_FILE_NAME_CHARS: usize = 200;
 const MAX_LOG_CHARS: usize = 4_000;
 const MAX_ERROR_CHARS: usize = 300;
 /// Longer than any run. Later times are made up.
@@ -220,6 +223,14 @@ fn tidy(attempt: &mut Attempt) {
     attempt.address = clean_line(&attempt.address, MAX_PATH_BYTES);
     attempt.text = clean_text(&attempt.text, MAX_PAGE_CHARS);
     attempt.outline = clean_text(&attempt.outline, MAX_PAGE_CHARS);
+    if let Some(files) = &mut attempt.files {
+        files.truncate(MAX_FILES);
+        for file in files {
+            file.name = clean_line(&file.name, MAX_FILE_NAME_CHARS);
+            let text = file.text.take();
+            file.text = text.map(|text| clean_text(&text, MAX_FILE_CHARS));
+        }
+    }
     for errors in [&mut attempt.page_errors, &mut attempt.server_errors] {
         errors.truncate(5);
         for error in errors {

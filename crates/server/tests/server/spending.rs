@@ -11,6 +11,7 @@ use crate::admin::{form, open_page, sign_in};
 use crate::fake::{Trouble, file, findings};
 use crate::faults::{Site, wait_until};
 use crate::knowledge::number;
+use crate::strangers::{ASK, comment, comment_on};
 use crate::support::{change, opened};
 
 async fn set_limits(pool: &PgPool, daily_usd: f64, review_usd: f64) {
@@ -138,6 +139,36 @@ async fn one_huge_change_cannot_use_up_the_day(pool: PgPool) {
     let (head, _) = page.split_once("rv-tabs").unwrap();
     assert!(head.contains(&notes[0]), "{head}");
 
+    // Whoever asks again gets the rest, until nothing is left that a limit has kept out.
+    assert!(top.contains("comment /review"), "{summary}");
+    let read =
+        "SELECT count(DISTINCT path) FROM reviews, jsonb_object_keys(reviewed_files) AS path";
+    let mut files = number(&site.pool, read).await;
+    assert!(files < 20, "{files}");
+    site.fake
+        .world()
+        .people
+        .insert("dev".into(), "write".into());
+    for request in 1..=10 {
+        let rounds = "SELECT count(*) FROM reviews WHERE status = 'posted'";
+        let before = number(&site.pool, rounds).await;
+        comment_on(&site, &comment(request, 7, "dev", ASK)).await;
+        wait_until(async || number(&site.pool, rounds).await == before + 1).await;
+        let now = number(&site.pool, read).await;
+        assert!(now > files, "{now} files after {files}");
+        files = now;
+        if files == 20 {
+            break;
+        }
+    }
+    assert_eq!(files, 20);
+    let twice = "SELECT count(*) - count(DISTINCT finding ->> 'fingerprint')
+                 FROM reviews, jsonb_array_elements(findings) AS finding
+                 WHERE finding -> 'carried' IS DISTINCT FROM 'true'";
+    assert_eq!(number(&site.pool, twice).await, 0);
+    let summary = site.fake.world().summaries[0].1.clone();
+    assert!(!summary.contains("comment /review"), "{summary}");
+
     // Too little for even one call.
     set_limits(&site.pool, 100.0, 0.5).await;
     site.fake.world().open(7, "bbb", vec![file("b.py", "b()")]);
@@ -175,18 +206,44 @@ async fn a_failed_verifier_does_not_make_the_finder_work_again(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
-async fn calls_of_a_dead_worker_count_at_their_full_price(pool: PgPool) {
+async fn calls_of_a_dead_worker_count_at_what_they_probably_cost(pool: PgPool) {
     sqlx::query(
-        "INSERT INTO reservations (review_id, gateway, model, usd, made_at) VALUES
-             (1, 'x', 'y', 2, now() - interval '11 minutes'),
-             (1, 'x', 'y', 3, now() - interval '11 minutes'),
-             (1, 'x', 'y', 4, now())",
+        "INSERT INTO reservations (review_id, gateway, model, usd, likely_usd, made_at) VALUES
+             (1, 'x', 'y', 2, NULL, now() - interval '31 minutes'),
+             (1, 'x', 'y', 30, 3, now() - interval '31 minutes'),
+             (1, 'x', 'y', 4, 1, now() - interval '21 minutes')",
     )
     .execute(&pool)
     .await
     .unwrap();
     let site = Site::start(pool, Mode::Silent).await;
     wait_until(async || spent(&site.pool).await == (5.0, 5.0, 4.0)).await;
+}
+
+#[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
+async fn a_review_goes_on_at_once_after_a_restart(pool: PgPool) {
+    let site = Site::with_finding(pool).await;
+    set_limits(&site.pool, 100.0, 5.0).await;
+    site.push("aaa").await;
+    site.outcome("aaa").await;
+    let (before, ..) = spent(&site.pool).await;
+    // Its worker died in the middle of calls that hold all of its limit.
+    let died = "WITH died AS (
+                    UPDATE reviews SET status = 'queued', finished_at = NULL, spent_usd = 0,
+                                       available_at = now() RETURNING id)
+                INSERT INTO reservations (review_id, gateway, model, usd, likely_usd)
+                SELECT id, 'x', 'y', 5, 0.5 FROM died";
+    sqlx::query(died).execute(&site.pool).await.unwrap();
+    let began = std::time::Instant::now();
+    wait_until(async || {
+        let ended = "SELECT count(*) FROM reviews WHERE status = 'posted'";
+        number(&site.pool, ended).await == 1
+    })
+    .await;
+    assert!(began.elapsed() < std::time::Duration::from_secs(60));
+    let (total, _, held) = spent(&site.pool).await;
+    assert!(held.abs() < 1e-9, "{held} is still set aside");
+    assert!((0.5..1.5).contains(&(total - before)), "{before} {total}");
 }
 
 #[sqlx::test(migrator = "knightsaber_server::MIGRATIONS")]
@@ -200,8 +257,8 @@ async fn an_unreported_price_is_estimated_and_a_lost_answer_counts_too(pool: PgP
     site.push("aaa").await;
     assert_eq!(site.outcome("aaa").await, "posted");
     let (total, estimated, held) = spent(&site.pool).await;
-    // One lost answer at the full price of about 1.60, and three tiny ones by the table.
-    assert!((1.6..1.7).contains(&total), "spent {total}");
+    // One lost answer at a quarter of the full price of 1.60, and three tiny ones by the table.
+    assert!((0.4..0.45).contains(&total), "spent {total}");
     assert!((total - estimated).abs() < 1e-9);
     assert!(held.abs() < 1e-9);
 }

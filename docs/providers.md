@@ -71,7 +71,7 @@ A model behind Azure, for example, is a custom server with an address like `http
 
 ### How long your own server may take
 
-One answer may take 20 minutes, and 5 minutes from every other provider. After that it is asked again, up to three times in all. A slow machine reads and writes a review in many minutes, so begin with a small model and a small change, and look at the times under Logs.
+One answer may take 20 minutes, and 15 minutes from every other provider. After that the backup is asked, if there is one, and the review tries again later. A slow machine reads and writes a review in many minutes, so begin with a small model and a small change, and look at the times under Logs.
 
 ### How much your own server reads at once
 

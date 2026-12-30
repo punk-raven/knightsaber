@@ -22,6 +22,7 @@ use crate::reviewer::{
     retry_wait,
 };
 use crate::settings::MissingModel;
+use crate::spending::LeftBy;
 
 /// Also how long a cancelled reading can go on.
 const LEASE_CHECK: Duration = Duration::from_secs(5);
@@ -41,6 +42,11 @@ impl Reader {
         let Some(job) = self.store.claim(LEASE).await? else {
             return Ok(false);
         };
+        let left_by = LeftBy {
+            reading: Some(job.id),
+            ..LeftBy::default()
+        };
+        self.reviewer.spending.take_over(left_by).await;
         self.work(&job, stop).await?;
         Ok(true)
     }

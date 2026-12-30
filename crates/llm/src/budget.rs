@@ -12,6 +12,8 @@ pub struct PlannedCall<'a> {
     pub model: &'a str,
     /// The price if the model uses all the room it has.
     pub most_usd: f64,
+    /// What it probably costs. Counts when nobody lives to see the answer.
+    pub likely_usd: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

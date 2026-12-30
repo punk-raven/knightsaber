@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use knightsaber_engine::{Clarity, FinderMemory, Fingerprint, Review};
+use knightsaber_engine::{Clarity, FinderMemory, Fingerprint, NotReviewed, Review};
 use knightsaber_github::{CommentId, Installation, InstalledRepo, PullRequestInfo};
 use sqlx::PgPool;
 use sqlx::postgres::PgTransaction;
@@ -219,6 +219,17 @@ enum Cause {
     Request,
 }
 
+/// What became of a review that someone asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Added {
+    /// It is queued, under way or being posted.
+    Coming,
+    /// The commit has a posted review, and nothing is left for another one.
+    Posted,
+    /// The same, but nothing was posted.
+    Saved,
+}
+
 /// An attempt that failed.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Failure<'a> {
@@ -262,9 +273,26 @@ impl Queue {
         self.add(review, Cause::Search).await
     }
 
-    /// Like [`Self::push`], for this one commit even if its author is a stranger.
-    pub(crate) async fn push_approved(&self, review: &NewReview) -> sqlx::Result<()> {
-        self.add(review, Cause::Request).await
+    /// Like [`Self::push`], for this one commit even if its author is a stranger. Goes on with a
+    /// review that a limit has kept from some of the files.
+    pub(crate) async fn push_approved(&self, review: &NewReview) -> sqlx::Result<Added> {
+        self.add(review, Cause::Request).await?;
+        let status: Option<ReviewStatus> = sqlx::query_scalar(
+            "SELECT status FROM reviews
+             WHERE repo_id = $1 AND number = $2 AND head_sha = $3 AND base_ref = $4
+               AND NOT is_continued",
+        )
+        .bind(review.repo_id)
+        .bind(review.number)
+        .bind(&review.head_sha)
+        .bind(&review.base_ref)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(match status {
+            Some(ReviewStatus::Posted) => Added::Posted,
+            Some(ReviewStatus::Saved) => Added::Saved,
+            _ => Added::Coming,
+        })
     }
 
     /// Stores a pull request that is only reviewed once someone asks. A review that is under way
@@ -296,7 +324,7 @@ impl Queue {
                  INSERT INTO reviews AS r (installation_id, repo_id, repo, number, head_sha,
                                            base_ref, status, finished_at, notes, title, author)
                  VALUES ($1, $2, $3, $4, $5, $6, 'waiting', now(), ARRAY[$7], $8, $9)
-                 ON CONFLICT (repo_id, number, head_sha, base_ref) DO UPDATE
+                 ON CONFLICT (repo_id, number, head_sha, base_ref) WHERE NOT is_continued DO UPDATE
                  SET status = 'waiting', finished_at = now(), available_at = now(),
                      claim = r.claim + 1, error = NULL, notes = excluded.notes,
                      title = excluded.title, author = excluded.author,
@@ -356,13 +384,25 @@ impl Queue {
             .bind(&review.base_ref)
             .execute(&mut *transaction)
             .await?;
+            // The earlier one keeps its results, and the new one reads only what it left out.
+            sqlx::query(
+                "UPDATE reviews SET is_continued = true
+                 WHERE repo_id = $1 AND number = $2 AND head_sha = $3 AND base_ref = $4
+                   AND has_more AND status IN ('posted', 'saved') AND NOT is_continued",
+            )
+            .bind(review.repo_id)
+            .bind(review.number)
+            .bind(&review.head_sha)
+            .bind(&review.base_ref)
+            .execute(&mut *transaction)
+            .await?;
         }
         let queued: bool = sqlx::query_scalar(
             "WITH queued AS (
                  INSERT INTO reviews AS r
                      (installation_id, repo_id, repo, number, head_sha, base_ref, approved)
                  VALUES ($1, $2, $3, $4, $5, $6, $8)
-                 ON CONFLICT (repo_id, number, head_sha, base_ref) DO UPDATE
+                 ON CONFLICT (repo_id, number, head_sha, base_ref) WHERE NOT is_continued DO UPDATE
                  SET status = 'queued', attempts = 0, claim = r.claim + 1, available_at = now(),
                      leased_until = NULL, error = NULL, finished_at = NULL, draft = NULL,
                      found = NULL, over_limit = false, notes = '{}',
@@ -624,7 +664,7 @@ impl Queue {
             "UPDATE reviews
              SET summary = $3, findings = $4, reviewed_files = $5, gateways = $6,
                  input_tokens = $7, output_tokens = $8, dropped = $9, notes = $10, draft = $11,
-                 finder_models = $12, is_partial = $13, clarity = $14
+                 finder_models = $12, is_partial = $13, clarity = $14, has_more = $15
              WHERE id = $1 AND claim = $2",
         )
         .bind(job.id)
@@ -641,6 +681,7 @@ impl Queue {
         .bind(Vec::from_iter(&review.finder_models))
         .bind(review.is_cut_short || !review.not_reviewed.is_empty())
         .bind(Json(kept.clarity))
+        .bind(review.not_reviewed.iter().any(NotReviewed::can_be_next))
         .execute(&self.pool)
         .await?;
         Ok(())
