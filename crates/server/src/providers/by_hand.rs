@@ -4,10 +4,9 @@ use std::collections::HashSet;
 use std::fmt;
 use std::time::Duration;
 
-use knightsaber_llm::{CallProblem, Connection, GatewayKind, LlmError, OwnServer};
+use knightsaber_llm::{CallProblem, Connection, GatewayKind, LlmError};
 
 use super::Providers;
-use crate::settings::{InvalidStep, ModelChoice};
 
 /// Each one is asked while a person waits.
 const MOST_MODELS: usize = 20;
@@ -20,7 +19,6 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) enum BadModels {
     TooMany,
     NotAName(String),
-    NotAllowed(String, InvalidStep),
 }
 
 impl fmt::Display for BadModels {
@@ -28,7 +26,6 @@ impl fmt::Display for BadModels {
         match self {
             Self::TooMany => write!(formatter, "Enter at most {MOST_MODELS} models."),
             Self::NotAName(name) => write!(formatter, "{name} is not the name of a model."),
-            Self::NotAllowed(name, reason) => write!(formatter, "{name}: {reason}"),
         }
     }
 }
@@ -49,12 +46,7 @@ pub(crate) fn read_models(text: &str) -> Result<Vec<String>, BadModels> {
             let start = name.chars().filter(|c| !c.is_control()).take(40);
             return Err(BadModels::NotAName(start.collect()));
         }
-        // The rule for models of certain makers is the same for every own server.
-        let kind = GatewayKind::OwnServer(OwnServer::FIRST);
-        match ModelChoice::new(kind, name) {
-            Ok(_) => Ok(name.to_owned()),
-            Err(reason) => Err(BadModels::NotAllowed(name.to_owned(), reason)),
-        }
+        Ok(name.to_owned())
     };
     names.into_iter().map(read).collect()
 }
@@ -179,13 +171,6 @@ mod tests {
         for text in ["two words", &"a".repeat(MOST_CHARS + 1)] {
             let refused = read_models(text);
             assert!(matches!(refused, Err(BadModels::NotAName(_))), "{text}");
-        }
-        for text in ["claude-sonnet-5-6", "google/gemini-3-pro"] {
-            let refused = read_models(text);
-            assert!(
-                matches!(refused, Err(BadModels::NotAllowed(..))),
-                "{text}: {refused:?}"
-            );
         }
     }
 }

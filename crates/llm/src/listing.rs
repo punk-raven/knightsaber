@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::client::{HttpClient, read_text};
 use crate::error::LlmError;
-use crate::gateway::{Connection, GatewayGroup, GatewayKind};
+use crate::gateway::{Connection, GatewayKind};
 use crate::price::Price;
 use crate::provider::Rejection;
 
@@ -128,11 +128,9 @@ impl HttpClient {
                 }
             }
         }
-        let is_platform = connection.kind.group() == GatewayGroup::Platform;
         let mut models: Vec<_> = models
             .into_values()
             .filter(|model| model.takes_schema != Some(false) && is_for_reviews(&model.id))
-            .filter(|model| !is_platform || GatewayKind::owner_of(&model.id).is_none())
             .collect();
         models.sort_by_cached_key(|model| (model.name.to_lowercase(), model.id.clone()));
         Ok(models)

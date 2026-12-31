@@ -44,13 +44,6 @@ impl FromStr for ModelChoice {
                 GatewayKind::ALL.map(prefix).join(", ")
             );
         };
-        if let Some(owner) = GatewayKind::owner_of(model) {
-            ensure!(
-                owner == provider,
-                "{model} is only allowed with the provider {}",
-                prefix(owner)
-            );
-        }
         Ok(Self {
             provider,
             model: model.to_owned(),
@@ -163,20 +156,6 @@ pub fn gateways(choices: &[ModelChoice], keys: &EnvKeys) -> Result<Vec<GatewayCo
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn claude_and_gemini_are_only_asked_directly() {
-        for text in ["meshapi:anthropic/claude-x", "openrouter:google/gemini-x"] {
-            assert!(text.parse::<ModelChoice>().is_err(), "{text}");
-        }
-        for text in [
-            "anthropic:claude-x",
-            "gemini:gemini-x",
-            "meshapi:openai/gpt-x",
-        ] {
-            assert!(text.parse::<ModelChoice>().is_ok(), "{text}");
-        }
-    }
 
     #[test]
     fn every_provider_can_be_written_and_read_back() {
