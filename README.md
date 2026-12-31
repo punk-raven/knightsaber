@@ -11,7 +11,7 @@ knightsaber reviews pull requests on GitHub. It comments on the lines that need 
 - **Reviews** find bugs, security holes, access problems and missing tests. A second model checks each finding before anyone sees it.
 - **Proofs** open the old and the new version of your app in a browser and record whether the change does what it says.
 - **Answers** let you reply to a finding like to a colleague: ask why, disagree, or set it aside.
-- **Knowledge** makes reviews follow the rules of your team, from files like `AGENTS.md`, from a guide in another repository or written in the panel. Built-in guides add usual mistakes and good style. Those for usual mistakes in Go, Java, Python, Rust, shell, SQL, TypeScript, JavaScript, GitHub workflows and apps that use AI models, for the style of Go and for readable code are on from the start. It can also remember what merged pull requests changed.
+- **Knowledge** makes reviews follow the rules of your team, from files like `AGENTS.md`, from a guide in another repository or written in the panel. [Built-in guides](docs/knowledge.md#rule-packs) add usual mistakes in eight languages, GitHub workflows and apps that use AI models. It can also remember what merged pull requests changed.
 - **Security checks** look for leaked secrets, vulnerable packages, insecure code, packages that do not exist, insecure setup files and shortcuts such as skipped tests, without a model.
 
 It never approves, merges or closes anything, and the server never runs code from a pull request.
@@ -23,7 +23,7 @@ It never approves, merges or closes anything, and the server never runs code fro
 | Best for | A team or several repositories | Trying it on one repository |
 | You need | Docker and a key of an AI provider | A key of an AI provider |
 | Reviews with summary, line comments and fixes | Yes | Yes |
-| Admin panel, answers to replies, proofs, knowledge, security checks | Yes | No |
+| Admin panel, answers to replies, proofs, rules of your team, security checks | Yes | No |
 | Later pushes | Reads only what changed | Reads the whole PR again |
 
 Both are free. Your AI provider bills you for the models.
@@ -163,7 +163,7 @@ To tell reviews what to look at hardest, you can also put `.knightsaber/instruct
 
 A proof needs a few files in the repository:
 
-1. An App from the setup already has the permissions. If yours is older, give it the repository permission "Actions: Read and write" on GitHub, and approve it for the account that installed it.
+1. An App from the setup already has the permissions. If yours is older, give it the repository permission "Actions: Read and write" on GitHub, and approve it for the account that installed it. The button in the next step also needs "Contents" and "Workflows".
 2. In the panel, open Proofs > Set up, choose the repository and press "Open the pull request". Or [use the command](docs/proofs.md#the-setup-pull-request).
 3. In `.knightsaber/PROOF.md` there, write what the app does and how it starts. [This example](examples/proof-shop/.knightsaber/PROOF.md) shows how.
 4. Comment `/prove` on a pull request.
@@ -172,7 +172,7 @@ It runs in GitHub Actions of that repository. [More about proofs](docs/proofs.md
 
 ### Security checks
 
-The check for secrets is on from the start. Switch on the others under Settings > Reviews. The checks for code patterns and setup files need two more programs, which come with a larger image. Put this into `.env` and run `docker compose up -d --wait`:
+The checks for secrets and shortcuts are on from the start. Switch on the others under Settings > Reviews. The checks for code patterns and setup files need two more programs, which come with a larger image. Put this into `.env` and run `docker compose up -d --wait`:
 
 ```sh
 KNIGHTSABER_VERSION=latest-scanners
@@ -182,7 +182,7 @@ KNIGHTSABER_VERSION=latest-scanners
 
 ## AI providers
 
-Add a key in the panel under Settings > Providers, or set it in the environment. The Action takes it from the environment.
+Add a key in the panel under Settings > Providers, or set it in the environment. The Action takes it from the environment. Providers that offer the same model [share the work](docs/providers.md#the-same-model-at-several-providers), and another one steps in when one is out of credit.
 
 | Provider | Name of the key |
 |---|---|
@@ -206,7 +206,20 @@ Add a key in the panel under Settings > Providers, or set it in the environment.
 
 ### What it costs
 
-The price depends on the models, the size of the change and the guides that are on, which are compared with it in calls of their own. The server never spends more than your limits, which start at $10 a day, $3 for a review and $2 for a proof. [More about spending limits](docs/providers.md#what-it-may-spend).
+The price depends on the models, the size of the change and the guides that are on, which are compared with it in calls of their own. The server never spends more than your limits, which start at $10 a day, $5 a day for each provider, $3 for a review and $2 for a proof. [More about spending limits](docs/providers.md#what-it-may-spend).
+
+## Benchmarks
+
+On [Code Review Bench](https://github.com/withmartian/code-review-benchmark), 50 public pull requests with 158 known issues, these setups worked best. Choose the models under Prompts in the panel.
+
+| You want | Find | Verify | Sort, Weigh the findings | F1 | Cost per review | Time per review |
+|---|---|---|---|---:|---:|---:|
+| The best result | Gemini 4 Hydrogen | Claude Haiku 5.5 | Claude Sonnet 5.6 | 52.8% | ≤ $0.41 | 3 min 17 s |
+| The best result without Claude | Gemini 4 Hydrogen | GPT-6 Luna | Qwen4-Max | 52.6% | ≤ $0.40 | 3 min 35 s |
+| A middle way, one key | Claude Sonnet 5.6 | Claude Haiku 5.5 | Claude Sonnet 5.6 | 47.4% | ≤ $0.28 | 1 min 09 s |
+| The lowest price and time | Claude Sonnet 5.6 | Claude Haiku 5.5 | Claude Sonnet 5.6, weighing off | 41.4% | $0.20 | 44 s |
+
+We measured this ourselves in December 2026. From January 2027, the setups with Gemini cost up to about $0.12 more, because Google raises a price. The best setup would be in place 7 among 21 other tools, whose published F1 goes from 14.1% to 65.8%. [All benchmarks](BENCHMARKS.md) has the comparison, every setup we tried, a second benchmark with another order, and the limits of these numbers.
 
 ## Your code and your data
 
@@ -238,6 +251,7 @@ knightsaber is one program written in Rust, with a Postgres database. The code i
 | [Providers and spending](docs/providers.md) | Models, data retention, limits |
 | [Stored data](docs/data.md) | Failures, retries, what is kept |
 | [Coding tools](docs/coding-tools.md) | Review a local change through MCP, before the pull request |
+| [Benchmarks](BENCHMARKS.md) | Scores, cost and time of each setup, and other tools |
 | [Development](docs/development.md) | Build, test, measure and release |
 
 ## Develop
