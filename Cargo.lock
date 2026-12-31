@@ -1433,7 +1433,7 @@ dependencies = [
 
 [[package]]
 name = "knightsaber"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1455,7 +1455,7 @@ dependencies = [
 
 [[package]]
 name = "knightsaber-action"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1475,7 +1475,7 @@ dependencies = [
 
 [[package]]
 name = "knightsaber-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "globset",
  "proptest",
@@ -1486,7 +1486,7 @@ dependencies = [
 
 [[package]]
 name = "knightsaber-engine"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "futures-util",
  "globset",
@@ -1514,7 +1514,7 @@ dependencies = [
 
 [[package]]
 name = "knightsaber-eval"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1533,7 +1533,7 @@ dependencies = [
 
 [[package]]
 name = "knightsaber-github"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "knightsaber-llm"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "httpdate",
@@ -1575,7 +1575,7 @@ dependencies = [
 
 [[package]]
 name = "knightsaber-proof"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "color_quant",
@@ -1597,7 +1597,7 @@ dependencies = [
 
 [[package]]
 name = "knightsaber-scan"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "cvss",
@@ -1621,7 +1621,7 @@ dependencies = [
 
 [[package]]
 name = "knightsaber-server"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -1665,7 +1665,7 @@ dependencies = [
 
 [[package]]
 name = "knightsaber-ui"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "const_format",
  "hex",
