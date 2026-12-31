@@ -206,7 +206,7 @@ Add a key in the panel under Settings > Providers, or set it in the environment.
 
 ### What it costs
 
-The price depends on the models, the size of the change and the guides that are on, which are compared with it in calls of their own. The server never spends more than your limits, which start at $10 a day, $5 a day for each provider, $3 for a review and $2 for a proof. [More about spending limits](docs/providers.md#what-it-may-spend).
+The price depends on the models, the size of the change and the guides that are on, which are compared with it in calls of their own. The server never spends more than your limits, which start at $10 a day, $5 a day for a provider added in the panel, $3 for a review and $2 for a proof. [More about spending limits](docs/providers.md#what-it-may-spend).
 
 ## Benchmarks
 
