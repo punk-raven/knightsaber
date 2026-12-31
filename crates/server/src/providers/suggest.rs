@@ -132,7 +132,6 @@ mod tests {
             ("acme/huge", Some(18.0)),
             ("openai/gpt-6.2-sol", Some(10.0)),
             ("openai/gpt-6-luna", Some(0.4)),
-            // Only allowed at its maker.
             ("anthropic/claude-sonnet-5-6", Some(15.0)),
         ];
         assert_eq!(

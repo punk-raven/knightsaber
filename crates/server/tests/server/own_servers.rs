@@ -336,8 +336,6 @@ async fn a_server_without_a_list_is_added_with_models_entered_by_hand(pool: PgPo
     // What was typed is still there.
     assert!(page.contains("deployed\nmisspelled") && page.contains("Cloud"));
     assert!(page.contains("If it needs a key, enter it again."));
-    let page = panel.refused(add, &form("claude-sonnet-5-6")).await;
-    assert!(page.contains("only allowed with the provider Claude"));
 
     let next = panel.send(add, &form("deployed")).await;
     assert_eq!(next, "/settings/add/own_server_2/models");

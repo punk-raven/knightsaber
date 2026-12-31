@@ -200,8 +200,6 @@ fn script(kind: GatewayKind) -> Script {
                         model("coder", "text", "structured_outputs"),
                         model("painter", "image", "structured_outputs"),
                         model("plain", "text", "temperature"),
-                        model("anthropic/claude-x", "text", "structured_outputs"),
-                        model("google/gemini-x", "text", "structured_outputs"),
                     ]}),
                 )],
                 price: Some((2.0, 10.0)),
@@ -1030,6 +1028,20 @@ async fn long_lists_are_read_page_by_page() {
         .await
         .unwrap();
     assert_eq!(ids(found), ["a", "b"]);
+}
+
+#[tokio::test]
+async fn a_platform_lists_claude_and_gemini_models_too() {
+    let server = MockServer::start().await;
+    let model = |id: &str| json!({"id": id, "name": id, "model_type": "text", "supports_structured_output": true});
+    let list = json!([model("anthropic/claude-x"), model("google/gemini-x")]);
+    serve(&server, "GET", "/models", 200, &list).await;
+    let models = http()
+        .list_models(&connection(MeshApi, &server))
+        .await
+        .unwrap();
+    let ids: Vec<_> = models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["anthropic/claude-x", "google/gemini-x"]);
 }
 
 #[tokio::test]

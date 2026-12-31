@@ -88,8 +88,6 @@ impl CommentLearning {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvalidStep {
     MissingModel,
-    /// This model may only be reached at the company that makes it.
-    WrongProvider(GatewayKind),
     SameBackup,
 }
 
@@ -97,12 +95,6 @@ impl fmt::Display for InvalidStep {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingModel => formatter.write_str("Choose a model."),
-            Self::WrongProvider(owner) => {
-                write!(
-                    formatter,
-                    "This model is only allowed with the provider {owner}."
-                )
-            }
             Self::SameBackup => {
                 formatter.write_str("The backup must differ from the first choice.")
             }
@@ -123,11 +115,6 @@ impl ModelChoice {
         let model = model.trim();
         if model.is_empty() {
             return Err(InvalidStep::MissingModel);
-        }
-        if let Some(owner) = GatewayKind::owner_of(model)
-            && owner != provider
-        {
-            return Err(InvalidStep::WrongProvider(owner));
         }
         Ok(Self {
             provider,
@@ -1226,31 +1213,6 @@ mod tests {
             assert_eq!(asked(&models, &both), expected);
             assert!(!models.can_run(&both[other..=other]));
         }
-    }
-
-    #[test]
-    fn claude_and_gemini_models_are_only_reached_at_their_own_company() {
-        use GatewayKind::{Anthropic, Gemini, MeshApi, OpenRouter};
-
-        for (model, owner) in [
-            ("anthropic/claude-sonnet-5-6", Anthropic),
-            (" Claude-Haiku-5-5 ", Anthropic),
-            ("google/gemini-x:free", Gemini),
-        ] {
-            for provider in GatewayKind::ALL {
-                let expected = if provider == owner {
-                    Ok(())
-                } else {
-                    Err(InvalidStep::WrongProvider(owner))
-                };
-                assert_eq!(ModelChoice::new(provider, model).map(drop), expected);
-            }
-        }
-        for provider in [OpenRouter, MeshApi] {
-            assert!(ModelChoice::new(provider, "openai/gpt-x").is_ok());
-        }
-        // The same holds for settings that were changed directly in the database.
-        assert!(serde_json::from_str::<ModelChoice>(r#"["open_router","x/claude"]"#).is_err());
     }
 
     #[test]

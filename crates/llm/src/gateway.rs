@@ -171,15 +171,6 @@ impl GatewayKind {
         self.provider().base_url
     }
 
-    /// The maker that alone may serve this model. Claude and Gemini are only asked directly.
-    #[must_use]
-    pub fn owner_of(model: &str) -> Option<Self> {
-        let model = model.to_lowercase();
-        [("claude", Self::Anthropic), ("gemini", Self::Gemini)]
-            .into_iter()
-            .find_map(|(family, owner)| model.contains(family).then_some(owner))
-    }
-
     /// Whether it can turn texts into vectors.
     #[must_use]
     pub fn has_embeddings(self) -> bool {
