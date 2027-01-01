@@ -210,7 +210,7 @@ The price depends on the models, the size of the change and the guides that are 
 
 ## Benchmarks
 
-On [Code Review Bench](https://github.com/withmartian/code-review-benchmark), 50 public pull requests with 158 known issues, these setups worked best. Precision is the share of findings that are on the list of known issues, recall the share of known issues that were found, and F1 balances the two. Choose the models under Prompts in the panel.
+On the [offline benchmark of Code Review Bench](https://codereview.withmartian.com/?mode=offline), 50 public pull requests with 158 known issues ([source](https://github.com/withmartian/code-review-benchmark)), these setups worked best. Precision is the share of findings that are on the list of known issues, recall the share of known issues that were found, and F1 balances the two. Choose the models under Prompts in the panel.
 
 | You want | Find | Verify | Sort, Weigh the findings | F1 | Precision | Recall | Cost per review | Time per review |
 |---|---|---|---|---:|---:|---:|---:|---:|
@@ -219,7 +219,7 @@ On [Code Review Bench](https://github.com/withmartian/code-review-benchmark), 50
 | A middle way, one key | Claude Sonnet 5.6 | Claude Haiku 5.5 | Claude Sonnet 5.6 | 47.4% | 44.0% | 51.3% | ≤ $0.28 | 1 min 09 s |
 | The lowest price and time | Claude Sonnet 5.6 | Claude Haiku 5.5 | Claude Sonnet 5.6, weighing off | 41.4% | 34.8% | 51.3% | $0.20 | 44 s |
 
-We measured this ourselves in December 2026. From January 2027, the setups with Gemini cost up to about $0.12 more, because Google raises a price. The best setup would be in place 7 among 21 other tools, whose published F1 goes from 14.1% to 65.8%. [All benchmarks](BENCHMARKS.md) has the comparison, every setup we tried, a second benchmark with another order, and the limits of these numbers.
+We measured this ourselves in December 2026. From January 2027, the setups with Gemini cost up to about $0.12 more, because Google raises a price. The best setup would be in place 7 among 21 other tools, whose F1 goes from 14.1% to 65.8%. The site opens on its online tracker, which scores other pull requests in another way, so its numbers cannot be compared with these. [All benchmarks](BENCHMARKS.md) has the comparison, every setup we tried, a second benchmark with another order, and the limits of these numbers.
 
 ## Your code and your data
 
