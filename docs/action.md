@@ -31,7 +31,7 @@ Give the action the report of your coverage tool, and the summary names the new 
         continue-on-error: true
         with:
           name: coverage
-      - uses: punk-raven/knightsaber@v0.2.1
+      - uses: punk-raven/knightsaber@v0.2.2
         with:
           coverage-report: lcov.info
 ```
@@ -53,7 +53,7 @@ The comments come from `github-actions`. To see your own name and picture there,
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
-      - uses: punk-raven/knightsaber@v0.2.1
+      - uses: punk-raven/knightsaber@v0.2.2
         with:
           github-token: ${{ steps.app.outputs.token || github.token }}
         env:
