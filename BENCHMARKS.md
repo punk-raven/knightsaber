@@ -23,7 +23,7 @@ Google raises the price of Gemini 3.8 Flash on 1 January 2027. The setups that s
 
 ## Compared with other tools
 
-[Code Review Bench](https://github.com/withmartian/code-review-benchmark) has 50 public pull requests with 158 known issues. The scores of the other tools are the published ones, judged by Claude Opus 4.5. A place in brackets is the one that a knightsaber setup would have.
+The [offline benchmark of Code Review Bench](https://codereview.withmartian.com/?mode=offline) has 50 public pull requests with 158 known issues, [published on GitHub](https://github.com/withmartian/code-review-benchmark). The precision and recall of the other tools are the published ones, judged by Claude Opus 4.5. The site shows F2 by default, so we calculated F1 from these two. A place in brackets is the one that a knightsaber setup would have.
 
 | Place | Tool | Models | F1 | Precision | Recall | Cost per review | Time per review |
 |---:|---|---|---:|---:|---:|---:|---:|
@@ -57,6 +57,7 @@ Google raises the price of Gemini 3.8 Flash on 1 January 2027. The setups that s
 - **Cost.** List prices of 30 December 2026 for the other tools, and the measured cost of the models for knightsaber. "≤" marks an upper limit.
 - **Time.** Half of the reviews were faster. For the other tools it was [measured on the public pull requests](#review-times-of-the-other-tools) and includes waiting in their queue. knightsaber ran in a test program without a queue, download or posting, so a real review takes longer.
 - **Models.** What the makers [stated around the time of the run](#models-and-prices-of-the-other-tools).
+- **Online tracker.** The site opens on its online tracker, not on this benchmark. The tracker scores the comments that tools post on live pull requests in open source repositories, by how developers react to them. Its scores are higher and cannot be compared with these. knightsaber has no score there, because it does not post on those repositories.
 
 ### More scores
 
