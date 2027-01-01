@@ -70,7 +70,7 @@ GitHub cannot reach `localhost`, so a server without a public address looks for 
 
 ### Upgrade
 
-[Back up the database first](docs/server.md#backup-and-upgrade), because an older version cannot read the tables of a newer one. Then run `docker compose pull && docker compose up -d --wait`.
+[Back up the database first](docs/server.md#backup-and-upgrade), because an older version cannot read the tables of a newer one. Then run `docker compose pull && docker compose up -d --wait`. If `KNIGHTSABER_VERSION` in `.env` names a version, change it first, and keep the ending `-scanners` if it has one, such as `0.2.2-scanners`. Without it the checks for [code patterns and setup files](docs/security-checks.md) say "Not installed".
 
 ## Set up the GitHub Action
 

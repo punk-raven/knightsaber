@@ -130,7 +130,7 @@ docker compose exec -T postgres pg_dump -U reviewer -Fc reviewer > reviewer.dump
 docker compose pull && docker compose up -d --wait
 ```
 
-Make the backup before every upgrade. If `KNIGHTSABER_VERSION` names a version, change it first. The server updates its tables when it starts, and older versions cannot read newer tables. Going back means restoring the backup. A restart hands unfinished reviews to the next start.
+Make the backup before every upgrade. If `KNIGHTSABER_VERSION` names a version, change it first. Keep the ending `-scanners` if it has one, such as `0.2.2-scanners`, because the image without it has no programs for [code patterns and setup files](security-checks.md). The server updates its tables when it starts, and older versions cannot read newer tables. Going back means restoring the backup. A restart hands unfinished reviews to the next start.
 
 To restore, load the backup into an empty database:
 
